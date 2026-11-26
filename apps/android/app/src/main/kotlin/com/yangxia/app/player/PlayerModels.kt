@@ -287,6 +287,8 @@ data class DeliveryEnvelopeDto(
     val checks: List<PreSessionCheckDto> = emptyList(),
     /** 服务端照本人播放偏好排出的时间轴总长（分钟，向上取整）；没有就不写时长。 */
     val minutes: Int? = null,
+    /** 练完页能标"当场退回"的动作（itemIndex）；null 是旧服务端没给。 */
+    val revertible: List<Int>? = null,
     val motionHashes: Map<String, String> = emptyMap(),
 ) {
     fun followLines(): List<String> = follow.mapNotNull(::formatNoteElement)

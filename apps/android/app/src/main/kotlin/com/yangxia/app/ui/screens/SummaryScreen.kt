@@ -76,8 +76,10 @@ fun SummaryScreen(
     /** 照实际播放过的拍子算出的完成组数（只读）。 */
     initialSetsDone: List<Int>,
     busy: Boolean,
-    /** 实际跟练的时长（秒，暂停的时间不算）；0 不显示。 */
+    /** 实际跟练的时长（秒：只算播放过的拍子，暂停、按"下一段"跳过的都不算）；0 不显示。 */
     elapsedSec: Double = 0.0,
+    /** 能标"当场退回"的动作（itemIndex）；null 表示服务端没给，照旧都显示。 */
+    revertible: Set<Int>? = null,
     onSubmit: (symptoms: List<String>, feel: String, note: String, perItem: Map<Int, ItemNote>) -> Unit,
     onDiscard: () -> Unit,
 ) {
@@ -185,12 +187,15 @@ fun SummaryScreen(
                                     OutlinedButton(onClick = { notes[i] = n.copy(spare = ((n.spare ?: -1) + 1).coerceAtMost(30)) }, modifier = Modifier.size(44.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("+") }
                                 }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Checkbox) { notes[i] = n.copy(reverted = !n.reverted) },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = n.reverted, onCheckedChange = { notes[i] = n.copy(reverted = it) })
-                                Text("升了级做不到，当场退回上一级", fontSize = 15.sp, color = Color(0xFF2D3B33))
+                            // 只给在难度阶梯上、现在不是最低一级的动作（服务端按训练单和档案算；旧服务端没给的照旧都显示）
+                            if (revertible == null || i in revertible) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Checkbox) { notes[i] = n.copy(reverted = !n.reverted) },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = n.reverted, onCheckedChange = { notes[i] = n.copy(reverted = it) })
+                                    Text("升了级做不到，当场退回上一级", fontSize = 15.sp, color = Color(0xFF2D3B33))
+                                }
                             }
                         }
                     }

@@ -67,6 +67,18 @@ object LiveViewMath {
         return evIdx to tl.events[evIdx].time
     }
 
+    /** 实际播放过的时长（秒）：每个播放过的拍子到下一拍的间隔相加，跳过的、没播的不算。 */
+    fun playedSeconds(tl: TimelineDto, played: List<Int>): Double {
+        val ev = tl.events
+        var sum = 0.0
+        for (i in played.toSet()) {
+            if (i < 0 || i >= ev.size) continue
+            val next = if (i + 1 < ev.size) ev[i + 1].time else tl.totalDuration
+            sum += (next - ev[i].time).coerceAtLeast(0.0)
+        }
+        return sum
+    }
+
     private fun stripLead(s: String): String = s.replace(STRIP_LEAD_RE, "").trim()
 
     /** 领呼的拍子说"吸气""呼气"，别的照呼吸提示文字（去掉前面的图标）。 */

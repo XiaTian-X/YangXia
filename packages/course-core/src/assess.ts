@@ -1359,6 +1359,11 @@ export function gap(ctx: AssessContext, code: string, today: string): { last: st
  * 这一周的有氧做稳态还是间歇（有氧不导出、没有练习记录，拦不了，只能让计划单和导出时的提示写对）：
  * 规则在 rules.cardio；有间歇的周，高血压（或没确认）而且没问过医生的做稳态，这一轮第 2 周的稳态自查没过（或没记）的做稳态。
  */
+/** 这一周的有氧写成一句（课程提示、复盘页同一句）。 */
+export function cardioText(cm: { mode: string; why: string; duration?: string; interval: boolean }): string {
+  return `有氧：这一周做${cm.mode}${cm.mode === "稳态" && cm.interval ? "，不做间歇" : ""}${cm.duration ? `，${cm.duration}` : ""}（${cm.why}）`;
+}
+
 export function cardioMode(rules: RulesData | null, profile: Obj, product: { code: string; phase: string }, n: number, week: number, reviewData: Record<string, Obj>,
   opts: { severe?: boolean } = {}): { mode: string; why: string; duration?: string; interval: boolean } | null {
   const k = product.phase === "稳定" ? roundWeek(week) : week;

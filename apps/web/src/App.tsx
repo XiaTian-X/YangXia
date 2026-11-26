@@ -164,7 +164,8 @@ export function App() {
             />
           )}
           {tab === "assess" && (
-            <AssessReviewPage profile={selectedProfile} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()} />
+            <AssessReviewPage profile={selectedProfile} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
+              onOpenPlan={() => handleNavigate("schedule")} />
           )}
           {tab === "profiles" && (
             <FamilyProfilesPage

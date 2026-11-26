@@ -62,10 +62,16 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await expect(page.getByRole("heading", { name: "第 1 段第 1 周复盘" })).toBeVisible();
     await expect(page.getByRole("alert")).toContainText("头晕");
     await expect(page.getByText("有 · 记录里写了，不能取消")).toBeVisible();
+    // 侧栏照设计稿：这一周的计划（每周几练）、有氧、选了重来以后写从哪天开始
+    const side = page.locator("aside.side");
+    await expect(side.getByRole("heading", { name: "这一周的计划" })).toBeVisible();
+    await expect(side).toContainText(/每周 \d+ 练/);
+    await expect(side).toContainText(/有氧：这一周做/);
     await expect(page.getByLabel("这一周练了几次")).toHaveValue("1");
     await expect(page.getByRole("button", { name: /推到第 2 周/ })).toBeDisabled();
     // 习惯不填不能保存
     await page.getByRole("button", { name: /第 1 周重来一次/ }).click();
+    await expect(side).toContainText("重来的这一周从 11-09 开始");
     await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();
     await page.getByLabel(/散步：这一周达标几天/).fill("3");
     await page.getByLabel(/冥想：这一周达标几天/).fill("0");

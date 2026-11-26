@@ -13,6 +13,8 @@ import {
   presentAssessmentForm,
   presentFormText,
   profileFromIntake,
+  reviewForm,
+  revertibleItems,
   REVIEW_FORMAT,
   type AssessmentForm,
   type ReviewForm,
@@ -137,5 +139,33 @@ describe("复盘、评估表单的填法", () => {
     expect("error" in bad && bad.error).toMatch(/学段和入口问卷选的不一样/);
     const ok = profileFromIntake(tt, { ...base, school: { stage: "初中", entry: 2025 } } as any);
     expect("profile" in ok).toBe(true);
+  });
+});
+
+describe("练完页的\"当场退回\"、复盘页的这一周计划", () => {
+  it("真实模板：只有在难度阶梯上、现在不是最低一级的动作能标当场退回", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const course = { source: { product: "18-39岁-居家版" }, blocks: [{ kind: "sets", items: [{ exercise: "squat" }, { exercise: "plank" }] }] } as any;
+    const ladder = t.plans!.products["18-39岁-居家版"].ladders!.squat;
+    const low = Math.min(...ladder.map((l) => l.level));
+    expect(revertibleItems(t.plans!, { progress: { squat: { level: low } } }, course)).toEqual([]);
+    expect(revertibleItems(t.plans!, { progress: { squat: { level: low + 1 } } }, course)).toEqual([0]);
+  });
+
+  it("真实模板：复盘表单带每周几练、这一周的有氧、下一周从哪天开始", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const product = "18-39岁-居家版";
+    const profile = {
+      code: "t", stage: "18–39 岁", age: "a18", venue: "home", product, birth: "1996-05", body: "不记", startDate: "2026-11-02",
+      screening: { answers: [], doctorCleared: false, date: "2026-11-02" }, conditions: { 高血压: false },
+      segments: [{ n: 1, type: "标准", week: 1, start: "2026-11-02", product }], progress: {}, progressLog: [],
+    };
+    const f = reviewForm({ profile, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] } as any, t, { now: new Date("2026-11-09T02:00:00Z") });
+    if ("error" in f) throw new Error(f.error);
+    expect(f.nextStart).toBe("2026-11-09");
+    expect(f.perWeek).toBeGreaterThan(0);
+    expect(f.cardio.join("")).toMatch(/^有氧：这一周做/);
   });
 });

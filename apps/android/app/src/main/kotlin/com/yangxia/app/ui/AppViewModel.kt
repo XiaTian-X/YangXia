@@ -78,6 +78,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _summarySetsDone = MutableStateFlow<List<Int>>(emptyList())
     val summarySetsDone: StateFlow<List<Int>> = _summarySetsDone.asStateFlow()
 
+    /** 这节课练完页能标"当场退回"的动作（服务端给的；null 是没给）。 */
+    private val _revertibleItems = MutableStateFlow<Set<Int>?>(null)
+    val revertibleItems: StateFlow<Set<Int>?> = _revertibleItems.asStateFlow()
+
     val devicePrefs: StateFlow<DevicePrefs> = repo.prefsStore.prefsFlow.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
@@ -289,6 +293,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     ?: repo.buildPlanForCachedCourse(courseEntity, prefs, prof?.playbackJson)
                 val clipIds = envelope.course.allItems().mapNotNull { it.figure }.distinct()
                 val (rawMap, metaMap) = repo.loadMotionClips(clipIds)
+                _revertibleItems.value = envelope.revertible?.toSet()
                 _motionRawMap.value = rawMap
                 _motionMetaMap.value = metaMap
 

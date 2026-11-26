@@ -2,10 +2,10 @@
 // 习惯项、按年龄段要记的数、稳态自查、减脂的每周项、每个动作的表现都从规则层和训练单推出来；
 // 下一周怎么走（推到下一周 / 这一周重来 / 段末、周期末评估）也由这里算，网页只选。
 import type { FormField, FormSection } from "./assess-form.ts";
-import { type AssessContext, assessRules } from "./assess.ts";
+import { type AssessContext, assessRules, cardioMode, cardioText, param, productInfo } from "./assess.ts";
 import { addDays } from "./date.ts";
-import type { ProfileBundle, TemplateBundle } from "./engine.ts";
-import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalIssues, goalRules, weekGoal } from "./goals.ts";
+import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
+import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
 import { maxWeek, planType, roundWeek, type PlansData, type RulesData } from "./plan.ts";
 import { localDate, REVIEW_FORMAT } from "./progress.ts";
@@ -28,6 +28,12 @@ export interface ReviewForm {
   segment: number;
   week: number;
   start: string;
+  /** 下一周（推到下一周或重来这一周）从哪天开始。 */
+  nextStart: string;
+  /** 这一段每周排几练（规则层"每周排的训练"；没有的为 null）。 */
+  perWeek: number | null;
+  /** 这一周的有氧和减脂的有氧台阶（和课程提示同一句；没有的为空）。 */
+  cardio: string[];
   /** 这一周最后一天。 */
   end: string;
   phase: string;
@@ -57,7 +63,7 @@ function exerciseName(m: Manifest, id: string): string {
  * 现在这一周（档案 segments 的最后一项）的周复盘表单。
  * symptoms 是使用者在表单里勾的（没勾时只看记录）：它决定"推到下一周"能不能选。
  */
-export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { symptoms?: boolean } = {}): ReviewForm | { error: string } {
+export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { symptoms?: boolean; now?: Date } = {}): ReviewForm | { error: string } {
   const p = bundle.profile as Obj;
   const ss = (p.segments ?? []) as Obj[];
   if (!ss.length) return { error: "档案还没有 segments：先做入门评估、开第一段" };
@@ -199,7 +205,22 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   } else {
     next.push({ value: "end", label: phase === "稳定" ? "复盘后做周期末评估" : "复盘后做段末评估", allowed: true });
   }
-  return { segment: e.n, week: e.week, start: e.start, end, phase, type, product, age: info.age, sessions, minTrainings: sessions.length, symptomsLocked, half, sections, next };
+  // 这一周的计划：每周几练、有氧（照课程提示的算法）
+  const ar = assessRules(rules);
+  const perWeek = ar ? param(ar.assess, type === "减量" ? "减量段每周排的训练" : "每周排的训练", code)?.number ?? null : null;
+  const cardio: string[] = [];
+  const pi = productInfo(t.manifest, product);
+  if (pi) {
+    const ctx = buildAssessContext(bundle, t, { now: opts.now });
+    const cm = cardioMode(rules, p, pi, e.n, e.week, bundle.reviewData, { severe: severeObese(ctx, e.start, pi.code) });
+    if (cm) cardio.push(cardioText(cm));
+    const gh = goalCardioHint(ctx, idx);
+    if (gh) cardio.push(gh);
+  }
+  return {
+    segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio,
+    end, phase, type, product, age: info.age, sessions, minTrainings: sessions.length, symptomsLocked, half, sections, next,
+  };
 }
 
 /**

@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
                 val message by vm.message.collectAsState()
                 val dlDialog by vm.deepLinkDialog.collectAsState()
                 val focusCourseId by vm.focusCourseId.collectAsState()
+                val revertibleItems by vm.revertibleItems.collectAsState()
 
                 // 跟练界面保持屏幕常亮并切深色状态栏图标，离开后恢复浅色暖纸状态栏图标
                 LaunchedEffect(screen) {
@@ -161,7 +162,8 @@ class MainActivity : ComponentActivity() {
                                     course = c,
                                     initialSetsDone = summarySets,
                                     busy = busy,
-                                    elapsedSec = workoutState.elapsedSec,
+                                    elapsedSec = workoutState.plan?.timeline?.let { com.yangxia.app.player.LiveViewMath.playedSeconds(it, workoutState.playedEventIndices) } ?: 0.0,
+                                    revertible = revertibleItems,
                                     onSubmit = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem) },
                                     onDiscard = {
                                         WorkoutPlaybackBus.resetToIdle()

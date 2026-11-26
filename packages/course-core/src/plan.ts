@@ -261,6 +261,25 @@ export function progressRow(p: ProductPlan, rules: RulesData, profile: Obj, type
 }
 
 /** 起始级：阶梯表里这份成品标了"起始"的那一级。 */
+/**
+ * 练完页哪几个动作（按展开后的 itemIndex）能标"升了级做不到，当场退回上一级"：这个动作在难度阶梯上，
+ * 而且档案现在用的不是最低一级（退回是降回上一级，最低一级没有可退的）。课程里不写难度级，由这里按训练单和档案算。
+ */
+export function revertibleItems(plans: PlansData, profile: Obj, course: Course): number[] {
+  const ladders = plans.products[course.source.product]?.ladders ?? {};
+  const progress = (profile?.progress ?? {}) as Record<string, { level?: number }>;
+  const out: number[] = [];
+  course.blocks.flatMap((b) => b.items).forEach((it, i) => {
+    for (const [move, ladder] of Object.entries(ladders)) {
+      if (!ladder.some((l) => l.exercise === it.exercise)) continue;
+      const level = Number.isInteger(progress[move]?.level) ? progress[move].level! : startLevel(ladder);
+      if (level > Math.min(...ladder.map((l) => l.level))) out.push(i);
+      break;
+    }
+  });
+  return out;
+}
+
 export function startLevel(ladder: LadderLevel[]): number {
   return ladder.find((l) => l.start && l.usable)?.level ?? 1;
 }
