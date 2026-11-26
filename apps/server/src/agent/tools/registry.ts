@@ -250,12 +250,12 @@ const getIntakeAndBedtimeTool: BusinessToolDef<{ age?: string; stage?: string; w
   },
 };
 
-const inspectAssessmentTool: BusinessToolDef<{ kind: "入门" | "段末" | "周期末" | "触发" }> = {
+const inspectAssessmentTool: BusinessToolDef<{ kind: "入门" | "段末" | "周期末" | "触发" | "培训" }> = {
   name: "inspect_assessment",
-  description: "列出当前档案做指定评估（入门/段末/周期末/触发）时需要问和测的原文项目；段末/周期末同时返回后端汇总的训练次数与达标情况（需档案管理权限）。",
+  description: "列出当前档案做指定评估（入门/段末/周期末/触发/培训）时需要问和测的原文项目；段末/周期末同时返回后端汇总的训练次数与达标情况；培训是培训期那一周周末的掌握评估（需档案管理权限）。",
   readOnly: false,
   parameters: z.object({
-    kind: z.enum(["入门", "段末", "周期末", "触发"]),
+    kind: z.enum(["入门", "段末", "周期末", "触发", "培训"]),
   }),
   async execute(args, tctx) {
     try {

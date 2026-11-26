@@ -23,7 +23,8 @@
         "入门",
         "段末",
         "周期末",
-        "触发"
+        "触发",
+        "培训"
       ],
       "description": "周期末：稳定期第 12 周之后"
     },
@@ -34,7 +35,12 @@
     "segment": {
       "type": "integer",
       "minimum": 1,
-      "description": "段末、周期末评估：第几段"
+      "description": "段末、周期末评估、掌握评估（培训）：第几段"
+    },
+    "start": {
+      "type": "string",
+      "format": "date",
+      "description": "掌握评估（培训）：被评的那一周从哪天开始（按它认周，不按评估日期）"
     },
     "reasons": {
       "type": "array",
@@ -588,7 +594,8 @@
           "kind": {
             "enum": [
               "段末",
-              "周期末"
+              "周期末",
+              "培训"
             ]
           }
         },

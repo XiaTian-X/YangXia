@@ -18,7 +18,7 @@ export function AssessReviewPage({
   onOpenPlan?: () => void;
 }) {
   const [part, setPart] = useState<"review" | "assess">("review");
-  const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | undefined>(undefined);
+  const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | "培训" | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

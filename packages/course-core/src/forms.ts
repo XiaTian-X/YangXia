@@ -3,6 +3,7 @@
 import { bedtimeFor, notCoveredItems, screeningFor } from "./intake.ts";
 import { productCode, type Manifest, type ManifestProduct } from "./manifest.ts";
 import { goalParam, goalRules } from "./goals.ts";
+import { trainingRule, trainingRules } from "./training.ts";
 import { stableParam, type PlansData, type RulesData } from "./plan.ts";
 import { PROFILE_FORMAT } from "./profile.ts";
 
@@ -112,6 +113,16 @@ export interface DirectEntry {
   quotes: string[];
 }
 
+/**
+ * 阶段 9 培训期：选的这份成品建档时第一段有没有培训期。`required`：一定有（65 岁以上）；
+ * `chooseIfBase2`：入门评估 base 不是 2（或以后再做入门评估）就一定有，base 是 2 的由本人选（没问没记按不要）。
+ */
+export interface IntakeTraining {
+  mode: "required" | "chooseIfBase2";
+  /** 照模板数据写的说明：呼吸练习多少秒、最多再练几遍。 */
+  text: string;
+}
+
 export interface IntakeForm {
   /** Q1 的选项；age 为 null 的是不覆盖的阶段。 */
   stages: { stage: string; age: string | null }[];
@@ -133,6 +144,8 @@ export interface IntakeForm {
   /** 这份成品（直接进稳定期的按稳定期那份）要按器材选的组。 */
   choiceGroups: ChoiceGroup[];
   /** 按年龄段要记的基本信息。 */
+  /** 阶段 9：第一段的培训期（不在培训期规则里的成品、直接进稳定期的为 null）。 */
+  training: IntakeTraining | null;
   basics: {
     birth: boolean;
     school: { stages: string[]; systems: { value: "63" | "54"; label: string }[] } | null;
@@ -183,6 +196,7 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
     conditions: [],
     choiceGroups: [],
     basics: { birth: false, school: null, body: false, walkBase: false, focus: false },
+    training: null,
   };
   const st = m.intake.stages.find((s) => s.stage === answers.stage);
   if (!st) return out;
@@ -227,6 +241,16 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
     out.conditions = intakeConditions(t.rules, code, answers);
     out.choiceGroups = choiceGroups(t.plans, t.manifest, effective);
     out.basics.focus = !!(answers.direct && out.direct);
+    // 阶段 9：起始期第一段（直接进稳定期的没有培训期）
+    const tr = trainingRules(t.rules, t.plans);
+    const bp = tr?.byProduct[code];
+    if (tr && bp && tr.products.includes(code) && !(answers.direct && out.direct)) {
+      const b = bp.breathing;
+      out.training = {
+        mode: code.startsWith("a65") ? "required" : "chooseIfBase2",
+        text: `第 1 周是培训期：照第 1 周的处方练，${b ? `每次训练开头先做 ${b.seconds} 秒呼吸练习，` : ""}每个动作第一组前讲解要领和发力；周末做掌握评估，掌握了进第 2 周，没掌握最多再练 ${bp.maxRepeats} 遍`,
+      };
+    }
   }
 
   // 安全筛查（逐字原话）；不覆盖的项答"是"就不建档
@@ -282,6 +306,10 @@ export interface IntakeProfileInput {
   doctorCleared?: boolean;
   doctorDate?: string;
   household?: string[];
+  /** 入门评估的 base（一起交入门评估时）；没有就按"不是 2"判培训期。 */
+  entryBase?: number;
+  /** 阶段 9：本人选不选培训期（只在 base 是 2、规则是"本人选"时用；没答按不要）。 */
+  training?: boolean;
 }
 
 /**
@@ -335,7 +363,23 @@ export function profileFromIntake(t: IntakeTemplates, input: IntakeProfileInput)
   if (form.basics.body && input.body) profile.body = input.body;
   if (form.basics.walkBase && input.walkBase) profile.habitBase = { 散步: input.walkBase };
   if (direct && input.focus?.length) profile.focus = { areas: input.focus };
+  // 阶段 9：新建档写培训期截止点，第一段照规则判定（本人选的照答的）
+  if (trainingRules(t.rules, t.plans)) {
+    profile.trainingSince = input.startDate;
+    (profile.segments as Record<string, unknown>[])[0].training = firstSegmentTraining(t, profile, input.entryBase, input.training);
+  }
   return { profile };
+}
+
+/** 第一段有没有培训期：照模板规则（入门评估 base 不是 2 的新手一定有；base 是 2 的本人选，没答按不要）。 */
+export function firstSegmentTraining(t: IntakeTemplates, profile: Record<string, unknown>, entryBase: number | undefined, choice: boolean | undefined): boolean {
+  const start = (profile.segments as { start: string }[])[0].start;
+  const ctx = {
+    profile, manifest: t.manifest, plans: t.plans, rules: t.rules, sessions: [], reviewData: {},
+    assessments: typeof entryBase === "number" ? [{ name: `评估/${start}-入门.json`, raw: { kind: "入门", date: start, base: entryBase } }] : [],
+  };
+  const { result } = trainingRule(ctx as never, 0);
+  return result === "required" ? true : result === "choose" ? choice === true : false;
 }
 
 /**

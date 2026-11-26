@@ -18,7 +18,7 @@ const FIELD_NAME: Record<string, string> = { level: "难度级", reps: "次数",
 export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   profile: ProfileSummary;
   onChanged: () => void;
-  onGoAssess: (kind: "段末" | "周期末") => void;
+  onGoAssess: (kind: "段末" | "周期末" | "培训") => void;
   onOpenPlan?: () => void;
 }) {
   const [form, setForm] = useState<ReviewForm | null>(null);
@@ -171,6 +171,23 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
 
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok" style={{ whiteSpace: "pre-wrap" }}>{notice}</div>}
+      {form.training && "attempt" in form.training && !("afterMax" in form.training) && (
+        // 阶段 9：培训期这一周——掌握了才进第 2 周（照放行表，服务端同样核对）
+        <div class="notice plain" role="note">
+          <strong>这一周是培训期（第 {form.training.attempt} 遍，第 1 周最多再练 {form.training.maxRepeats} 遍）。</strong>{" "}
+          掌握评估：{form.training.mastery === "没做" ? "还没做" : form.training.mastery}。{form.training.reason}
+          {form.training.mastery !== "掌握" && !form.symptomsLocked && (
+            <div style={{ marginTop: "8px" }}><button type="button" class="btn small" onClick={() => onGoAssess("培训")}>去做掌握评估</button></div>
+          )}
+          {form.training.refer && <div style={{ marginTop: "6px" }}>建议：{form.training.refer}</div>}
+        </div>
+      )}
+      {form.training && "afterMax" in form.training && (
+        <div class="notice plain" role="note">
+          这一段第 1 周练了 {form.training.attempt} 遍还没掌握，照规则进了第 2 周：之后保留呼吸练习、全程提示和讲解，不再做掌握评估。
+          {form.training.refer && <> 建议：{form.training.refer}。</>}
+        </div>
+      )}
       {form.symptomsLocked && (
         <div class="notice danger" role="alert">
           {hurt.map((s) => `${s.date.slice(5)} 的练习记录写了${s.symptoms.join("、")}`).join("；")}：这一周按"有不适"复盘，不能推到下一周，个人进度只能往下调。

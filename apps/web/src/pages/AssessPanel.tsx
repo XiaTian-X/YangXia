@@ -6,8 +6,9 @@ import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary } from "../types.ts";
 
-type Kind = "入门" | "段末" | "周期末" | "触发";
-const KINDS: Kind[] = ["入门", "段末", "周期末", "触发"];
+type Kind = "入门" | "段末" | "周期末" | "触发" | "培训";
+/** 阶段 9："培训"是掌握评估（培训期那一周的周末做）。 */
+const KINDS: Kind[] = ["入门", "段末", "周期末", "触发", "培训"];
 
 function todayIso(): string {
   const d = new Date();

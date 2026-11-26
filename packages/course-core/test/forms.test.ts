@@ -146,7 +146,9 @@ describe("intakeForm：建档向导要问什么、能选什么由规则推出", 
     const p = r.profile as Record<string, any>;
     expect(p.bedtime).toBe("22:40");
     expect(p.conditions).toEqual({ 高血压: false }); // 骨质疏松不属于 18–39 岁，不写
-    expect(p.segments).toEqual([{ n: 1, type: "标准", week: 1, start: "2026-11-02", product: "18-39岁-居家版" }]);
+    // 新手（没交入门评估按 base 不是 2）第一段有培训期（v4 阶段 9），截止点写建档那天
+    expect(p.segments).toEqual([{ n: 1, type: "标准", week: 1, start: "2026-11-02", product: "18-39岁-居家版", training: true }]);
+    expect(p.trainingSince).toBe("2026-11-02");
     const issues = [...validateProfile(p), ...checkProfileWithTemplates(p, t.manifest)].filter((i) => i.level === "error");
     expect(issues).toEqual([]);
 

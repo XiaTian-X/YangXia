@@ -9,6 +9,7 @@ import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, go
 import { productCode, type Manifest } from "./manifest.ts";
 import { maxWeek, planType, roundWeek, type PlansData, type RulesData } from "./plan.ts";
 import { localDate, REVIEW_FORMAT } from "./progress.ts";
+import { trainingRules, trainingWeekOf, week1Decision } from "./training.ts";
 
 type Obj = Record<string, any>;
 
@@ -34,6 +35,11 @@ export interface ReviewForm {
   perWeek: number | null;
   /** 这一周的有氧和减脂的有氧台阶（和课程提示同一句；没有的为空）。 */
   cardio: string[];
+  /**
+   * 阶段 9 培训期：这一周是培训期（第几遍、掌握评估做了没有、下一周照放行表怎么走），
+   * 或者是用完次数以后保留培训期提示的周（`afterMax`，写建议找谁）；不是的为 null。
+   */
+  training: { attempt: number; maxRepeats: number; mastery: string; next: string; reason: string; refer?: string } | { afterMax: true; attempt: number; refer?: string } | null;
   /** 这一周最后一天。 */
   end: string;
   phase: string;
@@ -194,13 +200,24 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     sections.push({ id: "moves", title: "每个动作的表现（升级、加次数照它核对）", notes: ["不确定的可以不填：不填的动作下周不加量"], fields });
   }
 
+  // 阶段 9 培训期：第 1 周照放行表（掌握了才进第 2 周，没掌握最多再练 maxRepeats 遍，用完次数照 afterMax）
+  const tctx = buildAssessContext(bundle, t, { now: opts.now });
+  const tw = trainingWeekOf(tctx, idx);
+  const d = tw.training ? week1Decision(tctx, idx) : null;
+  const tbp = trainingRules(rules)?.byProduct[code];
+  const training: ReviewForm["training"] = d
+    ? { attempt: d.attempt, maxRepeats: d.maxRepeats, mastery: d.mastery, next: d.next, reason: d.reason, ...(d.refer ? { refer: d.refer } : {}) }
+    : tw.afterMax ? { afterMax: true, attempt: tw.attempt, ...(tbp?.refer ? { refer: tbp.refer } : {}) } : null;
+
   // 下一周怎么走
   const max = maxWeek(phase, rules);
   const next: ReviewForm["next"] = [];
   if (e.week < max) {
     next.push(symptoms
       ? { value: "advance", label: `推到第 ${e.week + 1} 周`, allowed: false, reason: "这一周有不适：不能往上走，先重来这一周" }
-      : { value: "advance", label: `推到第 ${e.week + 1} 周`, allowed: true });
+      : d && d.next === "repeat"
+        ? { value: "advance", label: `推到第 ${e.week + 1} 周`, allowed: false, reason: d.reason }
+        : { value: "advance", label: `推到第 ${e.week + 1} 周`, allowed: true });
     next.push({ value: "repeat", label: `第 ${e.week} 周重来一次`, allowed: true });
   } else {
     next.push({ value: "end", label: phase === "稳定" ? "复盘后做周期末评估" : "复盘后做段末评估", allowed: true });
@@ -218,7 +235,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     if (gh) cardio.push(gh);
   }
   return {
-    segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio,
+    segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio, training,
     end, phase, type, product, age: info.age, sessions, minTrainings: sessions.length, symptomsLocked, half, sections, next,
   };
 }
@@ -246,12 +263,12 @@ export function advanceBlockedBy(rec: Record<string, unknown>): string | null {
   return null;
 }
 
-/** 下一周的 segments 项：habitTargets、restart 只写在一段的第一项，不抄过去。 */
+/** 下一周的 segments 项：habitTargets、restart、training 只写在一段的第一项，不抄过去。 */
 export function nextWeekEntry(profile: Obj, choice: NextChoice): Obj | null {
   const ss = (profile.segments ?? []) as Obj[];
   const e = ss[ss.length - 1];
   if (!e || choice === "end") return null;
-  const { habitTargets: _h, restart: _r, ...base } = e;
+  const { habitTargets: _h, restart: _r, training: _t, ...base } = e;
   return { ...base, week: choice === "advance" ? e.week + 1 : e.week, start: addDays(e.start, 7) };
 }
 

@@ -23,6 +23,8 @@ export interface SegmentEntry {
   phase?: string;
   /** 这一周的目标（阶段 4，稳定期才有）：保持（默认）/ 减脂 / 增肌。一段里只能往保持退。 */
   goal?: string;
+  /** 阶段 9：这一段有没有培训期（只写在一段的第一项，开段时照规则判定一次；`choose` 的照本人选的）。 */
+  training?: boolean;
 }
 
 type Obj = Record<string, any>;

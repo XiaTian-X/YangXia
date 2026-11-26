@@ -8,6 +8,7 @@ import {
   makeA65Profile,
   type TestServerHandle,
   TEST_SETUP_CODE,
+  passTrainingWeek,
 } from "./helpers.ts";
 
 let srv: TestServerHandle | null = null;
@@ -332,6 +333,8 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     srv.setNow(new Date("2026-11-05T02:00:00.000Z"));
     expect((await srv.req("/api/auth/refresh", { method: "POST", cookie, csrf: true, origin: "http://localhost" })).status).toBe(200);
     srv.setNow(new Date("2026-11-09T02:00:00.000Z"));
+    // 新手第一段第 1 周是培训期（阶段 9）：掌握了才推到第 2 周
+    await passTrainingWeek(srv, cookie, pid, "2026-11-02");
     const rev1 = await srv.req(`/api/profiles/${pid}/reviews`, {
       method: "POST",
       cookie,

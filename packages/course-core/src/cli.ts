@@ -8,7 +8,7 @@
 //   npm run course -- intake [年龄段]                              入口问卷：问题、阶段和目标睡眠、这个年龄段的筛查项
 //   npm run course -- bedtime <阶段> <起床时间>                    按公式算上床时间（如 初中 06:30）
 //   npm run course -- moves <成品名>                               这份成品能导出的动作：ID、短名、处方原文、呼吸节奏
-//   npm run course -- assess <档案目录> <入门|段末|周期末|触发> [记录.json]  评估：列出要问、要测的项；给了记录就重算结论、核对
+//   npm run course -- assess <档案目录> <入门|段末|周期末|触发|培训> [记录.json]  评估：列出要问、要测的项；给了记录就重算结论、核对
 //   npm run course -- plan <档案目录>                               生成现在这一周的个人计划单（计划/第N段-第N周.md）
 //   npm run profile -- check <档案目录>                            检查档案（和模板核对）、练习记录、课程，以及写给这个人的复盘和菜单
 //   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]   按格式校验练习记录，写进 打卡/（不让 agent 手抄）
@@ -53,7 +53,7 @@ import { validateCourse } from "./validate.ts";
 
 const USAGE = `用法：
   npm run course -- export <档案目录> <第几周> <哪天> [--out <文件>] [--pick 组=动作] [--half] [--no-package]
-  npm run course -- assess <档案目录> <入门|段末|周期末|触发> [记录.json] [--product <成品名>]
+  npm run course -- assess <档案目录> <入门|段末|周期末|触发|培训> [记录.json] [--product <成品名>]
   npm run course -- plan <档案目录>
   npm run course -- check <课程.json> --profile <档案.json>
   npm run course -- check <课程.json> --no-profile
@@ -381,8 +381,8 @@ async function assessCmd(dir: string, kind: string, args: string[]): Promise<num
     console.log("模板还没有评估规则（rules.json 的 assess）：先把模板仓库更新到 v4 阶段 2 之后");
     return 2;
   }
-  if (!["入门", "段末", "周期末", "触发"].includes(kind)) {
-    console.log("种类写 入门 / 段末 / 周期末 / 触发");
+  if (!["入门", "段末", "周期末", "触发", "培训"].includes(kind)) {
+    console.log("种类写 入门 / 段末 / 周期末 / 触发 / 培训（掌握评估）");
     return 2;
   }
   const seg = currentSegment(profile);

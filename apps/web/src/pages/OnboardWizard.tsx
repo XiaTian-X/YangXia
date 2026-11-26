@@ -57,6 +57,8 @@ export function OnboardWizard({ isAdmin, members, onCreated, onCancel }: {
   const [entryValues, setEntryValues] = useState<FormValues>({});
   const [entryDate, setEntryDate] = useState("");
   const [entryLater, setEntryLater] = useState(false);
+  // 阶段 9：入门评估 base 是 2 的，本人选第 1 周要不要做培训期（没答按不要）
+  const [trainingChoice, setTrainingChoice] = useState<"" | "要" | "不要">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,6 +98,9 @@ export function OnboardWizard({ isAdmin, members, onCreated, onCancel }: {
   }, [step]);
 
   const set = (patch: Partial<IntakeAnswers>) => setAnswers((a) => ({ ...a, ...patch }));
+  // 培训期：65 岁以上一定有；其余入门评估当场做了、base 是 2 的才问本人，没做或不是 2 的一定有
+  const entryBase = !entryLater && typeof entryValues.base === "number" ? (entryValues.base as number) : undefined;
+  const trainingAsk = form?.training?.mode === "chooseIfBase2" && entryBase === 2;
   const direct = !!(answers.direct && form?.direct);
   const uncovered = form ? uncoveredChoiceGroups(form.choiceGroups, choices) : [];
   const options = useMemo(() => (form?.choiceGroups ?? []).flatMap((g) => g.options).filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i), [form]);
@@ -113,6 +118,7 @@ export function OnboardWizard({ isAdmin, members, onCreated, onCancel }: {
     ...(choices.length ? { choices } : {}),
     ...(direct && focus.length ? { focus } : {}),
     ...(doctorCleared === "是" ? { doctorCleared: true, ...(doctorDate ? { doctorDate } : {}) } : doctorCleared === "否" ? { doctorCleared: false } : {}),
+    ...(trainingAsk && trainingChoice ? { training: trainingChoice === "要" } : {}),
   });
 
   // 第 7 步：按草稿档案取入门评估表单
@@ -453,6 +459,22 @@ export function OnboardWizard({ isAdmin, members, onCreated, onCancel }: {
                     <div class="notice plain" key={k}><div class="muted">{k}</div><strong style={{ color: "var(--ink)" }}>{v}</strong></div>
                   ))}
                 </div>
+                {form?.training && (
+                  <div class="qbox" style={{ padding: "14px 16px" }}>
+                    <div class="h2" style={{ fontSize: "16px" }}>新手培训期</div>
+                    <div class="muted" style={{ margin: "6px 0 10px" }}>{form.training.text}</div>
+                    {trainingAsk ? (
+                      <>
+                        <div style={{ marginBottom: "8px" }}>有训练基础，第 1 周可以不做培训期。这一段第 1 周要不要做？（不答按不要）</div>
+                        <Pills label="这一段第 1 周要不要做培训期" value={trainingChoice}
+                          options={[{ value: "要", label: "要" }, { value: "不要", label: "不要" }]}
+                          onChange={(v) => setTrainingChoice(v as "要" | "不要")} />
+                      </>
+                    ) : (
+                      <strong>这一段第 1 周是培训期。</strong>
+                    )}
+                  </div>
+                )}
                 <div class="muted">创建以后：到"排课中心"生成这一周的计划单、发布课程，用手机扫码绑定跟练。</div>
               </>
             )}
