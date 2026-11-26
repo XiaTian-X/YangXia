@@ -82,6 +82,7 @@ npm run e2e                                           # 用离线样例的动图
 npm run snapshot -- write <文件> | compare <文件> | check   # 导出快照：改动前生成基线、改动后逐项比；check 是发版前的全量导出和课程检查
 npm run course -- export profiles/<代号> <第几周> <哪天>     # 按训练单和档案导出一天的课程（自带检查，0 错误才写文件）
 npm run course -- assess profiles/<代号> <入门|段末|周期末|触发> [记录.json]   # 评估：列出要问、要测的项；给了记录就重算结论、核对
+npm run course -- next-segment profiles/<代号> [<选项> <开始日期> --training 要|不要]   # 段末、周期末之后开下一段：照结论列选项；给了选项和日期才写
 npm run course -- plan profiles/<代号>                # 个人计划单：现在这一周每天练什么、有氧、习惯达标线、下次评估（写 计划/第N段-第N周.md）
 npm run course -- check <课程.json> --profile <档案.json>   # 检查课程：从训练单导出的按训练单和档案进度逐项核对
 npm run course -- summary <课程.json>                 # 总时长、动作、组数

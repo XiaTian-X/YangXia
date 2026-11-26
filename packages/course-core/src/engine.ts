@@ -172,7 +172,8 @@ function basenameOf(path: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
-function reviewNamesOf(bundle: ProfileBundle): string[] {
+/** 复盘 .md 的文件名（不带目录）：bundle.reviews 加上 docs 里的复盘。 */
+export function reviewNamesOf(bundle: ProfileBundle): string[] {
   const set = new Set<string>(bundle.reviews ?? []);
   for (const d of bundle.docs) {
     if (d.kind === "review") set.add(basenameOf(d.name));

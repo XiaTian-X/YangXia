@@ -17,8 +17,11 @@ import {
   trainingRules,
   generateProfileSheet,
   isValidTimeZone,
+  dateInZone,
+  nextSegmentOptions,
   nextWeekEntry,
   nextWeekGoalRevert,
+  openNextSegment,
   prepareSessionImport,
   PROFILE_FORMAT,
   progressOn,
@@ -1083,6 +1086,122 @@ export function invalidateCourseOp(
       now,
     });
     return { id: courseRecordId, version: nextVersion, status: "invalidated" as const, reason: cleanReason };
+  });
+}
+
+/**
+ * 开下一段（阶段 9-0）：现在能怎么开（只读）。整档核对和改档案的门禁同一口径（不核还在用的课，写入以后照旧作废）。
+ */
+export function nextSegmentOptionsOp(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), start?: string) {
+  const state = loadProfileState(db, profileId);
+  const r = nextSegmentOptions(state.bundle, templates, { now, start, audit: (b) => auditProfileForMutation(b, templates, now) });
+  return { ...r, version: state.meta?.version ?? null };
+}
+
+export interface OpenNextSegmentInput {
+  optionId: string;
+  start: string;
+  trainingChoice?: boolean;
+  expectedVersion?: number;
+}
+
+/**
+ * 照选的那一项开下一段：在档案锁里按提交的开始日期重算选项，不信客户端拼的；
+ * 版本不对 409（withProfileLock），选项不在、被拒、培训期没答、日期出范围 422（附报错）。
+ */
+export function openNextSegmentOp(
+  db: DatabaseSync,
+  templates: TemplatesSnapshot,
+  actor: AuthActor,
+  profileId: string,
+  input: OpenNextSegmentInput,
+  now = new Date(),
+) {
+  return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    const before = JSON.parse(meta.profile_json) as Obj;
+    const state = loadProfileState(db, profileId);
+    const r = openNextSegment(state.bundle, templates, {
+      optionId: input.optionId,
+      start: input.start,
+      trainingChoice: input.trainingChoice,
+      now,
+      audit: (b) => auditProfileForMutation(b, templates, now),
+    });
+    if ("error" in r) throw new AppError(422, `NEXT_SEGMENT_${r.code}`, r.error, { issues: r.issues });
+    const nowIso = now.toISOString();
+    const nextVersion = meta.version + 1;
+    db.prepare("UPDATE profiles SET profile_json = ?, version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ? WHERE id = ?").run(
+      JSON.stringify(r.profile),
+      nextVersion,
+      nowIso,
+      profileId,
+    );
+    const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);
+    writeAuditLog(db, {
+      actorUserId: actor.userId,
+      actorSessionId: actor.sessionId,
+      profileId,
+      action: "segment.open_next",
+      fields: diffTopKeys(before, r.profile),
+      ruleOrReason: `${r.option.id}:${r.basis.assessment}`,
+      now,
+    });
+    return { version: nextVersion, profile: r.profile, option: r.option, basis: r.basis, invalidatedCourses };
+  });
+}
+
+/**
+ * 撤回刚开的一段：新一段的开始日期还没到、还没发过这一段的课才能撤（删掉新一项，顶层 product、trainingSince 改回）；
+ * 过了就照现有做法用复盘或触发评估处理。
+ */
+export function undoNextSegmentOp(
+  db: DatabaseSync,
+  templates: TemplatesSnapshot,
+  actor: AuthActor,
+  profileId: string,
+  input: { expectedVersion?: number },
+  now = new Date(),
+) {
+  return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    const before = JSON.parse(meta.profile_json) as Obj;
+    const segs: Obj[] = Array.isArray(before.segments) ? before.segments : [];
+    const last = segs[segs.length - 1];
+    const prev = segs[segs.length - 2];
+    if (!last || !prev || last.week !== 1 || last.n !== prev.n + 1) {
+      throw new AppError(422, "NEXT_SEGMENT_UNDO_NONE", "最后一项不是刚开的新一段，没有可撤回的");
+    }
+    const today = dateInZone(now, meta.timezone);
+    if (!(last.start > today)) {
+      throw new AppError(422, "NEXT_SEGMENT_UNDO_STARTED", `第 ${last.n} 段已经从 ${last.start} 开始了：不能撤回，照复盘或触发评估处理`);
+    }
+    const published = db.prepare("SELECT 1 FROM courses WHERE profile_id = ? AND segment = ? LIMIT 1").get(profileId, last.n);
+    if (published) throw new AppError(422, "NEXT_SEGMENT_UNDO_PUBLISHED", `第 ${last.n} 段已经发过课：不能撤回，照复盘或触发评估处理`);
+    const candidate: Obj = { ...before, segments: segs.slice(0, -1), product: prev.product };
+    // 旧档案第一次开新段时写上的截止点（等于这一段开始日期、又不是第一段）一起去掉
+    if (candidate.trainingSince === last.start) delete candidate.trainingSince;
+    const state = loadProfileState(db, profileId, { profile: candidate });
+    const auditIssues = auditProfileForMutation(state.bundle, templates, now);
+    if (onlyErrors(auditIssues).length) {
+      throw new AppError(422, "PROFILE_VALIDATION_FAILED", "撤回以后档案核对不过", { issues: auditIssues });
+    }
+    const nowIso = now.toISOString();
+    const nextVersion = meta.version + 1;
+    db.prepare("UPDATE profiles SET profile_json = ?, version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ? WHERE id = ?").run(
+      JSON.stringify(candidate),
+      nextVersion,
+      nowIso,
+      profileId,
+    );
+    writeAuditLog(db, {
+      actorUserId: actor.userId,
+      actorSessionId: actor.sessionId,
+      profileId,
+      action: "segment.undo_next",
+      fields: diffTopKeys(before, candidate),
+      ruleOrReason: `undo_seg${last.n}`,
+      now,
+    });
+    return { version: nextVersion, profile: candidate };
   });
 }
 

@@ -3,7 +3,7 @@
 import { bedtimeFor, notCoveredItems, screeningFor } from "./intake.ts";
 import { productCode, type Manifest, type ManifestProduct } from "./manifest.ts";
 import { goalParam, goalRules } from "./goals.ts";
-import { trainingRule, trainingRules } from "./training.ts";
+import { trainingRule, trainingRules, trainingText } from "./training.ts";
 import { stableParam, type PlansData, type RulesData } from "./plan.ts";
 import { PROFILE_FORMAT } from "./profile.ts";
 
@@ -245,10 +245,9 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
     const tr = trainingRules(t.rules, t.plans);
     const bp = tr?.byProduct[code];
     if (tr && bp && tr.products.includes(code) && !(answers.direct && out.direct)) {
-      const b = bp.breathing;
       out.training = {
         mode: code.startsWith("a65") ? "required" : "chooseIfBase2",
-        text: `第 1 周是培训期：照第 1 周的处方练，${b ? `每次训练开头先做 ${b.seconds} 秒呼吸练习，` : ""}每个动作第一组前讲解要领和发力；周末做掌握评估，掌握了进第 2 周，没掌握最多再练 ${bp.maxRepeats} 遍`,
+        text: trainingText(tr, code) ?? "",
       };
     }
   }

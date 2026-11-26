@@ -19,7 +19,7 @@ export { bedtimeFor, checkProfileWithTemplates, notCoveredItems, screeningFor } 
 export { checkProgress, checkProgressLog, FEELS, localDate, progressOn, REVIEW_FORMAT, reviewDataName, reviewName, trainingDates, validateProgressShape, validateReview, validateSegments, type SegmentEntry, type SessionFile } from "./progress.ts";
 export { addOnDefs, addOnsFromLog, allowedLevels, baseTempo, checkPlanCourse, conditionValue, courseIdFor, currentSegment, dayRows, exportCourse, figureFor, habitPassWeeks, isStartCourse, maxWeek, PLANS_FORMAT, planType, progressRow, revertibleItems, ROUND_WEEKS, roundOf, roundWeek, RULES_FORMAT, ruleValue, stableParam, startLevel, type AddOnDef, type ExportInput, type ExportResult, type LadderLevel, type PlanRow, type PlansData, type ProductPlan, type RulesData } from "./plan.ts";
 export { buildSession, setsDoneFromPlayed, type Feeling, type ItemNote, type SessionInput, type Symptoms } from "./session.ts";
-export { ASSESS_FORMAT, ageAt, assessRules, balanceHold, bmiOf, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";
+export { ASSESS_FORMAT, ageAt, assessRules, balanceHold, bmiOf, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, lastEndRecord, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";
 export { fallRiskConclusion, fallRiskIssues, fallRiskRules, FRAIL, GENERAL, officialLevel, SELF_ONLY, SEVERITY, SKIPPED, UNTESTED, validateFallRisk, validateOfficial, type FallRiskRules, type Level } from "./fallrisk.ts";
 export { bodySheetLines, bodyStateOn, clearValid, cycleGoals, goalCardioHint, goalIssues, goalParam, goalRules, GOALS, goalSheetLines, lastWeighed, severeObese, validateGoalFields, validateGoalRecord, validateGoalReview, weekGoal, type Goal, type GoalRules } from "./goals.ts";
 export { activeAddOns, addOnIssues, addOnSheetLines, validateAddFields } from "./senior.ts";
@@ -47,6 +47,7 @@ export {
   inspectEndSummary,
   normalizeSession,
   preExportErrors,
+  reviewNamesOf,
   prepareSessionImport,
   sameJson,
   SYMPTOM_NAMES,
@@ -61,4 +62,5 @@ export {
   type ProfileDocItem,
   type TemplateBundle,
 } from "./engine.ts";
-export { masteryConclusion, masteryIssues, masteryItems, masteryRules, segmentsOf, trainingApplies, trainingHistory, trainingIssues, trainingRule, trainingRules, trainingWeekOf, week1Decision, type Mastery, type MasteryRules, type TrainingByProduct, type TrainingOutcome, type TrainingRuleId, type TrainingRules, type Week1Decision } from "./training.ts";
+export { masteryConclusion, masteryIssues, masteryItems, masteryRules, segmentsOf, trainingApplies, trainingHistory, trainingIssues, trainingRule, trainingRules, trainingText, trainingWeekOf, week1Decision, type Mastery, type MasteryRules, type TrainingByProduct, type TrainingOutcome, type TrainingRuleId, type TrainingRules, type Week1Decision } from "./training.ts";
+export { nextSegmentOptions, openNextSegment, type NextOptionId, type NextSegmentOption, type NextSegmentOptions, type NextSegmentOpts, type NextSegmentStatus, type OpenNextSegmentResult } from "./next-segment.ts";

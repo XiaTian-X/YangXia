@@ -97,6 +97,14 @@ export function trainingApplies(profile: Obj, seg: Seg): boolean {
   return start > since || (start === since && seg.first === 0);
 }
 
+/** 培训期一句话说明（建档、开下一段同一句）：照模板数据写呼吸练习多少秒、最多再练几遍。 */
+export function trainingText(tr: TrainingRules, code: string): string | null {
+  const bp = tr.byProduct[code];
+  if (!bp) return null;
+  const b = bp.breathing;
+  return `第 1 周是培训期：照第 1 周的处方练，${b ? `每次训练开头先做 ${b.seconds} 秒呼吸练习，` : ""}每个动作第一组前讲解要领和发力；周末做掌握评估，掌握了进第 2 周，没掌握最多再练 ${bp.maxRepeats} 遍`;
+}
+
 // ---------- 判定（谁有培训期） ----------
 
 /** 第 1 周排的训练日有没有能导出成跟练课程的（健身房减量段整周都没有）。 */
