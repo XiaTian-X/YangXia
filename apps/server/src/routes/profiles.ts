@@ -31,6 +31,8 @@ import type {
   AssessmentFormResponse,
   AssessmentListItem,
   IntakeFormResponse,
+  NextSegmentResponse,
+  OpenNextSegmentResponse,
   ProfilesResponse,
   ProgressFormResponse,
   ProgressLogResponse,
@@ -49,6 +51,9 @@ import {
   createProfileOp,
   generatePlanSheetOp,
   invalidateCourseOp,
+  nextSegmentOptionsOp,
+  openNextSegmentOp,
+  undoNextSegmentOp,
   publishCourseOp,
   saveDocumentOp,
   submitAssessmentOp,
@@ -163,6 +168,17 @@ const PublishCourseSchema = z.object({
 const InvalidateCourseSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
   reason: z.string().min(1).max(200),
+});
+
+const OpenNextSegmentSchema = z.object({
+  expectedVersion: z.number().int().positive().optional(),
+  optionId: z.string().min(1).max(40),
+  start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  trainingChoice: z.boolean().optional(),
+});
+
+const UndoNextSegmentSchema = z.object({
+  expectedVersion: z.number().int().positive().optional(),
 });
 
 const ArchiveSegmentSchema = z.object({
@@ -636,6 +652,36 @@ export function registerProfileRoutes(
     assertProfileAccess(db, actor, id, "manage");
     const res = saveDocumentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, ...res }, 201);
+  });
+
+  // 开下一段（阶段 9-0）：段末、周期末评估之后照结论列选项；提交时在锁里重算，不信客户端拼的
+  app.get("/api/profiles/:id/next-segment", (c) => {
+    const actor = c.get("actor");
+    const id = c.req.param("id");
+    const db = ctx.getDb();
+    assertProfileAccess(db, actor, id, "manage");
+    const r = nextSegmentOptionsOp(db, ctx.templates.current(), id, ctx.now());
+    return c.json({ declaration: DECLARATION, ...r } satisfies NextSegmentResponse);
+  });
+
+  app.post("/api/profiles/:id/next-segment", async (c) => {
+    const actor = c.get("actor");
+    const id = c.req.param("id");
+    const body = OpenNextSegmentSchema.parse(await c.req.json());
+    const db = ctx.getDb();
+    assertProfileAccess(db, actor, id, "manage");
+    const res = openNextSegmentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
+    return c.json({ ok: true, version: res.version, option: res.option, segments: res.profile.segments, invalidatedCourses: res.invalidatedCourses } satisfies OpenNextSegmentResponse, 201);
+  });
+
+  app.post("/api/profiles/:id/next-segment/undo", async (c) => {
+    const actor = c.get("actor");
+    const id = c.req.param("id");
+    const body = UndoNextSegmentSchema.parse(await c.req.json().catch(() => ({})));
+    const db = ctx.getDb();
+    assertProfileAccess(db, actor, id, "manage");
+    const res = undoNextSegmentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
+    return c.json({ ok: true, version: res.version, segments: res.profile.segments });
   });
 
   app.post("/api/profiles/:id/archive-segment", async (c) => {

@@ -10,6 +10,7 @@
 //   npm run course -- moves <成品名>                               这份成品能导出的动作：ID、短名、处方原文、呼吸节奏
 //   npm run course -- assess <档案目录> <入门|段末|周期末|触发|培训> [记录.json]  评估：列出要问、要测的项；给了记录就重算结论、核对
 //   npm run course -- plan <档案目录>                               生成现在这一周的个人计划单（计划/第N段-第N周.md）
+//   npm run course -- next-segment <档案目录> [<选项> <开始日期> --training 要|不要]  段末、周期末之后开下一段：列选项；给了选项和日期才写
 //   npm run profile -- check <档案目录>                            检查档案（和模板核对）、练习记录、课程，以及写给这个人的复盘和菜单
 //   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]   按格式校验练习记录，写进 打卡/（不让 agent 手抄）
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -44,6 +45,7 @@ import { loadTemplates, PACKAGE_FORMAT, packageInfo, packCourse, requirePlans, s
 import { currentSegment, stableParam } from "./plan.ts";
 import { DECLARATION, PROFILE_FORMAT, SESSION_FORMAT } from "./profile.ts";
 import { REVIEW_FORMAT, type SessionFile } from "./progress.ts";
+import { nextSegmentOptions, openNextSegment } from "./next-segment.ts";
 import { failedRedlineCases } from "./redlines.ts";
 import { activeAddOns } from "./senior.ts";
 import { buildSrt } from "./srt.ts";
@@ -55,6 +57,7 @@ const USAGE = `用法：
   npm run course -- export <档案目录> <第几周> <哪天> [--out <文件>] [--pick 组=动作] [--half] [--no-package]
   npm run course -- assess <档案目录> <入门|段末|周期末|触发|培训> [记录.json] [--product <成品名>]
   npm run course -- plan <档案目录>
+  npm run course -- next-segment <档案目录> [<选项> <开始日期> [--training 要|不要]]
   npm run course -- check <课程.json> --profile <档案.json>
   npm run course -- check <课程.json> --no-profile
   npm run course -- summary <课程.json>
@@ -426,6 +429,67 @@ async function planCmd(dir: string): Promise<number> {
   return 0;
 }
 
+/**
+ * 开下一段（阶段 9-0a）：只给档案目录时列出依据、日期范围、选项（被拒的照样列、写原因）；
+ * 给了 <选项> <开始日期> 才写档案。培训期要本人选的，不带 --training 不写（助手不代答）。
+ */
+async function nextSegmentCmd(dir: string, args: string[]): Promise<number> {
+  const ti = args.indexOf("--training");
+  const trainingArg = ti >= 0 ? args[ti + 1] : undefined;
+  if (ti >= 0 && trainingArg !== "要" && trainingArg !== "不要") {
+    console.log("--training 写 要 / 不要（这一段第 1 周要不要培训期，照本人答的）");
+    return 2;
+  }
+  const pos = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--training");
+  const t = await loadTemplates();
+  const path = join(dir, "档案.json");
+  const profile = readJson(path) as Record<string, any>;
+  const { bundle } = loadProfileBundle(dir, profile);
+  const r = nextSegmentOptions(bundle, t);
+  if (r.basis) {
+    console.log(`依据：${r.basis.assessment}（${r.basis.kind}，${r.basis.date}），结论"${r.basis.result}"`);
+    for (const q of r.basis.quotes) console.log(`  原话：${q}`);
+  }
+  if (r.status !== "ready") {
+    console.log(r.message);
+    if (r.blocked) print(r.blocked.issues);
+    return 1;
+  }
+  if (r.start) console.log(`开始日期：${r.start.earliest} 到 ${r.start.latest}（建议 ${r.start.suggested}）`);
+  if (!pos.length) {
+    console.log("选项（照结论，不预选；让使用者选）：");
+    for (const o of r.options) {
+      console.log(`  ${o.id}  ${o.label}${o.rejected ? "（拼进档案核对不过）" : ""}`);
+      console.log(`    新一项：${JSON.stringify(o.entry)}${o.productChange ? `；档案 product 改成「${o.productChange}」` : ""}`);
+      console.log(`    培训期：${o.training === "required" ? "一定有" : o.training === "choose" ? "本人选（写的时候带 --training 要|不要）" : "没有"}（${o.trainingWhy}）`);
+      for (const x of o.tell) console.log(`    照实告诉：${x}`);
+      for (const w of o.warnings) console.log(`    提醒：${w.path ? w.path + "：" : ""}${w.message}`);
+      if (o.rejected) {
+        console.log(`    下一步：${o.rejected.next}`);
+        for (const i of o.rejected.issues) console.log(`    报错：${i.path ? i.path + "：" : ""}${i.message}`);
+      }
+    }
+    console.log(`写进档案：npm run course -- next-segment ${dir} <选项> <开始日期>${r.options.some((o) => o.training === "choose") ? " [--training 要|不要]" : ""}`);
+    return 0;
+  }
+  const [optionId, start] = pos;
+  if (!start) {
+    console.log("写进档案要给 <选项> <开始日期>（YYYY-MM-DD）");
+    return 2;
+  }
+  const w = openNextSegment(bundle, t, { optionId, start, trainingChoice: trainingArg === undefined ? undefined : trainingArg === "要" });
+  if ("error" in w) {
+    console.log(w.error);
+    return w.issues.length ? print(w.issues) || 1 : 1;
+  }
+  writeFileSync(path, JSON.stringify(w.profile, null, 2) + "\n");
+  const e = w.option.entry;
+  console.log(`已写进 ${path}：第 ${e.n} 段第 1 周（${e.start} 起，${e.product}，${e.type}段${e.training ? "，第 1 周是培训期" : ""}）`);
+  for (const x of w.option.tell) console.log(`照实告诉：${x}`);
+  console.log("接着：npm run profile -- check 0 错误，再 npm run course -- plan 生成这一周的计划单");
+  return 0;
+}
+
 async function profileCheck(dir: string): Promise<number> {
   const t = await loadTemplates();
   const profile = readJson(join(dir, "档案.json")) as Record<string, any>;
@@ -557,6 +621,13 @@ async function main(argv: string[]): Promise<number> {
     }
     if (rest.length) { console.log("计划单只生成现在这一周的（档案 segments 最后一项）：不用写周次"); return 2; }
     return planCmd(file);
+  }
+  if (cmd === "next-segment") {
+    if (!file) {
+      console.log(USAGE);
+      return 2;
+    }
+    return nextSegmentCmd(file, rest);
   }
   if (cmd === "assess") {
     if (!file || !rest[0]) {

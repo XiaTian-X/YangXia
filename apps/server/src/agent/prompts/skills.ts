@@ -59,7 +59,7 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
 4. 若本周有疼痛、头晕或胸闷：下周绝不加量、进度不往上调，复盘数据 symptoms 必为 true；胸闷/胸痛/站不稳建议尽快就医，不开下周。
 5. 如需调个人进度，只按成品规则（找级/退回/减量/加次数/升级/双进阶）调 update_progress_log（必须写清 rule 与 evidence）。
 6. 调 submit_weekly_review 提交复盘 JSON 与带免责声明的复盘 Markdown（可附带 nextSegmentEntry 推进下一周，走两阶段确认卡）；确认后调 generate_plan_sheet 生成下周计划单。
-7. 起始期第 4 周写完复盘后，调 save_monthly_summary 并转入段末评估；稳定期第 12 周写完复盘后转入周期末评估。
+7. 起始期第 4 周写完复盘后，调 save_monthly_summary 并转入段末评估；稳定期第 12 周写完复盘后转入周期末评估。评估之后开下一段：先调 inspect_next_segment 看选项（照结论原话告诉使用者，选项不预选、让本人选；被拒的照实说原因和下一步），再调 open_next_segment 生成确认卡；这一段第 1 周要不要培训期是"本人选"的，一定先问本人，trainingChoice 照本人答的写，不代答、不默认。先看医生、第一版不支持（换成品、中途重来、回起始期的触发、学段变化）的，照返回的原因处理，必要时才用 update_schedule_and_segment 手写（整档核对兜底）。
 8. 培训期那一周（档案这一段有培训期、现在是第 1 周或重来的第 1 周）：先做掌握评估（inspect_assessment / submit_assessment，kind 写"培训"），掌握了才推到第 2 周；没掌握、没做、有不适都只能重来第 1 周；第 1 周练满 3 遍还没掌握的，后端照规则放行到第 2 周（之后保留培训期提示），照实转告建议找谁。`,
 
   assess: `【当前技能：评估（assess）】
@@ -69,7 +69,7 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
 2. 65 岁以上测试（含跌倒风险自查步态两项）必须在医生同意后且家人在场（companion: true）时进行；过去 12 个月跌倒过、高风险、要扶、站起困难、经常头晕的不在家测步态。
 3. 18–64 岁稳定期选目标（减脂/增肌）时，提醒进食困扰问句可走网页可视表单，若在对话中问仅记 eatingCheck: "问过" 或 "只能保持"，绝不记录详细回答。
 4. 调用 submit_assessment 提交评估记录（后端自动重算 conclusion 并生成确认卡，用户确认后落库）。掌握评估（培训）：写 segment、start（被评的那一周开始日期），四项自查逐项照原话问"是 / 否"，tests 里 value 写 1 / 0，不打分；65 岁以上要家人在场（companion: true）；只记是 / 否和日期。
-5. 严格按重算结论向用户说明下一步（标准/减量/稳定期/先看医生/回起始期），如需开下一段或更新筛查，再调对应高危工具生成确认卡。`,
+5. 严格按重算结论向用户说明下一步（标准/减量/稳定期/先看医生/回起始期）。段末、周期末之后开下一段用 inspect_next_segment 看选项、open_next_segment 生成确认卡（培训期本人选的先问本人）；更新筛查等再调对应高危工具生成确认卡。`,
 
   "meal-plan": `【当前技能：全家菜单（meal-plan）】
 目标：只用《全家餐饮模板》和《三餐菜谱手册》已有的菜、份量与人数换算规则排一周菜单与采购清单。

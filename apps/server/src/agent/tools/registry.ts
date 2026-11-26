@@ -30,6 +30,8 @@ import {
   auditProfileForMutation,
   createProfileOp,
   generatePlanSheetOp,
+  nextSegmentOptionsOp,
+  openNextSegmentOp,
   publishCourseOp,
   saveDocumentOp,
   submitAssessmentOp,
@@ -761,6 +763,100 @@ const updateScheduleAndSegmentTool: BusinessToolDef<{
   },
 };
 
+// ---------- 开下一段（阶段 9-0）：选项由命令照段末 / 周期末结论算，写进档案前整档核对 ----------
+
+const inspectNextSegmentTool: BusinessToolDef<Record<string, never>> = {
+  name: "inspect_next_segment",
+  description:
+    "段末、周期末评估之后：列出下一段能怎么开（依据的评估和结论原话、开始日期范围、每个选项的新一项、培训期判定和原因、要照实告诉的话、被拒的原因和下一步）。" +
+    "先看医生、第一版不支持（换成品、中途重来、回起始期的触发、学段变化）、档案有错、要等几天的，返回原因。需档案管理权限。",
+  readOnly: false,
+  parameters: z.object({}),
+  async execute(_args, tctx) {
+    try {
+      const pid = requireBoundProfileId(tctx);
+      const db = tctx.ctx.getDb();
+      assertProfileAccess(db, tctx.actor, pid, "manage");
+      return { ok: true, data: nextSegmentOptionsOp(db, tctx.ctx.templates.current(), pid, tctx.ctx.now()) };
+    } catch (err) {
+      return wrapToolError(err);
+    }
+  },
+};
+
+const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; trainingChoice?: boolean }> = {
+  name: "open_next_segment",
+  highRisk: true,
+  description:
+    "照 inspect_next_segment 列出的选项开下一段（写进档案 segments，换成品的连顶层 product 一起改）。选项和日期由使用者选；" +
+    "选项的培训期是\"本人选\"（choose）的，trainingChoice 必须是本人亲口答的要（true）/ 不要（false），不能代答、不能默认；" +
+    "被拒、不支持的选项写不进去（不支持的情形照旧用 update_schedule_and_segment，由整档核对兜底）。高危操作：对话中先校验并生成确认卡。",
+  parameters: z.object({
+    optionId: z.string().min(1).max(40),
+    start: DATE_STR,
+    trainingChoice: z.boolean().optional(),
+  }),
+  async execute(args, tctx) {
+    try {
+      const pid = requireBoundProfileId(tctx);
+      return stageOrCommit(
+        tctx,
+        this.name,
+        pid,
+        "确认开下一段",
+        args,
+        () => {
+          const db = tctx.ctx.getDb();
+          const r = nextSegmentOptionsOp(db, tctx.ctx.templates.current(), pid, tctx.ctx.now());
+          assertProfileAccess(db, tctx.actor, pid, "manage");
+          if (r.status !== "ready" || !r.start) throw new AppError(422, "NEXT_SEGMENT_NOT_READY", r.message || "现在开不了下一段", { issues: r.blocked?.issues ?? [] });
+          if (args.start < r.start.earliest || args.start > r.start.latest) throw new AppError(422, "NEXT_SEGMENT_BAD_START", `开始日期要在 ${r.start.earliest} 到 ${r.start.latest} 之间`);
+          // 改过日期的按那天重算（年龄段、学段可能跟着变）
+          const again = args.start === r.start.suggested ? r : nextSegmentOptionsOp(db, tctx.ctx.templates.current(), pid, tctx.ctx.now(), args.start);
+          const opt = again.options.find((o) => o.id === args.optionId);
+          if (!opt) throw new AppError(422, "NEXT_SEGMENT_NO_OPTION", `没有"${args.optionId}"这个选项（现在能选：${again.options.map((o) => o.id).join("、") || "无"}）`);
+          if (opt.rejected) throw new AppError(422, "NEXT_SEGMENT_REJECTED", `这一项拼进档案核对不过：${opt.rejected.next}`, { issues: opt.rejected.issues });
+          if (opt.training === "choose" && typeof args.trainingChoice !== "boolean") {
+            throw new AppError(422, "NEXT_SEGMENT_TRAINING_CHOICE", "这一段第 1 周要不要培训期，要本人答（要 / 不要）：先问本人，不能代答");
+          }
+          const training = opt.training === "choose" ? args.trainingChoice === true : opt.training === "required";
+          const entry = { ...opt.entry, start: args.start, training };
+          return {
+            expectedVersion: r.version,
+            summary: `确认开第 ${String(entry.n)} 段：${opt.label}，${args.start} 起${training ? "，第 1 周是培训期" : ""}`,
+            preview: {
+              action: "open_next_segment",
+              basis: r.basis,
+              option: opt.id,
+              label: opt.label,
+              newEntry: entry,
+              productChange: opt.productChange,
+              training: { result: opt.training, rule: opt.trainingRule, why: opt.trainingWhy, ...(opt.training === "choose" ? { answeredByPerson: args.trainingChoice } : {}) },
+              tell: opt.tell,
+            },
+            warnings: opt.warnings,
+          };
+        },
+        () => {
+          const db = tctx.ctx.getDb();
+          assertProfileAccess(db, tctx.actor, pid, "manage");
+          const res = openNextSegmentOp(
+            db,
+            tctx.ctx.templates.current(),
+            tctx.actor,
+            pid,
+            { optionId: args.optionId, start: args.start, trainingChoice: args.trainingChoice, expectedVersion: tctx.expectedVersion },
+            tctx.ctx.now(),
+          );
+          return { ok: true, data: { version: res.version, newEntry: res.option.entry, productChange: res.option.productChange, tell: res.option.tell, invalidatedCourses: res.invalidatedCourses } };
+        },
+      );
+    } catch (err) {
+      return wrapToolError(err);
+    }
+  },
+};
+
 const updateBodyAndPlaybackTool: BusinessToolDef<{
   body?: "记" | "不记" | "停记";
   bodyLog?: { date: string; body: "记" | "不记" | "停记" }[];
@@ -1197,6 +1293,8 @@ export const ALL_BUSINESS_TOOLS: BusinessToolDef<any>[] = [
   updateProgressLogTool,
   updateConditionsAndChoicesTool,
   updateScheduleAndSegmentTool,
+  inspectNextSegmentTool,
+  openNextSegmentTool,
   updateBodyAndPlaybackTool,
   submitAssessmentTool,
   submitWeeklyReviewTool,

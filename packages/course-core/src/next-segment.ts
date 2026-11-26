@@ -1,0 +1,413 @@
+// v4 阶段 9-0a：开下一段。段末、周期末评估之后，照结论算"下一段能怎么开"，选了再写进档案 segments。
+// 服务端、网页、助手、命令行都用这一份（docs/v4 阶段 9-0 子方案（开下一段）.md r2）。规则全在已有的核对里：
+// 这里只按结论拼出候选的一项，拼进档案跑整档核对，0 错误的才能选；不新写规则、不悄悄去掉被拒的候选。
+import {
+  type AssessContext,
+  type AssessFile,
+  ageAt,
+  assessRules,
+  cycleEnd,
+  gap,
+  lastEndRecord,
+  productInfo,
+  segmentEnd,
+} from "./assess.ts";
+import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
+import { auditProfileBundle, buildAssessContext, type ProfileBundle, reviewNamesOf, type TemplateBundle } from "./engine.ts";
+import { GOAL_REVERT } from "./goals.ts";
+import { stableParam } from "./plan.ts";
+import { reviewDataName, reviewName, type SegmentEntry } from "./progress.ts";
+import { segmentsOf, trainingApplies, trainingRule, type TrainingRuleId, trainingRules, trainingText } from "./training.ts";
+import type { Issue } from "./types.ts";
+
+type Obj = Record<string, any>;
+
+export type NextOptionId =
+  | "repeat-standard"
+  | "repeat-reduced"
+  | "enter-stable"
+  | "enter-stable-maintain"
+  | "cycle-continue"
+  | "cycle-continue-maintain"
+  | "cycle-back";
+
+export interface NextSegmentOption {
+  id: NextOptionId;
+  /** 照结论 result 写。 */
+  label: string;
+  /** 新一项（`choose` 的 training 先按"不要"拼，提交时照本人答的写）。 */
+  entry: SegmentEntry & Obj;
+  /** 换了成品名的（进稳定期、回起始期）：档案顶层 product 一起改成它。 */
+  productChange: string | null;
+  training: "required" | "choose" | "none";
+  trainingRule: TrainingRuleId;
+  /** 判定原因：模板"培训期给谁"那一行的原话，或者"旧档案"。 */
+  trainingWhy: string;
+  /** 要照实告诉的话（结论原话在 basis.quotes）。 */
+  tell: string[];
+  /** 拼进档案以后整档核对不过：报错原文和下一步做什么。 */
+  rejected: { issues: Issue[]; next: string } | null;
+  /** 拼上以后才多出来的提醒。 */
+  warnings: Issue[];
+}
+
+export type NextSegmentStatus =
+  | "ready" // 有选项（可能都被拒，见 rejected）
+  | "notFinished" // 最后一段还没练完
+  | "needReview" // 最后一周的复盘还没写
+  | "needAssessment" // 还没做段末 / 周期末评估
+  | "doctor" // 结论是先看医生
+  | "unsupported" // 第一版不做的开法：请用助手或命令行
+  | "blocked" // 现在的档案本身有错
+  | "wait"; // 最后一周还没满 7 天
+
+export interface NextSegmentOptions {
+  status: NextSegmentStatus;
+  /** 给人看的一句话（ready 时为空）。 */
+  message: string;
+  /** 刚练完的那一段。 */
+  segment: number | null;
+  basis: { assessment: string; kind: "段末" | "周期末"; date: string; result: string; quotes: string[] } | null;
+  blocked: { reason: string; issues: Issue[] } | null;
+  options: NextSegmentOption[];
+  start: { earliest: string; latest: string; suggested: string } | null;
+  waitUntil: string | null;
+  unsupported: { kind: string; reason: string } | null;
+}
+
+export interface NextSegmentOpts {
+  now?: Date;
+  /** 按这一天拼候选（提交时用本人改过的日期重算）；不给就用建议的那天。 */
+  start?: string;
+  /** 整档核对换一种（服务端：不核对还在用的课，写入以后照旧作废）。默认 auditProfileBundle。 */
+  audit?: (bundle: ProfileBundle) => Issue[];
+}
+
+const SWITCH_REASONS = ["跨段", "换场地"];
+const reasonsOf = (a: AssessFile): string[] => (a.raw?.kind === "触发" && Array.isArray(a.raw.reasons) ? a.raw.reasons : []);
+const hasReason = (a: AssessFile, r: string) => reasonsOf(a).includes(r);
+const errorsOf = (xs: Issue[]) => xs.filter((i) => i.level === "error");
+const issueKey = (i: Issue) => `${i.level}|${i.path}|${i.message}`;
+const phaseOf = (s: { phase?: string }) => (s.phase === "稳定" ? "稳定" : "起始");
+const later = (...ds: string[]) => ds.reduce((a, b) => (b > a ? b : a));
+
+function empty(status: NextSegmentStatus, message: string, extra: Partial<NextSegmentOptions> = {}): NextSegmentOptions {
+  return { status, message, segment: null, basis: null, blocked: null, options: [], start: null, waitUntil: null, unsupported: null, ...extra };
+}
+
+/** 同一年龄段、场地，另一个阶段的成品名。 */
+function familyProduct(templates: TemplateBundle, code: string, phase: "起始" | "稳定"): string | null {
+  for (const p of templates.manifest.products) {
+    const info = productInfo(templates.manifest, p.name);
+    if (info && info.code === code && info.phase === phase) return p.name;
+  }
+  return null;
+}
+
+/** 拒绝的下一步：照报错的种类写一句（不改规则，只告诉先做什么）。 */
+function nextStep(issues: Issue[], last: SegmentEntry): string {
+  const text = issues.map((i) => i.message).join("\n");
+  if (/训练次数不能少于练习记录数/.test(text)) return `第 ${last.week} 周复盘之后手机又补传了练习记录：先改第 ${last.week} 周复盘的训练次数，再来开下一段`;
+  if (/跨段|满 40 岁|满 65 岁|满 18 岁/.test(text)) return "新一段开始那天已经换了年龄段：先做跨段的触发评估、换成对应的成品（换成品请用助手或命令行）";
+  if (issues.some((i) => i.code === GOAL_REVERT || /\.goal\b/.test(i.path))) return "这个目标过不了门槛：可以按保持开";
+  return "照报错先处理，处理完再来开下一段";
+}
+
+interface Draft {
+  id: NextOptionId;
+  label: string;
+  entry: Obj;
+  productChange: string | null;
+  tell: string[];
+}
+
+/**
+ * 下一段能怎么开（9-0 子方案第二、三节）。只读：不改档案。
+ * 前提：最后一段练完了（起始期第 4 周、稳定期第 12 周是最后一项，这一周的复盘写了），有这一段的段末 / 周期末评估（取最后一份）。
+ */
+export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBundle, opts: NextSegmentOpts = {}): NextSegmentOptions {
+  const now = opts.now ?? new Date();
+  const audit = opts.audit ?? ((b: ProfileBundle) => auditProfileBundle(b, templates, { now }));
+  const p = bundle.profile;
+  const ss = (Array.isArray(p?.segments) ? p.segments : []) as SegmentEntry[];
+  const ar = assessRules(templates.rules);
+  if (!ss.length) return empty("blocked", "档案还没有 segments：先建档");
+  if (!ar) return empty("blocked", "模板还没有评估规则（rules.json 的 assess）：先更新模板");
+  const last = ss[ss.length - 1];
+  const stable = phaseOf(last) === "稳定";
+  const cycleWeeks = templates.rules?.stable?.cycleWeeks ?? 12;
+  const lastWeek = stable ? cycleWeeks : 4;
+  const segment = last.n;
+  const info = productInfo(templates.manifest, last.product);
+  if (!info) return empty("blocked", `模板里没有成品「${last.product}」`, { segment });
+  if (last.week !== lastWeek) {
+    return empty("notFinished", `第 ${segment} 段现在是第 ${last.week} 周：练完第 ${lastWeek} 周、做完${stable ? "周期末" : "段末"}评估才开下一段`, { segment });
+  }
+  const reviews = reviewNamesOf(bundle);
+  if (!reviews.includes(reviewName(last)) || !bundle.reviewData[reviewDataName(last)]) {
+    return empty("needReview", `先写第 ${segment} 段第 ${lastWeek} 周的复盘，再做${stable ? "周期末" : "段末"}评估`, { segment });
+  }
+  const kind = stable ? "周期末" : "段末";
+  const rec = lastEndRecord(bundle.assessments, kind, segment);
+  if (!rec) return empty("needAssessment", `先做第 ${segment} 段的${kind}评估，照结论开下一段`, { segment });
+
+  const ctx: AssessContext = buildAssessContext(bundle, templates, { now });
+  const tz = resolveTimeZone(bundle.timeZone, p);
+  const today = dateInZone(now, tz);
+  const tomorrow = addDays(today, 1);
+  const segStart = ss.find((x) => x.n === segment)!.start;
+
+  // 结论（照记录重算，不信记录里写的）
+  let result: string;
+  let quotes: string[];
+  let endNext: { phase: string; type?: string; hold?: boolean } | string;
+  let habitTargets: Record<string, Obj> = {};
+  let upward = false;
+  let downgraded = false;
+  if (!stable) {
+    const dizzy = ((rec.raw.tests ?? []) as Obj[]).filter((t) => t?.stopReason === "头晕").length;
+    const c = segmentEnd(p, segment, bundle.reviewData, ar, info.code, { dizzy });
+    if ("error" in c) return empty("blocked", c.error, { segment });
+    ({ result, quotes, habitTargets, upward, downgraded } = c);
+    endNext = c.next;
+  } else {
+    const c = cycleEnd(ctx, segment);
+    if ("error" in c) return empty("blocked", c.error, { segment });
+    ({ result, quotes } = c);
+    endNext = c.next;
+  }
+  const basis: NonNullable<NextSegmentOptions["basis"]> = { assessment: rec.name, kind, date: String(rec.raw.date), result, quotes };
+  const base = { segment, basis };
+
+  // 开始日期：最后一周开始 + 7 天、评估日期、今天里最晚的一天，最晚明天
+  const earliest = later(addDays(last.start, 7), String(rec.raw.date), today);
+  const range = earliest <= tomorrow ? { earliest, latest: tomorrow, suggested: earliest } : null;
+
+  // 第一版不做的开法（3.1，照代码条件判）
+  const unsupported = unsupportedOf(ctx, templates, { last, segStart, rec, stable, code: info.code, age: info.age, today, start: opts.start ?? range?.suggested ?? earliest, result, endNext });
+  if (unsupported) return { ...empty("unsupported", `${unsupported.reason}：第一版网页上开不了，请用助手或命令行`, base), unsupported, start: range };
+
+  // 先看医生
+  const notOpen = typeof endNext === "string" ? endNext === "不开" : endNext.phase === "不开";
+  if (notOpen) {
+    return empty("doctor", `${kind}的结论是"${result}"：先看医生、做跌倒风险评估；医生同意以后做触发评估"看完医生回来"，再请用助手或命令行开下一段`, base);
+  }
+
+  // 现在的档案本身有错：先处理
+  const currentIssues = audit(bundle);
+  const curErrors = errorsOf(currentIssues);
+  if (curErrors.length) {
+    return { ...empty("blocked", "档案现在有错：先处理这些，再来开下一段", base), blocked: { reason: "档案现在有错", issues: curErrors }, start: range };
+  }
+  if (!range) {
+    const day = addDays(last.start, 7);
+    return { ...empty("wait", `这一周练完（${day}）再来开下一段`, base), waitUntil: day };
+  }
+  const start = opts.start ?? range.suggested;
+  const known = new Set(currentIssues.map(issueKey));
+
+  // 候选
+  const drafts: Draft[] = [];
+  const goal = rec.raw.goal === "减脂" || rec.raw.goal === "增肌" ? rec.raw.goal : undefined;
+  const a40Upgrade = info.age === "a40" ? ["上一段达标的动作，新一段第 1 周起可以升级（一次只升一样），走个人进度那一步"] : [];
+  if (!stable) {
+    const next = endNext as string;
+    if (next === "标准" || next === "减量") {
+      const stableName = familyProduct(templates, info.code, "稳定");
+      const enter = stableParam(templates.rules, info.code, "进稳定期的结论")?.value?.split("、").filter(Boolean) ?? [];
+      const needHabits = stableParam(templates.rules, info.code, "进稳定期要习惯达标")?.value === "是";
+      const canEnter = !!stableName && next === "标准" && enter.includes(result) && upward && !downgraded && !(needHabits && Object.keys(habitTargets).length);
+      const repeat: Draft = {
+        id: next === "标准" ? "repeat-standard" : "repeat-reduced",
+        label: `再开一段${next}段（${result}）`,
+        entry: { n: segment + 1, type: next, week: 1, start, product: last.product, ...(Object.keys(habitTargets).length ? { habitTargets } : {}) },
+        productChange: null,
+        tell: [
+          ...(result === "添装备" ? ["成品写的\"添一根单杠、弹力带\"，动作库里还没有这些动作的做法：添了也先照原训练单练"] : []),
+          ...a40Upgrade,
+        ],
+      };
+      // 65 岁以上"加一项"：加项只在稳定期落得了地，第一版不给"再跑起始期"这一种
+      if (!(canEnter && info.age === "a65")) drafts.push(repeat);
+      if (canEnter) {
+        // 换成品（同一家族）：只留新成品这种段型也有的打卡项
+        const keep = new Set(ar.habits.filter((h) => h.products.includes(info.code) && h.segments.includes("标准")).map((h) => h.habit));
+        const targets = Object.fromEntries(Object.entries(habitTargets).filter(([h]) => keep.has(h)));
+        drafts.push({
+          id: "enter-stable",
+          label: `进稳定期：${stableName}（${result}）`,
+          entry: { n: segment + 1, type: "标准", week: 1, start, product: stableName, phase: "稳定", ...(Object.keys(targets).length ? { habitTargets: targets } : {}), ...(goal ? { goal } : {}) },
+          productChange: stableName,
+          tell: [
+            "难度级、次数、重量接着用，不重新建档",
+            ...(info.age === "a65" ? ["稳定期加项要先问医生、一次只加一项；网页上还没有记加项的入口，请用助手或命令行"] : []),
+            ...((info.age === "a18" || info.age === "a40") && !goal ? ["这次按保持进稳定期；想选减脂、增肌的，要在段末评估里问进食困扰、写目标（请用助手或命令行），或者到第一个周期末再选"] : []),
+          ],
+        });
+      }
+    } else {
+      return { ...empty("unsupported", `段末的结论是"${result}"：第一版网页上开不了，请用助手或命令行`, base), unsupported: { kind: "中途重来", reason: `段末的结论是"${result}"` }, start: range };
+    }
+  } else {
+    const next = endNext as { phase: string; type?: string; hold?: boolean };
+    if (next.phase === "稳定") {
+      drafts.push({
+        id: "cycle-continue",
+        label: `接着开下一个周期（${result}）`,
+        entry: { n: segment + 1, type: "标准", week: 1, start, product: last.product, phase: "稳定", ...(goal ? { goal } : {}) },
+        productChange: null,
+        tell: [
+          "难度级、次数、重量接着用",
+          ...(next.hold ? ["这个周期第一轮（头 4 周）不升级、不加项"] : []),
+          ...(info.age === "a65" ? ["稳定期加项要先问医生、一次只加一项；网页上还没有记加项的入口，请用助手或命令行"] : []),
+        ],
+      });
+    } else if (next.phase === "起始" && next.type) {
+      const back = familyProduct(templates, info.code, "起始");
+      if (!back) return { ...empty("unsupported", `模板里没有「${info.code}」的起始期成品`, base), unsupported: { kind: "换成品", reason: "没有同一家族的起始期成品" } };
+      drafts.push({
+        id: "cycle-back",
+        label: `回起始期${next.type}段：${back}（${result}）`,
+        entry: { n: segment + 1, type: next.type, week: 1, start, product: back },
+        productChange: back,
+        tell: [
+          "难度级、次数、重量接着用",
+          ...(info.age === "a65" ? ["加项在这一段开始那天清零"] : []),
+          ...a40Upgrade,
+        ],
+      });
+    }
+  }
+
+  const options: NextSegmentOption[] = [];
+  for (const d of drafts) {
+    const opt = evaluateDraft(bundle, templates, ctx, d, audit, known, last);
+    options.push(opt);
+    // 照记录的目标拼上被门槛拦下：说明原因，按保持开（目标是保持时不核这些门槛）
+    if (opt.rejected && d.entry.goal) {
+      const { goal: g, ...entry } = d.entry;
+      const why = opt.rejected.issues.map((i) => i.message).join("；");
+      options.push(evaluateDraft(bundle, templates, ctx, {
+        id: d.id === "enter-stable" ? "enter-stable-maintain" : "cycle-continue-maintain",
+        label: `${d.label}，按保持开`,
+        entry,
+        productChange: d.productChange,
+        tell: [`评估里选的${g}过不了门槛（${why}）：按保持开，目标是保持时不核这些门槛`, ...d.tell],
+      }, audit, known, last));
+    }
+  }
+  return { status: "ready", message: "", segment, basis, blocked: null, options, start: range, waitUntil: null, unsupported: null };
+}
+
+function candidateProfile(profile: Obj, d: Draft): Obj {
+  const out: Obj = { ...profile, segments: [...profile.segments, d.entry] };
+  if (d.productChange) out.product = d.productChange;
+  // 旧档案（没有 trainingSince）第一次开新段：写上这一段的开始日期，这一段按没有培训期，之后开的段照常判定
+  if (typeof out.trainingSince !== "string") out.trainingSince = d.entry.start;
+  return out;
+}
+
+function evaluateDraft(bundle: ProfileBundle, templates: TemplateBundle, ctx: AssessContext, d: Draft, audit: (b: ProfileBundle) => Issue[], known: Set<string>, last: SegmentEntry): NextSegmentOption {
+  // 培训期照 9b 的判定（拼上以后这一段是最后一段）
+  const draftProfile = candidateProfile(bundle.profile, { ...d, entry: { ...d.entry } });
+  const segs = segmentsOf(draftProfile, templates.manifest);
+  const k = segs.length - 1;
+  const applies = trainingApplies(draftProfile, segs[k]);
+  const { rule, result } = trainingRule({ ...ctx, profile: draftProfile }, k);
+  const tr = trainingRules(templates.rules, templates.plans);
+  const code = segs[k].code ?? "";
+  const row = tr?.who.find((w) => w.id === rule && w.products.includes(code));
+  const trainingWhy = !applies
+    ? "这一段开始时档案还没有培训期这一项（旧档案第一次开新段）：按没有培训期"
+    : (row?.quotes ?? []).map((q) => String(q.text)).join("；") || "没有培训期";
+  const entry = { ...d.entry, training: result === "required" } as SegmentEntry & Obj;
+  const profile = candidateProfile(bundle.profile, { ...d, entry });
+  const issues = audit({ ...bundle, profile });
+  const errors = errorsOf(issues);
+  const text = tr ? trainingText(tr, code) : null;
+  const tell = [
+    ...d.tell,
+    ...(result === "required" && text ? [text] : []),
+    ...(result === "choose" && text ? [`这一段第 1 周要不要培训期，要本人答（选了就有，没选按不要；一段开始以后不补、不撤）。${text}`] : []),
+  ];
+  return {
+    id: d.id,
+    label: d.label,
+    entry,
+    productChange: d.productChange,
+    training: result,
+    trainingRule: rule,
+    trainingWhy,
+    tell,
+    rejected: errors.length ? { issues: errors, next: nextStep(errors, last) } : null,
+    warnings: issues.filter((i) => i.level === "warning" && !known.has(issueKey(i))),
+  };
+}
+
+/** 3.1：只有改变开法的情形算不支持。满一年复筛、跌倒自查到期、身体变化（筛查没变）、起始期中断超过 28 天照常开段。 */
+function unsupportedOf(
+  ctx: AssessContext,
+  templates: TemplateBundle,
+  x: { last: SegmentEntry; segStart: string; rec: AssessFile; stable: boolean; code: string; age: string; today: string; start: string; result: string; endNext: unknown },
+): { kind: string; reason: string } | null {
+  const A = ctx.assessments.filter((a) => typeof a.raw?.date === "string");
+  const afterBasis = A.filter((a) => a.raw.date >= String(x.rec.raw.date));
+  const inSeg = A.filter((a) => a.raw.date >= x.segStart);
+  const sw = afterBasis.find((a) => reasonsOf(a).some((r) => SWITCH_REASONS.includes(r)) && typeof a.raw.product === "string" && a.raw.product !== x.last.product);
+  if (sw) return { kind: "换成品", reason: `${x.rec.raw.kind}评估之后做过${reasonsOf(sw).filter((r) => SWITCH_REASONS.includes(r)).join("、")}的触发评估，要换成「${sw.raw.product}」、重新筛查` };
+  if (x.result === "不评重来") return { kind: "中途重来", reason: `段末的结论是"${x.result}"` };
+  if (x.stable && x.age === "a65") {
+    const sick = A.find((a) => hasReason(a, "生病住院") && String(a.raw.eventDate ?? a.raw.date) >= x.segStart);
+    if (sick) return { kind: "中途重来", reason: `${sick.name}：65 岁以上稳定期里生病、住院回来，先问医生，能练的回起始期从第 1 周重新开始` };
+  }
+  const back = inSeg.find((a) => hasReason(a, "回起始期")) ?? afterBasis.find((a) => hasReason(a, "看完医生回来") || a.raw.doctorRestart === true);
+  if (back) return { kind: "回起始期的触发", reason: `${back.name}（${hasReason(back, "回起始期") ? "自己要求回起始期" : hasReason(back, "看完医生回来") ? "看完医生回来" : "医生建议从头来"}）` };
+  if (x.stable) {
+    const limit = stableParam(templates.rules, x.code, "回起始期的中断天数")?.number;
+    const g = gap(ctx, x.code, x.today);
+    if (limit !== undefined && g && g.days > limit) return { kind: "回起始期的触发", reason: `最后一次训练是 ${g.last}，断了 ${g.days} 天（超过 ${limit} 天）：做触发评估（中断），回起始期从标准段第 1 周开始` };
+  }
+  const ar = assessRules(ctx.rules);
+  if (ar && ctx.profile.school && typeof ctx.profile.stage === "string") {
+    const at = ageAt(ctx.profile, x.start, ar.assess);
+    if (at.stage && at.age === x.age && at.stage !== ctx.profile.stage) return { kind: "学段变化", reason: `新一段开始那天推算是${at.stage}，档案写的是${ctx.profile.stage}：先改学段、重算上床时间` };
+  }
+  return null;
+}
+
+export type OpenNextSegmentResult =
+  | { profile: Obj; option: NextSegmentOption; basis: NonNullable<NextSegmentOptions["basis"]> }
+  | { error: string; code: "NOT_READY" | "BAD_START" | "NO_OPTION" | "REJECTED" | "TRAINING_CHOICE" | "AUDIT_FAILED"; issues: Issue[] };
+
+/**
+ * 照选的那一项写出新档案（不落盘：命令行、服务端各自写）。按给的开始日期在这里重算选项，不信调用方拼的；
+ * `choose` 的培训期一定要本人答（trainingChoice），助手不代答。
+ */
+export function openNextSegment(
+  bundle: ProfileBundle,
+  templates: TemplateBundle,
+  input: { optionId: string; start: string; trainingChoice?: boolean; now?: Date; audit?: (bundle: ProfileBundle) => Issue[] },
+): OpenNextSegmentResult {
+  const pre = nextSegmentOptions(bundle, templates, { now: input.now, audit: input.audit });
+  if (pre.status !== "ready" || !pre.start || !pre.basis) return { error: pre.message || "现在开不了下一段", code: "NOT_READY", issues: pre.blocked?.issues ?? [] };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.start) || input.start < pre.start.earliest || input.start > pre.start.latest) {
+    return { error: `开始日期要在 ${pre.start.earliest} 到 ${pre.start.latest} 之间`, code: "BAD_START", issues: [] };
+  }
+  const r = input.start === pre.start.suggested ? pre : nextSegmentOptions(bundle, templates, { now: input.now, audit: input.audit, start: input.start });
+  if (r.status !== "ready" || !r.basis) return { error: r.message || "现在开不了下一段", code: "NOT_READY", issues: r.blocked?.issues ?? [] };
+  const opt = r.options.find((o) => o.id === input.optionId);
+  if (!opt) return { error: `没有"${input.optionId}"这个选项（现在能选：${r.options.map((o) => o.id).join("、") || "无"}）`, code: "NO_OPTION", issues: [] };
+  if (opt.rejected) return { error: `这一项拼进档案核对不过：${opt.rejected.next}`, code: "REJECTED", issues: opt.rejected.issues };
+  let entry = opt.entry;
+  if (opt.training === "choose") {
+    if (typeof input.trainingChoice !== "boolean") return { error: "这一段第 1 周要不要培训期，要本人答（要 / 不要）", code: "TRAINING_CHOICE", issues: [] };
+    entry = { ...entry, training: input.trainingChoice };
+  }
+  const profile: Obj = { ...bundle.profile, segments: [...bundle.profile.segments, entry] };
+  if (opt.productChange) profile.product = opt.productChange;
+  if (typeof profile.trainingSince !== "string") profile.trainingSince = entry.start;
+  const audit = input.audit ?? ((b: ProfileBundle) => auditProfileBundle(b, templates, { now: input.now }));
+  const errors = errorsOf(audit({ ...bundle, profile }));
+  if (errors.length) return { error: "拼进档案核对不过", code: "AUDIT_FAILED", issues: errors };
+  return { profile, option: { ...opt, entry }, basis: r.basis };
+}

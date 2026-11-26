@@ -791,6 +791,17 @@ export function cycleHold(ctx: AssessContext, n: number): boolean {
 }
 
 /**
+ * 第 n 段最后一份段末 / 周期末评估（按日期，同一天按先后）：开下一段、核对下一段都照这一份（9-0 子方案 2.1）。
+ */
+export function lastEndRecord(assessments: AssessFile[], kind: "段末" | "周期末", n: number): AssessFile | undefined {
+  return assessments
+    .filter((a) => a.raw?.kind === kind && a.raw.segment === n)
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => (x.a.raw.date === y.a.raw.date ? x.i - y.i : String(x.a.raw.date) < String(y.a.raw.date) ? -1 : 1))
+    .pop()?.a;
+}
+
+/**
  * 整个档案目录的评估核对（profile check、course export、course check --profile 之前都跑）：
  * 入门评估、段末评估和下一段对得上、换成品和重来有依据、跨段、满一年复筛、医生同意的日期、摔倒、中断。
  */
@@ -897,7 +908,7 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       if ((s as Obj).habitTargets !== undefined && Object.keys((s as Obj).habitTargets).length) err(`segments[${i}].habitTargets`, "稳定期之后的这一段没有习惯目标（习惯目标只来自起始期的段末结论）");
       if (prev.week === cycleWeeks) {
         // 一个周期练完：要有周期末评估，下一段照结论开
-        const end = cycleEnds.find((a) => a.raw.segment === prev.n);
+        const end = lastEndRecord(cycleEnds, "周期末", prev.n);
         if (!end) { err(`segments[${i}]`, `第 ${prev.n} 段（稳定期）练完了，开第 ${s.n} 段之前要做周期末评估（评估/<日期>-周期末.json）`); continue; }
         if (end.raw.date < prev.start || end.raw.date > s.start) err(end.name, `周期末评估的日期要在第 ${cycleWeeks} 周开始（${prev.start}）之后、下一段开始（${s.start}）之前`);
         let c = cycleEnd(ctx, prev.n);
@@ -939,7 +950,7 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       }
     } else if (prev.week === 4) {
       // 上一段练完了：照样要段末评估、照结论开（写了 restart 也一样）
-      const end = enders.find((a) => a.raw.segment === prev.n);
+      const end = lastEndRecord(enders, "段末", prev.n);
       if (!end) { err(`segments[${i}]`, `第 ${prev.n} 段练完了，开第 ${s.n} 段之前要做段末评估（评估/<日期>-段末.json）`); continue; }
       if (end.raw.date < prev.start || end.raw.date > s.start) err(end.name, `段末评估的日期要在第 4 周开始（${prev.start}）之后、下一段开始（${s.start}）之前`);
       const dizzy = ((end.raw.tests ?? []) as Obj[]).filter((t) => t.stopReason === "头晕").length;
