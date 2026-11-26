@@ -56,6 +56,24 @@ class PreSessionCheckTest {
     }
 
     @Test
+    fun playedSecondsCountsOnlyPlayedBeats() {
+        val tl = com.yangxia.app.player.TimelineDto(
+            events = listOf(0.0, 2.0, 5.0, 9.0).map { com.yangxia.app.player.TimelineEventDto(time = it) },
+            totalDuration = 12.0,
+        )
+        // 播放过第 0、1、3 拍（第 2 拍按"下一段"跳过），第 1 拍倒回去又播了一次
+        assertEquals(2.0 + 3.0 + 3.0, com.yangxia.app.player.LiveViewMath.playedSeconds(tl, listOf(0, 1, 1, 3)), 1e-9)
+    }
+
+    @Test
+    fun envelopeRevertibleParses() {
+        val env = json.decodeFromString(DeliveryEnvelopeDto.serializer(), """{"course":{"id":"c","name":"n"},"revertible":[0,2]}""")
+        assertEquals(listOf(0, 2), env.revertible)
+        val old = json.decodeFromString(DeliveryEnvelopeDto.serializer(), """{"course":{"id":"c","name":"n"}}""")
+        assertEquals(null, old.revertible)
+    }
+
+    @Test
     fun envelopeChecksParseFromServerJson() {
         val env = json.decodeFromString(
             DeliveryEnvelopeDto.serializer(),

@@ -1,55 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
-import type { ProfileSummary, TabId } from "../types.ts";
+import type { ProfileSummary, ScheduleResponse, TabId } from "../types.ts";
 
-interface ScheduleData {
-  profileId: string;
-  code: string;
-  age: string;
-  version: number;
-  hasConflict: boolean;
-  conflict: Record<string, any> | null;
-  currentSegment: { n: number; week: number; start: string; product: string; phase?: string; type?: string } | null;
-  supportedForWorkout: boolean;
-  days: string[];
-  pickGroupsByDay: Record<string, Record<string, string[]>>;
-  activeCourses: {
-    id: string;
-    courseId: string;
-    segment: number;
-    week: number;
-    day: string;
-    half: boolean;
-    envelope: {
-      course: { name: string };
-      follow: string[];
-      notes: string[];
-      checks?: ({ kind: "fall"; ask: string; stop: string } | { kind: "condition"; ask: string; recorded: boolean | null; hint: string })[];
-      templateVersion: string;
-    };
-    updatedAt: string;
-  }[];
-  invalidatedCourses: {
-    id: string;
-    courseId: string;
-    segment: number;
-    week: number;
-    day: string;
-    half: boolean;
-    invalidatedReason: string | null;
-    updatedAt: string;
-  }[];
-  recentSessions: {
-    id: string;
-    course_id: string;
-    started_at: string;
-    ended_at: string | null;
-    has_symptoms: number;
-    edited: number;
-    stale_course: number;
-  }[];
-}
 
 export function SchedulePage({
   profile,
@@ -60,7 +13,7 @@ export function SchedulePage({
   onNavigate: (tab: TabId, docHint?: string) => void;
   onRefreshProfiles: () => void;
 }) {
-  const [data, setData] = useState<ScheduleData | null>(null);
+  const [data, setData] = useState<ScheduleResponse | null>(null);
   const [planDoc, setPlanDoc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -83,7 +36,7 @@ export function SchedulePage({
     setError(null);
     try {
       const [sched, docs] = await Promise.all([
-        apiRequest<ScheduleData>(`/api/profiles/${profile.id}/schedule`),
+        apiRequest<ScheduleResponse>(`/api/profiles/${profile.id}/schedule`),
         apiRequest<{ documents: { docType: string; contentMd: string; archivedSegment: number | null }[] }>(
           `/api/profiles/${profile.id}/documents`,
         ),

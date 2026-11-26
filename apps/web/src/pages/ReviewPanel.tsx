@@ -15,10 +15,11 @@ function todayIso(): string {
 
 const FIELD_NAME: Record<string, string> = { level: "难度级", reps: "次数", weight: "重量（公斤）" };
 
-export function ReviewPanel({ profile, onChanged, onGoAssess }: {
+export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   profile: ProfileSummary;
   onChanged: () => void;
   onGoAssess: (kind: "段末" | "周期末") => void;
+  onOpenPlan?: () => void;
 }) {
   const [form, setForm] = useState<ReviewForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -242,7 +243,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess }: {
                   <span class="s">{!o.allowed ? o.reason ?? "这一周有不适：不能往上走"
                     : o.value === "advance" && symptoms ? "这一周有不适：不能往上走"
                     : o.value === "advance" && eventBlock ? eventBlock
-                    : o.value === "repeat" ? "照这一周的量再练一周" : o.value === "advance" ? "这一周没有不适" : "复盘存好以后接着做"}</span>
+                    : o.value === "repeat" ? `从 ${form.nextStart.slice(5)} 开始，照第 ${form.week} 周的量练` : o.value === "advance" ? `从 ${form.nextStart.slice(5)} 开始` : "复盘存好以后接着做"}</span>
                 </button>
               ))}
             </div>
@@ -330,12 +331,20 @@ export function ReviewPanel({ profile, onChanged, onGoAssess }: {
         </div>
 
         <aside class="side">
+          {/* 设计稿"网页 · 周复盘与个人进度"的侧栏：这一周的计划、有氧、计划单、保存以后从哪天开始 */}
           <section class="section">
-            <h2>这一周</h2>
-            <div class="muted" style={{ fontSize: "14px" }}>
-              {form.phase === "稳定" ? "稳定期" : "起始期"}第 {form.segment} 段 · {form.type}段 · 第 {form.week} 周
+            <h2>这一周的计划</h2>
+            <div style={{ fontSize: "15px" }}>
+              {form.phase === "稳定" ? "稳定期" : "起始期"}第 {form.segment} 段 · {form.type}段{form.perWeek ? ` · 每周 ${form.perWeek} 练` : ""}
             </div>
-            <div class="muted" style={{ fontSize: "14px" }}>保存以后到"排课中心"发布下一周的课程</div>
+            {form.cardio.map((l, i) => <div key={i} class="muted" style={{ fontSize: "14px" }}>{l}</div>)}
+            {onOpenPlan && <button type="button" class="btn small" style={{ alignSelf: "flex-start" }} onClick={onOpenPlan}>看这一周的计划单</button>}
+            <div class="muted" style={{ fontSize: "14px" }}>
+              {next === "advance" ? `保存以后：第 ${form.week + 1} 周从 ${form.nextStart.slice(5)} 开始；到"排课中心"发布这一周的课程。`
+                : next === "repeat" ? `保存以后：重来的这一周从 ${form.nextStart.slice(5)} 开始；到"排课中心"按原来的第 ${form.week} 周重新发布课程。`
+                : next === "end" ? `保存以后：接着做${form.phase === "稳定" ? "周期末" : "段末"}评估，评估定下一段从哪天开始。`
+                : `选了下一周怎么走，这里写从哪天开始`}
+            </div>
           </section>
         </aside>
       </div>

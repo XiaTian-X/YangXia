@@ -1,7 +1,7 @@
 // 移动端同步专用端点（同时支持账号登录态与扫码绑定 mobile_bound 严格白名单）。
 import { Hono } from "hono";
 import { z } from "zod";
-import { DECLARATION } from "@yangxia/course-core";
+import { DECLARATION, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../auth/permissions.ts";
 import type { ServerContext } from "../context.ts";
@@ -137,7 +137,10 @@ export function registerMobileRoutes(
         } catch {
           minutes = null;
         }
-        return { ...entry, envelope: { ...entry.envelope, minutes } };
+        // 练完页哪几个动作能标"当场退回"（在难度阶梯上、现在不是最低一级）；课程里不写难度级，按训练单和档案算
+        const plans = ctx.templates.current().plans;
+        const revertible = plans ? revertibleItems(plans, profile, entry.envelope.course) : null;
+        return { ...entry, envelope: { ...entry.envelope, minutes, revertible } };
       }),
       invalidatedCourses: invalidatedRows.map((r) => ({
         id: r.id,

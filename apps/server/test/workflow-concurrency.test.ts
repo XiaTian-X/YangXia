@@ -177,6 +177,8 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     for (const k of cond65) expect(k).toMatchObject({ condition: "家里没有别人", recorded: false, hint: expect.stringContaining("照成品原文换做法") });
     expect(env65.notes.some((n: string) => n.startsWith("每次练之前确认"))).toBe(false);
     expect(env65.minutes).toBeGreaterThan(0);
+    // 练完页能标"当场退回"的动作：服务端按训练单和档案算（新档案都在起始级）
+    expect(Array.isArray(env65.revertible)).toBe(true);
     // 存进库里的是给人看的那一份：没有动作编号、没有命令行说法
     expect(JSON.stringify([env65.follow, env65.notes])).not.toMatch(/--half|a65-/);
 

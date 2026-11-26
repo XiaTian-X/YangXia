@@ -35,6 +35,7 @@ import type {
   ProgressFormResponse,
   ProgressLogResponse,
   ReviewFormResponse,
+  ScheduleResponse,
 } from "../api/contracts.ts";
 import type { ServerContext } from "../context.ts";
 import { generatePairingCode, newId, sha256Hex } from "../crypto/tokens.ts";
@@ -539,7 +540,7 @@ export function registerProfileRoutes(
     assertProfileAccess(db, actor, id, "manage");
     const body = ReviewFormSchema.parse(await c.req.json().catch(() => ({})));
     const state = loadProfileState(db, id);
-    const form = reviewForm(state.bundle, ctx.templates.current(), { symptoms: body.symptoms });
+    const form = reviewForm(state.bundle, ctx.templates.current(), { symptoms: body.symptoms, now: ctx.now() });
     if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
     return c.json({ declaration: DECLARATION, form } satisfies ReviewFormResponse);
   });
@@ -677,7 +678,7 @@ export function registerProfileRoutes(
       .prepare(
         "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
       )
-      .all(id) as Record<string, unknown>[];
+      .all(id) as unknown as ScheduleResponse["recentSessions"];
 
     return c.json({
       declaration: DECLARATION,
@@ -705,7 +706,7 @@ export function registerProfileRoutes(
           updatedAt: r.updated_at,
         })),
       recentSessions,
-    });
+    } satisfies ScheduleResponse);
   });
 
   app.post("/api/profiles/:id/courses/publish", async (c) => {

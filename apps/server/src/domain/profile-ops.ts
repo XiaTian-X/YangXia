@@ -594,7 +594,7 @@ export function submitReviewOp(
     // 这一周单独核对（整档核对会跳过最后一周）：训练次数不少于练习记录数；记录里有不适，复盘也要写有不适；有不适不往上推
     if (isCurrentWeek) {
       const cur = loadProfileState(db, profileId, { profile: beforeProfile });
-      const rf = reviewForm(cur.bundle, templates, { symptoms: reviewJson.symptoms === true });
+      const rf = reviewForm(cur.bundle, templates, { symptoms: reviewJson.symptoms === true, now });
       if (!("error" in rf)) {
         if (!(Number.isInteger(reviewJson.trainings) && reviewJson.trainings >= rf.minTrainings)) {
           throw new AppError(422, "REVIEW_TRAININGS_TOO_FEW", `这一周手机回传了 ${rf.minTrainings} 条练习记录：训练次数不能少于它`);

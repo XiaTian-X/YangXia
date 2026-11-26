@@ -9,10 +9,13 @@ export function AssessReviewPage({
   profile,
   isAdmin,
   onRefreshProfiles,
+  onOpenPlan,
 }: {
   profile: ProfileSummary | null;
   isAdmin: boolean;
   onRefreshProfiles: () => void;
+  /** 看这一周的计划单（在排课中心）。 */
+  onOpenPlan?: () => void;
 }) {
   const [part, setPart] = useState<"review" | "assess">("review");
   const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | undefined>(undefined);
@@ -63,7 +66,7 @@ export function AssessReviewPage({
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
       {part === "review" ? (
-        <ReviewPanel profile={profile} onChanged={onRefreshProfiles} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} />
+        <ReviewPanel profile={profile} onChanged={onRefreshProfiles} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
       ) : (
         <AssessPanel profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={onRefreshProfiles} />
       )}

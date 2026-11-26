@@ -12,6 +12,7 @@ import {
   assessRules,
   balanceHold,
   cardioMode,
+  cardioText,
   checkAssessments,
   checkRecord,
   cycleEnd,
@@ -440,7 +441,7 @@ export function exportProfileCourse(
   const cm = info
     ? cardioMode(templates.rules, bundle.profile, info, seg.n, input.week, bundle.reviewData, { severe: severeObese(ctx, weekStart, info.code) })
     : null;
-  if (cm) r.notes.push(`有氧：这一周做${cm.mode}${cm.mode === "稳态" && cm.interval ? "，不做间歇" : ""}${cm.duration ? `，${cm.duration}` : ""}（${cm.why}）`);
+  if (cm) r.notes.push(cardioText(cm));
   const gh = goalCardioHint(ctx, (bundle.profile.segments as any[]).length - 1);
   if (gh) r.notes.push(gh);
   if (balanceHold(ctx)) r.notes.push("摔倒过：医生同意之前不练平衡动作（6–9 号），照成品第十二章；力量动作也先问医生");

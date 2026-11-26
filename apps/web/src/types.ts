@@ -13,6 +13,7 @@ export type {
   ProgressFormResponse,
   ProgressLogResponse,
   ReviewFormResponse,
+  ScheduleResponse,
   SetupStatusResponse,
 } from "../../server/src/api/contracts.ts";
 
