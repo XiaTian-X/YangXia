@@ -96,7 +96,8 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
         timezone: "Asia/Shanghai", startDate: "2026-11-02", segments: [{ n: 1, type: "标准", week: 1, start: "2026-11-02", product: "18-39岁-健身房版" }],
         screening: { answers: await screeningNo(page, gymAnswers), doctorCleared: false, date: "2026-11-02" }, conditions: { 高血压: false }, progress: {}, progressLog: [],
       },
-      initialAssessment: { schema: ASSESS, date: "2026-11-02", kind: "入门", base: 1, conclusion: {} },
+      // 有基础（base 2）：培训期由本人选，没选按不要（阶段 9），这里看的是段末页
+      initialAssessment: { schema: ASSESS, date: "2026-11-02", kind: "入门", base: 2, conclusion: {} },
     });
     const pf = await api(page, `/api/profiles/${gym.id}/progress/form`);
     const weighted = pf.form.moves.find((m: any) => m.fields.includes("weight"));

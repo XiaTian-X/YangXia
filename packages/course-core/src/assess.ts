@@ -2,6 +2,7 @@
 // 参数全部来自模板 rules.json 的 assess、nextRound、habits（content/rules/评估.md、下一轮.md、打卡.md），
 // BMI 切点来自 manifest 的官方参数（BMI_CN、WEIGHT_LOW_CN）。结论由这里重算，评估记录里写的结论对不上就报错。
 // 稳定期（阶段 3）：周期末结论照 rules.json 的 stable.nextCycle 重算；进稳定期的两条路、有氧稳态 / 间歇（cardio）也在这里。
+import { masteryConclusion, masteryIssues } from "./training.ts";
 import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
 import type { Manifest } from "./manifest.ts";
 import { habitPassWeeks, type PlansData, ROUND_WEEKS, roundWeek, type RulesData, stableParam } from "./plan.ts";
@@ -13,10 +14,10 @@ import type { Issue } from "./types.ts";
 
 type Obj = Record<string, any>;
 export const ASSESS_FORMAT = "yangxia.assessment/1";
-export const KINDS = ["入门", "段末", "触发", "周期末"] as const;
+export const KINDS = ["入门", "段末", "触发", "周期末", "培训"] as const;
 export const REASONS = ["跨段", "满一年", "身体变化", "生病住院", "生病", "摔倒", "换场地", "中断", "看完医生回来", "回起始期", "跌倒自查到期"] as const;
 const SWITCH_REASONS = ["跨段", "换场地"];
-const TOP_KEYS = ["schema", "date", "kind", "product", "segment", "reasons", "base", "prereqs", "body", "tests", "companion", "doctorCleared", "doctorDate",
+const TOP_KEYS = ["schema", "date", "kind", "product", "segment", "start", "reasons", "base", "prereqs", "body", "tests", "companion", "doctorCleared", "doctorDate",
   "eventDate", "eventDates", "fallAssessDone", "weightDrop", "doctorRestart", "fallRisk", "fallRiskSeen", "official", "goal", "eatingCheck", "goalConsent", "conclusion", "note"];
 const HANDS = ["不用手", "扶椅子", "手撑"];
 const STOPS = ["头晕", "腿软", "身体晃"];
@@ -204,7 +205,10 @@ export function validateAssessment(raw: unknown): Issue[] {
   if (typeof raw.date !== "string" || !DATE.test(raw.date)) err("date", "date 是评估的日期 YYYY-MM-DD");
   if (!(KINDS as readonly string[]).includes(raw.kind)) err("kind", `kind 只能是 ${KINDS.join(" / ")}`);
   if (raw.product !== undefined && typeof raw.product !== "string") err("product", "product 是成品名");
-  if ((raw.kind === "段末" || raw.kind === "周期末") && !Number.isInteger(raw.segment)) err("segment", `${raw.kind}评估要写是第几段（segment）`);
+  if ((raw.kind === "段末" || raw.kind === "周期末" || raw.kind === "培训") && !Number.isInteger(raw.segment)) err("segment", `${raw.kind}评估要写是第几段（segment）`);
+  // 阶段 9 掌握评估：按被评的那一周的开始日期认周（不按评估日期，复盘晚一天做也认得对）
+  if (raw.kind === "培训" && !(typeof raw.start === "string" && DATE.test(raw.start))) err("start", "掌握评估要写被评的那一周从哪天开始（start，YYYY-MM-DD）");
+  if (raw.kind !== "培训" && raw.start !== undefined) err("start", "start 只给掌握评估（培训）写");
   if (raw.kind === "触发") {
     if (!Array.isArray(raw.reasons) || !raw.reasons.length || raw.reasons.some((x: unknown) => !(REASONS as readonly string[]).includes(x as string))) {
       err("reasons", `触发评估写原因 reasons：${REASONS.join("、")}`);
@@ -535,7 +539,18 @@ export function doctorNeed(ctx: AssessContext): { needed: boolean; ok: boolean; 
 }
 
 /** 一份评估记录按档案和规则核对：测试项属于成品和时机、身体数据只给 18–64 岁且选了"记"、65 岁以上有人在旁边和医生同意、高血压的静蹲上限、开工前提、结论。 */
+/** 掌握评估（培训）的核对：这一份的写法、被评的那一周，再加结论和重算的一致。 */
+function masteryCheck(ctx: AssessContext, f: AssessFile): Issue[] {
+  const out = masteryIssues(ctx, f);
+  const want = masteryConclusion(ctx, f);
+  if (f.raw.conclusion !== undefined && want && !sameJson(f.raw.conclusion, want)) {
+    out.push({ level: "error", path: `${f.name} conclusion`, message: `写的结论和按规则重算的不一致：应该是 ${JSON.stringify(want)}（用 npm run course -- assess 算）`, code: "CONCLUSION_MISMATCH" });
+  }
+  return out;
+}
+
 export function checkRecord(ctx: AssessContext, f: AssessFile, product: string, asEntry: boolean): Issue[] {
+  if (f.raw?.kind === "培训") return masteryCheck(ctx, f);
   const out: Issue[] = [];
   const err = (path: string, message: string, code?: string) => out.push({ level: "error", path: `${f.name}${path ? " " + path : ""}`, message, ...(code ? { code } : {}) });
   const ar = assessRules(ctx.rules);
@@ -651,6 +666,7 @@ export function entryHeight(ctx: AssessContext): number | undefined {
 
 /** 一份记录应该写的结论。 */
 export function recordConclusion(ctx: AssessContext, f: AssessFile, product: string, asEntry: boolean): Obj | null {
+  if (f.raw?.kind === "培训") return masteryConclusion(ctx, f);
   const r = f.raw;
   const ar = assessRules(ctx.rules);
   const info = productInfo(ctx.manifest, product);
@@ -853,6 +869,12 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
   for (const a of cycleEnds) {
     const seg = segOf(a.raw.segment);
     if (!seg.length || phaseOf(seg[0]) !== "稳定") { err(a.name, `第 ${a.raw.segment} 段不是稳定期的段：周期末评估只在稳定期第 12 周之后做`); continue; }
+    out.push(...checkRecord(ctx, a, seg[0].product, false));
+  }
+  // 阶段 9 掌握评估：逐份核对写法和结论（放行规则在 training.ts 的 trainingIssues）
+  for (const a of byKind("培训")) {
+    const seg = segOf(a.raw.segment);
+    if (!seg.length) { err(a.name, `没有第 ${a.raw.segment} 段`); continue; }
     out.push(...checkRecord(ctx, a, seg[0].product, false));
   }
   const enterResults = (code: string) => (stableParam(ctx.rules, code, "进稳定期的结论")?.value ?? "").split("、").filter(Boolean);

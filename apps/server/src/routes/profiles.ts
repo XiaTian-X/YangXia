@@ -116,6 +116,8 @@ const IntakeProfileSchema = z.object({
   doctorCleared: z.boolean().optional(),
   doctorDate: z.string().regex(DATE_RE).optional(),
   household: z.array(z.string().max(40)).max(20).optional(),
+  /** 阶段 9：入门评估 base 是 2、规则是"本人选"时，本人选不选培训期。 */
+  training: z.boolean().optional(),
 });
 
 const CreateFromIntakeSchema = z.object({
@@ -289,7 +291,9 @@ export function registerProfileRoutes(
     const body = CreateFromIntakeSchema.parse(await c.req.json());
     const snap = ctx.templates.current();
     if (!snap.plans || !snap.rules) throw new AppError(500, "TEMPLATE_INVALID", "模板缺训练单或规则层");
-    const draft = profileFromIntake({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, body.input);
+    // 培训期按一起交的入门评估的 base 判（不信客户端自报的）
+    const entryBase = typeof body.initialAssessment?.base === "number" ? (body.initialAssessment.base as number) : undefined;
+    const draft = profileFromIntake({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, { ...body.input, entryBase });
     if ("error" in draft) throw new AppError(422, "INTAKE_INCOMPLETE", draft.error);
     const res = createProfileOp(
       ctx.getDb(),

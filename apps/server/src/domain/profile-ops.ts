@@ -13,6 +13,8 @@ import {
   detectInvalidatedCourses,
   evaluateAssessment,
   exportProfileCourse,
+  firstSegmentTraining,
+  trainingRules,
   generateProfileSheet,
   isValidTimeZone,
   nextWeekEntry,
@@ -150,6 +152,15 @@ export function createProfileOp(
     throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${tz}`);
   }
   profile.timezone = tz;
+  // 阶段 9：新建的档案都写培训期截止点，第一段照规则判定（没写的；v1.0.0 导入的旧档案不走这里，整份按没有培训期）
+  if (trainingRules(templates.rules, templates.plans) && profile.trainingSince === undefined && Array.isArray(profile.segments) && profile.segments[0]) {
+    const segs = profile.segments as Obj[];
+    profile.trainingSince = typeof profile.startDate === "string" ? profile.startDate : segs[0].start;
+    if (segs[0].training === undefined && templates.plans) {
+      const base = typeof input.initialAssessment?.base === "number" ? (input.initialAssessment.base as number) : undefined;
+      segs[0] = { ...segs[0], training: firstSegmentTraining({ manifest: templates.manifest, plans: templates.plans, rules: templates.rules! }, profile, base, undefined) };
+    }
+  }
 
   const extraAssessments: { name: string; raw: Obj }[] = [];
   let initialAssessRecord: Obj | null = null;

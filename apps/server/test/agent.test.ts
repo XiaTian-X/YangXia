@@ -19,6 +19,7 @@ import {
   screeningAllNo,
   type TestServerHandle,
   TEST_SETUP_CODE,
+  passTrainingWeek,
 } from "./helpers.ts";
 
 const SERVER_SRC_DIR = new URL("../src/", import.meta.url).pathname;
@@ -415,6 +416,8 @@ describe("阶段 3：Mock LLM 全流程（建档 -> 确认卡评估 -> 排课 ->
     srv.setNow(new Date("2026-11-05T02:00:00.000Z"));
     expect((await srv.req("/api/auth/refresh", { method: "POST", cookie, csrf: true })).status).toBe(200);
     srv.setNow(new Date("2026-11-09T02:00:00.000Z"));
+    // 新手第一段第 1 周是培训期（阶段 9）：掌握了才推到第 2 周
+    await passTrainingWeek(srv, cookie, profileId, "2026-11-02");
     scriptStep = async function* (req) {
       const submitReview = req.tools.find((t) => t.name === "submit_weekly_review")!;
       // 缺免责声明 -> 预检必须失败，不发确认卡

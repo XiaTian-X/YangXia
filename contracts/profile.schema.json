@@ -159,6 +159,11 @@
       "type": "string",
       "format": "date"
     },
+    "trainingSince": {
+      "type": "string",
+      "format": "date",
+      "description": "阶段 9 培训期的截止点：这天以后开始的段判定有没有培训期（建档写 startDate）；没有这一项的是旧档案，整份按没有培训期。旧档案第一次开新段时写那一段的开始日期，那一段按没有"
+    },
     "segments": {
       "type": "array",
       "minItems": 1,
@@ -237,6 +242,10 @@
               "增肌"
             ],
             "description": "这一周的目标（阶段 4，只给 18–64 岁稳定期）：没写的是保持；一个周期（一段）里只能从减脂、增肌退回保持"
+          },
+          "training": {
+            "type": "boolean",
+            "description": "阶段 9：这一段有没有培训期（第 1 周和重复的第 1 周）。只写在一段的第一项，开段时照模板规则判定一次（本人选的照本人答的）"
           }
         },
         "allOf": [

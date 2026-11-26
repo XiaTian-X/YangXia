@@ -4,6 +4,7 @@
 // - exportProfileCourse：门禁校验 + 导出 + 组装 CourseDeliveryEnvelope（含 follow、notes、动图哈希与免责声明）
 // - detectInvalidatedCourses：判定因不适、降量、摔倒、医生门禁、换段或模板变更而作废的活跃课程
 // - generateProfileSheet / evaluateAssessment / prepareSessionImport：计划单、评估重算与练习记录导入核对
+import { trainingIssues } from "./training.ts";
 import {
   ASSESS_FORMAT,
   type AssessContext,
@@ -260,6 +261,7 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   out.push(...checkAssessments(ctx));
   out.push(...goalIssues(ctx));
   out.push(...addOnIssues(ctx));
+  out.push(...trainingIssues(ctx));
   return out;
 }
 
@@ -627,7 +629,7 @@ export function evaluateAssessment(
 ): { conclusion: Record<string, unknown> | null; issues: Issue[]; error?: string } {
   const ar = assessRules(templates.rules);
   if (!ar) return { conclusion: null, issues: [], error: "模板还没有评估规则（rules.json 的 assess）" };
-  if (!["入门", "段末", "周期末", "触发"].includes(kind)) return { conclusion: null, issues: [], error: "种类写 入门 / 段末 / 周期末 / 触发" };
+  if (!["入门", "段末", "周期末", "触发", "培训"].includes(kind)) return { conclusion: null, issues: [], error: "种类写 入门 / 段末 / 周期末 / 触发 / 培训" };
   const seg = currentSegment(bundle.profile);
   if (seg && kind === "周期末" && seg.phase !== "稳定" && !(bundle.profile.segments as any[]).some((x) => x.phase === "稳定")) {
     return { conclusion: null, issues: [], error: "周期末评估只在稳定期第 12 周之后做；起始期每段第 4 周之后做的是段末评估" };

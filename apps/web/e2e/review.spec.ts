@@ -147,9 +147,24 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await expect(page.getByText(/跌倒风险自查：低/).first()).toBeVisible();
     expect(await page.locator("main").innerText()).not.toMatch(CLI);
 
-    // 65 岁以上周复盘：摔倒、差点摔倒、头晕几次都要填；填了头晕（或摔倒）不能推到下一周
+    // 65 岁以上第一段第 1 周是培训期（阶段 9）：没做掌握评估推不了第 2 周；去做掌握评估（家人在场、四项逐项是 / 否）
     await page.getByRole("tab", { name: "周复盘与个人进度" }).click();
     await expect(page.getByRole("heading", { name: "第 1 段第 1 周复盘" })).toBeVisible();
+    await expect(page.getByText(/这一周是培训期（第 1 遍/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /推到第 2 周/ })).toBeDisabled();
+    await page.getByRole("button", { name: "去做掌握评估" }).click();
+    await expect(page.getByRole("heading", { name: "培训评估" })).toBeVisible();
+    await page.getByLabel("哪天做的").fill("2026-11-08");
+    await yn("评估时有家人在旁边", "是");
+    for (const q of [/这一周练了 2 次以上/, /每一组都跟上了呼吸/, /对照要领卡/, /每个动作都知道哪里用力/]) await yn(q, "是");
+    await page.getByRole("button", { name: "提交，由服务端重算结论" }).click();
+    await expect(page.getByRole("heading", { name: "结论" })).toBeVisible();
+    await expect(page.getByText("结论：掌握").first()).toBeVisible();
+    expect(await page.locator("main").innerText()).not.toMatch(CLI);
+
+    // 掌握了：能推到第 2 周；摔倒、差点摔倒、头晕几次都要填；填了头晕（或摔倒）不能推到下一周
+    await page.getByRole("tab", { name: "周复盘与个人进度" }).click();
+    await expect(page.getByText(/掌握评估：掌握/)).toBeVisible();
     await page.getByRole("group", { name: "有没有疼痛、头晕、胸闷" }).getByRole("button", { name: "没有", exact: true }).click();
     await page.getByRole("button", { name: /推到第 2 周/ }).click();
     await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();

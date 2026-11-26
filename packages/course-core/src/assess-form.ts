@@ -1,12 +1,13 @@
 // 评估要问、要测什么（入门、段末、周期末、触发）：命令行 course assess 列项和网页评估表单用同一份。
 // 每一项都从模板规则层（rules.assess、fallRisk、goals）推出来，不另写一套；结论照旧由 evaluateAssessment 重算。
 // lines 是命令行逐行打印的文字（和下沉之前逐字一致），sections 是给网页渲染的结构化字段。
-import { ageAt, ASSESS_FORMAT, assessRules, cycleEnd, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
-import { dateInZone } from "./date.ts";
+import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
+import { addDays, dateInZone } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { fallRiskRules, FRAIL, SEVERITY, SKIPPED, UNTESTED } from "./fallrisk.ts";
 import { cycleGoals } from "./goals.ts";
 import { currentSegment } from "./plan.ts";
+import { masteryItems, masteryRules, trainingWeekOf, week1Decision } from "./training.ts";
 
 type Obj = Record<string, any>;
 
@@ -52,12 +53,14 @@ export interface FormSection {
 }
 
 export interface AssessmentForm {
-  kind: "入门" | "段末" | "周期末" | "触发";
+  kind: "入门" | "段末" | "周期末" | "触发" | "培训";
   product: string;
   code: string;
   age: string;
-  /** 段末、周期末：算的是第几段（记录的 segment）。 */
+  /** 段末、周期末、掌握评估：算的是第几段（记录的 segment）。 */
   segment: number | null;
+  /** 掌握评估：被评的那一周从哪天开始（记录的 start）。 */
+  start?: string;
   /** 触发评估跨段、换场地时可以换成的成品（换了以后再取一次表单，列新成品的入门项）。 */
   switchProducts: string[];
   sections: FormSection[];
@@ -67,7 +70,7 @@ export interface AssessmentForm {
   lines: string[];
 }
 
-const KIND_LIST = ["入门", "段末", "周期末", "触发"] as const;
+const KIND_LIST = ["入门", "段末", "周期末", "触发", "培训"] as const;
 const HANDS = ["不用手", "扶椅子", "手撑"];
 const STOPS = ["头晕", "腿软", "身体晃"];
 const BIKE = ["稳态分钟", "间歇轮数"];
@@ -111,7 +114,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   const profile = bundle.profile as Obj;
   const ar = assessRules(t.rules);
   if (!ar) return { error: "模板还没有评估规则（rules.json 的 assess）：先把模板仓库更新到 v4 阶段 2 之后" };
-  if (!(KIND_LIST as readonly string[]).includes(kind)) return { error: "种类写 入门 / 段末 / 周期末 / 触发" };
+  if (!(KIND_LIST as readonly string[]).includes(kind)) return { error: "种类写 入门 / 段末 / 周期末 / 触发 / 培训" };
   const seg = currentSegment(profile);
   if (seg && kind === "周期末" && seg.phase !== "稳定" && !(profile.segments as Obj[]).some((x) => x.phase === "稳定")) {
     return { error: "周期末评估只在稳定期第 12 周之后做；起始期每段第 4 周之后做的是段末评估" };
@@ -127,6 +130,8 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   const today = dateInZone(opts.now ?? new Date(), bundle.timeZone);
   const k = kind as AssessmentForm["kind"];
   const form: AssessmentForm = { kind: k, product, code: info.code, age: info.age, segment: null, switchProducts: [], sections, summary, lines };
+
+  if (kind === "培训") return masteryForm(ctx, form, today);
 
   const head = `${kind}评估 · ${product}（未经专业审核，不是医学建议${info.age === "a65" ? "；65 岁以上的测试在医生同意以后、家人在场时做" : ""}）`;
   lines.push(head);
@@ -390,7 +395,8 @@ export function gaitComplete(v: unknown, chair: boolean): boolean {
  */
 export function buildAssessmentRecord(form: AssessmentForm, values: Record<string, unknown>, date: string, opts: { switched?: boolean } = {}): Record<string, unknown> {
   const rec: Record<string, any> = { schema: ASSESS_FORMAT, date, kind: form.kind };
-  if (form.segment !== null && (form.kind === "段末" || form.kind === "周期末")) rec.segment = form.segment;
+  if (form.segment !== null && (form.kind === "段末" || form.kind === "周期末" || form.kind === "培训")) rec.segment = form.segment;
+  if (form.kind === "培训" && form.start) rec.start = form.start;
   const tests = new Map<string, Record<string, unknown>>();
   const gym: Record<string, unknown>[] = [];
   const set = (path: string, v: unknown) => {
@@ -422,7 +428,46 @@ export function buildAssessmentRecord(form: AssessmentForm, values: Record<strin
     set(f.key, v);
   }
   if (tests.size || gym.length) rec.tests = [...tests.values(), ...gym];
+  // 掌握评估每项只记是（1）/ 否（0）
+  if (form.kind === "培训" && Array.isArray(rec.tests)) rec.tests = rec.tests.map((t: Record<string, unknown>) => ({ id: t.id, value: t.value === true ? 1 : 0 }));
   // 跨段、换场地的触发评估：product 写新成品（表单是按新成品取的）
   if (opts.switched) rec.product = form.product;
   return rec;
+}
+
+/**
+ * 掌握评估（阶段 9，第五种）：培训期那一周（有培训期的段的第 1 周，含重复的）周末复盘时做；
+ * 照模板 assess.mastery 列这一家族的四项自查（逐项是 / 否，不打分）；65 岁以上家人在场。结论由命令重算。
+ */
+function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): AssessmentForm | { error: string } {
+  const ss = (ctx.profile.segments ?? []) as Obj[];
+  const idx = ss.length - 1;
+  const e = ss[idx];
+  const tw = trainingWeekOf(ctx, idx);
+  if (!e || !tw.training) return { error: "现在不是培训期的那一周：掌握评估只在有培训期的段第 1 周（含重复的）周末复盘时做" };
+  const end = addDays(e.start, 6);
+  if (today < end) return { error: `培训期这一周到 ${end} 才练完：周末复盘时再做掌握评估` };
+  const items = masteryItems(ctx.rules, form.code);
+  const mr = masteryRules(ctx.rules);
+  const bp = mr?.byProduct[form.code];
+  form.segment = e.n;
+  form.start = e.start;
+  const d = week1Decision(ctx, idx);
+  form.summary.push(`第 ${e.n} 段 · 培训期第 ${tw.attempt} 遍（${e.start} — ${end}）`);
+  if (d) form.summary.push(`第 1 周最多再练 ${d.maxRepeats} 遍；没做评估按没掌握算`);
+  const notes: string[] = ["逐项照实答是 / 否，不打分；不确定的答否（多练一遍比少练安全）"];
+  if (bp?.feel && mr?.feel?.blocks) notes.push(`这一周练习记录里有动作最后一次记的是"${bp.feel}"的，"要领"那一项按否算`);
+  const fields: FormField[] = items.map((x) => ({ key: `tests.${x.id}.value`, label: x.text, required: true, input: { type: "yesno" } }));
+  form.sections.length = 0;
+  if (bp?.companion) {
+    form.sections.push({ id: "general", title: "基本", notes: ["65 岁以上的掌握评估要家人在场"], fields: [
+      { key: "companion", label: "评估时有家人在旁边", required: true, input: { type: "yesno" } },
+    ] });
+  }
+  form.sections.push({ id: "mastery", title: "掌握评估：四项自查", notes, fields });
+  form.lines.push(`培训评估 · ${form.product}（未经专业审核，不是医学建议）`);
+  form.lines.push(...form.summary);
+  form.lines.push(`记录写 kind: "培训"、segment: ${e.n}、start: "${e.start}"、tests: [{ id, value: 1 是 / 0 否 }]${bp?.companion ? "、companion: true（家人在场）" : ""}`);
+  for (const x of items) form.lines.push(`  ${x.id}：${x.text}`);
+  return form;
 }

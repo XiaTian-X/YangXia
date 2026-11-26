@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ASSESS_FORMAT,
   PROFILE_FORMAT,
   type Manifest,
   type MotionsData,
@@ -250,4 +251,30 @@ export function makeA06Profile(manifest: Manifest, code = "测试童", patch: Re
     screening: screeningAllNo(manifest, "a06", "2026-11-02", false),
     ...patch,
   };
+}
+
+/**
+ * 阶段 9：新手第一段第 1 周是培训期，掌握了才进第 2 周。测试推周以前先交一份全是"是"的掌握评估（四项照模板这一家族的）。
+ */
+export async function passTrainingWeek(srv: TestServerHandle, cookie: string, profileId: string, start: string, segment = 1, extra: Record<string, unknown> = {}) {
+  const res = await srv.req(`/api/profiles/${profileId}/assessments`, {
+    method: "POST",
+    cookie,
+    csrf: true,
+    origin: "http://localhost",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      record: {
+        schema: ASSESS_FORMAT,
+        date: new Date(Date.parse(`${start}T00:00:00Z`) + 6 * 86_400_000).toISOString().slice(0, 10),
+        kind: "培训",
+        segment,
+        start,
+        tests: ["covered", "breath", "form", "force"].map((id) => ({ id, value: 1 })),
+        ...extra,
+      },
+    }),
+  });
+  if (res.status !== 201) throw new Error(`掌握评估没交上：${res.status} ${await res.text()}`);
+  return res.json();
 }

@@ -157,6 +157,18 @@ export function conclusionLines(c: Record<string, any> | null | undefined): stri
     if (fr.gaitIncomplete) out.push("步态没测完：结论按没测的那几项最坏的情况算");
     if (fr.reassessBy) out.push(`${fr.reassessBy} 之前再自查一次`);
   }
+  // 阶段 9 掌握评估：下一步照放行表
+  const MASTERY_NEXT: Record<string, string> = {
+    week2: "下一周：进第 2 周",
+    repeatWeek1: "下一周：再练一遍第 1 周（培训期）",
+    week2KeepTraining: "下一周：练满次数了，照规则进第 2 周，之后这一段保留呼吸练习、全程提示和讲解，不再评估",
+  };
+  if (typeof c.next === "string" && MASTERY_NEXT[c.next]) {
+    out.push(`结论：${c.result}${typeof c.attempt === "number" ? `（培训期第 ${c.attempt} 遍）` : ""}`);
+    if (Array.isArray(c.blocked) && c.blocked.length) out.push("这一周有动作最后一次记的是\"做不到下限或后面几下变形\"：要领那一项按否算");
+    out.push(MASTERY_NEXT[c.next]);
+    return out;
+  }
   if (typeof c.result === "string") out.push(`结论：${c.result}${c.downgraded ? "（这一段有过不适，往上的结论降为原样）" : ""}`);
   if (typeof c.next === "string") out.push(`下一段：${c.next}`);
   else if (c.next && typeof c.next === "object") {
