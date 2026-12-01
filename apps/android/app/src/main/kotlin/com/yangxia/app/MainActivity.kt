@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
                 val creds by vm.creds.collectAsState()
                 val profiles by vm.profiles.collectAsState()
                 val courses by vm.courses.collectAsState()
-                val donePartsToday by vm.donePartsToday.collectAsState()
+                val partsToday by vm.partsToday.collectAsState()
                 val pendingSessions by vm.pendingSessions.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
                             onCourseShown = { vm.prepareCourse(it) },
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
-                            donePartsToday = donePartsToday,
+                            partsToday = partsToday,
                         )
 
                         AppScreen.WORKOUT -> WorkoutScreen(
@@ -171,7 +171,9 @@ class MainActivity : ComponentActivity() {
                                         WorkoutPlaybackBus.resetToIdle()
                                         vm.backToToday()
                                     },
-                                    nextPartMinutes = vm.nextPartMinutes(workoutState.courseRecordId),
+                                    nextPartMinutes = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
+                                    endedEarly = workoutState.plan?.timeline?.let { workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
+                                    nextPartAsks = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
                                     onSubmitAndContinue = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true) },
                                 )
                             } else {

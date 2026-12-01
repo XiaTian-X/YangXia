@@ -73,11 +73,15 @@ class DevicePrefsStore(private val context: Context) {
      */
     val donePartsFlow: Flow<Set<String>> = context.yangXiaDataStore.data.map { it[KEY_DONE_PARTS] ?: emptySet() }
 
-    suspend fun markPartDone(courseRecordId: String, localDate: String) {
+    /**
+     * 阶段 9：拆成几部分的课，记下这一部分本机日期哪天练完的（"课程记录 id|日期"）；
+     * 练的时候有疼痛、头晕、胸闷的记成"课程记录 id|日期|stop"：这一天剩下的部分不练了。3 天前的清掉。
+     */
+    suspend fun markPartDone(courseRecordId: String, localDate: String, stopped: Boolean = false) {
         context.yangXiaDataStore.edit { p ->
             val keepAfter = java.time.LocalDate.parse(localDate).minusDays(3).toString()
-            val cur = (p[KEY_DONE_PARTS] ?: emptySet()).filter { it.substringAfter('|') >= keepAfter }.toSet()
-            p[KEY_DONE_PARTS] = cur + "$courseRecordId|$localDate"
+            val cur = (p[KEY_DONE_PARTS] ?: emptySet()).filter { it.split('|').getOrNull(1).orEmpty() >= keepAfter }.toSet()
+            p[KEY_DONE_PARTS] = cur + ("$courseRecordId|$localDate" + if (stopped) "|stop" else "")
         }
     }
 

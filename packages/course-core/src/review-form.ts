@@ -9,7 +9,7 @@ import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, go
 import { productCode, type Manifest } from "./manifest.ts";
 import { maxWeek, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
 import { localDate, REVIEW_FORMAT } from "./progress.ts";
-import { trainingRules, trainingWeekOf, week1Decision, week1Passes } from "./training.ts";
+import { trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
 
 type Obj = Record<string, any>;
 
@@ -223,7 +223,12 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   // 阶段 9 培训期：第 1 周照放行表（掌握了才进第 2 周，没掌握最多再练 maxRepeats 遍，用完次数照 afterMax）
   const tctx = buildAssessContext(bundle, t, { now: opts.now });
   const tw = trainingWeekOf(tctx, idx);
-  const d = tw.training ? week1Decision(tctx, idx) : null;
+  const d0 = tw.training ? week1Decision(tctx, idx) : null;
+  // 放行表照存下的复盘算；这一周的复盘还没存，表单上答的不适（本人答有、练习记录锁定的、65 岁以上的摔倒头晕由网页带上）
+  // 也照"有不适一律重来"——不然第 3 遍没掌握又有不适时，推不了第 2 周、又因为用完次数不能重来，复盘存不了
+  const d = d0 && symptoms && d0.next !== "repeat"
+    ? { ...d0, symptoms: true, next: "repeat" as const, reason: WEEK1_SYMPTOM_REASON, refer: undefined }
+    : d0;
   const tbp = trainingRules(rules)?.byProduct[code];
   const training: ReviewForm["training"] = d
     ? { attempt: d.attempt, maxRepeats: d.maxRepeats, mastery: d.mastery, next: d.next, reason: d.reason, ...(d.refer ? { refer: d.refer } : {}), passes: week1Passes(tctx, idx) }

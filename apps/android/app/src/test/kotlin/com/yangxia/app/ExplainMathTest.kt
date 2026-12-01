@@ -5,6 +5,8 @@ import com.yangxia.app.player.ExplainMath
 import com.yangxia.app.player.ReminderDto
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.ui.screens.dayGroups
+import com.yangxia.app.ui.screens.groupIncomplete
+import com.yangxia.app.ui.screens.partsToday
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -64,5 +66,21 @@ class ExplainMathTest {
     fun dayGroupsKeepPartsTogetherInOrder() {
         val g = dayGroups(listOf(course("a2", "A", 2, 2), course("b", "B"), course("a1", "A", 1, 2), course("ah", "A", half = true)))
         assertEquals(listOf(listOf("a1", "a2"), listOf("b"), listOf("ah")), g.map { x -> x.map { it.courseRecordId } })
+    }
+
+    @Test
+    fun partsTodayReadsDoneAndStoppedForToday() {
+        val p = partsToday(setOf("a1|2026-12-01", "a2|2026-12-01|stop", "b1|2026-11-30", "bad"), "2026-12-01")
+        assertEquals(setOf("a1", "a2"), p.done)
+        assertEquals(setOf("a2"), p.stopped)
+        // 过了零点：昨天的不算
+        assertEquals(setOf("b1"), partsToday(setOf("a1|2026-12-01", "b1|2026-11-30"), "2026-11-30").done)
+    }
+
+    @Test
+    fun groupIncompleteWhenAPartIsMissing() {
+        assertEquals(false, groupIncomplete(listOf(course("a1", "A", 1, 2), course("a2", "A", 2, 2))))
+        assertEquals(true, groupIncomplete(listOf(course("a2", "A", 2, 2))))
+        assertEquals(false, groupIncomplete(listOf(course("b", "B"))))
     }
 }

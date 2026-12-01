@@ -231,7 +231,7 @@ class YangXiaRepository(context: Context) {
                 courseRecordId = ic.id,
                 profileId = resolvedPid,
                 courseId = ic.courseId,
-                courseName = existing?.courseName ?: "第 ${ic.week} 周 ${ic.day} 日",
+                courseName = existing?.courseName ?: "第 ${ic.week} 周 ${ic.day} 日${if (ic.parts > 1) " · 第 ${ic.part} 部分" else ""}",
                 segment = ic.segment,
                 week = ic.week,
                 day = ic.day,
@@ -242,8 +242,8 @@ class YangXiaRepository(context: Context) {
                 status = "invalidated",
                 invalidatedReason = ic.invalidatedReason ?: "规则或模板已变更，此课已作废",
                 updatedAt = ic.updatedAt.ifBlank { nowIso },
-                part = existing?.part ?: 1,
-                parts = existing?.parts ?: 1,
+                part = ic.part,
+                parts = ic.parts,
             )
         }
         db.courseDao().upsertAll(activeEntities + invalidatedEntities)

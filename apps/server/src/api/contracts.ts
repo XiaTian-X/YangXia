@@ -57,6 +57,17 @@ export interface ReviewFormResponse {
 export interface NextSegmentResponse extends NextSegmentOptions {
   declaration: string;
   version: number | null;
+  /** 刚开的新一段还能撤回（开始日期没到、这一段没发过课）：刷新、切页以后网页照这个显示"开好了"和撤回。 */
+  undoable?: NextSegmentUndoable | null;
+}
+
+export interface NextSegmentUndoable {
+  segment: number;
+  start: string;
+  product: string;
+  phase: string;
+  type: string;
+  training: boolean;
 }
 
 export interface OpenNextSegmentResponse {

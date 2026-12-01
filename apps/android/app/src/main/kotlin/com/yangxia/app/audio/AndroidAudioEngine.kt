@@ -115,6 +115,10 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
     @Volatile var ttsChineseAvailable: Boolean = false
         private set
 
+    /** 系统语音初始化有结果了（成功、失败或者不用系统语音）：培训期的课等它再开始计时，开头的原文才念得出来。 */
+    @Volatile var ttsInitDone: Boolean = !enableTts
+        private set
+
     private val vibrator: Vibrator? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -161,6 +165,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
                     val engine = tts ?: return@TextToSpeech
                     val res = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
                     ttsChineseAvailable = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                    ttsInitDone = true
                     engine.setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -169,9 +174,10 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
                     )
                 } else {
                     ttsChineseAvailable = false
+                    ttsInitDone = true
                 }
             }
-        }
+        }.onFailure { ttsInitDone = true }
     }
 
     fun playCue(
@@ -247,6 +253,14 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
         val ok = engine.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, bundle, id) == TextToSpeech.SUCCESS
         if (!ok) narrating = false
         return ok
+    }
+
+    /** 讲解、呼吸练习那一段结束了，原文还没念完：停掉，不拖进下一组的准备和报数。 */
+    fun stopNarration() {
+        if (!narrating) return
+        narrationId = null
+        narrating = false
+        runCatching { tts?.stop() }
     }
 
     fun speak(

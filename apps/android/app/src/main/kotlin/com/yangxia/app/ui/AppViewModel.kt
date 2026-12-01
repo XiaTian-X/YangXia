@@ -26,6 +26,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -116,11 +120,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val workoutState = WorkoutPlaybackBus.state
 
-    /** 阶段 9：拆成几部分的课，今天已经练完的部分（课程记录 id，只看本机日期今天的）。 */
-    val donePartsToday: StateFlow<Set<String>> = repo.prefsStore.donePartsFlow.map { set ->
-        val today = java.time.LocalDate.now().toString()
-        set.filter { it.substringAfter('|') == today }.map { it.substringBefore('|') }.toSet()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    /** 本机日期：每 30 秒看一次，过了零点"今天"跟着变（应用一直开着也一样）。 */
+    private val localDateFlow = flow {
+        while (true) {
+            emit(java.time.LocalDate.now().toString())
+            delay(30_000L)
+        }
+    }.distinctUntilChanged()
+
+    /** 阶段 9：拆成几部分的课，本机日期今天练完了哪几部分、哪一部分练的时候不舒服（今天剩下的不练）。 */
+    val partsToday: StateFlow<com.yangxia.app.ui.screens.PartsToday> =
+        combine(repo.prefsStore.donePartsFlow, localDateFlow) { set, today -> com.yangxia.app.ui.screens.partsToday(set, today) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, com.yangxia.app.ui.screens.PartsToday())
 
     /** 试听专用纯离线音频引擎（复用单实例、不绑定 TTS，onCleared 统一释放，避免反复点击泄漏线程/服务）。 */
     private val sampleAudioEngine by lazy { AndroidAudioEngine(getApplication(), enableTts = false) }
@@ -330,6 +341,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 这一节课开练前有没有要问的练前确认（信封里带的，65 岁以上一律问摔倒）。 */
+    private fun partAsks(c: CachedCourseEntity): Boolean {
+        val env = runCatching { repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull() ?: return true
+        val a65 = env.course.age == "a65" || profiles.value.firstOrNull { it.profileId == c.profileId }?.age == "a65"
+        return env.checks.isNotEmpty() || a65
+    }
+
+    /** 拆成几部分的课：下一部分开练前要不要先答练前确认（练完页"接着练"那个按钮下面写一句）。 */
+    fun nextPartAsks(courseRecordId: String): Boolean {
+        val list = courses.value
+        val cur = list.firstOrNull { it.courseRecordId == courseRecordId } ?: return false
+        val next = list.firstOrNull {
+            it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == cur.part + 1
+        } ?: return false
+        return partAsks(next)
+    }
+
     /** 拆成几部分的课：下一部分约几分钟（服务端照本人播放偏好算的；没有就不写）。 */
     fun nextPartMinutes(courseRecordId: String): Int? {
         val list = courses.value
@@ -365,6 +393,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val st = workoutState.value
             val course = st.course
             val tl = st.plan?.timeline
+            var continuing = false
             if (course == null || tl == null) {
                 _screen.value = AppScreen.TODAY
                 _busy.value = false
@@ -387,23 +416,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     note = note,
                     perItemJson = com.yangxia.app.ui.screens.perItemToJson(perItem),
                 )
-                // 拆成几部分的课：记下这一部分今天练完了；没有不适、选了接着练的，直接开下一部分（练前确认只在第 1 部分问）
+                // 拆成几部分的课：
+                // - 有疼痛、头晕、胸闷：记成"今天停了"，这一天剩下的部分锁住；
+                // - 播完了：记下这一部分今天练完了；点了"结束"没播完的不算练完，今天要练从这一部分重新开始；
+                // - 没有不适、播完了、选了接着练的，直接开下一部分
                 val part = course.coaching?.part?.takeIf { it.of > 1 }
                 val cur = repo.db.courseDao().getByRecordId(st.courseRecordId)
-                if (part != null) repo.prefsStore.markPartDone(st.courseRecordId, java.time.LocalDate.now().toString())
-                val nextPart = if (part != null && cur != null && continueNextPart && symptoms.isEmpty() && part.n < part.of) {
+                val endedEarly = st.elapsedSec < tl.totalDuration - 0.5
+                val today = java.time.LocalDate.now().toString()
+                if (part != null && symptoms.isNotEmpty()) repo.prefsStore.markPartDone(st.courseRecordId, today, stopped = true)
+                else if (part != null && !endedEarly) repo.prefsStore.markPartDone(st.courseRecordId, today)
+                val nextPart = if (part != null && cur != null && continueNextPart && symptoms.isEmpty() && !endedEarly && part.n < part.of) {
                     repo.db.courseDao().listByProfile(st.profileId).firstOrNull {
                         it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == part.n + 1
                     }
                 } else null
                 WorkoutPlaybackBus.resetToIdle()
                 _screen.value = AppScreen.TODAY
-                if (nextPart != null) {
-                    _busy.value = false
+                // 下一部分有练前确认要问（65 岁以上的摔倒一问、条件确认）：回到今天页答完再开始；没有要问的直接接着练
+                val asks = nextPart != null && partAsks(nextPart)
+                if (nextPart != null && !asks) {
+                    // 忙的状态交给 startCourse（它算完时间轴才复位），这里不再复位，免得连点开两次
+                    continuing = true
                     startCourse(nextPart)
                     return@runCatching
                 }
                 _message.value = when {
+                    asks -> "第 ${part!!.n} 部分存好了：答完下面的练前确认，就开始第 ${part.n + 1} 部分"
                     report.syncedCount > 0 -> "练习记录已保存并同步至服务端"
                     report.clockSkewBlocked -> "记录已离线保存，但手机时间超前导致同步被拒，请先校准系统时间"
                     else -> "记录已离线保存，待联网后自动补传"
@@ -412,7 +451,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { e ->
                 _error.value = e.message ?: "保存练习记录失败"
             }
-            _busy.value = false
+            if (!continuing) _busy.value = false
         }
     }
 

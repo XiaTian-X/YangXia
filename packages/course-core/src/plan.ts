@@ -830,7 +830,12 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
   // 呼吸提示的下限少了、不对是错误（关系到会不会憋气）；档案里的播放偏好后来改了只提醒
   const wf = want.course.coaching?.floor;
   if (wf && course.coaching?.floor !== wf && breathFloor(course) !== wf) err("coaching.floor", "这节课领完以后至少要响提示音（coaching.floor），课程里没有：重新导出");
-  if (JSON.stringify(course.coaching?.prefs ?? {}) !== JSON.stringify(want.course.coaching?.prefs ?? {})) {
+  const cp = (course.coaching?.prefs ?? {}) as Record<string, unknown>;
+  const wp = (want.course.coaching?.prefs ?? {}) as Record<string, unknown>;
+  if (wc.training === true && (cp.breathLead !== wp.breathLead || cp.breathAfter !== wp.breathAfter)) {
+    // 培训期的课呼吸提示照模板锁定（播放时照课程的 prefs 锁），手改了就锁错了
+    err("coaching.prefs", "培训期的课呼吸提示照模板（全程领、领完响提示音），课程里改了：重新导出");
+  } else if (JSON.stringify(cp) !== JSON.stringify(wp)) {
     issues.push({ level: "warning", path: "coaching.prefs", message: "课程里的播放偏好和档案现在写的不一样：重新导出才按档案的设置播" });
   }
   const a = course.blocks;

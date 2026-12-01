@@ -76,6 +76,24 @@ function diffTopKeys(before: Obj, after: Obj): string[] {
   return changed;
 }
 
+/**
+ * 作废一节课（要在事务里调）：一天拆成几部分的，整天几部分一起作废（决定 8 A：要当天练完，不能只剩一部分能练）。
+ * 返回实际作废的课程记录 id。
+ */
+export function invalidateCourseDayInTx(db: DatabaseSync, profileId: string, rowId: string, reason: string, nowIso: string): string[] {
+  const row = db
+    .prepare("SELECT id, status, segment, week, day, half, parts FROM courses WHERE id = ? AND profile_id = ?")
+    .get(rowId, profileId) as { id: string; status: string; segment: number; week: number; day: string; half: number; parts: number } | undefined;
+  if (!row) return [];
+  const ids = row.parts > 1 && row.status === "active"
+    ? (db.prepare("SELECT id FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'")
+        .all(profileId, row.segment, row.week, row.day, row.half) as { id: string }[]).map((r) => r.id)
+    : row.status === "active" ? [rowId] : [];
+  const upd = db.prepare("UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'");
+  for (const cid of ids) upd.run(reason, nowIso, cid);
+  return ids;
+}
+
 /** 在已有事务内检测当前档案的全部活跃课程，将命中作废条件的置 invalidated 并返回清单。 */
 export function invalidateAffectedCoursesInTx(
   db: DatabaseSync,
@@ -93,9 +111,8 @@ export function invalidateAffectedCoursesInTx(
   for (const inv of invalid) {
     const rowId = byName.get(inv.name);
     if (!rowId) continue;
-    db.prepare(
-      "UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'",
-    ).run(inv.reason, nowIso, rowId);
+    // 拆成几部分的只有一部分核对不过（比如模板改动只碰到第 2 部分）：整天一起作废
+    invalidateCourseDayInTx(db, profileId, rowId, inv.reason, nowIso);
   }
   return invalid;
 }
@@ -162,8 +179,10 @@ export function createProfileOp(
     throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${tz}`);
   }
   profile.timezone = tz;
-  // 阶段 9：新建的档案都写培训期截止点，第一段照规则判定（没写的；v1.0.0 导入的旧档案不走这里，整份按没有培训期）
-  if (trainingRules(templates.rules, templates.plans) && profile.trainingSince === undefined && Array.isArray(profile.segments) && profile.segments[0]) {
+  // 阶段 9：新建的档案都写培训期截止点（一律是建档那天，客户端、助手带的值不算：挪到以后就跳过了培训期），
+  // 第一段照规则判定（没写的；v1.0.0 导入的旧档案不走这里，整份按没有培训期）
+  if (!trainingRules(templates.rules, templates.plans)) delete profile.trainingSince;
+  if (trainingRules(templates.rules, templates.plans) && Array.isArray(profile.segments) && profile.segments[0]) {
     const segs = profile.segments as Obj[];
     profile.trainingSince = typeof profile.startDate === "string" ? profile.startDate : segs[0].start;
     if (segs[0].training === undefined && templates.plans) {
@@ -346,6 +365,9 @@ export function updateProfileOp(
     const candidate: Obj = input.replaceProfile
       ? { ...input.replaceProfile, schema: PROFILE_FORMAT }
       : { ...before, ...(input.patch ?? {}), schema: PROFILE_FORMAT };
+    // 培训期截止点只由服务端写（建档、开下一段）：改档案、整份替换都保留原值，不能挪、不能删
+    if (before.trainingSince !== undefined) candidate.trainingSince = before.trainingSince;
+    else delete candidate.trainingSince;
 
     const nextTz = input.timezone ?? candidate.timezone ?? meta.timezone;
     if (!isValidTimeZone(nextTz)) {
@@ -1090,12 +1112,8 @@ export function invalidateCourseOp(
     const nowIso = now.toISOString();
     const cleanReason = reason.trim().slice(0, 200) || "管理员手动撤回";
     // 阶段 9：一天拆成几部分的，作废时整天几部分一起作废（决定 8 A：一起发布、一起作废）
-    const ids = row.parts > 1 && row.status === "active"
-      ? (db.prepare("SELECT id FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'")
-          .all(profileId, row.segment, row.week, row.day, row.half) as { id: string }[]).map((r) => r.id)
-      : [courseRecordId];
-    const upd = db.prepare("UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ?");
-    for (const cid of ids) upd.run(cleanReason, nowIso, cid);
+    const ids = row.status === "active" ? invalidateCourseDayInTx(db, profileId, courseRecordId, cleanReason, nowIso) : [courseRecordId];
+    if (row.status !== "active") db.prepare("UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ?").run(cleanReason, nowIso, courseRecordId);
 
     const nextVersion = meta.version + 1;
     db.prepare("UPDATE profiles SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, nowIso, profileId);
@@ -1118,7 +1136,18 @@ export function invalidateCourseOp(
 export function nextSegmentOptionsOp(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), start?: string) {
   const state = loadProfileState(db, profileId);
   const r = nextSegmentOptions(state.bundle, templates, { now, start, audit: (b) => auditProfileForMutation(b, templates, now) });
-  return { ...r, version: state.meta?.version ?? null };
+  return { ...r, version: state.meta?.version ?? null, undoable: nextSegmentUndoable(db, profileId, state.bundle.profile as Obj, state.meta?.timezone, now) };
+}
+
+/** 刚开的新一段还能不能撤回（和撤回接口同一口径：最后一项是新一段的第 1 周、开始日期没到、这一段没发过课）。 */
+function nextSegmentUndoable(db: DatabaseSync, profileId: string, profile: Obj, timezone: string | undefined, now: Date) {
+  const segs: Obj[] = Array.isArray(profile.segments) ? profile.segments : [];
+  const last = segs[segs.length - 1];
+  const prev = segs[segs.length - 2];
+  if (!last || !prev || last.week !== 1 || last.n !== prev.n + 1) return null;
+  if (!(last.start > dateInZone(now, timezone ?? "Asia/Shanghai"))) return null;
+  if (db.prepare("SELECT 1 FROM courses WHERE profile_id = ? AND segment = ? LIMIT 1").get(profileId, last.n)) return null;
+  return { segment: last.n, start: last.start, product: last.product, phase: last.phase ?? "起始", type: last.type ?? "标准", training: last.training === true };
 }
 
 export interface OpenNextSegmentInput {

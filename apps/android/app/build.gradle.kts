@@ -53,6 +53,11 @@ android {
   }
 }
 
+// Room 导出数据库结构（app/schemas/），以后的迁移照它写、照它测
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 kotlin {
   jvmToolchain(17)
 }

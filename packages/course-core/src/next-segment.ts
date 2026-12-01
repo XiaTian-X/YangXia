@@ -131,8 +131,8 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   const p = bundle.profile;
   const ss = (Array.isArray(p?.segments) ? p.segments : []) as SegmentEntry[];
   const ar = assessRules(templates.rules);
-  if (!ss.length) return empty("blocked", "档案还没有 segments：先建档");
-  if (!ar) return empty("blocked", "模板还没有评估规则（rules.json 的 assess）：先更新模板");
+  if (!ss.length) return empty("blocked", "档案还没有开第一段：先建档");
+  if (!ar) return empty("blocked", "模板还没有评估规则：先更新模板");
   const last = ss[ss.length - 1];
   const stable = phaseOf(last) === "稳定";
   const cycleWeeks = templates.rules?.stable?.cycleWeeks ?? 12;
@@ -358,10 +358,10 @@ function unsupportedOf(
   if (x.result === "不评重来") return { kind: "中途重来", reason: `段末的结论是"${x.result}"` };
   if (x.stable && x.age === "a65") {
     const sick = A.find((a) => hasReason(a, "生病住院") && String(a.raw.eventDate ?? a.raw.date) >= x.segStart);
-    if (sick) return { kind: "中途重来", reason: `${sick.name}：65 岁以上稳定期里生病、住院回来，先问医生，能练的回起始期从第 1 周重新开始` };
+    if (sick) return { kind: "中途重来", reason: `${sick.raw.date} 的触发评估（生病住院）：65 岁以上稳定期里生病、住院回来，先问医生，能练的回起始期从第 1 周重新开始` };
   }
   const back = inSeg.find((a) => hasReason(a, "回起始期")) ?? afterBasis.find((a) => hasReason(a, "看完医生回来") || a.raw.doctorRestart === true);
-  if (back) return { kind: "回起始期的触发", reason: `${back.name}（${hasReason(back, "回起始期") ? "自己要求回起始期" : hasReason(back, "看完医生回来") ? "看完医生回来" : "医生建议从头来"}）` };
+  if (back) return { kind: "回起始期的触发", reason: `${back.raw.date} 的${back.raw.kind}评估（${hasReason(back, "回起始期") ? "自己要求回起始期" : hasReason(back, "看完医生回来") ? "看完医生回来" : "医生建议从头来"}）` };
   if (x.stable) {
     const limit = stableParam(templates.rules, x.code, "回起始期的中断天数")?.number;
     const g = gap(ctx, x.code, x.today);
@@ -383,6 +383,13 @@ export type OpenNextSegmentResult =
  * 照选的那一项写出新档案（不落盘：命令行、服务端各自写）。按给的开始日期在这里重算选项，不信调用方拼的；
  * `choose` 的培训期一定要本人答（trainingChoice），助手不代答。
  */
+/** 真实存在的日期（"2026-11-31" 格式对、却不存在，不能写进档案）。 */
+function realDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
 export function openNextSegment(
   bundle: ProfileBundle,
   templates: TemplateBundle,
@@ -390,7 +397,7 @@ export function openNextSegment(
 ): OpenNextSegmentResult {
   const pre = nextSegmentOptions(bundle, templates, { now: input.now, audit: input.audit });
   if (pre.status !== "ready" || !pre.start || !pre.basis) return { error: pre.message || "现在开不了下一段", code: "NOT_READY", issues: pre.blocked?.issues ?? [] };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.start) || input.start < pre.start.earliest || input.start > pre.start.latest) {
+  if (!realDate(input.start) || input.start < pre.start.earliest || input.start > pre.start.latest) {
     return { error: `开始日期要在 ${pre.start.earliest} 到 ${pre.start.latest} 之间`, code: "BAD_START", issues: [] };
   }
   const r = input.start === pre.start.suggested ? pre : nextSegmentOptions(bundle, templates, { now: input.now, audit: input.audit, start: input.start });

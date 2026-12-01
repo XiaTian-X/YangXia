@@ -11,6 +11,7 @@ import { loadTemplates, type MotionIndexEntry, type Templates } from "@yangxia/c
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState } from "../db/bundle.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
+import { invalidateCourseDayInTx } from "../domain/profile-ops.ts";
 
 export interface TemplatesSnapshot extends TemplateBundle {
   version: string;
@@ -114,10 +115,8 @@ export class TemplatesManager {
         for (const inv of invalid) {
           const rowId = byName.get(inv.name);
           if (!rowId) continue;
-          curDb.prepare(
-            "UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'",
-          ).run(inv.reason, now.toISOString(), rowId);
-          hit += 1;
+          // 拆成几部分的整天一起作废（只有一部分核对不过也一样）
+          hit += invalidateCourseDayInTx(curDb, pid, rowId, inv.reason, now.toISOString()).length;
         }
         if (hit > 0) {
           curDb.prepare("UPDATE profiles SET version = version + 1, updated_at = ? WHERE id = ?").run(now.toISOString(), pid);

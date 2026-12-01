@@ -803,7 +803,8 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
         tctx,
         this.name,
         pid,
-        "确认开下一段",
+        // 摘要里写明本人答的培训期（要 / 不要），不只放在明细里
+        `确认开下一段（${args.start} 开始）${typeof args.trainingChoice === "boolean" ? `：第 1 周的培训期本人答"${args.trainingChoice ? "要" : "不要"}"` : ""}`,
         args,
         () => {
           const db = tctx.ctx.getDb();
@@ -1171,6 +1172,10 @@ const publishCourseTool: BusinessToolDef<{
             notes: res.envelope.notes,
             checks: res.envelope.checks,
             warnings: res.warnings,
+            // 阶段 9：一天拆成几部分的，每一部分的名称、照成品做的项（拆成几部分、要当天练完，照这个转告）
+            ...(res.parts.length > 1
+              ? { parts: res.parts.map((p) => ({ courseRecordId: p.id, courseName: p.envelope.course.name, follow: p.envelope.follow, notes: p.envelope.notes })), partsNote: `这一天拆成 ${res.parts.length} 部分，要当天按顺序练完，算一次训练` }
+              : {}),
           },
         };
       };

@@ -423,10 +423,20 @@ export function exportProfileCourse(
     return { envelope: null, course: null, follow: [], notes: [], issues: pre, preGateFailed: true };
   }
   const seg = currentSegment(bundle.profile)!;
-  // 每次轮换按练过几次算：同一天同一节课的几部分只算一次
-  const sessionsDone = trainingCount(bundle.sessions
+  // 每次轮换按练过几次算：同一天同一节课的几部分只算一次；
+  // 今天拆成几部分只练了一部分的不算（重新发布这一天时，后面几部分照样用同一个选择）
+  const todayLocal = dateInZone(now, tz);
+  const dated = bundle.sessions
     .filter((s) => s.raw.course?.source?.day === input.day && s.raw.course?.source?.segment === seg.n)
-    .map((s) => ({ raw: s.raw, date: typeof s.raw?.startedAt === "string" ? dateInZone(new Date(s.raw.startedAt), tz) : "" })));
+    .map((s) => ({ raw: s.raw, date: typeof s.raw?.startedAt === "string" ? dateInZone(new Date(s.raw.startedAt), tz) : "" }));
+  // 练习记录只带课程 id 和 source：第几部分从 id 认（id 由 source 和第几部分算出来）
+  const partOf = (x: { raw: any }) => {
+    const c = x.raw?.course;
+    return typeof c?.id === "string" && c.source ? coursePartOf(c.id, c.source) ?? undefined : undefined;
+  };
+  const todayParts = dated.filter((x) => x.date === todayLocal && (partOf(x)?.of ?? 1) > 1);
+  const halfDone = todayParts.length > 0 && new Set(todayParts.map((x) => partOf(x)!.n)).size < Math.max(...todayParts.map((x) => partOf(x)!.of));
+  const sessionsDone = trainingCount(halfDone ? dated.filter((x) => !todayParts.includes(x)) : dated);
   const half = input.half === true;
   const ctx = buildAssessContext(bundle, templates, { now });
   const wkStart = (bundle.profile.segments as any[]).filter((s) => s.n === seg.n && s.week === input.week).pop()?.start;

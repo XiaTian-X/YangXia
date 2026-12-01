@@ -2,7 +2,7 @@
 // 参数全部来自模板 rules.json 的 assess、nextRound、habits（content/rules/评估.md、下一轮.md、打卡.md），
 // BMI 切点来自 manifest 的官方参数（BMI_CN、WEIGHT_LOW_CN）。结论由这里重算，评估记录里写的结论对不上就报错。
 // 稳定期（阶段 3）：周期末结论照 rules.json 的 stable.nextCycle 重算；进稳定期的两条路、有氧稳态 / 间歇（cardio）也在这里。
-import { masteryConclusion, masteryIssues } from "./training.ts";
+import { masteryConclusion, masteryIssues, sortRecords } from "./training.ts";
 import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
 import type { Manifest } from "./manifest.ts";
 import { habitPassWeeks, type PlansData, ROUND_WEEKS, roundWeek, type RulesData, stableParam } from "./plan.ts";
@@ -543,8 +543,16 @@ export function doctorNeed(ctx: AssessContext): { needed: boolean; ok: boolean; 
 function masteryCheck(ctx: AssessContext, f: AssessFile): Issue[] {
   const out = masteryIssues(ctx, f);
   const want = masteryConclusion(ctx, f);
-  if (f.raw.conclusion !== undefined && want && !sameJson(f.raw.conclusion, want)) {
+  const c = f.raw.conclusion;
+  if (c === undefined || !want) return out;
+  // 只核对"掌握 / 没掌握"：照评估那一刻锁成否的项（存下的 blocked）重算；next、attempt 跟着之后的复盘、档案现算，不逐字比
+  const stored = Array.isArray(c.blocked) ? (c.blocked as string[]) : [];
+  const atTime = masteryConclusion(ctx, f, { blocked: stored });
+  if (!atTime || c.result !== atTime.result) {
     out.push({ level: "error", path: `${f.name} conclusion`, message: `写的结论和按规则重算的不一致：应该是 ${JSON.stringify(want)}（用 npm run course -- assess 算）`, code: "CONCLUSION_MISMATCH" });
+  } else if (c.result !== want.result || !sameJson([...stored].sort(), [...((want.blocked as string[] | undefined) ?? [])].sort())) {
+    // 评估以后才补传的练习记录改了要领那一项：结论照评估那一刻的，提醒一句
+    out.push({ level: "warning", path: `${f.name} conclusion`, message: `评估以后补传的练习记录里有动作最后一次记的是"做不到下限"一类的感受：照现在的记录应该是 ${JSON.stringify(want.result)}；结论照评估那一刻的，下一次训练先照要领卡练稳` });
   }
   return out;
 }
@@ -794,12 +802,9 @@ export function cycleHold(ctx: AssessContext, n: number): boolean {
  * 第 n 段最后一份段末 / 周期末评估（按日期，同一天按先后）：开下一段、核对下一段都照这一份（9-0 子方案 2.1）。
  */
 export function lastEndRecord(assessments: AssessFile[], kind: "段末" | "周期末", n: number): AssessFile | undefined {
-  return assessments
-    .filter((a) => a.raw?.kind === kind && a.raw.segment === n)
-    .map((a, i) => ({ a, i }))
-    .sort((x, y) => (x.a.raw.date === y.a.raw.date ? x.i - y.i : String(x.a.raw.date) < String(y.a.raw.date) ? -1 : 1))
-    .pop()?.a;
+  return sortRecords(assessments.filter((a) => a.raw?.kind === kind && a.raw.segment === n)).pop();
 }
+
 
 /**
  * 整个档案目录的评估核对（profile check、course export、course check --profile 之前都跑）：

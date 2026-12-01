@@ -93,19 +93,24 @@ fun TodayScreen(
     focusCourseId: String? = null,
     /** 选中的课显示出来了：后台先把时间轴算好，开练不用等。 */
     onCourseShown: (CachedCourseEntity) -> Unit = {},
-    /** 阶段 9：拆成几部分的课，今天已经练完的部分（课程记录 id）。 */
-    donePartsToday: Set<String> = emptySet(),
+    /** 阶段 9：拆成几部分的课，本机日期今天练完了哪几部分、哪一部分练的时候不舒服。 */
+    partsToday: PartsToday = PartsToday(),
 ) {
+    val donePartsToday = partsToday.done
     val activeCourses = courses.filter { it.status == "active" }
     val invalidatedCourses = courses.filter { it.status != "active" }
     // 阶段 9：一天拆成几部分的按天归在一起（选天，不选部分）；几部分按顺序练，练完前一部分才开后一部分
     val groups = remember(activeCourses) { dayGroups(activeCourses) }
     var selectedId by remember(focusCourseId) { mutableStateOf(focusCourseId) }
     val group = groups.firstOrNull { g -> g.any { it.courseRecordId == selectedId } } ?: groups.firstOrNull()
-    val nextIdx = group?.indexOfFirst { it.courseRecordId !in donePartsToday } ?: -1
-    val allPartsDone = group != null && group.size > 1 && nextIdx < 0
-    val selected = group?.let { g -> if (g.size > 1) g.getOrNull(nextIdx) ?: g.last() else g.first() }
-    val isParted = group != null && group.size > 1
+    val isParted = group != null && (group.size > 1 || group.first().parts > 1)
+    // 几部分不全（有一部分作废了、或只同步到一部分）：不能开练，免得跳过一部分
+    val incomplete = group != null && groupIncomplete(group)
+    // 有一部分练的时候疼痛、头晕、胸闷：这一天剩下的部分不练
+    val stoppedToday = isParted && group!!.any { it.courseRecordId in partsToday.stopped }
+    val nextIdx = if (stoppedToday || incomplete) -1 else group?.indexOfFirst { it.courseRecordId !in donePartsToday } ?: -1
+    val allPartsDone = isParted && !stoppedToday && !incomplete && nextIdx < 0
+    val selected = group?.let { g -> if (isParted) g.getOrNull(nextIdx) ?: g.last() else g.first() }
     val env = remember(selected?.courseRecordId, selected?.envelopeJson) {
         selected?.let { c -> runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull() }
     }
@@ -117,8 +122,8 @@ fun TodayScreen(
     val answers = remember(selected?.courseRecordId) { mutableStateMapOf<Int, Boolean>() }
     // 65 岁以上一律每次问摔倒：信封里没带的（迁移之前发的课）用同一句兜底
     val a65 = env?.course?.age == "a65" || activeProfile?.age == "a65"
-    // 练前确认只在一天的第 1 部分问（后面几部分当天接着练）
-    val checks = if (isParted && (selected?.part ?: 1) > 1) emptyList() else env?.checks.orEmpty().let { cs ->
+    // 练前确认每一部分开练前都问（用户 2026-12-01 定：上午练完第 1 部分、中午差点摔倒，晚上开第 2 部分也要问到）
+    val checks = env?.checks.orEmpty().let { cs ->
         if (a65 && cs.none { it.kind == "fall" }) listOf(PreSessionCheckDto.FALL_FALLBACK) + cs else cs
     }
     val stopCheck = checks.withIndex().firstOrNull { (i, c) -> c.blocks(answers[i]) }?.value
@@ -208,7 +213,7 @@ fun TodayScreen(
                     }
                 }
 
-                val partMinutes = if (isParted) group!!.map { c -> partMinutesOf(c) } else emptyList()
+                val partMinutes = remember(group) { if (isParted) group!!.map { c -> partMinutesOf(c) } else emptyList() }
                 CourseHead(
                     course = selected,
                     env = env,
@@ -217,13 +222,13 @@ fun TodayScreen(
                     totalLabel = isParted,
                 )
                 trainingLine(env, selected, activeProfile)?.let { TrainingLineCard(it) }
-                if (isParted) PartsCard(parts = group!!, minutes = partMinutes, done = donePartsToday, nextIdx = nextIdx)
+                if (isParted) PartsCard(parts = group!!, minutes = partMinutes, done = donePartsToday, nextIdx = nextIdx, stopped = stoppedToday, incomplete = incomplete)
 
                 if (checks.isNotEmpty()) {
                     ChecksCard(checks = checks, answers = answers, onAnswer = { i, v -> answers[i] = v })
                 }
 
-                if (!allPartsDone) env?.course?.blocks?.takeIf { it.isNotEmpty() }?.let { MovesSection(blocks = it) }
+                if (!allPartsDone && !stoppedToday) env?.course?.blocks?.takeIf { it.isNotEmpty() }?.let { MovesSection(blocks = it) }
 
                 val followItems = env?.followItems().orEmpty()
                 val notes = env?.noteLines().orEmpty()
@@ -243,7 +248,7 @@ fun TodayScreen(
                 Text("作废了的课（不能再练）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink2)
                 invalidatedCourses.forEach { ic ->
                     Banner(
-                        title = "第 ${ic.week} 周 ${ic.day} 日",
+                        title = "第 ${ic.week} 周 ${ic.day} 日${if (ic.parts > 1) " · 第 ${ic.part} 部分" else ""}",
                         body = "作废原因：${ic.invalidatedReason ?: "档案进度或模板改过了，用新发的课"}",
                         bg = YangXiaColors.WarnSoft, fg = YangXiaColors.Warn,
                     )
@@ -254,9 +259,11 @@ fun TodayScreen(
         if (selected != null && canWorkout) {
             StartBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
-                enabled = !busy && !unreadable && !unanswered && stopCheck == null && !allPartsDone,
+                enabled = !busy && !unreadable && !unanswered && stopCheck == null && !allPartsDone && !stoppedToday && !incomplete,
                 label = when {
                     unreadable -> "这节课读不出来：点「刷新」重新同步"
+                    incomplete -> "这一天的几部分不全：先点「刷新」"
+                    stoppedToday -> "今天先停下，剩下的部分不练"
                     allPartsDone -> "今天这几部分都练完了"
                     stopCheck != null -> "今天先不跟练"
                     unanswered -> "先回答上面的练前确认"
@@ -612,6 +619,24 @@ internal fun dayGroups(active: List<CachedCourseEntity>): List<List<CachedCourse
     return out.map { g -> g.sortedBy { it.part } }
 }
 
+/** 阶段 9：本机记的今天练完了哪几部分（课程记录 id）、哪几部分练的时候不舒服（这一天剩下的不练）。 */
+data class PartsToday(val done: Set<String> = emptySet(), val stopped: Set<String> = emptySet())
+
+/** 本机记录"课程记录 id|日期"或"课程记录 id|日期|stop"，只取 `today` 这一天的。 */
+internal fun partsToday(entries: Set<String>, today: String): PartsToday {
+    val todays = entries.map { it.split('|') }.filter { it.getOrNull(1) == today && it[0].isNotBlank() }
+    return PartsToday(
+        done = todays.map { it[0] }.toSet(),
+        stopped = todays.filter { it.getOrNull(2) == "stop" }.map { it[0] }.toSet(),
+    )
+}
+
+/** 一天拆成几部分的这一组不全（部分号不是 1 到 parts）：有一部分作废了，或者只同步到一部分。 */
+internal fun groupIncomplete(g: List<CachedCourseEntity>): Boolean {
+    val of = g.firstOrNull()?.parts ?: return false
+    return of > 1 && g.map { it.part } != (1..of).toList()
+}
+
 private fun partMinutesOf(c: CachedCourseEntity): Int? =
     runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson).minutes }.getOrNull() ?: minutesOf(c)
 
@@ -651,7 +676,7 @@ private fun TrainingLineCard(text: String) {
 }
 
 @Composable
-private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done: Set<String>, nextIdx: Int) {
+private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done: Set<String>, nextIdx: Int, stopped: Boolean = false, incomplete: Boolean = false) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -662,7 +687,7 @@ private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("今天拆成 ${parts.size} 部分", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+            Text("今天拆成 ${parts.first().parts} 部分", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
             Text(
                 "要当天练完",
                 fontSize = 12.sp,
@@ -671,8 +696,22 @@ private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done
                 modifier = Modifier.background(YangXiaColors.WarnSoft, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
+        if (incomplete) {
+            Text(
+                "这一天的几部分不全（有一部分作废了，或者还没同步到）：先点「刷新」；还不行，请家人在网页上重新发布这一天。",
+                fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Warn,
+                modifier = Modifier.testTag("today-parts-incomplete"),
+            )
+        }
+        if (stopped) {
+            Text(
+                "练的时候不舒服：今天先停下，剩下的部分不练。下次先不加量，照成品\"疼了怎么办\"处理。",
+                fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Danger,
+                modifier = Modifier.testTag("today-parts-stopped"),
+            )
+        }
         parts.forEachIndexed { i, c ->
-            val env = runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull()
+            val env = remember(c.envelopeJson) { runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull() }
             val moves = env?.course?.allItems().orEmpty().joinToString("、") { it.name }
             val isDone = c.courseRecordId in done
             val isNext = i == nextIdx
@@ -682,7 +721,7 @@ private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("today-part-${c.part}")
-                    .semantics { contentDescription = "第 ${c.part} 部分：${if (isDone) "今天练完了" else if (isNext) "接下来练这个" else "练完前一部分再开"}" }
+                    .semantics { contentDescription = "第 ${c.part} 部分：${if (isDone) "今天练完了" else if (isNext) "接下来练这个" else if (stopped) "今天不练" else "练完前一部分再开"}" }
                     .background(if (isNext) Color(0xFFF2F8F4) else if (locked) Color(0xFFF3F1EC) else YangXiaColors.Surface, RoundedCornerShape(14.dp))
                     .then(if (isNext) Modifier.border(1.5.dp, YangXiaColors.Accent, RoundedCornerShape(14.dp)) else Modifier)
                     .padding(10.dp),
@@ -700,7 +739,7 @@ private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done
                     if (moves.isNotBlank()) Text(moves, fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
                     if (follow.isNotEmpty()) Text("练完这一部分照成品做：${follow.joinToString("、")}", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
                     // 锁住的那一部分：原因单独一行放在动作下面，不和动作名抢一行的宽度（K60 上挤得把"平板"断成两行）
-                    if (locked) Text("练完第 ${c.part - 1} 部分再开", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Muted)
+                    if (locked) Text(if (stopped) "今天不练" else if (incomplete) "先刷新" else "练完第 ${c.part - 1} 部分再开", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Muted)
                 }
                 if (!locked) Text(
                     if (isDone) "练完了" else if (i == 0) "先练这个" else "接着练",

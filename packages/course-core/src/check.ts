@@ -421,7 +421,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   const seen = new Set<string>();
   // 上屏的要领卡、呼吸练习原文也跑不带白名单的红线（65 岁以上不出现憋气、屏息；13–17 岁照它的上屏红线）
   const cueTexts = course.blocks.flatMap((b) => b.items).flatMap((it) => (it.cues ? [it.cues.how, it.cues.points, it.cues.errors, it.cues.force, it.cues.breath ?? ""] : []));
-  const texts = [course.name, ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""]), ...cueTexts, course.coaching?.breathing?.text ?? "",
+  const texts = [course.name, ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""]), ...cueTexts, course.coaching?.breathing?.text ?? "", course.coaching?.breathing?.posture ?? "",
     ...(course.coaching?.breathing?.reminders ?? []).map((r) => r.text), ...(course.coaching?.explain?.reminders ?? []).map((r) => r.text)];
   for (const s of texts) {
     for (const w of redlineHits(m.redlines, course.age, s, false)) {

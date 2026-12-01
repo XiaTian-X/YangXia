@@ -88,6 +88,9 @@ data class MobileInvalidatedCourseDto(
     val week: Int = 1,
     val day: String = "",
     val half: Boolean = false,
+    /** 阶段 9：一天拆成几部分的，作废的是第几部分。 */
+    val part: Int = 1,
+    val parts: Int = 1,
     val invalidatedReason: String? = null,
     val updatedAt: String = "",
 )
