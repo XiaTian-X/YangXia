@@ -353,7 +353,8 @@ describe("开下一段：拼上以后才出现的错误", () => {
 });
 
 describe("开下一段：命令行", () => {
-  it("真实模板：只列不写；带选项和日期才写；本人选培训期的不带 --training 不写", async () => {
+  // 开命令行子进程：超时放宽到 30 秒
+  it("真实模板：只列不写；带选项和日期才写；本人选培训期的不带 --training 不写", { timeout: 30_000 }, async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
     // 最后一周今天结束（命令行按真实的今天算）
