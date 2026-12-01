@@ -44,6 +44,46 @@ data class CourseItemDto(
     val figure: String? = null,
     val note: String? = null,
     val quote: List<String> = emptyList(),
+    /** 阶段 9：要领卡（做法、要点、常见错误、发力、呼吸原文）。 */
+    val cues: CuesDto? = null,
+)
+
+@Serializable
+data class CuesDto(
+    val how: String = "",
+    val points: String = "",
+    val errors: String = "",
+    val force: String = "",
+    val breath: String? = null,
+)
+
+@Serializable
+data class ReminderDto(
+    val id: String = "",
+    val at: String? = null, // 讲解上的提醒："start" | "end"；呼吸练习上的没有
+    val text: String = "",
+)
+
+@Serializable
+data class BreathingDto(
+    val text: String = "",
+    val inhale: Int = 4,
+    val exhale: Int = 6,
+    val count: Int = 6,
+    val posture: String = "",
+    val reminders: List<ReminderDto>? = null,
+)
+
+@Serializable
+data class ExplainDto(
+    val charsPerSecond: Double = 4.0,
+    val reminders: List<ReminderDto>? = null,
+)
+
+@Serializable
+data class PartDto(
+    val n: Int = 1,
+    val of: Int = 1,
 )
 
 @Serializable
@@ -58,6 +98,12 @@ data class CourseBlockDto(
 data class CoachingDto(
     val floor: String? = null, // "pluck" | null
     val prefs: JsonObject? = null,
+    /** 阶段 9：按秒数的动作逐项下限（"pluck"）；培训期的内容；呼吸练习；讲解字速；第几部分。 */
+    val timedFloor: String? = null,
+    val training: Boolean? = null,
+    val breathing: BreathingDto? = null,
+    val explain: ExplainDto? = null,
+    val part: PartDto? = null,
 )
 
 @Serializable
@@ -122,6 +168,25 @@ data class EventViewDto(
     val side: String? = null, // "左侧" | "右侧" | null
     val sideSwitch: Boolean = false,
     val done: Boolean = false,
+    /** 阶段 9：开头的呼吸练习（这一口吸还是呼、第几次、一共几次、这一口还剩几秒）。 */
+    val practice: PracticeDto? = null,
+    /** 阶段 9：讲解（第几个动作、这一段还剩几秒、一共几秒）。 */
+    val explain: ExplainViewDto? = null,
+)
+
+@Serializable
+data class PracticeDto(
+    val phase: String = "inhale", // "inhale" | "exhale"
+    val n: Int = 1,
+    val of: Int = 1,
+    val secLeft: Int = 0,
+)
+
+@Serializable
+data class ExplainViewDto(
+    val itemIndex: Int = 0,
+    val secLeft: Int = 0,
+    val total: Int = 0,
 )
 
 @Serializable
@@ -131,7 +196,7 @@ data class TimelineEventDto(
     val bpm: Int = 60,
     val cueType: String = "none",
     val style: String = "bell",
-    val state: String = "prep", // "prep" | "action" | "rest"
+    val state: String = "prep", // "prep" | "action" | "rest" | "breathing" | "explain"
     val display: String = "",
     val tag: String = "",
     val label: String = "",
@@ -150,6 +215,8 @@ data class TimelineEventDto(
     val phaseGroup: String = "",
     val itemIndex: Int = 0,
     val view: EventViewDto = EventViewDto(),
+    /** 阶段 9：有系统语音时念的原文（呼吸练习、讲解的第一拍）；离线词表说不出，不进 voice。 */
+    val narration: String? = null,
 )
 
 @Serializable

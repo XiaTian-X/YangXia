@@ -4,7 +4,7 @@
 import { courseClips, courseItems, motionAt, spanAt, usableClip, type MotionClip } from "./figure-motion.ts";
 import { breathOf, fmtClock, liveFrame, parseStage, segTitle, stageSpan, unitsOf } from "./live-view.ts";
 import { buildSession, setsDoneFromPlayed, type SessionInput } from "./session.ts";
-import { applyFloor, breathFloor, DEFAULT_SETTINGS, mergeSettings, normalizeSettings, settingsOf } from "./settings.ts";
+import { applyFloor, breathFloor, DEFAULT_SETTINGS, lockTraining, mergeSettings, normalizeSettings, settingsOf } from "./settings.ts";
 import { buildTimeline, itemSpec, type Timeline, type TimelineEvent } from "./timeline.ts";
 import type { Course, PlaybackSettings } from "./types.ts";
 import { validateCourse } from "./validate.ts";
@@ -44,7 +44,7 @@ export function buildPlayerPlan(
     ...normalizeSettings(userPatch),
   };
   const floor = breathFloor(course);
-  const effectiveSettings = applyFloor(merged, floor);
+  const effectiveSettings = applyFloor(lockTraining(merged, course), floor);
   const tl = buildTimeline(course, { settings: effectiveSettings, voiceDuration: estimateVoiceSeconds });
   const events: PlayerTimelineEvent[] = tl.events.map((ev) => ({
     ...ev,
