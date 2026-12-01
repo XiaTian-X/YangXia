@@ -123,6 +123,10 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     // 照成品做的几项照原顺序分到对应的那一部分：每一项只出现在一部分里
     const follows = mine.flatMap((c: any) => c.envelope.follow.map((f: any) => f.name));
     expect(new Set(follows).size).toBe(follows.length);
+    // 手机 today：课程带第几部分；档案带"保留培训期提示"（第 1 周练满 3 遍没掌握）
+    const today = await (await call(`/api/mobile/today?profileId=${pid}`)).json();
+    expect(today.profile.training).toMatchObject({ week: 3, afterMax: true, attempt: 3 });
+    expect(today.activeCourses.filter((c: any) => c.day === published.day).map((c: any) => c.part).sort()).toEqual(parts.map((_, i) => i + 1));
     // 作废其中一部分：整天几部分一起作废
     const inv = await call(`/api/profiles/${pid}/courses/${mine[0].id}/invalidate`, "POST", { reason: "换一天练" });
     expect(inv.status).toBe(200);

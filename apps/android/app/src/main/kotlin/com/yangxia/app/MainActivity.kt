@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 val creds by vm.creds.collectAsState()
                 val profiles by vm.profiles.collectAsState()
                 val courses by vm.courses.collectAsState()
+                val donePartsToday by vm.donePartsToday.collectAsState()
                 val pendingSessions by vm.pendingSessions.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
@@ -142,6 +143,7 @@ class MainActivity : ComponentActivity() {
                             onCourseShown = { vm.prepareCourse(it) },
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
+                            donePartsToday = donePartsToday,
                         )
 
                         AppScreen.WORKOUT -> WorkoutScreen(
@@ -169,6 +171,8 @@ class MainActivity : ComponentActivity() {
                                         WorkoutPlaybackBus.resetToIdle()
                                         vm.backToToday()
                                     },
+                                    nextPartMinutes = vm.nextPartMinutes(workoutState.courseRecordId),
+                                    onSubmitAndContinue = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true) },
                                 )
                             } else {
                                 vm.backToToday()

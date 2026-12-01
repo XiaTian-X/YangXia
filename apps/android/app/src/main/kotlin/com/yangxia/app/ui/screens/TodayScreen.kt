@@ -93,11 +93,19 @@ fun TodayScreen(
     focusCourseId: String? = null,
     /** 选中的课显示出来了：后台先把时间轴算好，开练不用等。 */
     onCourseShown: (CachedCourseEntity) -> Unit = {},
+    /** 阶段 9：拆成几部分的课，今天已经练完的部分（课程记录 id）。 */
+    donePartsToday: Set<String> = emptySet(),
 ) {
     val activeCourses = courses.filter { it.status == "active" }
     val invalidatedCourses = courses.filter { it.status != "active" }
+    // 阶段 9：一天拆成几部分的按天归在一起（选天，不选部分）；几部分按顺序练，练完前一部分才开后一部分
+    val groups = remember(activeCourses) { dayGroups(activeCourses) }
     var selectedId by remember(focusCourseId) { mutableStateOf(focusCourseId) }
-    val selected = activeCourses.firstOrNull { it.courseRecordId == selectedId } ?: activeCourses.firstOrNull()
+    val group = groups.firstOrNull { g -> g.any { it.courseRecordId == selectedId } } ?: groups.firstOrNull()
+    val nextIdx = group?.indexOfFirst { it.courseRecordId !in donePartsToday } ?: -1
+    val allPartsDone = group != null && group.size > 1 && nextIdx < 0
+    val selected = group?.let { g -> if (g.size > 1) g.getOrNull(nextIdx) ?: g.last() else g.first() }
+    val isParted = group != null && group.size > 1
     val env = remember(selected?.courseRecordId, selected?.envelopeJson) {
         selected?.let { c -> runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull() }
     }
@@ -109,7 +117,8 @@ fun TodayScreen(
     val answers = remember(selected?.courseRecordId) { mutableStateMapOf<Int, Boolean>() }
     // 65 岁以上一律每次问摔倒：信封里没带的（迁移之前发的课）用同一句兜底
     val a65 = env?.course?.age == "a65" || activeProfile?.age == "a65"
-    val checks = env?.checks.orEmpty().let { cs ->
+    // 练前确认只在一天的第 1 部分问（后面几部分当天接着练）
+    val checks = if (isParted && (selected?.part ?: 1) > 1) emptyList() else env?.checks.orEmpty().let { cs ->
         if (a65 && cs.none { it.kind == "fall" }) listOf(PreSessionCheckDto.FALL_FALLBACK) + cs else cs
     }
     val stopCheck = checks.withIndex().firstOrNull { (i, c) -> c.blocks(answers[i]) }?.value
@@ -183,28 +192,38 @@ fun TodayScreen(
 
             if (selected != null && canWorkout) {
                 // 同时发了几天的课：先选练哪一天
-                if (activeCourses.size > 1) {
+                if (groups.size > 1) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        activeCourses.forEach { c ->
+                        groups.forEach { g ->
+                            val c = g.first()
                             FilterChip(
-                                selected = c.courseRecordId == selected.courseRecordId,
+                                selected = g === group,
                                 onClick = { selectedId = c.courseRecordId },
-                                label = { Text("第 ${c.week} 周 ${c.day} 日${if (c.half) " 半量" else ""}") },
+                                label = { Text("第 ${c.week} 周 ${c.day} 日${if (c.half) " 半量" else ""}${if (g.size > 1) " · ${g.size} 部分" else ""}") },
                             )
                         }
                     }
                 }
 
-                CourseHead(course = selected, env = env, minutes = minutes)
+                val partMinutes = if (isParted) group!!.map { c -> partMinutesOf(c) } else emptyList()
+                CourseHead(
+                    course = selected,
+                    env = env,
+                    minutes = if (isParted) partMinutes.filterNotNull().takeIf { it.size == group!!.size }?.sum() else minutes,
+                    trainingTag = trainingTag(env, selected, activeProfile),
+                    totalLabel = isParted,
+                )
+                trainingLine(env, selected, activeProfile)?.let { TrainingLineCard(it) }
+                if (isParted) PartsCard(parts = group!!, minutes = partMinutes, done = donePartsToday, nextIdx = nextIdx)
 
                 if (checks.isNotEmpty()) {
                     ChecksCard(checks = checks, answers = answers, onAnswer = { i, v -> answers[i] = v })
                 }
 
-                env?.course?.blocks?.takeIf { it.isNotEmpty() }?.let { MovesSection(blocks = it) }
+                if (!allPartsDone) env?.course?.blocks?.takeIf { it.isNotEmpty() }?.let { MovesSection(blocks = it) }
 
                 val followItems = env?.followItems().orEmpty()
                 val notes = env?.noteLines().orEmpty()
@@ -235,11 +254,14 @@ fun TodayScreen(
         if (selected != null && canWorkout) {
             StartBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
-                enabled = !busy && !unreadable && !unanswered && stopCheck == null,
+                enabled = !busy && !unreadable && !unanswered && stopCheck == null && !allPartsDone,
                 label = when {
                     unreadable -> "这节课读不出来：点「刷新」重新同步"
+                    allPartsDone -> "今天这几部分都练完了"
                     stopCheck != null -> "今天先不跟练"
                     unanswered -> "先回答上面的练前确认"
+                    isParted && (selected.part) > 1 -> "接着练第 ${selected.part} 部分"
+                    isParted -> "开始第 1 部分"
                     else -> "开始跟练"
                 },
                 onClick = { onStartCourse(selected) },
@@ -276,7 +298,7 @@ private fun TodayHeader(activeProfile: CachedProfileEntity?, busy: Boolean, onRe
 }
 
 @Composable
-private fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, minutes: Int?) {
+private fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, minutes: Int?, trainingTag: Pair<String, Boolean>? = null, totalLabel: Boolean = false) {
     val src = env?.course?.source
     val items = env?.course?.allItems().orEmpty()
     val sets = env?.course?.blocks.orEmpty().filter { it.kind != "circuit" }.flatMap { b -> b.items.map { it.sets ?: 1 } }.distinct()
@@ -287,15 +309,32 @@ private fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, mi
             fontSize = 13.sp,
             color = YangXiaColors.Ink2,
         )
-        Text(
-            "第 ${course.week} 周 · ${course.day} 日${if (course.half) "（半量）" else ""}",
-            fontSize = 30.sp,
-            lineHeight = 36.sp,
-            fontWeight = FontWeight.Black,
-            color = YangXiaColors.Ink,
-        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "第 ${course.week} 周 · ${course.day} 日${if (course.half) "（半量）" else ""}",
+                fontSize = 30.sp,
+                lineHeight = 36.sp,
+                fontWeight = FontWeight.Black,
+                color = YangXiaColors.Ink,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            if (trainingTag != null) {
+                val (label, solid) = trainingTag
+                Text(
+                    label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (solid) Color.White else YangXiaColors.InhaleInk,
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .testTag("today-training-tag")
+                        .background(if (solid) YangXiaColors.Accent else YangXiaColors.InhaleSoft, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (minutes != null) Text("约 $minutes 分钟", fontSize = 14.sp, color = YangXiaColors.Ink2)
+            if (minutes != null) Text(if (totalLabel) "一共约 $minutes 分钟" else "约 $minutes 分钟", fontSize = 14.sp, color = YangXiaColors.Ink2)
             if (items.isNotEmpty()) Text("${items.size} 个跟练动作", fontSize = 14.sp, color = YangXiaColors.Ink2)
             if (sets.size == 1 && items.isNotEmpty()) Text("每个 ${sets[0]} 组", fontSize = 14.sp, color = YangXiaColors.Ink2)
         }
@@ -558,5 +597,119 @@ private fun StartBar(modifier: Modifier, enabled: Boolean, label: String, onClic
         ) {
             Text(if (enabled) "▶  $label" else label, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         }
+    }
+}
+
+// ---------------- 阶段 9：培训期标记、拆成几部分 ----------------
+
+/** 一天拆成几部分的归成一组（同一段、同一周、同一天、半量与否），组里按第几部分排；不拆的一节一组。 */
+internal fun dayGroups(active: List<CachedCourseEntity>): List<List<CachedCourseEntity>> {
+    val out = mutableListOf<MutableList<CachedCourseEntity>>()
+    for (c in active) {
+        val g = if (c.parts > 1) out.firstOrNull { x -> x.first().let { it.parts > 1 && it.segment == c.segment && it.week == c.week && it.day == c.day && it.half == c.half } } else null
+        if (g != null) g.add(c) else out.add(mutableListOf(c))
+    }
+    return out.map { g -> g.sortedBy { it.part } }
+}
+
+private fun partMinutesOf(c: CachedCourseEntity): Int? =
+    runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson).minutes }.getOrNull() ?: minutesOf(c)
+
+/** 培训期的课标"培训期 · 第 N 遍"（第几遍照服务端给的这一周）；用完次数以后保留提示的周标"保留培训期提示"。第二个值：实心绿。 */
+private fun trainingTag(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: CachedProfileEntity?): Pair<String, Boolean>? {
+    if (env?.course?.coaching?.training != true) return null
+    val now = p?.trainingAttempt?.takeIf { p.trainingSegment == c.segment && p.trainingWeek == c.week }
+    return when {
+        now != null && p.trainingAfterMax -> "保留培训期提示" to false
+        now != null -> "培训期 · 第 $now 遍" to true
+        c.week == 1 -> "培训期" to true
+        else -> "保留培训期提示" to false
+    }
+}
+
+private fun trainingLine(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: CachedProfileEntity?): String? {
+    val co = env?.course?.coaching ?: return null
+    if (co.training != true) return null
+    val b = co.breathing
+    val sec = b?.let { (it.inhale + it.exhale) * it.count }
+    val now = p?.trainingAttempt?.takeIf { p.trainingSegment == c.segment && p.trainingWeek == c.week }
+    return if (c.week > 1 || (now != null && p.trainingAfterMax)) {
+        "第 1 周练了${if (now != null) " $now 遍" else "几遍"}还没掌握：这一段的课照样先做呼吸练习，每个动作第一组前先讲要领"
+    } else {
+        "这一周是培训期：开头先做${if (sec != null) " $sec 秒" else ""}呼吸练习，每个动作第一组前先讲要领，讲完自动开始"
+    }
+}
+
+@Composable
+private fun TrainingLineCard(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("today-training-line").background(YangXiaColors.InhaleSoft, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(text, fontSize = 14.sp, lineHeight = 22.sp, color = YangXiaColors.InhaleInk)
+    }
+}
+
+@Composable
+private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done: Set<String>, nextIdx: Int) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("today-parts")
+            .background(YangXiaColors.Surface, RoundedCornerShape(18.dp))
+            .border(1.dp, YangXiaColors.CardLine, RoundedCornerShape(18.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("今天拆成 ${parts.size} 部分", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+            Text(
+                "要当天练完",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = YangXiaColors.WarnInk,
+                modifier = Modifier.background(YangXiaColors.WarnSoft, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+        parts.forEachIndexed { i, c ->
+            val env = runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull()
+            val moves = env?.course?.allItems().orEmpty().joinToString("、") { it.name }
+            val isDone = c.courseRecordId in done
+            val isNext = i == nextIdx
+            val locked = !isDone && !isNext
+            val follow = env?.followItems().orEmpty().map { it.first }.filter { it.isNotBlank() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("today-part-${c.part}")
+                    .semantics { contentDescription = "第 ${c.part} 部分：${if (isDone) "今天练完了" else if (isNext) "接下来练这个" else "练完前一部分再开"}" }
+                    .background(if (isNext) Color(0xFFF2F8F4) else if (locked) Color(0xFFF3F1EC) else YangXiaColors.Surface, RoundedCornerShape(14.dp))
+                    .then(if (isNext) Modifier.border(1.5.dp, YangXiaColors.Accent, RoundedCornerShape(14.dp)) else Modifier)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.size(30.dp).background(if (isNext) YangXiaColors.Accent else if (isDone) YangXiaColors.AccentSoft else Color(0xFFE4E0D7), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (isDone) "✓" else if (locked) "锁" else "${c.part}", fontSize = if (locked) 11.sp else 14.sp, fontWeight = FontWeight.Bold, color = if (isNext) Color.White else if (isDone) YangXiaColors.AccentStrong else YangXiaColors.Muted)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("第 ${c.part} 部分${minutes.getOrNull(i)?.let { " · 约 $it 分钟" } ?: ""}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (locked) YangXiaColors.Ink2 else YangXiaColors.Ink)
+                    if (moves.isNotBlank()) Text(moves, fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                    if (follow.isNotEmpty()) Text("练完这一部分照成品做：${follow.joinToString("、")}", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                    // 锁住的那一部分：原因单独一行放在动作下面，不和动作名抢一行的宽度（K60 上挤得把"平板"断成两行）
+                    if (locked) Text("练完第 ${c.part - 1} 部分再开", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Muted)
+                }
+                if (!locked) Text(
+                    if (isDone) "练完了" else if (i == 0) "先练这个" else "接着练",
+                    fontSize = 12.sp,
+                    fontWeight = if (isNext) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isNext) YangXiaColors.AccentStrong else YangXiaColors.Ink2,
+                )
+            }
+        }
+        Text("几部分算一次训练；热身、拉伸每部分都照成品做。", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
     }
 }

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
@@ -114,6 +115,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val workoutState = WorkoutPlaybackBus.state
+
+    /** 阶段 9：拆成几部分的课，今天已经练完的部分（课程记录 id，只看本机日期今天的）。 */
+    val donePartsToday: StateFlow<Set<String>> = repo.prefsStore.donePartsFlow.map { set ->
+        val today = java.time.LocalDate.now().toString()
+        set.filter { it.substringAfter('|') == today }.map { it.substringBefore('|') }.toSet()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     /** 试听专用纯离线音频引擎（复用单实例、不绑定 TTS，onCleared 统一释放，避免反复点击泄漏线程/服务）。 */
     private val sampleAudioEngine by lazy { AndroidAudioEngine(getApplication(), enableTts = false) }
@@ -323,6 +330,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 拆成几部分的课：下一部分约几分钟（服务端照本人播放偏好算的；没有就不写）。 */
+    fun nextPartMinutes(courseRecordId: String): Int? {
+        val list = courses.value
+        val cur = list.firstOrNull { it.courseRecordId == courseRecordId } ?: return null
+        val next = list.firstOrNull {
+            it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == cur.part + 1
+        } ?: return null
+        return runCatching { repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), next.envelopeJson).minutes }.getOrNull()
+    }
+
     fun finishWorkoutEarly() {
         WorkoutPlaybackBus.stopAndFinish(getApplication())
     }
@@ -341,7 +358,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 练完保存：完成组数照实际播放过的算（不手改）；perItem 是每个动作的感受、还能做几下、当场退回。 */
-    fun submitSummary(symptoms: List<String>, feel: String, note: String, perItem: Map<Int, com.yangxia.app.ui.screens.ItemNote>) {
+    fun submitSummary(symptoms: List<String>, feel: String, note: String, perItem: Map<Int, com.yangxia.app.ui.screens.ItemNote>, continueNextPart: Boolean = false) {
         viewModelScope.launch {
             _busy.value = true
             clearBanner()
@@ -370,8 +387,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     note = note,
                     perItemJson = com.yangxia.app.ui.screens.perItemToJson(perItem),
                 )
+                // 拆成几部分的课：记下这一部分今天练完了；没有不适、选了接着练的，直接开下一部分（练前确认只在第 1 部分问）
+                val part = course.coaching?.part?.takeIf { it.of > 1 }
+                val cur = repo.db.courseDao().getByRecordId(st.courseRecordId)
+                if (part != null) repo.prefsStore.markPartDone(st.courseRecordId, java.time.LocalDate.now().toString())
+                val nextPart = if (part != null && cur != null && continueNextPart && symptoms.isEmpty() && part.n < part.of) {
+                    repo.db.courseDao().listByProfile(st.profileId).firstOrNull {
+                        it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == part.n + 1
+                    }
+                } else null
                 WorkoutPlaybackBus.resetToIdle()
                 _screen.value = AppScreen.TODAY
+                if (nextPart != null) {
+                    _busy.value = false
+                    startCourse(nextPart)
+                    return@runCatching
+                }
                 _message.value = when {
                     report.syncedCount > 0 -> "练习记录已保存并同步至服务端"
                     report.clockSkewBlocked -> "记录已离线保存，但手机时间超前导致同步被拒，请先校准系统时间"

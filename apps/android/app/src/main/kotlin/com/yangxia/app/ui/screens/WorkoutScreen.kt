@@ -125,6 +125,25 @@ fun WorkoutScreen(
     }
     val leftText = formatClock(frame?.left ?: 0.0)
 
+    // 阶段 9：培训期的课开头的呼吸练习、动作前的讲解各一屏（设计稿"呼吸练习""讲解"）
+    val evNow = remember(timeline, state.elapsedSec) {
+        timeline?.let { tl -> tl.events.getOrNull(LiveViewMath.eventIndexAt(tl.events, state.elapsedSec)) }
+    }
+    if (frame != null && course != null && evNow != null) {
+        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish)
+        val practice = evNow.view.practice
+        val explain = evNow.view.explain
+        if (frame.mode == "breathing" && practice != null) {
+            BreathingPracticePanel(frame, course, practice.n, practice.of, chrome)
+            return
+        }
+        if (frame.mode == "explain" && explain != null) {
+            val left = (explain.secLeft - (state.elapsedSec - evNow.time)).coerceAtLeast(0.0)
+            ExplainPanel(frame, course, explain.itemIndex, explain.total - left, explain.total, figure, motionRawMap, chrome)
+            return
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -231,7 +250,7 @@ private fun TitleBlock(frame: LiveFrame?, titleSp: Int, modifier: Modifier = Mod
 }
 
 @Composable
-private fun LeftClock(leftText: String) {
+internal fun LeftClock(leftText: String) {
     Column(horizontalAlignment = Alignment.End, modifier = Modifier.testTag("workout-left")) {
         Text("还剩", color = YangXiaColors.WorkoutInkMuted, fontSize = 12.sp)
         Text(leftText, color = YangXiaColors.WorkoutInk, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -240,7 +259,7 @@ private fun LeftClock(leftText: String) {
 
 /** 结束要在 3 秒内再点一次（防做动作时误碰）。 */
 @Composable
-private fun EndButton(onFinish: () -> Unit) {
+internal fun EndButton(onFinish: () -> Unit) {
     var armed by remember { mutableStateOf(false) }
     LaunchedEffect(armed) {
         if (armed) {
@@ -267,7 +286,7 @@ private fun EndButton(onFinish: () -> Unit) {
 }
 
 @Composable
-private fun SegmentBar(fills: List<Float>) {
+internal fun SegmentBar(fills: List<Float>) {
     Row(modifier = Modifier.fillMaxWidth().testTag("workout-segments"), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         fills.forEach { f ->
             Box(
@@ -280,7 +299,7 @@ private fun SegmentBar(fills: List<Float>) {
 }
 
 @Composable
-private fun MotionLottieCard(
+internal fun MotionLottieCard(
     figure: FigureFrame?,
     rawJson: String?,
     fallbackNote: String,
@@ -379,7 +398,7 @@ private fun PhasePill(frame: LiveFrame?) {
 }
 
 @Composable
-private fun NextCard(next: String, stacked: Boolean) {
+internal fun NextCard(next: String, stacked: Boolean) {
     if (next.isBlank()) return
     if (stacked) {
         Column(
@@ -401,7 +420,7 @@ private fun NextCard(next: String, stacked: Boolean) {
 }
 
 @Composable
-private fun PauseButton(isPaused: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), height: Dp) {
+internal fun PauseButton(isPaused: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), height: Dp) {
     Button(
         onClick = onClick,
         modifier = modifier.height(height).testTag("workout-pause"),
@@ -414,7 +433,7 @@ private fun PauseButton(isPaused: Boolean, onClick: () -> Unit, modifier: Modifi
 }
 
 @Composable
-private fun StageButton(label: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier, height: Dp) {
+internal fun StageButton(label: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier, height: Dp) {
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,

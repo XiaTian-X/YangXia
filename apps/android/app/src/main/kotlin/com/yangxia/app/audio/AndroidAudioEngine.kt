@@ -217,6 +217,38 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
         playShortPcmAsync(cueExecutor, pcm, sampleRate, (volumePct / 100f).coerceIn(0f, 1f), interruptVoice = false)
     }
 
+    /** 正在用系统语音念讲解或呼吸练习的原文：这时短口令（吸、呼、数字）改走离线音频，不打断原文。 */
+    @Volatile var narrating: Boolean = false
+        private set
+    @Volatile private var narrationId: String? = null
+
+    /**
+     * 阶段 9：念讲解、呼吸练习的原文（只有系统中文语音能念；没有就返回 false，画面照样显示、时间照留）。
+     * 语速照常（1.0），不跟报数的节拍走。
+     */
+    fun speakNarration(text: String, volumePct: Int): Boolean {
+        if (volumePct <= 0 || !ttsChineseAvailable || text.isBlank()) return false
+        val engine = tts ?: return false
+        val id = "narration-" + UUID.randomUUID().toString()
+        narrationId = id
+        narrating = true
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) { if (utteranceId == narrationId) narrating = false }
+            @Deprecated("Deprecated in Android API")
+            override fun onError(utteranceId: String?) { if (utteranceId == narrationId) narrating = false }
+            override fun onError(utteranceId: String?, errorCode: Int) { if (utteranceId == narrationId) narrating = false }
+        })
+        engine.setSpeechRate(1.0f)
+        focusHelper.requestDuckFor(max(1000L, text.length * 250L))
+        val bundle = android.os.Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (volumePct / 100f).coerceIn(0f, 1f))
+        }
+        val ok = engine.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, bundle, id) == TextToSpeech.SUCCESS
+        if (!ok) narrating = false
+        return ok
+    }
+
     fun speak(
         text: String?,
         tokens: List<String>?,
@@ -226,7 +258,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
     ) {
         if (volumePct <= 0) return
         val cleanText = text?.replace("，", "")?.trim().orEmpty()
-        val useOffline = forceOffline || !ttsChineseAvailable
+        val useOffline = forceOffline || !ttsChineseAvailable || narrating
         if (!useOffline && cleanText.isNotEmpty()) {
             val engine = tts
             if (engine != null) {
@@ -277,6 +309,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
 
     fun stopAllPlayback() {
         runCatching { tts?.stop() }
+        narrating = false
         runCatching {
             activeVoiceTrack?.let {
                 if (it.playState == AudioTrack.PLAYSTATE_PLAYING) it.stop()

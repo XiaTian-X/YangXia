@@ -7,7 +7,7 @@ import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../
 import type { ServerContext } from "../context.ts";
 import type { CourseDbRow } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
-import { courseRowToEnvelope, submitMobileSessionOp, updatePlaybackOp } from "../domain/profile-ops.ts";
+import { courseRowToEnvelope, submitMobileSessionOp, trainingWeekNow, updatePlaybackOp } from "../domain/profile-ops.ts";
 
 const MotionsBatchSchema = z.object({
   ids: z.array(z.string().min(1).max(80)).max(60),
@@ -123,6 +123,14 @@ export function registerMobileRoutes(
         version: meta.version,
         hasConflict: meta.has_conflict === 1,
         conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+        // 阶段 9：现在这一周是培训期第几遍、或者用完次数以后保留提示的周（今天页标"培训期 · 第 N 遍"）
+        training: (() => {
+          try {
+            return trainingWeekNow(db, ctx.templates.current(), profileId, ctx.now());
+          } catch {
+            return null;
+          }
+        })(),
       },
       supported: true,
       declaration: DECLARATION,
