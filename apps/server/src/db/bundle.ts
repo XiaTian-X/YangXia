@@ -21,6 +21,9 @@ export interface CourseDbRow {
   week: number;
   day: string;
   half: number;
+  /** 阶段 9（迁移 4）：一天拆成几部分时这是第几部分、一共几部分（不拆的都是 1）。 */
+  part: number;
+  parts: number;
   status: "active" | "superseded" | "invalidated" | "archived";
   invalidated_reason: string | null;
   archived_segment: number | null;

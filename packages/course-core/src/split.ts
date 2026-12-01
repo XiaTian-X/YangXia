@@ -91,3 +91,15 @@ export function splitUnits(course: Course, maxSeconds: number): Course[] | null 
   }
   return null;
 }
+
+/**
+ * 照成品做、不在跟练里的几项（`at`：放在第几项动作之前，0 是最前面）分到拆开的几部分：照原顺序，
+ * `at` 落在哪一部分的动作范围里就放进哪一部分，最后一部分收尾（计划单和手机上每部分列的是同一份）。
+ */
+export function followOfPart<T extends { at?: number }>(follow: T[], parts: Course[], k: number): T[] {
+  let from = 0;
+  for (let i = 0; i < k; i++) from += parts[i].blocks.reduce((sum, b) => sum + b.items.length, 0);
+  const n = parts[k].blocks.reduce((sum, b) => sum + b.items.length, 0);
+  const last = k === parts.length - 1;
+  return follow.filter((x) => (x.at ?? 0) >= from && ((x.at ?? 0) < from + n || last));
+}

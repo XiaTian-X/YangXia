@@ -459,22 +459,28 @@ export function OnboardWizard({ isAdmin, members, onCreated, onCancel }: {
                     <div class="notice plain" key={k}><div class="muted">{k}</div><strong style={{ color: "var(--ink)" }}>{v}</strong></div>
                   ))}
                 </div>
-                {form?.training && (
-                  <div class="qbox" style={{ padding: "14px 16px" }}>
-                    <div class="h2" style={{ fontSize: "16px" }}>新手培训期</div>
-                    <div class="muted" style={{ margin: "6px 0 10px" }}>{form.training.text}</div>
-                    {trainingAsk ? (
-                      <>
-                        <div style={{ marginBottom: "8px" }}>有训练基础，第 1 周可以不做培训期。这一段第 1 周要不要做？（不答按不要）</div>
-                        <Pills label="这一段第 1 周要不要做培训期" value={trainingChoice}
-                          options={[{ value: "要", label: "要" }, { value: "不要", label: "不要" }]}
-                          onChange={(v) => setTrainingChoice(v as "要" | "不要")} />
-                      </>
-                    ) : (
-                      <strong>这一段第 1 周是培训期。</strong>
-                    )}
+                {form?.training && (trainingAsk ? (
+                  // 设计稿"建档向导里的同一问"：有基础的人问本人，不替本人答；不答按不要
+                  <div class="ask-box">
+                    <div class="stack" style={{ gap: "4px" }}>
+                      <h3>第 1 段的第 1 周要不要培训期？</h3>
+                      <div class="why">入门评估里最近 3 个月平均每周练力量 2 天以上，所以问本人；问过本人再选，没选按不要，一段开始以后不补、不撤。</div>
+                    </div>
+                    <div class="what">{form.training.text}</div>
+                    <div class="choice2" role="group" aria-label="这一段第 1 周要不要做培训期">
+                      <button type="button" class="choice" aria-pressed={trainingChoice === "要"} onClick={() => setTrainingChoice("要")}>
+                        <span class="t">要培训期</span><span class="s">开头呼吸练习、动作前讲解，周末做掌握评估</span>
+                      </button>
+                      <button type="button" class="choice" aria-pressed={trainingChoice === "不要"} onClick={() => setTrainingChoice("不要")}>
+                        <span class="t">不要</span><span class="s">照第 1 周的处方直接练</span>
+                      </button>
+                    </div>
                   </div>
-                )}
+                ) : (
+                  <div class="notice ok">
+                    <strong>这一段第 1 周是培训期。</strong> {form.training.text}
+                  </div>
+                ))}
                 <div class="muted">创建以后：到"排课中心"生成这一周的计划单、发布课程，用手机扫码绑定跟练。</div>
               </>
             )}

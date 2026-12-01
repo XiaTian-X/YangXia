@@ -10,7 +10,9 @@ export const EXPLAIN_MARGIN = 1.15;
  */
 export function explainText(c: CourseCues, reminders: CourseReminder[] = []): string {
   const at = (w: "start" | "end") => reminders.filter((r) => r.at === w).map((r) => r.text);
-  return [...at("start"), c.breath, c.how, c.points, c.errors, c.force, ...at("end")].filter((x): x is string => typeof x === "string" && x.length > 0).join("。");
+  // 一句本身已经用句末标点收尾的（呼吸节奏原文多以"。"结尾），不再补一个"。"，免得念出"。。"、多算一个字
+  const parts = [...at("start"), c.breath, c.how, c.points, c.errors, c.force, ...at("end")].filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
+  return parts.map((x, i) => (i === parts.length - 1 || /[。！？!?]$/.test(x) ? x : `${x}。`)).join("");
 }
 
 /** 一段讲解留几秒：字数（不算空白，标点照算：念的时候要停顿）÷ 每秒几个字 × 余量，向上取整。 */

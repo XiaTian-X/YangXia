@@ -5,12 +5,14 @@ import {
   buildAssessContext,
   intakeForm,
   masteryConclusion,
+  masteryLocked,
   nextWeekEntry,
   profileFromIntake,
   REVIEW_FORMAT,
   trainingIssues,
   trainingRule,
   week1Decision,
+  week1Passes,
   type TemplateBundle,
 } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
@@ -92,6 +94,14 @@ describe("第 1 周放行表（方案 4.2）", () => {
     // 第 3 遍还没掌握：照 afterMax 进第 2 周，写建议找谁
     const p3 = profile([w1(0), w1(1), w1(2)]);
     expect(week1Decision(ctxOf(t, p3, { assessments: [entry(0)] }), 2)).toMatchObject({ attempt: 3, next: "afterMax", refer: expect.any(String) });
+    // 用完次数：不能再练第 4 遍（profile check 拦下）；复盘侧栏列出每一遍
+    const p4 = profile([w1(0), w1(1), w1(2), w1(3)]);
+    expect(trainingIssues(ctxOf(t, p4, { assessments: [entry(0)] })).map((i) => i.message).join("\n")).toMatch(/已经练了 3 遍（最多 3 遍）：照规则进第 2 周/);
+    expect(week1Passes(ctxOf(t, p3, { assessments: [entry(0), three] }), 2)).toEqual([
+      { attempt: 1, start: day(0), end: day(6), mastery: "没掌握" },
+      { attempt: 2, start: day(7), end: day(13), mastery: "没做" },
+      { attempt: 3, start: day(14), end: day(20), mastery: "没做" },
+    ]);
     // 有不适：第几遍、掌握没有都只能重来
     const sick = { [`${day(0)}-第1周.json`]: { schema: REVIEW_FORMAT, start: day(0), week: 1, trainings: 3, symptoms: true, moves: [] } };
     expect(week1Decision(ctxOf(t, p1, { assessments: [entry(0), all], reviewData: sick }), 0)).toMatchObject({ symptoms: true, next: "repeat" });
@@ -122,6 +132,11 @@ describe("掌握评估的结论", () => {
     expect(masteryConclusion(feelCtx, mastery(1, day(0), ["covered", "breath", "form", "force"]) as never)).toMatchObject({ result: "掌握" }); // 最后一次不是"做不到下限"
     const badCtx = ctxOf(t, p, { assessments: [entry(0)], sessions: [sess(day(3), "做不到下限或后面几下变形")] });
     expect(masteryConclusion(badCtx, mastery(1, day(0), ["covered", "breath", "form", "force"]) as never)).toMatchObject({ result: "没掌握", blocked: ["form"] });
+    expect(masteryLocked(badCtx, "a18·home", day(0))).toEqual({ item: "form", feel: "做不到下限或后面几下变形", moves: ["squat"] });
+    expect(masteryLocked(feelCtx, "a18·home", day(0))).toBeNull();
+    // 按档案时区算哪一天：这一周第一天早上 7 点（UTC 是前一天 23 点）练的也算这一周
+    const early = ctxOf(t, p, { assessments: [entry(0)], sessions: [{ name: "打卡/early.json", raw: { startedAt: `${day(-1)}T23:00:00.000Z`, items: [{ exercise: "squat", setsPlanned: 2, setsDone: 2, feel: "做不到下限或后面几下变形" }] } }] });
+    expect(masteryLocked(early, "a18·home", day(0))?.moves).toEqual(["squat"]);
     const sp = profile([{ n: 1, type: "标准", week: 1, start: day(0), product: CHAIR, training: true }], { stage: "65 岁以上", age: "a65", venue: "chair", birth: "1956-05" });
     const sctx = ctxOf(t, sp);
     expect(masteryConclusion(sctx, mastery(1, day(0), ["covered", "breath", "form", "force"]) as never)).toMatchObject({ result: "没掌握" });

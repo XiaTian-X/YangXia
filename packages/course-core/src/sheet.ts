@@ -9,6 +9,7 @@ import { activeAddOns, addOnSheetLines } from "./senior.ts";
 import { currentSegment, exportCourse, maxWeek, planType, ROUND_WEEKS, roundWeek } from "./plan.ts";
 import { DECLARATION } from "./profile.ts";
 import { progressOn } from "./progress.ts";
+import { followOfPart } from "./split.ts";
 import { itemSpec } from "./timeline.ts";
 import { trainingExportFor, trainingRules, trainingText, trainingWeekOf, week1Decision } from "./training.ts";
 import type { Issue } from "./types.ts";
@@ -92,16 +93,12 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
       if (r.parts) {
         // 拆成几部分：每部分都做热身、呼吸练习和拉伸，要当天练完，算一次训练；照成品做的照原顺序放进对应的那一部分
         lines.push(`这一天拆成 ${r.parts.length} 部分，要当天练完（算一次训练），每部分都做热身、呼吸练习和拉伸：`, "");
-        let from = 0;
         r.parts.forEach((c, k) => {
-          const n = c.blocks.reduce((sum, b) => sum + b.items.length, 0);
           lines.push(`第 ${k + 1} 部分：`);
           blockLines(c.blocks);
-          const last = k === r.parts!.length - 1;
-          for (const f of r.follow.filter((x) => (x.at ?? 0) >= from && ((x.at ?? 0) < from + n || last) && !/有氧/.test(`${x.name}${x.reason}`))) {
+          for (const f of followOfPart(r.follow, r.parts!, k).filter((x) => !/有氧/.test(`${x.name}${x.reason}`))) {
             lines.push(`- 照成品做（放在这一部分）：${named(f.name)}`);
           }
-          from += n;
         });
         lines.push("");
       } else blockLines(r.course?.blocks ?? []);

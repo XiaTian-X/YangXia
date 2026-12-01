@@ -18,7 +18,11 @@ import {
   generateProfileSheet,
   isValidTimeZone,
   dateInZone,
+  estimateCourseSeconds,
+  exportCourse,
+  followOfPart,
   nextSegmentOptions,
+  trainingExportFor,
   nextWeekEntry,
   nextWeekGoalRevert,
   openNextSegment,
@@ -32,10 +36,12 @@ import {
   validateProfile,
   weekGoal,
   type NextChoice,
+  type Course,
   type CourseDeliveryEnvelope,
   type InvalidatedCourse,
   type Issue,
 } from "@yangxia/course-core";
+import type { DayPreview } from "../api/contracts.ts";
 import type { AuthActor } from "../auth/permissions.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
@@ -1076,15 +1082,19 @@ export function invalidateCourseOp(
 ) {
   return withProfileLock(db, profileId, expectedVersion, (meta) => {
     const row = db
-      .prepare("SELECT id, status FROM courses WHERE id = ? AND profile_id = ?")
-      .get(courseRecordId, profileId) as { id: string; status: string } | undefined;
+      .prepare("SELECT id, status, segment, week, day, half, parts FROM courses WHERE id = ? AND profile_id = ?")
+      .get(courseRecordId, profileId) as { id: string; status: string; segment: number; week: number; day: string; half: number; parts: number } | undefined;
     if (!row) throw new AppError(404, "COURSE_NOT_FOUND", "找不到对应课程");
 
     const nowIso = now.toISOString();
     const cleanReason = reason.trim().slice(0, 200) || "管理员手动撤回";
-    db.prepare(
-      "UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ?",
-    ).run(cleanReason, nowIso, courseRecordId);
+    // 阶段 9：一天拆成几部分的，作废时整天几部分一起作废（决定 8 A：一起发布、一起作废）
+    const ids = row.parts > 1 && row.status === "active"
+      ? (db.prepare("SELECT id FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'")
+          .all(profileId, row.segment, row.week, row.day, row.half) as { id: string }[]).map((r) => r.id)
+      : [courseRecordId];
+    const upd = db.prepare("UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ?");
+    for (const cid of ids) upd.run(cleanReason, nowIso, cid);
 
     const nextVersion = meta.version + 1;
     db.prepare("UPDATE profiles SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, nowIso, profileId);
@@ -1097,7 +1107,7 @@ export function invalidateCourseOp(
       ruleOrReason: "manual_invalidate",
       now,
     });
-    return { id: courseRecordId, version: nextVersion, status: "invalidated" as const, reason: cleanReason };
+    return { id: courseRecordId, ids, version: nextVersion, status: "invalidated" as const, reason: cleanReason };
   });
 }
 
@@ -1598,6 +1608,41 @@ export function submitMobileSessionOp(
   });
 }
 
+/** 排课页每天的预览（阶段 9，设计稿"排课：一天拆成几部分"）：按现在这一周、默认轮换、整量估算多长，要不要拆、拆成几部分各有哪些动作。 */
+export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date()): Record<string, DayPreview> {
+  const out: Record<string, DayPreview> = {};
+  if (!templates.plans || !templates.rules) return out;
+  const state = loadProfileState(db, profileId);
+  const p = state.bundle.profile as Obj;
+  const seg = currentSegment(p);
+  const plan = templates.plans.products[String(seg?.product ?? p.product ?? "")];
+  if (!seg || !plan) return out;
+  const ctx = buildAssessContext(state.bundle, templates, { now });
+  const training = trainingExportFor(ctx, seg.week);
+  // 动作编号换成中文名（和交给手机的信封同一种说法）
+  const ids = templates.manifest.exercises.map((e) => e.id).sort((a, b) => b.length - a.length);
+  const named = (x: string) => ids.reduce((acc, id) => (acc.includes(id) ? acc.split(id).join(templates.manifest.exercises.find((e) => e.id === id)!.short || templates.manifest.exercises.find((e) => e.id === id)!.name) : acc), x);
+  const minutesOf = (c: Course) => Math.ceil(estimateCourseSeconds(c) / 60);
+  const movesOf = (c: Course) => c.blocks.flatMap((b) => b.items.map((it) => it.name));
+  for (const day of [...new Set(plan.rows.map((r) => r.day))]) {
+    try {
+      const r = exportCourse({ plans: templates.plans, rules: templates.rules, manifest: templates.manifest, profile: p, week: seg.week, day, training });
+      if (!r.course) continue;
+      const parts = r.parts ?? null;
+      out[day] = {
+        minutes: minutesOf(r.course),
+        training: r.course.coaching?.training === true,
+        moves: movesOf(r.course),
+        parts: parts ? parts.map((c, k) => ({ n: k + 1, minutes: minutesOf(c), moves: movesOf(c), follow: followOfPart(r.follow, parts, k).map((f) => named(f.name)) })) : null,
+        follow: parts ? [] : r.follow.map((f) => named(f.name)),
+      };
+    } catch {
+      // 预览算不出来不挡发布：发布时照样走全套门禁
+    }
+  }
+  return out;
+}
+
 /** 构造交付信封对象（从 courses 表读出还原）。 */
 export function courseRowToEnvelope(row: CourseDbRow): {
   id: string;
@@ -1606,6 +1651,9 @@ export function courseRowToEnvelope(row: CourseDbRow): {
   week: number;
   day: string;
   half: boolean;
+  /** 一天拆成几部分时第几部分、一共几部分（不拆的 1 / 1）。 */
+  part: number;
+  parts: number;
   status: CourseDbRow["status"];
   invalidatedReason: string | null;
   snapshotHash: string;
@@ -1620,6 +1668,8 @@ export function courseRowToEnvelope(row: CourseDbRow): {
     week: row.week,
     day: row.day,
     half: row.half === 1,
+    part: row.part ?? 1,
+    parts: row.parts ?? 1,
     status: row.status,
     invalidatedReason: row.invalidated_reason,
     snapshotHash: row.snapshot_hash,

@@ -107,7 +107,7 @@ export function SchedulePage({
     setNotice(null);
     try {
       const cleanPicks = Object.fromEntries(Object.entries(picks).filter(([, v]) => Boolean(v)));
-      const res = await apiRequest<{ envelope: { course: { name: string } } }>(
+      const res = await apiRequest<{ envelope: { course: { name: string } }; parts?: unknown[] }>(
         `/api/profiles/${profile.id}/courses/publish`,
         {
           method: "POST",
@@ -121,7 +121,10 @@ export function SchedulePage({
           },
         },
       );
-      setNotice(`已发布跟练课程「${res.envelope.course.name}」，手机端打开即可拉取跟练`);
+      const n = res.parts?.length ?? 1;
+      setNotice(n > 1
+        ? `已发布第 ${data.currentSegment.week} 周 ${day} 日，拆成 ${n} 部分：手机上按顺序练，练完第 1 部分才开第 2 部分，要当天练完`
+        : `已发布跟练课程「${res.envelope.course.name}」，手机端打开即可拉取跟练`);
       onRefreshProfiles();
       await load();
     } catch (err) {
@@ -131,8 +134,9 @@ export function SchedulePage({
     }
   };
 
-  const handleInvalidate = async (courseRecordId: string, name: string) => {
-    const reason = window.prompt(`作废「${name}」？手机下次同步时会撤回这节课，作废后不能恢复。\n写一句原因：`, "");
+  const handleInvalidate = async (courseRecordId: string, name: string, parts = 1) => {
+    const what = parts > 1 ? `${name}（${parts} 部分一起）` : `「${name}」`;
+    const reason = window.prompt(`作废${what}？手机下次同步时会撤回，作废后不能恢复。\n写一句原因：`, "");
     if (reason === null) return;
     if (!reason.trim()) {
       setError("作废要写一句原因");
@@ -146,7 +150,7 @@ export function SchedulePage({
         method: "POST",
         body: { expectedVersion: data?.version, reason: reason.trim().slice(0, 200) },
       });
-      setNotice("已作废这节课：手机下次同步时会撤回");
+      setNotice(parts > 1 ? `已作废这一天的 ${parts} 部分：手机下次同步时会撤回` : "已作废这节课：手机下次同步时会撤回");
       await load();
     } catch (err) {
       setError(formatApiError(err));
@@ -157,6 +161,18 @@ export function SchedulePage({
 
   const rotateGroups = day && data ? data.pickGroupsByDay[day] ?? {} : {};
   const canManage = profile.canManage;
+  // 阶段 9：每天估算多长、要不要拆（设计稿"排课：一天拆成几部分"）
+  const preview = data?.dayPreview ?? {};
+  const cur = day ? preview[day] : undefined;
+  const trainingWeek = Object.values(preview).some((p) => p.training);
+  // 发布了的课：拆成几部分的按天归在一起（一起列、一起作废）
+  const groups = (data?.activeCourses ?? []).reduce<{ key: string; rows: ScheduleResponse["activeCourses"] }[]>((acc, c) => {
+    const key = c.parts > 1 ? `${c.segment}|${c.week}|${c.day}|${c.half}` : c.id;
+    const g = acc.find((x) => x.key === key);
+    if (g) g.rows.push(c);
+    else acc.push({ key, rows: [c] });
+    return acc;
+  }, []).map((g) => ({ ...g, rows: [...g.rows].sort((a, b) => a.part - b.part) }));
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
@@ -168,6 +184,7 @@ export function SchedulePage({
           </h1>
           <div class="row" style={{ marginTop: "6px" }}>
             <span class="tag ok">{profile.product}</span>
+            {trainingWeek && <span class="tag info">这一周的课带呼吸练习和动作前讲解</span>}
             <span class="tag">时区：{profile.timezone}</span>
             {!canManage && <span class="tag info">只读视图</span>}
           </div>
@@ -230,18 +247,48 @@ export function SchedulePage({
             </div>
           </div>
 
-          <div class="grid-3">
-            <label class="field">
-              <span>训练日</span>
-              <select value={day} onChange={(e) => { setDay((e.target as HTMLSelectElement).value); setPicks({}); }}>
-                {data.days.map((d) => (
-                  <option key={d} value={d}>
-                    {d} 日
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div class="day-cards" role="group" aria-label="训练日">
+            {data.days.map((d) => {
+              const pv = preview[d];
+              return (
+                <button key={d} type="button" class="day-card" aria-pressed={day === d} onClick={() => { setDay(d); setPicks({}); }}>
+                  <span class="row-between" style={{ width: "100%", alignItems: "baseline" }}>
+                    <span class="d">{d} 日</span>
+                    {pv?.minutes != null && <span class="num muted" style={{ fontSize: "15px" }}>约 {pv.minutes} 分钟</span>}
+                  </span>
+                  {pv ? <span class="m">{pv.moves.join("、")}</span> : <span class="m">这一天没有跟练课程，照成品做</span>}
+                  {pv && <span class={`chip ${pv.parts ? "choose" : ""}`}>{pv.parts ? `拆成 ${pv.parts.length} 部分` : "一节练完"}</span>}
+                </button>
+              );
+            })}
+          </div>
 
+          {cur?.parts && (
+            <div class="split-box">
+              <div class="row" style={{ gap: "10px" }}>
+                <strong style={{ fontSize: "17px" }}>拆成 {cur.parts.length} 部分，要当天练完</strong>
+                <span class="muted" style={{ fontSize: "14px" }}>整节约 {cur.minutes} 分钟，超过上限；循环不拆，在动作之间拆</span>
+              </div>
+              <div class="split-parts">
+                {cur.parts.map((pt, k) => {
+                  const from = cur.parts!.slice(0, k).reduce((n, x) => n + x.moves.length, 0);
+                  return (
+                  <div key={pt.n} class="split-part">
+                    <div class="row-between"><strong>第 {pt.n} 部分</strong><span class="num muted" style={{ fontSize: "15px" }}>约 {pt.minutes} 分钟</span></div>
+                    <ol>
+                      {cur.training && <li class="breath"><span class="n">·</span>呼吸练习</li>}
+                      {pt.moves.map((m, i) => <li key={m}><span class="n num">{from + i + 1}</span>{m}{cur.training ? <span class="muted"> · 先讲解</span> : null}</li>)}
+                    </ol>
+                    {pt.follow.length > 0 && <div class="split-follow">练完这一部分照成品做：{pt.follow.join("、")}（不在跟练里）</div>}
+                  </div>
+                  );
+                })}
+              </div>
+              <div class="muted">几部分算一次训练；热身、拉伸每部分都照成品做。按默认轮换、整量估算：换了轮换动作或勾了半量课，发布时照实再算一遍</div>
+            </div>
+          )}
+
+          <div class="grid-3">
             {Object.entries(rotateGroups).map(([group, moves]) => (
               <label class="field" key={group}>
                 <span>轮换动作（{group}）</span>
@@ -288,7 +335,7 @@ export function SchedulePage({
               onClick={handlePublish}
               disabled={busy || !day || data.hasConflict || (data.age === "a65" && !confirmedNoFall)}
             >
-              {busy ? "发布中..." : `发布第 ${data.currentSegment?.week ?? 1} 周 ${day} 日课程`}
+              {busy ? "发布中..." : `发布第 ${data.currentSegment?.week ?? 1} 周 ${day} 日课程${cur?.parts ? `（${cur.parts.length} 部分）` : ""}`}
             </button>
           </div>
         </div>
@@ -304,55 +351,104 @@ export function SchedulePage({
             <p class="muted">暂无已发布活跃课程。先完成入门评估后，即可在上方选择训练日一键发布。</p>
           ) : (
             <div class="stack">
-              {data.activeCourses.map((c) => (
-                <div class="card-soft" key={c.id}>
-                  <div class="row-between">
-                    <strong>{c.envelope.course.name}</strong>
-                    <div class="row">
-                      <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}</span>
+              {groups.map((g) => {
+                const c = g.rows[0];
+                const details = (
+                  <>
+                  {c.envelope.follow.length > 0 && (
+                      <div class="muted">
+                        <strong>照成品做（不在跟练里）：</strong>
+                        {c.envelope.follow
+                          .map((item: any) =>
+                            typeof item === "string" ? item : [item?.name, item?.reason ?? item?.text].filter(Boolean).join("："),
+                          )
+                          .filter(Boolean)
+                          .join("；")}
+                      </div>
+                    )}
+                    {(c.envelope.checks ?? []).length > 0 && (
+                      <div class="muted">
+                        <strong>每次练之前确认（手机上开练前问）：</strong>
+                        {(c.envelope.checks ?? [])
+                          .map((k) =>
+                            k.kind === "fall"
+                              ? `${k.ask}？`
+                              : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`,
+                          )
+                          .join("；")}
+                      </div>
+                    )}
+                    {c.envelope.notes.length > 0 && (
+                      <div class="muted">
+                        <strong>注意事项：</strong>
+                        {c.envelope.notes
+                          .map((item: any) =>
+                            typeof item === "string" ? item : [item?.name, item?.reason ?? item?.text].filter(Boolean).join("："),
+                          )
+                          .filter(Boolean)
+                          .join("；")}
+                      </div>
+                    )}
+
+                  </>
+                );
+                if (c.parts <= 1) {
+                  return (
+                    <div class="card-soft" key={g.key}>
+                      <div class="row-between">
+                        <strong>{c.envelope.course.name}</strong>
+                        <div class="row">
+                          <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}</span>
+                          {canManage && (
+                            <button class="btn small danger" onClick={() => void handleInvalidate(c.id, c.envelope.course.name)} disabled={busy}>
+                              作废
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {details}
+                    </div>
+                  );
+                }
+                // 拆成几部分的一天：一起列、一起作废
+                return (
+                  <div class="part-group" key={g.key}>
+                    <div class="part-group-head">
+                      <span class="row" style={{ gap: "10px" }}>
+                        <strong style={{ fontSize: "16px" }}>第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}</strong>
+                        <span class="chip choose">拆成 {c.parts} 部分 · 要当天练完</span>
+                      </span>
                       {canManage && (
-                        <button class="btn small danger" onClick={() => void handleInvalidate(c.id, c.envelope.course.name)} disabled={busy}>
-                          作废
+                        <button class="btn small danger" onClick={() => void handleInvalidate(c.id, `第 ${c.week} 周 ${c.day} 日`, c.parts)} disabled={busy}>
+                          作废这一天（{c.parts} 部分一起）
                         </button>
                       )}
                     </div>
+                    {g.rows.map((r) => (
+                      <div class="part-row" key={r.id}>
+                        <span class="part-n num">{r.part}</span>
+                        <span style={{ flex: "1 1 260px" }}>{r.envelope.course.name}</span>
+                        <span class="muted" style={{ fontSize: "13px" }}>{r.envelope.course.blocks.flatMap((b) => b.items.map((it) => it.name)).join("、")}</span>
+                        {r.envelope.follow.length > 0 && (
+                          <span class="muted" style={{ flexBasis: "100%", fontSize: "13px" }}>练完这一部分照成品做：{r.envelope.follow.map((f: any) => (typeof f === "string" ? f : f?.name)).filter(Boolean).join("、")}</span>
+                        )}
+                      </div>
+                    ))}
+                    <div class="part-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                      {/* 每次练之前确认、注意事项几部分一样，列一次 */}
+                      {(c.envelope.checks ?? []).length > 0 && (
+                        <div class="muted">
+                          <strong>每次练之前确认（手机上开第 1 部分前问）：</strong>
+                          {(c.envelope.checks ?? []).map((k) => (k.kind === "fall" ? `${k.ask}？` : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`)).join("；")}
+                        </div>
+                      )}
+                      {c.envelope.notes.length > 0 && (
+                        <div class="muted"><strong>注意事项：</strong>{c.envelope.notes.map((item: any) => (typeof item === "string" ? item : item?.name)).filter(Boolean).join("；")}</div>
+                      )}
+                    </div>
                   </div>
-                  {c.envelope.follow.length > 0 && (
-                    <div class="muted">
-                      <strong>照成品做（不在跟练里）：</strong>
-                      {c.envelope.follow
-                        .map((item: any) =>
-                          typeof item === "string" ? item : [item?.name, item?.reason ?? item?.text].filter(Boolean).join("："),
-                        )
-                        .filter(Boolean)
-                        .join("；")}
-                    </div>
-                  )}
-                  {(c.envelope.checks ?? []).length > 0 && (
-                    <div class="muted">
-                      <strong>每次练之前确认（手机上开练前问）：</strong>
-                      {(c.envelope.checks ?? [])
-                        .map((k) =>
-                          k.kind === "fall"
-                            ? `${k.ask}？`
-                            : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`,
-                        )
-                        .join("；")}
-                    </div>
-                  )}
-                  {c.envelope.notes.length > 0 && (
-                    <div class="muted">
-                      <strong>注意事项：</strong>
-                      {c.envelope.notes
-                        .map((item: any) =>
-                          typeof item === "string" ? item : [item?.name, item?.reason ?? item?.text].filter(Boolean).join("："),
-                        )
-                        .filter(Boolean)
-                        .join("；")}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

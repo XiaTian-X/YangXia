@@ -158,34 +158,31 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   if (formError && !form) return <div class="notice plain">{formError}</div>;
   if (!form) return <div class="muted">正在按规则算这一周要填什么…</div>;
   const hurt = form.sessions.filter((s) => s.symptoms.length);
+  // 阶段 9：培训期那一周（第几遍、掌握评估、放行），和用完次数以后保留提示的周
+  const tr = form.training && !("afterMax" in form.training) ? form.training : null;
+  const afterMax = form.training && "afterMax" in form.training ? form.training : null;
+  const gate = tr && tr.next === "repeat" && !form.symptomsLocked && !noAdvance;
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
       <div class="page-head">
         <div>
           <div class="crumb">评估与复盘 · {profile.code} · {form.product}</div>
-          <h1>第 {form.segment} 段第 {form.week} 周复盘</h1>
+          <div class="row" style={{ gap: "12px" }}>
+            <h1>第 {form.segment} 段第 {form.week} 周复盘</h1>
+            {tr && <span class="chip solid" style={{ fontSize: "14px", padding: "4px 12px" }}>培训期 · 第 {tr.attempt} 遍</span>}
+            {afterMax && <span class="chip info" style={{ fontSize: "14px", padding: "4px 12px" }}>保留培训期提示</span>}
+          </div>
           <div class="muted num">{form.start} — {form.end}</div>
         </div>
       </div>
 
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok" style={{ whiteSpace: "pre-wrap" }}>{notice}</div>}
-      {form.training && "attempt" in form.training && !("afterMax" in form.training) && (
-        // 阶段 9：培训期这一周——掌握了才进第 2 周（照放行表，服务端同样核对）
-        <div class="notice plain" role="note">
-          <strong>这一周是培训期（第 {form.training.attempt} 遍，第 1 周最多再练 {form.training.maxRepeats} 遍）。</strong>{" "}
-          掌握评估：{form.training.mastery === "没做" ? "还没做" : form.training.mastery}。{form.training.reason}
-          {form.training.mastery !== "掌握" && !form.symptomsLocked && (
-            <div style={{ marginTop: "8px" }}><button type="button" class="btn small" onClick={() => onGoAssess("培训")}>去做掌握评估</button></div>
-          )}
-          {form.training.refer && <div style={{ marginTop: "6px" }}>建议：{form.training.refer}</div>}
-        </div>
-      )}
-      {form.training && "afterMax" in form.training && (
-        <div class="notice plain" role="note">
-          这一段第 1 周练了 {form.training.attempt} 遍还没掌握，照规则进了第 2 周：之后保留呼吸练习、全程提示和讲解，不再做掌握评估。
-          {form.training.refer && <> 建议：{form.training.refer}。</>}
+      {afterMax && (
+        <div class="tr-refer" role="note">
+          <strong>这一段第 1 周练了 {afterMax.attempt} 遍还没掌握，照规则进了后面几周{afterMax.refer ? `：建议${afterMax.refer.startsWith("告诉") ? "" : "找"}${afterMax.refer}` : ""}</strong>
+          <span>这一段剩下的课保留开头的呼吸练习、全程领"呼、吸"、每个动作第一组之前讲解，不再做掌握评估。</span>
         </div>
       )}
       {form.symptomsLocked && (
@@ -251,7 +248,21 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
           </section>
 
           <section class="section">
-            <h2>下一周怎么走 <span class="muted">由服务端照规则排</span></h2>
+            <h2>下一周怎么走 <span class="muted">{tr ? "照培训期的放行规则排" : "由服务端照规则排"}</span></h2>
+            {gate && (
+              <div class="tr-gate">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style={{ flex: "none" }} aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+                <span>{tr!.reason}</span>
+                <button type="button" class="btn primary" onClick={() => onGoAssess("培训")}>{tr!.mastery === "没掌握" ? "重新做掌握评估" : "去做掌握评估"}</button>
+              </div>
+            )}
+            {tr && tr.next === "week2" && <div class="notice ok">{tr.reason}</div>}
+            {tr && tr.next === "afterMax" && !form.symptomsLocked && (
+              <div class="tr-refer" role="note">
+                <strong>{tr.reason}</strong>
+                {tr.refer && <span>建议{tr.refer.startsWith("告诉") ? "" : "找"}{tr.refer}。计划单上也写这一句。</span>}
+              </div>
+            )}
             <div class="next-opts" role="group" aria-label="下一周怎么走">
               {form.next.map((o) => (
                 <button key={o.value} type="button" class="next-opt" aria-pressed={next === o.value} disabled={!o.allowed || (o.value === "advance" && noAdvance)}
@@ -348,6 +359,43 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
         </div>
 
         <aside class="side">
+          {tr && (
+            <section class="section tr-side">
+              <div class="row" style={{ gap: "10px", flexWrap: "nowrap" }}>
+                <span class="tr-side-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l3-7 4 14 3-7h5"></path></svg>
+                </span>
+                <div>
+                  <div style={{ fontSize: "16px", fontWeight: 700 }}>这一周是培训期（第 {tr.attempt} 遍）</div>
+                  <div class="muted">第 1 周最多练 {1 + tr.maxRepeats} 遍</div>
+                </div>
+              </div>
+              <ol class="tr-passes" aria-label="第 1 周练了几遍">
+                {tr.passes.map((p) => {
+                  const now = p.attempt === tr.attempt;
+                  return (
+                    <li key={p.attempt}>
+                      <span class={`dot ${now ? "now" : "done"}`}>{p.attempt}</span>
+                      <span class="num" style={{ flex: 1, minWidth: 0 }}>{p.start.slice(5)} — {p.end.slice(5)}{now ? " · 这一周" : ""}</span>
+                      <span class={`chip ${p.mastery === "掌握" ? "required" : now && p.mastery === "没做" ? "solid" : "choose"}`}>{p.mastery === "没做" ? (now ? "还没评估" : "没做评估") : p.mastery}</span>
+                    </li>
+                  );
+                })}
+                {Array.from({ length: Math.max(0, 1 + tr.maxRepeats - tr.passes.length) }, (_, k) => (
+                  <li key={`left${k}`}>
+                    <span class="dot left">{tr.passes.length + k + 1}</span>
+                    <span class="muted" style={{ flex: 1 }}>{k === 0 ? `还剩 ${1 + tr.maxRepeats - tr.passes.length} 遍` : ""}</span>
+                  </li>
+                ))}
+              </ol>
+              <div class="tr-rules">
+                <span>掌握了：进第 2 周（普通的第 2 周，不再讲解）</span>
+                <span>没掌握、没做评估：只能重来第 1 周</span>
+                <span>有疼痛、头晕、胸闷：只能重来，也算一遍</span>
+                <span>第 {1 + tr.maxRepeats} 遍还没掌握：照常进第 2 周，保留培训期提示</span>
+              </div>
+            </section>
+          )}
           {/* 设计稿"网页 · 周复盘与个人进度"的侧栏：这一周的计划、有氧、计划单、保存以后从哪天开始 */}
           <section class="section">
             <h2>这一周的计划</h2>

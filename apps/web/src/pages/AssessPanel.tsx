@@ -5,6 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary } from "../types.ts";
+import { MasteryPanel } from "./MasteryPanel.tsx";
 
 type Kind = "入门" | "段末" | "周期末" | "触发" | "培训";
 /** 阶段 9："培训"是掌握评估（培训期那一周的周末做）。 */
@@ -15,11 +16,13 @@ function todayIso(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-export function AssessPanel({ profile, isAdmin, initialKind, onChanged }: {
+export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview }: {
   profile: ProfileSummary;
   isAdmin: boolean;
   initialKind?: Kind;
   onChanged: () => void;
+  /** 掌握评估存好以后回复盘页定下一周。 */
+  onGoReview?: () => void;
 }) {
   const [kind, setKind] = useState<Kind>(initialKind ?? "入门");
   const [product, setProduct] = useState<string>("");
@@ -115,7 +118,12 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged }: {
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {formError && <div class="notice plain">{formError}</div>}
 
-      {form && (
+      {form && kind === "培训" && form.mastery && (
+        <MasteryPanel m={form.mastery} segment={form.segment} age={form.age} values={values}
+          onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} date={date} onDate={setDate}
+          busy={busy} onSubmit={() => void submit()} result={result} onGoReview={onGoReview} />
+      )}
+      {form && !(kind === "培训" && form.mastery) && (
         <div class="two-col">
           <div class="main">
             {form.summary.length > 0 && (

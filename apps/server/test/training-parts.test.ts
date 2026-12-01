@@ -113,5 +113,21 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     expect(again.status).toBe(201);
     const after = s.ctx.getDb().prepare("SELECT status, COUNT(*) AS n FROM courses WHERE profile_id = ? AND week = 3 AND day = ? GROUP BY status").all(pid, published.day) as any[];
     expect(Object.fromEntries(after.map((r) => [r.status, r.n]))).toEqual({ active: parts.length, superseded: parts.length });
+
+    // 排课页：每天的估算和拆分预览照导出算，发布了的课带第几部分；手机 today 也带
+    const sched = await (await call(`/api/profiles/${pid}/schedule`)).json();
+    expect(sched.dayPreview[published.day].parts).toHaveLength(parts.length);
+    expect(sched.dayPreview[published.day].training).toBe(true);
+    const mine = sched.activeCourses.filter((c: any) => c.day === published.day);
+    expect(mine.map((c: any) => [c.part, c.parts]).sort()).toEqual(parts.map((_, i) => [i + 1, parts.length]));
+    // 照成品做的几项照原顺序分到对应的那一部分：每一项只出现在一部分里
+    const follows = mine.flatMap((c: any) => c.envelope.follow.map((f: any) => f.name));
+    expect(new Set(follows).size).toBe(follows.length);
+    // 作废其中一部分：整天几部分一起作废
+    const inv = await call(`/api/profiles/${pid}/courses/${mine[0].id}/invalidate`, "POST", { reason: "换一天练" });
+    expect(inv.status).toBe(200);
+    expect((await inv.json()).ids).toHaveLength(parts.length);
+    const left = s.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM courses WHERE profile_id = ? AND week = 3 AND day = ? AND status = 'active'").get(pid, published.day) as any;
+    expect(left.n).toBe(0);
   });
 });

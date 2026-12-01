@@ -2,6 +2,7 @@
 // 周末做掌握评估，掌握了进第 2 周。规则全在模板（rules.json 的 training、breathCue、assess.mastery，plans.json 的 cues），
 // 这里只照它判定、核对，不新写规则。方案：docs/v4 阶段 9 主仓库细化方案（新手培训期·自托管版）.md（r2 定稿）。
 import type { AssessContext, AssessFile } from "./assess.ts";
+import { dateInZone, resolveTimeZone } from "./date.ts";
 import { productCode, type Manifest } from "./manifest.ts";
 import { dayRows, type PlansData, type RulesData, type TrainingExport } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
@@ -238,6 +239,29 @@ export function week1Decision(ctx: AssessContext, entryIndex: number): Week1Deci
   };
 }
 
+/** 这一段到 `entryIndex` 为止练过的每一遍第 1 周：开始、结束日期和掌握评估的结论（复盘页侧栏列"第几遍"用）。 */
+export function week1Passes(ctx: AssessContext, entryIndex: number): { attempt: number; start: string; end: string; mastery: Mastery }[] {
+  const seg = segmentsOf(ctx.profile, ctx.manifest).find((s) => s.first <= entryIndex && entryIndex < s.first + s.entries.length);
+  if (!seg) return [];
+  return seg.entries
+    .slice(0, entryIndex - seg.first + 1)
+    .filter((x) => x.week === 1)
+    .map((x, k) => ({ attempt: k + 1, start: x.start, end: addDays(x.start, 6), mastery: masteryOf(ctx, seg, x) }));
+}
+
+/**
+ * 掌握评估那一周的提示：练习记录里有动作最后一次记的感受是成品写的那一句（"做不到下限或后面几下变形"），
+ * 模板写明的那一项（要领）按否算——列出是哪几个动作（练习记录里的动作 ID），网页照这个把那一项锁成否、写原因。
+ */
+export function masteryLocked(ctx: AssessContext, code: string, start: string): { item: string; feel: string; moves: string[] } | null {
+  const mr = masteryRules(ctx.rules);
+  const feel = mr?.byProduct[code]?.feel;
+  const item = mr?.feel?.blocks;
+  if (!feel || !item) return null;
+  const moves = Object.entries(lastFeels(ctx, start, addDays(start, 6))).filter(([, v]) => v === feel).map(([k]) => k);
+  return moves.length ? { item, feel, moves } : null;
+}
+
 /** 这一周是不是培训期的周（有培训期的段的第 1 周），或者用完次数以后保留培训期提示的周。 */
 export function trainingWeekOf(ctx: AssessContext, entryIndex: number): { training: boolean; afterMax: boolean; attempt: number } {
   const ss = ctx.profile.segments as SegmentEntry[];
@@ -293,8 +317,10 @@ function lastFeels(ctx: AssessContext, start: string, end: string): Record<strin
     .map((s) => s.raw as Obj)
     .filter((r) => typeof r?.startedAt === "string")
     .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+  // 按档案时区算是哪一天（早上 8 点前的课按 UTC 会算到前一天，漏掉这一周第一天早上练的）
+  const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
   for (const r of recs) {
-    const d = String(r.startedAt).slice(0, 10);
+    const d = dateInZone(new Date(r.startedAt), tz);
     if (d < start || d > end) continue;
     for (const it of (r.items ?? []) as Obj[]) if (typeof it.feel === "string") out[it.exercise] = it.feel;
   }
@@ -396,9 +422,11 @@ export function trainingIssues(ctx: AssessContext): Issue[] {
     for (let j = 0; j + 1 < seg.entries.length; j++) {
       const cur = seg.entries[j];
       const nxt = seg.entries[j + 1];
-      if (cur.week !== 1 || nxt.week < 2) continue;
+      if (cur.week !== 1) continue;
       const d = week1Decision(ctx, seg.first + j);
-      if (d && d.next === "repeat") err(`segments[${seg.first + j + 1}]`, `培训期第 ${d.attempt} 遍之后不能进第 ${nxt.week} 周：${d.reason}`);
+      if (nxt.week >= 2 && d && d.next === "repeat") err(`segments[${seg.first + j + 1}]`, `培训期第 ${d.attempt} 遍之后不能进第 ${nxt.week} 周：${d.reason}`);
+      // 用完次数（第 1 周最多练 1 + maxRepeats 遍）：只能照 afterMax 进第 2 周，不能再练第 1 周（有不适的那一遍照旧只能重来）
+      if (nxt.week === 1 && d && d.next === "afterMax") err(`segments[${seg.first + j + 1}]`, `培训期第 1 周已经练了 ${d.attempt} 遍（最多 ${1 + d.maxRepeats} 遍）：照规则进第 2 周，保留培训期提示，不能再练第 1 周`);
     }
   });
   return out;

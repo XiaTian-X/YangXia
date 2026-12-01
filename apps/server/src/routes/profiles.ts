@@ -56,6 +56,7 @@ import {
   undoNextSegmentOp,
   publishCourseOp,
   saveDocumentOp,
+  schedulePreview,
   submitAssessmentOp,
   submitReviewOp,
   updateProfileOp,
@@ -744,6 +745,7 @@ export function registerProfileRoutes(
       supportedForWorkout: meta.age !== "a06",
       days,
       pickGroupsByDay,
+      dayPreview: meta.age === "a06" ? {} : schedulePreview(db, snap, id, ctx.now()),
       activeCourses: courseRows.filter((r) => r.status === "active").map(courseRowToEnvelope),
       invalidatedCourses: courseRows
         .filter((r) => r.status === "invalidated")
@@ -754,6 +756,8 @@ export function registerProfileRoutes(
           week: r.week,
           day: r.day,
           half: r.half === 1,
+          part: r.part ?? 1,
+          parts: r.parts ?? 1,
           invalidatedReason: r.invalidated_reason,
           updatedAt: r.updated_at,
         })),

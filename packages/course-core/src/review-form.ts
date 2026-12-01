@@ -9,7 +9,7 @@ import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, go
 import { productCode, type Manifest } from "./manifest.ts";
 import { maxWeek, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
 import { localDate, REVIEW_FORMAT } from "./progress.ts";
-import { trainingRules, trainingWeekOf, week1Decision } from "./training.ts";
+import { trainingRules, trainingWeekOf, week1Decision, week1Passes } from "./training.ts";
 
 type Obj = Record<string, any>;
 
@@ -39,7 +39,19 @@ export interface ReviewForm {
    * 阶段 9 培训期：这一周是培训期（第几遍、掌握评估做了没有、下一周照放行表怎么走），
    * 或者是用完次数以后保留培训期提示的周（`afterMax`，写建议找谁）；不是的为 null。
    */
-  training: { attempt: number; maxRepeats: number; mastery: string; next: string; reason: string; refer?: string } | { afterMax: true; attempt: number; refer?: string } | null;
+  training:
+    | {
+        attempt: number;
+        maxRepeats: number;
+        mastery: string;
+        next: string;
+        reason: string;
+        refer?: string;
+        /** 这一段练过的每一遍第 1 周（含这一周）：侧栏列"第几遍"。 */
+        passes: { attempt: number; start: string; end: string; mastery: string }[];
+      }
+    | { afterMax: true; attempt: number; refer?: string }
+    | null;
   /** 这一周最后一天。 */
   end: string;
   phase: string;
@@ -214,7 +226,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   const d = tw.training ? week1Decision(tctx, idx) : null;
   const tbp = trainingRules(rules)?.byProduct[code];
   const training: ReviewForm["training"] = d
-    ? { attempt: d.attempt, maxRepeats: d.maxRepeats, mastery: d.mastery, next: d.next, reason: d.reason, ...(d.refer ? { refer: d.refer } : {}) }
+    ? { attempt: d.attempt, maxRepeats: d.maxRepeats, mastery: d.mastery, next: d.next, reason: d.reason, ...(d.refer ? { refer: d.refer } : {}), passes: week1Passes(tctx, idx) }
     : tw.afterMax ? { afterMax: true, attempt: tw.attempt, ...(tbp?.refer ? { refer: tbp.refer } : {}) } : null;
 
   // 下一周怎么走
@@ -226,7 +238,9 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
       : d && d.next === "repeat"
         ? { value: "advance", label: `推到第 ${e.week + 1} 周`, allowed: false, reason: d.reason }
         : { value: "advance", label: `推到第 ${e.week + 1} 周`, allowed: true });
-    next.push({ value: "repeat", label: `第 ${e.week} 周重来一次`, allowed: true });
+    next.push(d && d.next === "afterMax"
+      ? { value: "repeat", label: `第 ${e.week} 周重来一次`, allowed: false, reason: `第 1 周最多练 ${1 + d.maxRepeats} 遍：照规则进第 2 周，保留培训期提示` }
+      : { value: "repeat", label: `第 ${e.week} 周重来一次`, allowed: true });
   } else {
     next.push({ value: "end", label: phase === "稳定" ? "复盘后做周期末评估" : "复盘后做段末评估", allowed: true });
   }
