@@ -317,6 +317,8 @@ class TrainingUiDeviceTest {
         rule.waitForIdle()
         rule.onNodeWithTag("today-parts-stopped").assertExists()
         rule.onNodeWithText("今天先停下，剩下的部分不练").assertIsNotEnabled()
+        assertTrue("停了以后不再显示练前确认", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("today-checks")).fetchSemanticsNodes().isEmpty())
+        shot("今天页停下")
         // 只剩一部分（另一部分作废了）：不能开练，先刷新
         parts = com.yangxia.app.ui.screens.PartsToday()
         list = listOf(p2)
@@ -327,6 +329,45 @@ class TrainingUiDeviceTest {
         parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1", "r2"))
         rule.waitForIdle()
         rule.onNodeWithText("今天这几部分都练完了").assertExists()
+    }
+
+    // ---------- 练完一部分：接着练、先答练前确认、提前结束、有不适 ----------
+
+    @Test
+    fun summaryPartStates() {
+        val f = fixture()
+        setOrientation(landscape = false)
+        val part1 = f.plan.course.copy(coaching = f.plan.course.coaching?.copy(part = com.yangxia.app.player.PartDto(n = 1, of = 2)))
+        var early by mutableStateOf(false)
+        safe {
+            com.yangxia.app.ui.screens.SummaryScreen(
+                profileCode = "小夏", course = part1, initialSetsDone = part1.allItems().map { 1 }, busy = false, elapsedSec = 600.0,
+                onSubmit = { _, _, _, _ -> }, onDiscard = {}, nextPartMinutes = 21, onSubmitAndContinue = { _, _, _, _ -> },
+                endedEarly = early, nextPartAsks = true,
+            )
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("第 1 部分练完了").assertExists()
+        rule.onNodeWithText("正好").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("保存，接着练第 2 部分").assertExists()
+        rule.onNodeWithText("约 21 分钟 · 先答练前确认").assertExists()
+        rule.onNodeWithText("保存，今天晚点再练").assertExists()
+        shot("练完第1部分")
+        // 点了"结束"没播完：不算练完，不给接着练
+        early = true
+        rule.waitForIdle()
+        rule.onNodeWithText("第 1 部分提前结束了").assertExists()
+        rule.onNodeWithTag("summary-early", useUnmergedTree = true).assertExists()
+        assertTrue("提前结束不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())
+        shot("第1部分提前结束")
+        // 有不适：只给"今天不练第 2 部分"
+        early = false
+        rule.waitForIdle()
+        rule.onNodeWithText("头晕").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("保存，今天不练第 2 部分").assertExists()
+        assertTrue("有不适不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())
     }
 
     // ---------- Room 1 → 2：不丢没传上的练习记录 ----------
