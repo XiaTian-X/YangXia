@@ -10,6 +10,7 @@ import { currentSegment, exportCourse, maxWeek, planType, ROUND_WEEKS, roundWeek
 import { DECLARATION } from "./profile.ts";
 import { progressOn } from "./progress.ts";
 import { itemSpec } from "./timeline.ts";
+import { trainingExportFor, trainingRules, trainingText, trainingWeekOf, week1Decision } from "./training.ts";
 import type { Issue } from "./types.ts";
 
 type Obj = Record<string, any>;
@@ -54,8 +55,22 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
       : stable && info.venue === "chair" ? `稳定期 12 周的第 ${w} 周（第 ${Math.floor((w - 1) / ROUND_WEEKS) + 1} 轮 · 第 ${roundWeek(w)} 周）：每周都照第五章训练单第 4 周那一列练（2 组，平衡动作照第 4 周的扶法，全程扶着、不松手），加项见下。`
       : stable ? `稳定期 12 周的第 ${w} 周：第 ${Math.floor((w - 1) / ROUND_WEEKS) + 1} 轮 · 第 ${roundWeek(w)} 周（照成品里这一轮第 ${roundWeek(w)} 周做）。`
       : `起始期${seg.type}段第 ${w} 周。`,
-    "", "## 训练", "",
+    "",
   ];
+  // 阶段 9：培训期那一周、用完次数以后保留提示的周
+  const tw = trainingWeekOf(ctx, entries.length - 1);
+  const tr = trainingRules(rules, plans);
+  if (tr && (tw.training || tw.afterMax)) {
+    const bp = tr.byProduct[info.code];
+    if (tw.training) {
+      lines.push(`**这一周是培训期（第 ${tw.attempt} 遍，第 1 周最多练 ${1 + (bp?.maxRepeats ?? 0)} 遍）。**${trainingText(tr, info.code) ?? ""}`, "");
+    } else {
+      const lastW1 = entries.map((x, i) => ({ x, i })).filter(({ x }) => x.n === seg.n && x.week === 1).pop();
+      const d = lastW1 ? week1Decision(ctx, lastW1.i) : null;
+      lines.push(`**第 1 周练了 ${tw.attempt} 遍还没掌握，照规则进了后面几周：这一段保留呼吸练习、全程提示和讲解，不再做掌握评估。**${d?.refer ? `建议找${d.refer}看看。` : ""}`, "");
+    }
+  }
+  lines.push("## 训练", "");
   if (!p) {
     lines.push(`「${seg.product}」没有训练单（不用组数、次数）：照成品做。`, "");
   } else {
@@ -63,15 +78,33 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
     const cardioText = cm ? `这一周做**${cm.mode}**${cm.mode === "稳态" && cm.interval ? "，不做间歇" : ""}${cm.duration ? `，**${cm.duration}**` : ""}（${cm.why}）${cm.duration ? "" : "；时长照成品这一周的写法"}` : "";
     let cardioShown = false;
     for (const day of p.segments[planType(seg)]?.days ?? []) {
-      const r = exportCourse({ plans, rules, manifest, profile, week: w, day, addOns: activeAddOns(ctx, cur.start) });
+      const r = exportCourse({ plans, rules, manifest, profile, week: w, day, addOns: activeAddOns(ctx, cur.start), training: trainingExportFor(ctx, w) });
       for (const i of r.issues.filter((x) => x.level === "error")) issues.push({ ...i, path: `${day} 日 ${i.path}` });
       lines.push(`### ${day} 日`, "");
-      for (const b of r.course?.blocks ?? []) {
-        if (b.kind === "circuit") lines.push(`循环 ${b.rounds} 轮（每轮之间休息 ${b.restBetweenRounds ?? 0} 秒）：`);
-        for (const it of b.items) {
-          lines.push(`- ${it.name}：${itemSpec(it, b.kind === "circuit" ? b.rounds : it.sets ?? 1)}${b.kind === "sets" && it.rest ? `，组间休息 ${it.rest} 秒` : ""}`);
+      const blockLines = (blocks: NonNullable<typeof r.course>["blocks"]) => {
+        for (const b of blocks) {
+          if (b.kind === "circuit") lines.push(`循环 ${b.rounds} 轮（每轮之间休息 ${b.restBetweenRounds ?? 0} 秒）：`);
+          for (const it of b.items) {
+            lines.push(`- ${it.name}：${itemSpec(it, b.kind === "circuit" ? b.rounds : it.sets ?? 1)}${b.kind === "sets" && it.rest ? `，组间休息 ${it.rest} 秒` : ""}`);
+          }
         }
-      }
+      };
+      if (r.parts) {
+        // 拆成几部分：每部分都做热身、呼吸练习和拉伸，要当天练完，算一次训练；照成品做的照原顺序放进对应的那一部分
+        lines.push(`这一天拆成 ${r.parts.length} 部分，要当天练完（算一次训练），每部分都做热身、呼吸练习和拉伸：`, "");
+        let from = 0;
+        r.parts.forEach((c, k) => {
+          const n = c.blocks.reduce((sum, b) => sum + b.items.length, 0);
+          lines.push(`第 ${k + 1} 部分：`);
+          blockLines(c.blocks);
+          const last = k === r.parts!.length - 1;
+          for (const f of r.follow.filter((x) => (x.at ?? 0) >= from && ((x.at ?? 0) < from + n || last) && !/有氧/.test(`${x.name}${x.reason}`))) {
+            lines.push(`- 照成品做（放在这一部分）：${named(f.name)}`);
+          }
+          from += n;
+        });
+        lines.push("");
+      } else blockLines(r.course?.blocks ?? []);
       for (const f of r.follow) {
         // 有氧那一项：稳态还是间歇写在同一行，不让"按间歇做"和"这一周做稳态"并排打架
         if (cm && /有氧/.test(`${f.name}${f.reason}`)) {

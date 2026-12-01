@@ -611,7 +611,7 @@ export function submitReviewOp(
       const rf = reviewForm(cur.bundle, templates, { symptoms: reviewJson.symptoms === true, now });
       if (!("error" in rf)) {
         if (!(Number.isInteger(reviewJson.trainings) && reviewJson.trainings >= rf.minTrainings)) {
-          throw new AppError(422, "REVIEW_TRAININGS_TOO_FEW", `这一周手机回传了 ${rf.minTrainings} 条练习记录：训练次数不能少于它`);
+          throw new AppError(422, "REVIEW_TRAININGS_TOO_FEW", `这一周手机回传的练习记录合 ${rf.minTrainings} 次训练（拆成几部分的课同一天算一次）：训练次数不能少于它`);
         }
         if (rf.symptomsLocked && reviewJson.symptoms !== true) {
           throw new AppError(422, "REVIEW_SYMPTOMS_MISMATCH", "这一周的练习记录里有疼痛、头晕或胸闷：复盘要写有不适");
@@ -991,44 +991,54 @@ export function publishCourseOp(
     const segN = seg?.n ?? 1;
     const halfInt = input.half ? 1 : 0;
     const halfTag = input.half ? "-半量" : "";
-    const legacyPath = `课程/第${segN}段-第${input.week}周-${input.day}日${halfTag}.json`;
-    const snapshotHash = sha256Hex(JSON.stringify(exp.envelope));
     const nowIso = now.toISOString();
-    const recordId = newId();
+    // 拆成几部分的（阶段 9 培训期）：一天的几部分一次发布，每部分一条课程记录（决定 8 A）
+    const envelopes = exp.envelopes ?? [exp.envelope];
+    const parts = envelopes.length;
 
-    // 同一 (profile_id, segment, week, day, half) 的旧活跃课先标 superseded，满足部分唯一索引
+    // 同一 (profile_id, segment, week, day, half) 的旧活跃课（不论几部分）先标 superseded，满足部分唯一索引
     db.prepare(
       `UPDATE courses
        SET status = 'superseded', updated_at = ?
        WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'`,
     ).run(nowIso, profileId, segN, input.week, input.day, halfInt);
 
-    db.prepare(
-      `INSERT INTO courses
-        (id, profile_id, course_id, segment, week, day, half, status, legacy_path, course_json, follow_json, notes_json, checks_json,
-         template_version, template_hash, motion_hashes_json, snapshot_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      recordId,
-      profileId,
-      exp.course.id,
-      segN,
-      input.week,
-      input.day,
-      halfInt,
-      legacyPath,
-      JSON.stringify(exp.course),
-      // 存信封里给人看的那一份（动作编号换成中文名、命令行说法换成界面说法），网页和手机读的都是这一份
-      JSON.stringify(exp.envelope.follow),
-      JSON.stringify(exp.envelope.notes),
-      JSON.stringify(exp.envelope.checks),
-      exp.envelope.templateVersion,
-      exp.envelope.templateHash,
-      JSON.stringify(exp.envelope.motionHashes),
-      snapshotHash,
-      nowIso,
-      nowIso,
-    );
+    const rows = envelopes.map((env, i) => {
+      const part = i + 1;
+      const recordId = newId();
+      const snapshotHash = sha256Hex(JSON.stringify(env));
+      const legacyPath = `课程/第${segN}段-第${input.week}周-${input.day}日${halfTag}${parts > 1 ? `-第${part}部分` : ""}.json`;
+      db.prepare(
+        `INSERT INTO courses
+          (id, profile_id, course_id, segment, week, day, half, part, parts, status, legacy_path, course_json, follow_json, notes_json, checks_json,
+           template_version, template_hash, motion_hashes_json, snapshot_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        recordId,
+        profileId,
+        env.course.id,
+        segN,
+        input.week,
+        input.day,
+        halfInt,
+        part,
+        parts,
+        legacyPath,
+        JSON.stringify(env.course),
+        // 存信封里给人看的那一份（动作编号换成中文名、命令行说法换成界面说法），网页和手机读的都是这一份
+        JSON.stringify(env.follow),
+        JSON.stringify(env.notes),
+        JSON.stringify(env.checks),
+        env.templateVersion,
+        env.templateHash,
+        JSON.stringify(env.motionHashes),
+        snapshotHash,
+        nowIso,
+        nowIso,
+      );
+      return { id: recordId, snapshotHash };
+    });
+    const { id: recordId, snapshotHash } = rows[0];
 
     const nextVersion = meta.version + 1;
     db.prepare("UPDATE profiles SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, nowIso, profileId);
@@ -1038,7 +1048,7 @@ export function publishCourseOp(
       actorSessionId: actor.sessionId,
       profileId,
       action: "course.publish",
-      fields: ["courses", `seg${segN}`, `w${input.week}`, input.day, ...(input.half ? ["half"] : [])],
+      fields: ["courses", `seg${segN}`, `w${input.week}`, input.day, ...(input.half ? ["half"] : []), ...(parts > 1 ? [`parts${parts}`] : [])],
       ruleOrReason: `templates:${exp.envelope.templateVersion}`,
       now,
     });
@@ -1048,6 +1058,8 @@ export function publishCourseOp(
       snapshotHash,
       version: nextVersion,
       envelope: exp.envelope,
+      // 拆成几部分的每一部分（不拆的只有一份）
+      parts: rows.map((r, i) => ({ id: r.id, snapshotHash: r.snapshotHash, envelope: envelopes[i] })),
       warnings: onlyWarnings(exp.issues),
     };
   });

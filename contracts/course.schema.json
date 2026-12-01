@@ -172,7 +172,7 @@
     },
     "coaching": {
       "type": "object",
-      "description": "由 course export 写：档案里本人的播放偏好、呼吸提示的下限；不写病情",
+      "description": "由 course export 写：档案里本人的播放偏好、呼吸提示的下限，阶段 9 培训期的呼吸练习、讲解、第几部分；不写病情",
       "properties": {
         "floor": {
           "const": "pluck",
@@ -205,6 +205,144 @@
                 "on-rep",
                 "on-up"
               ]
+            }
+          }
+        },
+        "timedFloor": {
+          "const": "pluck",
+          "description": "按秒数的动作逐项下限（HOLD_FLOOR）：计时动作领完以后至少响提示音"
+        },
+        "training": {
+          "const": true,
+          "description": "这节课带培训期的内容（培训期那一周，或者用完次数以后保留提示的周）"
+        },
+        "breathing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "inhale",
+            "exhale",
+            "count",
+            "posture"
+          ],
+          "description": "开头（拆了的每部分开头）的呼吸练习：模板原文和秒数",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "inhale": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "exhale": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            },
+            "posture": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "reminders": {
+              "type": "array",
+              "description": "呼吸练习时显示的提醒（模板发布了才有）",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "text"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "explain": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "charsPerSecond"
+          ],
+          "properties": {
+            "charsPerSecond": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "reminders": {
+              "type": "array",
+              "description": "讲解开头（start）、末尾（end）的提醒，模板原话（模板发布了才有）",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "at",
+                  "text"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "at": {
+                    "enum": [
+                      "start",
+                      "end"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          },
+          "description": "讲解按每秒几个字留时间（模板 training.explain）"
+        },
+        "part": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "n",
+            "of"
+          ],
+          "description": "一天拆成几部分时的第几部分（几部分要当天练完，只算一次训练）",
+          "properties": {
+            "n": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9
+            },
+            "of": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 9
             }
           }
         }
@@ -395,6 +533,44 @@
           "type": "string",
           "pattern": "^[a-z0-9-]+(#[0-9]+)?$",
           "description": "动作示意动图的片段号（模板 dist/data/motions.json 的键）。course export 写，这一级有合适的动图才有；手写课程不写"
+        },
+        "cues": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "how",
+            "points",
+            "errors",
+            "force"
+          ],
+          "description": "要领卡（阶段 9 培训期，course export 照模板写；手写课程不用）：做法、要点、常见错误、发力，breath 是定节奏的那条呼吸节奏原文",
+          "properties": {
+            "how": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "points": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "errors": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "force": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "breath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            }
+          }
         }
       },
       "allOf": [

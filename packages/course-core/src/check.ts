@@ -15,7 +15,7 @@ import { buildTimeline } from "./timeline.ts";
 import type { Course, CourseItem, Issue } from "./types.ts";
 import { validateCourse } from "./validate.ts";
 import { canSpeak } from "./voice.ts";
-import { checkPlanCourse, currentSegment, isStartCourse, type PlansData, roundOf, type RulesData } from "./plan.ts";
+import { checkPlanCourse, currentSegment, isStartCourse, type PlansData, roundOf, type RulesData, type TrainingExport } from "./plan.ts";
 
 export interface CheckContext {
   manifest: Manifest;
@@ -28,6 +28,8 @@ export interface CheckContext {
   rules?: RulesData | null;
   /** 65 岁以上稳定期这一周有效的加项（命令按档案和评估记录算好传进来，和导出时一样；不传的只按 addOnLog 重放）。 */
   addOns?: string[];
+  /** 阶段 9：第几周的课要不要带培训期的内容（命令按档案和评估记录算好传进来，和导出时一样；不传按没有培训期）。 */
+  trainingFor?: (week: number) => TrainingExport;
   /** 档案校验按哪一天算"今天"（服务端用自己的时钟；不传用本机时间）和哪个时区。 */
   now?: Date;
   timeZone?: string;
@@ -272,7 +274,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     }
     if (!profileObj) err("source.plan", "从训练单导出的课程要连同档案一起检查（--profile）");
     else {
-      issues.push(...checkPlanCourse(course, ctx.plans, ctx.rules, m, profileObj, ctx.addOns));
+      issues.push(...checkPlanCourse(course, ctx.plans, ctx.rules, m, profileObj, ctx.addOns, ctx.trainingFor?.(course.source.week)));
       textLevel = isStartCourse(ctx.plans, ctx.rules, profileObj, course) ? "warning" : null;
     }
   } else if (ctx.plans && ctx.rules && profileObj) {
@@ -284,7 +286,11 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   if (!fromPlan) {
     course.blocks.forEach((b, bi) => b.items.forEach((it, ii) => {
       if (it.figure !== undefined) err(`blocks[${bi}].items[${ii}].figure`, "手写的课程不能写 figure（动作示意动图只给 course export 导出的课程）");
+      if (it.cues !== undefined) err(`blocks[${bi}].items[${ii}].cues`, "手写的课程不能写 cues（要领卡只给 course export 照模板导出的培训期课程）");
     }));
+    for (const k of ["training", "breathing", "explain", "part"] as const) {
+      if (course.coaching?.[k] !== undefined) err(`coaching.${k}`, `手写的课程不能写 coaching.${k}（培训期的内容只给 course export 照模板导出）`);
+    }
   }
   const textErr = (path: string, message: string) => {
     if (!textLevel) return;
@@ -413,7 +419,10 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   // 字幕、画面、语音
   const tl = buildTimeline(course);
   const seen = new Set<string>();
-  const texts = [course.name, ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""])];
+  // 上屏的要领卡、呼吸练习原文也跑不带白名单的红线（65 岁以上不出现憋气、屏息；13–17 岁照它的上屏红线）
+  const cueTexts = course.blocks.flatMap((b) => b.items).flatMap((it) => (it.cues ? [it.cues.how, it.cues.points, it.cues.errors, it.cues.force, it.cues.breath ?? ""] : []));
+  const texts = [course.name, ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""]), ...cueTexts, course.coaching?.breathing?.text ?? "",
+    ...(course.coaching?.breathing?.reminders ?? []).map((r) => r.text), ...(course.coaching?.explain?.reminders ?? []).map((r) => r.text)];
   for (const s of texts) {
     for (const w of redlineHits(m.redlines, course.age, s, false)) {
       if (!seen.has(w)) {

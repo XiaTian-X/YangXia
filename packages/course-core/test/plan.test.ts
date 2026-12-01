@@ -252,11 +252,12 @@ describe("v4 阶段 8：课程导出写进档案里的播放偏好和呼吸提�
   it("档案写了播放偏好：导出的课程带 coaching.prefs，课程检查 0 错误", () => {
     const p = profile("18-39岁-居家版", 1, { playback: { breathLead: 2, breathAfter: "quiet", countTiming: "on-rep" } });
     const r = exportCourse({ plans, rules, manifest, profile: p, week: 1, day: "A" });
-    expect(r.course!.coaching).toEqual({ prefs: { breathLead: 2, breathAfter: "quiet", countTiming: "on-rep" } });
+    // 阶段 9：有按秒数动作的成人课另带逐项下限（模板 breathCue 的 HOLD_FLOOR）
+    expect(r.course!.coaching).toEqual({ prefs: { breathLead: 2, breathAfter: "quiet", countTiming: "on-rep" }, timedFloor: "pluck" });
     expect(errors(r.course!, p)).toEqual([]);
   });
-  it("没写播放偏好的成人课不带 coaching", () => {
-    expect(ex("18-39岁-居家版", 1, "A").course!.coaching).toBeUndefined();
+  it("没写播放偏好的成人课只带按秒数动作的逐项下限", () => {
+    expect(ex("18-39岁-居家版", 1, "A").course!.coaching).toEqual({ timedFloor: "pluck" });
   });
   it("65 岁以上的课写下限：领完以后至少响提示音", () => {
     const c = ex("65岁以上-椅子辅助版", 1, "A").course!;
@@ -274,7 +275,7 @@ describe("v4 阶段 8：课程导出写进档案里的播放偏好和呼吸提�
   });
   it("成人有高血压：档案写的\"安静\"导出成提示音，并提醒", () => {
     const r = ex("18-39岁-居家版", 1, "A", { conditions: { 高血压: true }, playback: { breathAfter: "quiet" } });
-    expect(r.course!.coaching).toEqual({ floor: "pluck", prefs: { breathAfter: "pluck" } });
+    expect(r.course!.coaching).toEqual({ floor: "pluck", prefs: { breathAfter: "pluck" }, timedFloor: "pluck" });
     expect(r.issues.some((i) => i.path === "playback.breathAfter" && i.level === "warning")).toBe(true);
   });
   it("课程检查：下限少了报错，播放偏好和档案不一样只提醒", () => {

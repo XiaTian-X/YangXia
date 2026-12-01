@@ -4,7 +4,9 @@ import { SAFETY_SETTINGS, SETTING_CHECKS } from "./settings.ts";
 import type { Course, Issue } from "./types.ts";
 
 const AGES = ["a13", "a18", "a40", "a65"];
-const ITEM_KEYS = ["exercise", "name", "mode", "sets", "reps", "duration", "perSide", "tempo", "rest", "quote", "figure"];
+const ITEM_KEYS = ["exercise", "name", "mode", "sets", "reps", "duration", "perSide", "tempo", "rest", "quote", "figure", "cues"];
+const CUE_KEYS = ["how", "points", "errors", "force", "breath"];
+const isText = (v: unknown, max: number) => typeof v === "string" && v.length >= 1 && v.length <= max;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -92,6 +94,22 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
     if (!isObj(co)) err("coaching", "coaching 要是对象");
     else {
       if (co.floor !== undefined && co.floor !== "pluck") err("coaching.floor", 'floor 只能是 "pluck"（领完以后至少响提示音）');
+      if (co.timedFloor !== undefined && co.timedFloor !== "pluck") err("coaching.timedFloor", 'timedFloor 只能是 "pluck"（按秒数的动作领完以后至少响提示音）');
+      if (co.training !== undefined && co.training !== true) err("coaching.training", "training 只能是 true（这节课带培训期的内容）");
+      if (co.breathing !== undefined) {
+        const b = co.breathing;
+        if (!isObj(b) || !isText(b.text, 400) || !isInt(b.inhale, 1, 20) || !isInt(b.exhale, 1, 20) || !isInt(b.count, 1, 30) || !isText(b.posture, 60)
+            || (b.reminders !== undefined && !(Array.isArray(b.reminders) && b.reminders.every((x) => isObj(x) && isText(x.id, 40) && isText(x.text, 200))))) {
+          err("coaching.breathing", "breathing 是 { text（模板原文）, inhale、exhale（秒）, count（次）, posture, reminders? }");
+        }
+      }
+      if (co.explain !== undefined && !(isObj(co.explain) && typeof co.explain.charsPerSecond === "number" && co.explain.charsPerSecond >= 1 && co.explain.charsPerSecond <= 20
+          && (co.explain.reminders === undefined || (Array.isArray(co.explain.reminders) && co.explain.reminders.every((x) => isObj(x) && isText(x.id, 40) && (x.at === "start" || x.at === "end") && isText(x.text, 200)))))) {
+        err("coaching.explain", "explain 是 { charsPerSecond: 1–20, reminders?: [{ id, at: start / end, text }] }（讲解按每秒几个字留时间）");
+      }
+      if (co.part !== undefined && !(isObj(co.part) && isInt(co.part.of, 2, 9) && isInt(co.part.n, 1, 9) && (co.part.n as number) <= (co.part.of as number))) {
+        err("coaching.part", "part 是 { n: 第几部分, of: 一共几部分 }（2–9 部分）");
+      }
       if (co.prefs !== undefined) {
         if (!isObj(co.prefs)) err("coaching.prefs", "prefs 要是对象");
         else for (const [k, v] of Object.entries(co.prefs)) {
@@ -151,6 +169,13 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
           }
         }
         if (it.figure !== undefined && (typeof it.figure !== "string" || !/^[a-z0-9-]+(#[0-9]+)?$/.test(it.figure))) err(`${p}.figure`, "figure 是动图片段号（小写字母、数字、-，分级片段后面带 #级）");
+        if (it.cues !== undefined) {
+          const c = it.cues;
+          if (!isObj(c) || !["how", "points", "errors", "force"].every((k) => isText(c[k], 400)) || (c.breath !== undefined && !isText(c.breath, 400))
+              || Object.keys(c).some((k) => !CUE_KEYS.includes(k))) {
+            err(`${p}.cues`, "cues 是要领卡 { how, points, errors, force, breath? }（模板原文，每项 1–400 个字）");
+          }
+        }
         if (it.mode === "timed" && !isInt(it.duration, 5, 600)) err(`${p}.duration`, "计时动作要写 duration（5–600 秒）");
       });
     });

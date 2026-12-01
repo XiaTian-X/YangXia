@@ -4,7 +4,7 @@
 // - 一周里有疼痛、头晕、胸闷，下一周不能往上走，这一周之后的进度也不能往上加；
 // - 进度只能照成品的规则改（找级、升级、加次数、加重各有允许的周和依据），一次只改一样，重放日志要等于档案的 progress。
 import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
-import { addOnsFromLog, allowedLevels, currentSegment, planType, type PlansData, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
+import { addOnsFromLog, allowedLevels, currentSegment, partLessonKey, planType, type PlansData, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
 import { validateGoalReview } from "./goals.ts";
 import type { Issue } from "./types.ts";
 
@@ -159,6 +159,7 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
   const sick = new Set<number>();
   const halfWeeks = new Set<number>();
   const count = new Map<number, number>();
+  const partsSeen = new Set<string>();
   for (const s of sessions) {
     const t = Date.parse(s.raw?.startedAt);
     if (Number.isNaN(t)) continue;
@@ -170,7 +171,10 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
     // 历史/ 里的记录，日期落在这些周里的照样算数（不能靠挪进 历史/ 躲开不适记录）
     if (symptomatic(s.raw)) sick.add(i);
     if (s.raw?.course?.source?.half === true) halfWeeks.add(i);
-    count.set(i, (count.get(i) ?? 0) + 1);
+    // 同一天同一节课的几部分只算一次训练
+    const part = partLessonKey(s.raw, localDate(new Date(t), tz));
+    if (!part || !partsSeen.has(part)) count.set(i, (count.get(i) ?? 0) + 1);
+    if (part) partsSeen.add(part);
     const cw = s.raw?.course?.source?.week;
     if (Number.isInteger(cw) && cw > ss[i].week) {
       out.push({ level: "warning", path: s.name, message: `这天练的是第 ${cw} 周的课程，当时还在第 ${ss[i].week} 周` });

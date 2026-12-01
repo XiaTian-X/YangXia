@@ -7,7 +7,7 @@ import { addDays } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
-import { maxWeek, planType, roundWeek, type PlansData, type RulesData } from "./plan.ts";
+import { maxWeek, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
 import { localDate, REVIEW_FORMAT } from "./progress.ts";
 import { trainingRules, trainingWeekOf, week1Decision } from "./training.ts";
 
@@ -108,6 +108,12 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
         ...(it.feel ? { feel: it.feel } : {}), ...(Number.isInteger(it.spare) ? { spare: it.spare } : {}), ...(it.reverted ? { reverted: true } : {}),
       })),
     }));
+  // 训练次数的下限：同一天同一节课的几部分只算一次（模板 split.count: sameDayOnce）
+  const counted = trainingCount(bundle.sessions
+    .map((s) => s.raw as Obj)
+    .filter((r) => typeof r?.startedAt === "string")
+    .map((r) => ({ raw: r, date: localDate(new Date(r.startedAt), tz) }))
+    .filter(({ date }) => date >= e.start && date <= end));
   const symptomsLocked = sessions.some((s) => s.symptoms.length > 0);
   const half = sessions.some((s) => s.half);
   const symptoms = symptomsLocked || opts.symptoms === true;
@@ -115,8 +121,10 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
 
   // 这一周
   const week: FormField[] = [
-    { key: "trainings", label: "这一周练了几次", required: true, input: { type: "int", min: sessions.length, max: 14 }, value: sessions.length,
-      note: `手机回传的练习记录有 ${sessions.length} 条：不能少于它（没带手机练的照实加上）` },
+    { key: "trainings", label: "这一周练了几次", required: true, input: { type: "int", min: counted, max: 14 }, value: counted,
+      note: counted < sessions.length
+        ? `手机回传的练习记录有 ${sessions.length} 条（拆成几部分的课同一天算一次，合 ${counted} 次）：不能少于它（没带手机练的照实加上）`
+        : `手机回传的练习记录有 ${sessions.length} 条：不能少于它（没带手机练的照实加上）` },
     symptomsLocked
       ? { key: "symptoms", label: "这一周有没有疼痛、头晕、胸闷", required: true, input: { type: "yesno" }, readonly: true, value: true,
         note: "练习记录里写了：不能取消。下周不加量，按成品\"疼了怎么办\"处理；胸痛胸闷、头晕站不稳要建议就医" }
@@ -236,7 +244,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   }
   return {
     segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio, training,
-    end, phase, type, product, age: info.age, sessions, minTrainings: sessions.length, symptomsLocked, half, sections, next,
+    end, phase, type, product, age: info.age, sessions, minTrainings: counted, symptomsLocked, half, sections, next,
   };
 }
 

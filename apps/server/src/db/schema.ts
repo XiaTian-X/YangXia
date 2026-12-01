@@ -258,4 +258,17 @@ CREATE INDEX idx_agent_confirmations_thread ON agent_pending_confirmations(threa
 ALTER TABLE courses ADD COLUMN checks_json TEXT NOT NULL DEFAULT '[]';
 `,
   },
+  {
+    // 阶段 9（9c）：培训期的课估算超过上限时一天拆成几部分，每部分一条课程记录；唯一索引加上第几部分
+    version: 4,
+    name: "004_course_parts",
+    sql: `
+ALTER TABLE courses ADD COLUMN part INTEGER NOT NULL DEFAULT 1 CHECK (part >= 1);
+ALTER TABLE courses ADD COLUMN parts INTEGER NOT NULL DEFAULT 1 CHECK (parts >= 1);
+DROP INDEX idx_courses_active_unique;
+CREATE UNIQUE INDEX idx_courses_active_unique
+  ON courses(profile_id, segment, week, day, half, part)
+  WHERE status = 'active';
+`,
+  },
 ];

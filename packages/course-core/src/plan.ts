@@ -4,7 +4,8 @@
 // 训练单和成品正文的一致性由模板仓库的 check.py 保证（表格独立推一遍比对、原句逐字核对、漏转核对）。
 import type { Manifest, ManifestExercise } from "./manifest.ts";
 import { breathFloor } from "./settings.ts";
-import type { Block, Coaching, Course, CourseItem, Issue, Tempo } from "./types.ts";
+import { splitUnits } from "./split.ts";
+import type { Block, Coaching, Course, CourseCues, CourseItem, Issue, Tempo } from "./types.ts";
 
 export const PLANS_FORMAT = "yangxia.plans/1";
 export const RULES_FORMAT = "yangxia.rules/1";
@@ -68,6 +69,17 @@ export interface ProductPlan {
   phase?: string;
   /** 稳定期成品：同一家族的起始期成品名。 */
   base?: string | null;
+  /** 阶段 9：每个进跟练的动作一张要领卡（阶梯里两级以上共用一个动作 ID 的，按 levels 换做法）。 */
+  cues?: Record<string, PlanCue>;
+}
+
+export interface PlanCue {
+  name: string;
+  how: string;
+  points: string;
+  errors: string;
+  force: string;
+  levels?: { ladder: string; level: number; name: string; how: string; from?: number }[];
 }
 
 export interface PlansData {
@@ -342,12 +354,25 @@ export interface ExportInput {
   half?: boolean;
   /** 65 岁以上稳定期这一周有效的加项（命令按档案和评估算好传进来；不传的只按 addOnLog 重放）。 */
   addOns?: string[];
+  /**
+   * 阶段 9 培训期（命令按档案和评估算好传进来，见 training.ts 的 trainingExportFor）：keep 是这一周带培训期的内容
+   * （培训期那一周，或者用完次数以后保留提示的周）；group 是播放设置照模板 breathCue 的哪一组。不传按没有培训期。
+   */
+  training?: TrainingExport;
+}
+
+export interface TrainingExport {
+  keep: boolean;
+  group: "training" | "after" | "untrained";
 }
 
 export interface ExportResult {
+  /** 这一天的整节课（拆成几部分时是拆之前的那一份，只给核对用）。 */
   course: Course | null;
+  /** 估算超过模板上限、拆成几部分时的每一部分（要当天练完，只算一次训练）；不拆为 null。 */
+  parts?: Course[] | null;
   /** 这一天照成品做、不在课程里的项（交替动作、有氧、原文有歧义……）。 */
-  follow: { name: string; reason: string }[];
+  follow: { name: string; reason: string; at?: number }[];
   /** 本周不做、有时间可以加、时间不够先砍。 */
   notes: string[];
   /** 每次练之前要确认的条件（规则层 per_session）；notes 里同时有一句给命令行看的话（checkNote）。 */
@@ -438,12 +463,17 @@ export function exportCourse(input: ExportInput): ExportResult {
   const weekStart = ((profile.segments ?? []) as Obj[]).filter((s) => s.n === seg.n && s.week === week).pop()?.start;
   const active = defs.length ? input.addOns ?? addOnsFromLog(profile, typeof weekStart === "string" ? weekStart : "9999-12-31") : [];
   const rows = dayRows(p, rules, profile, ptype, week, day).map((r) => (defs.length ? withAddOns(r, defs, active) : r));
+  // 阶段 9：培训期的内容（模板有 training、breathCue 和这一家族的规则才出）
+  const tb = trainingBits(rules, plans, p.code);
+  const keep = !!(input.training?.keep && tb && seg.phase !== "稳定");
   const choices: string[] = Array.isArray(profile.choices) ? profile.choices : [];
   const progress: Obj = profile.progress ?? {};
   const picks: Record<string, string> = {};
   const blocks: Block[] = [];
   let circuit: { rounds: number; rest: number; items: CourseItem[] } | null = null;
   const sets: CourseItem[] = [];
+  // 照成品做的项记下它在第几个动作之前（拆成几部分时照原顺序放进对应的那一部分，split.outside: inOrder）
+  const follow = (f: { name: string; reason: string }) => out.follow.push({ ...f, at: sets.length + (circuit?.items.length ?? 0) });
 
   for (const r of rows) {
     const label = r.moves.join(" / ");
@@ -452,7 +482,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       continue;
     }
     if (r.trim.kind === "add-if-time") {
-      out.follow.push({ name: label, reason: "有时间可以加（成品写的是有富余才加），默认不在课程里" });
+      follow({ name: label, reason: "有时间可以加（成品写的是有富余才加），默认不在课程里" });
       continue;
     }
     let move = r.moves[0];
@@ -483,11 +513,11 @@ export function exportCourse(input: ExportInput): ExportResult {
       out.notes.push(checkNote(c));
     }
     if (move.startsWith("（")) {
-      out.follow.push({ name: move.slice(1, -1), reason: r.export.ok ? "不在动作索引里" : r.export.reason });
+      follow({ name: move.slice(1, -1), reason: r.export.ok ? "不在动作索引里" : r.export.reason });
       continue;
     }
     if (!r.export.ok) {
-      out.follow.push({ name: move, reason: r.export.reason });
+      follow({ name: move, reason: r.export.reason });
       continue;
     }
     // 训练单这一行写了"级"才按个人进度的难度级做；没写的（如循环里的"徒手深蹲 × 15"）照写的那个动作做
@@ -503,7 +533,7 @@ export function exportCourse(input: ExportInput): ExportResult {
         continue;
       }
       if (!lv.export.ok) {
-        out.follow.push({ name: `${move} 第 ${level} 级「${lv.name}」`, reason: lv.export.reason });
+        follow({ name: `${move} 第 ${level} 级「${lv.name}」`, reason: lv.export.reason });
         continue;
       }
       exerciseId = lv.exercise;
@@ -542,15 +572,20 @@ export function exportCourse(input: ExportInput): ExportResult {
     };
     const figure = figureFor(rules, p.code, ex, move, lv, ladder, r);
     if (figure) item.figure = figure;
+    // 呼吸节奏：训练单这一行在正文里那个位置的（循环用循环那里写的）；难度级换了动作的，用那个动作的；
+    // "按器材选一个"的逐组训练用选中的那个动作自己的（循环行照旧用循环那里写的）
+    const own = ex.used_in.filter((u) => u.product === productName).map((u) => u.breathing);
+    const useOwn = (lv && lv.exercise !== move) || (r.trim.kind === "choose" && r.block === "sets");
+    const breath = (useOwn ? own[0] : r.breathing) ?? r.breathing ?? own[0] ?? "";
+    if (keep) {
+      const c = cueFor(p, ex.id, move, lv, breath);
+      if (c) item.cues = c;
+      else out.issues.push({ level: "warning", path: `plans.${move}`, message: `「${ex.name}」没有要领卡（plans.json 的 cues）：这一项不讲解，照成品原文做` });
+    }
     if (ex.mode === "reps") {
-      // 呼吸节奏：训练单这一行在正文里那个位置的（循环用循环那里写的）；难度级换了动作的，用那个动作的；
-      // "按器材选一个"的逐组训练用选中的那个动作自己的（循环行照旧用循环那里写的）
-      const own = ex.used_in.filter((u) => u.product === productName).map((u) => u.breathing);
-      const useOwn = (lv && lv.exercise !== move) || (r.trim.kind === "choose" && r.block === "sets");
-      const breath = (useOwn ? own[0] : r.breathing) ?? r.breathing ?? own[0] ?? "";
       const base = baseTempo(breath);
       if (!base) {
-        out.follow.push({ name: move, reason: NO_TEMPO_REASON });
+        follow({ name: move, reason: NO_TEMPO_REASON });
         continue;
       }
       {
@@ -602,12 +637,83 @@ export function exportCourse(input: ExportInput): ExportResult {
     prefs.breathAfter = "pluck";
     out.issues.push({ level: "warning", path: "playback.breathAfter", message: "这节课领完以后至少要响提示音（用力时容易不自觉憋气）：档案写的\"安静\"按提示音导出，照实告诉使用者" });
   }
+  // 阶段 9：播放设置照模板 breathCue——培训期整组照 training（不受档案偏好影响，报数时机照本人的）；
+  // 有过有结论的培训期，照 after 起步、本人改过的照本人的；从来没有过的照现在（默认就是 untrained）
+  const cue = tb?.breathCue;
+  const group = input.training?.group ?? "untrained";
+  if (cue && keep) {
+    Object.assign(prefs, cue.training);
+  } else if (cue && group === "after") {
+    for (const [k, v] of Object.entries(cue.after)) if ((prefs as Obj)[k] === undefined) (prefs as Obj)[k] = v;
+    if (floor && prefs.breathAfter === "quiet" && prefs.breathLead !== "all") prefs.breathAfter = "pluck";
+  }
+  const hasTimed = blocks.some((b) => b.items.some((it) => it.mode === "timed"));
+  const timedFloor = !!tb?.timedFloor && hasTimed;
+  if (timedFloor && prefs.breathAfter === "quiet" && prefs.breathLead !== "all") {
+    out.notes.push("按秒数做的动作领完以后照样响提示音（撑住时容易憋气，模板规定每个人都保留）");
+  }
   const coaching: Coaching = {
     ...(floor ? { floor: "pluck" as const } : {}),
     ...(Object.keys(prefs).length ? { prefs } : {}),
+    ...(timedFloor ? { timedFloor: "pluck" as const } : {}),
+    ...(keep && tb ? { training: true as const, breathing: tb.breathing, explain: { charsPerSecond: tb.charsPerSecond, ...(tb.reminders.length ? { reminders: tb.reminders } : {}) } } : {}),
   };
   if (Object.keys(coaching).length) out.course.coaching = coaching;
+  // 拆分（决定 5 A：培训期那一周和用完次数以后保留讲解的周都拆）：估算超过上限，在动作之间拆，循环整块不拆
+  if (keep && tb?.maxMinutes) {
+    const pieces = splitUnits(out.course, tb.maxMinutes * 60);
+    if (pieces) {
+      const whole = out.course;
+      out.parts = pieces.map((c, i) => {
+        const part = { n: i + 1, of: pieces.length };
+        return {
+          ...c,
+          id: input.id ? `${input.id}${part.n}` : courseIdFor(productName, seg.n, seg.type, week, day, !!input.half, part),
+          name: `${whole.name} · 第 ${part.n} 部分`.slice(0, 60),
+          coaching: { ...c.coaching, part },
+        };
+      });
+      out.notes.push(`这一天拆成 ${pieces.length} 部分（估算超过 ${tb.maxMinutes} 分钟）：每部分都做热身、呼吸练习和拉伸，要当天练完，算一次训练`);
+    }
+  }
   return out;
+}
+
+/** 模板这一家族的培训期数据（training、breathCue、plans 的 cues 都有才出）。 */
+function trainingBits(rules: RulesData, plans: PlansData, code: string): {
+  breathing: NonNullable<Coaching["breathing"]>;
+  charsPerSecond: number;
+  reminders: NonNullable<NonNullable<Coaching["explain"]>["reminders"]>;
+  maxMinutes: number | null;
+  breathCue: { training: Obj; after: Obj; untrained: Obj } | null;
+  timedFloor: boolean;
+} | null {
+  const r = rules as Obj;
+  const bp = r.training?.byProduct?.[code];
+  if (!r.training?.products?.includes(code) || !bp?.breathing || !r.breathCue || !r.assess?.mastery) return null;
+  if (!Object.values(plans.products).some((x) => x.cues)) return null;
+  const b = bp.breathing;
+  const floors = (r.breathCue.floor ?? []) as Obj[];
+  // 课程上的提醒（模板 r4 起才有：头晕就停、65 岁以上坐着听讲解）：照原话带上，没有就不显示（方案 2.3）
+  const pick = (xs: unknown, withAt: boolean) => (Array.isArray(xs) ? xs : []).filter((x: Obj) => typeof x?.id === "string" && typeof x?.text === "string")
+    .map((x: Obj) => ({ id: x.id, ...(withAt ? { at: x.at === "start" ? "start" as const : "end" as const } : {}), text: x.text }));
+  const bRem = pick(b.reminders, false) as { id: string; text: string }[];
+  return {
+    breathing: { text: b.text, inhale: b.inhale, exhale: b.exhale, count: b.count, posture: b.posture, ...(bRem.length ? { reminders: bRem } : {}) },
+    charsPerSecond: bp.explain?.charsPerSecond ?? 4,
+    reminders: pick(bp.explain?.reminders, true) as { id: string; at: "start" | "end"; text: string }[],
+    maxMinutes: typeof bp.split?.maxMinutes === "number" ? bp.split.maxMinutes : null,
+    breathCue: r.breathCue.byProduct?.[code] ?? null,
+    timedFloor: floors.some((f) => f.scope === "item" && f.mode === "timed" && f.floor === "pluck" && (f.products ?? []).includes(code)),
+  };
+}
+
+/** 一个动作的要领卡：按导出的动作 ID 找卡；阶梯里两级以上共用一个动作 ID 的，按阶梯和级换做法。 */
+function cueFor(p: ProductPlan, exerciseId: string, move: string, lv: LadderLevel | null, breath: string): CourseCues | null {
+  const card = p.cues?.[exerciseId];
+  if (!card) return null;
+  const level = lv ? card.levels?.find((l) => l.ladder === move && l.level === lv.level) : undefined;
+  return { how: level?.how ?? card.how, points: card.points, errors: card.errors, force: card.force, ...(breath ? { breath } : {}) };
 }
 
 const tempoText = (t: Tempo | undefined) =>
@@ -623,8 +729,47 @@ function quotesFor(r: PlanRow, week: number): string[] {
  * 导出课程的 id：成品、段、段型、周、日、半量算出来（轮换、模板版本、进度不进 id，同一天重新导出 id 不变）。
  * profile import 用同一个算法从练习记录的 source 重算，核对记录没被手改。
  */
-export function courseIdFor(product: string, segment: number, type: string, week: number, day: string, half: boolean): string {
-  return `c_${hash(`${product}|${segment}|${type}|${week}|${day}${half ? "|half" : ""}`)}`;
+export function courseIdFor(product: string, segment: number, type: string, week: number, day: string, half: boolean, part?: { n: number; of: number }): string {
+  return `c_${hash(`${product}|${segment}|${type}|${week}|${day}${half ? "|half" : ""}${part ? `|part${part.n}of${part.of}` : ""}`)}`;
+}
+
+/**
+ * 几部分只算一次（模板 split.count: sameDayOnce）：练习记录的课程 id 认得出是一节课的第几部分的，
+ * 返回"哪天、哪一节课"的键（同一个键只算一次训练）；不拆的课返回 null（每份记录照旧各算一次）。
+ */
+export function partLessonKey(raw: Obj, date: string): string | null {
+  const c = raw?.course;
+  const src = c?.source;
+  if (typeof c?.id !== "string" || !src || typeof src.product !== "string" || !Number.isInteger(src.segment) || !Number.isInteger(src.week)) return null;
+  const part = coursePartOf(c.id, src);
+  return part ? `${date}|${src.product}|${src.segment}|${src.type ?? "标准"}|${src.week}|${src.day ?? ""}|${src.half === true ? "half" : ""}` : null;
+}
+
+/** 一批练习记录算几次训练：同一天同一节课的几部分算一次。 */
+export function trainingCount(items: { raw: Obj; date: string }[]): number {
+  const seen = new Set<string>();
+  let n = 0;
+  for (const it of items) {
+    const k = partLessonKey(it.raw, it.date);
+    if (k && seen.has(k)) continue;
+    if (k) seen.add(k);
+    n++;
+  }
+  return n;
+}
+
+/** 拆成几部分最多几部分（课程格式 coaching.part 的上限）。 */
+export const MAX_PARTS = 9;
+
+/**
+ * 从课程 id 认出是第几部分（练习记录只带 id 和 source，不信记录自报的）：按 source 重算，不拆的对得上返回 null，
+ * 几部分的按 1 到 of 逐个试算；都对不上返回 undefined（id 被改过）。
+ */
+export function coursePartOf(id: string, src: { product: string; segment: number; type?: string; week: number; day?: string; half?: boolean }): { n: number; of: number } | null | undefined {
+  const args = [src.product, src.segment, src.type ?? "标准", src.week, src.day ?? "", src.half === true] as const;
+  if (courseIdFor(...args) === id) return null;
+  for (let of = 2; of <= MAX_PARTS; of++) for (let n = 1; n <= of; n++) if (courseIdFor(...args, { n, of }) === id) return { n, of };
+  return undefined;
 }
 
 function hash(s: string): string {
@@ -652,7 +797,7 @@ export function isStartCourse(plans: PlansData, rules: RulesData, profile: Obj, 
 }
 
 /** 用同一份档案重新导出一遍，和课程逐项比对：动作、组数、次数或秒数、休息、节奏、轮数。 */
-export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesData, manifest: Manifest, profile: Obj, addOns?: string[]): Issue[] {
+export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesData, manifest: Manifest, profile: Obj, addOns?: string[], training?: TrainingExport): Issue[] {
   const issues: Issue[] = [];
   const err = (path: string, message: string) => issues.push({ level: "error", path, message });
   const src = course.source as Obj;
@@ -660,9 +805,28 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
   if (seg && src.segment !== undefined && src.segment !== seg.n) err("source.segment", `课程是第 ${src.segment} 段的，档案现在是第 ${seg.n} 段：重新导出`);
   if (seg && src.type !== undefined && src.type !== seg.type) err("source.type", `课程是${src.type}段的，档案现在是${seg.type}段：重新导出`);
   if (seg && (src.phase ?? "起始") !== seg.phase) err("source.phase", `课程是${src.phase ?? "起始"}期的，档案现在是${seg.phase}期：重新导出`);
-  const want = exportCourse({ plans, rules, manifest, profile, week: course.source.week, day: course.source.day ?? "", picks: src.picks, half: src.half === true, addOns });
-  for (const i of want.issues) issues.push({ ...i, path: `训练单 ${i.path}` });
-  if (!want.course) return issues;
+  const full = exportCourse({ plans, rules, manifest, profile, week: course.source.week, day: course.source.day ?? "", picks: src.picks, half: src.half === true, addOns, training });
+  for (const i of full.issues) issues.push({ ...i, path: `训练单 ${i.path}` });
+  if (!full.course) return issues;
+  // 拆成几部分的：照部分重新拆分再比对（第几部分从 coaching.part 认，id 由部分重算）
+  const part = course.coaching?.part;
+  let target: Course = full.course;
+  if (full.parts) {
+    if (!part) { err("coaching.part", `这一天要拆成 ${full.parts.length} 部分（培训期的课估算超过上限）：重新导出`); return issues; }
+    if (part.of !== full.parts.length || !full.parts[part.n - 1]) { err("coaching.part", `这一天按规则拆成 ${full.parts.length} 部分，课程写的是 ${part.of} 部分里的第 ${part.n} 部分：重新导出`); return issues; }
+    target = full.parts[part.n - 1];
+  } else if (part) {
+    err("coaching.part", "这一天按规则不用拆：重新导出");
+    return issues;
+  }
+  const want = { ...full, course: target };
+  // 培训期的内容：有没有、呼吸练习原文、讲解的字速都要和模板、档案对得上
+  const wc = target.coaching ?? {};
+  const cc = course.coaching ?? {};
+  if ((cc.training === true) !== (wc.training === true)) err("coaching.training", wc.training ? "这一周是培训期（或用完次数以后保留提示的周），课程里没有培训期的内容：重新导出" : "这一周不是培训期，课程却带了培训期的内容：重新导出");
+  if (JSON.stringify(cc.breathing ?? null) !== JSON.stringify(wc.breathing ?? null)) err("coaching.breathing", "呼吸练习和模板原文对不上：重新导出");
+  if (JSON.stringify(cc.explain ?? null) !== JSON.stringify(wc.explain ?? null)) err("coaching.explain", "讲解的字速和模板对不上：重新导出");
+  if (wc.timedFloor && cc.timedFloor !== wc.timedFloor) err("coaching.timedFloor", "按秒数的动作领完以后至少要响提示音（coaching.timedFloor），课程里没有：重新导出");
   // 呼吸提示的下限少了、不对是错误（关系到会不会憋气）；档案里的播放偏好后来改了只提醒
   const wf = want.course.coaching?.floor;
   if (wf && course.coaching?.floor !== wf && breathFloor(course) !== wf) err("coaching.floor", "这节课领完以后至少要响提示音（coaching.floor），课程里没有：重新导出");
@@ -698,6 +862,7 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
       const ta = tempoText(it.tempo);
       const tb = tempoText(w.tempo);
       if (ta !== tb) err(`${p}.tempo`, `节奏应该是 ${tb}，课程写 ${ta}`);
+      if (JSON.stringify(it.cues ?? null) !== JSON.stringify(w.cues ?? null)) err(`${p}.cues`, w.cues ? "要领卡和模板原文对不上（或者少了）：重新导出" : "这一项不该有要领卡：重新导出");
       if (it.figure !== undefined && it.figure !== w.figure) err(`${p}.figure`, `动作示意应该是 ${w.figure ?? "（不写）"}，课程写 ${it.figure}`);
       else if (it.figure === undefined && w.figure !== undefined) {
         // 少了动图只提醒：模板后来给这一级补了图（动作库扩充补图批次），旧课程照常能用，只是这一项不显示；

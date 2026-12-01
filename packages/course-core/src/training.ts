@@ -3,7 +3,7 @@
 // 这里只照它判定、核对，不新写规则。方案：docs/v4 阶段 9 主仓库细化方案（新手培训期·自托管版）.md（r2 定稿）。
 import type { AssessContext, AssessFile } from "./assess.ts";
 import { productCode, type Manifest } from "./manifest.ts";
-import { dayRows, type PlansData, type RulesData } from "./plan.ts";
+import { dayRows, type PlansData, type RulesData, type TrainingExport } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
 import type { Issue } from "./types.ts";
 
@@ -250,6 +250,24 @@ export function trainingWeekOf(ctx: AssessContext, entryIndex: number): { traini
   const lastWeek1 = seg.entries.map((x, k) => ({ x, i: seg.first + k })).filter(({ x }) => x.week === 1).pop();
   const d = lastWeek1 ? week1Decision(ctx, lastWeek1.i) : null;
   return d?.next === "afterMax" ? { training: false, afterMax: true, attempt: d.attempt } : no;
+}
+
+/**
+ * 导出这一段第 `week` 周（这一段最后一次出现的那一项）的课时，培训期的内容要不要带、播放设置照模板 breathCue 的哪一组：
+ * 培训期那一周、用完次数以后保留提示的周带（training 组）；有过有结论的培训期（掌握了、或用完次数）照 after 组；从来没有过的照 untrained。
+ */
+export function trainingExportFor(ctx: AssessContext, week: number): TrainingExport {
+  const none: TrainingExport = { keep: false, group: "untrained" };
+  if (!trainingRules(ctx.rules, ctx.plans)) return none;
+  const ss = (Array.isArray(ctx.profile?.segments) ? ctx.profile.segments : []) as SegmentEntry[];
+  if (!ss.length) return none;
+  const n = ss[ss.length - 1].n;
+  let idx = -1;
+  for (let i = ss.length - 1; i >= 0 && ss[i].n === n; i--) if (ss[i].week === week) { idx = i; break; }
+  const w = idx >= 0 ? trainingWeekOf(ctx, idx) : null;
+  if (w && (w.training || w.afterMax)) return { keep: true, group: "training" };
+  const had = trainingHistory(ctx).some((h) => h.outcome === "mastered" || h.outcome === "maxed");
+  return { keep: false, group: had ? "after" : "untrained" };
 }
 
 // ---------- 掌握评估（第五种评估 kind: "培训"） ----------

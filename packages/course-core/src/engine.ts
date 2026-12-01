@@ -4,7 +4,7 @@
 // - exportProfileCourse：门禁校验 + 导出 + 组装 CourseDeliveryEnvelope（含 follow、notes、动图哈希与免责声明）
 // - detectInvalidatedCourses：判定因不适、降量、摔倒、医生门禁、换段或模板变更而作废的活跃课程
 // - generateProfileSheet / evaluateAssessment / prepareSessionImport：计划单、评估重算与练习记录导入核对
-import { trainingIssues } from "./training.ts";
+import { trainingExportFor, trainingIssues } from "./training.ts";
 import {
   ASSESS_FORMAT,
   type AssessContext,
@@ -30,7 +30,7 @@ import { courseClips, type MotionsData } from "./figure-motion.ts";
 import { cycleGoals, goalCardioHint, goalIssues, severeObese } from "./goals.ts";
 import { checkProfileWithTemplates } from "./intake.ts";
 import type { Manifest } from "./manifest.ts";
-import { checkNote, courseIdFor, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
+import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData, trainingCount } from "./plan.ts";
 import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSession } from "./profile.ts";
 import { checkProgress, checkProgressLog, progressOn, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
 import { activeAddOns, addOnIssues } from "./senior.ts";
@@ -307,6 +307,7 @@ export function collectCourseIssues(bundle: ProfileBundle, templates: TemplateBu
     plans: templates.plans,
     rules: templates.rules,
     addOns,
+    trainingFor: (w: number) => trainingExportFor({ ...ctx0, profile: p }, w),
     now,
     timeZone: tz,
   });
@@ -390,8 +391,12 @@ export interface ExportProfileCourseInput {
 }
 
 export interface ExportProfileCourseResult {
+  /** 第一部分（不拆的就是这一节课）的信封；拆成几部分的每部分见 envelopes。 */
   envelope: CourseDeliveryEnvelope | null;
+  envelopes?: CourseDeliveryEnvelope[];
   course: Course | null;
+  /** 这一天的每一部分（不拆的只有一节）。 */
+  courses?: Course[];
   follow: ExportResult["follow"];
   notes: string[];
   issues: Issue[];
@@ -417,7 +422,10 @@ export function exportProfileCourse(
     return { envelope: null, course: null, follow: [], notes: [], issues: pre, preGateFailed: true };
   }
   const seg = currentSegment(bundle.profile)!;
-  const sessionsDone = bundle.sessions.filter((s) => s.raw.course?.source?.day === input.day && s.raw.course?.source?.segment === seg.n).length;
+  // 每次轮换按练过几次算：同一天同一节课的几部分只算一次
+  const sessionsDone = trainingCount(bundle.sessions
+    .filter((s) => s.raw.course?.source?.day === input.day && s.raw.course?.source?.segment === seg.n)
+    .map((s) => ({ raw: s.raw, date: typeof s.raw?.startedAt === "string" ? dateInZone(new Date(s.raw.startedAt), tz) : "" })));
   const half = input.half === true;
   const ctx = buildAssessContext(bundle, templates, { now });
   const wkStart = (bundle.profile.segments as any[]).filter((s) => s.n === seg.n && s.week === input.week).pop()?.start;
@@ -433,6 +441,7 @@ export function exportProfileCourse(
     sessionsDone,
     half,
     addOns,
+    training: trainingExportFor(ctx, input.week),
   });
   const doc = doctorNeed(ctx);
   if (r.course && doc.needed && !doc.ok) {
@@ -459,26 +468,32 @@ export function exportProfileCourse(
   if (r.issues.some((i) => i.level === "error") || !r.course) {
     return { envelope: null, course: null, follow: r.follow, notes: r.notes, issues: r.issues, preGateFailed: false };
   }
-  const checkIssues = checkCourse(r.course, {
+  // 拆成几部分的：每部分各一节课、各自核对、各自一个信封（要当天练完，只算一次训练）
+  const courses = r.parts ?? [r.course];
+  const checkIssues = courses.flatMap((c, i) => checkCourse(c, {
     manifest: templates.manifest,
     readProduct: templates.readProduct,
     profile: bundle.profile,
     plans: templates.plans,
     rules: templates.rules,
     addOns,
+    trainingFor: (w: number) => trainingExportFor(ctx, w),
     now,
     timeZone: tz,
-  });
+  }).map((x) => (courses.length > 1 ? { ...x, path: `第 ${i + 1} 部分 ${x.path}`.trim() } : x)));
   const allIssues = [...r.issues, ...checkIssues];
   if (checkIssues.some((i) => i.level === "error")) {
-    return { envelope: null, course: r.course, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
+    return { envelope: null, course: courses[0], follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
   }
-  const motionHashes: Record<string, string> = {};
-  if (templates.motions && templates.motionHashes) {
-    for (const id of courseClips(r.course, templates.motions.clips)) {
-      if (templates.motionHashes[id]) motionHashes[id] = templates.motionHashes[id];
+  const hashesOf = (c: Course) => {
+    const out: Record<string, string> = {};
+    if (templates.motions && templates.motionHashes) {
+      for (const id of courseClips(c, templates.motions.clips)) {
+        if (templates.motionHashes[id]) out[id] = templates.motionHashes[id];
+      }
     }
-  }
+    return out;
+  };
   // 交给网页、手机的信封：动作编号换成中文名，命令行说法换成界面说法（命令行导出照旧）
   const ids = templates.manifest.exercises.map((e) => e.id).sort((a, b) => b.length - a.length);
   const named = (s: string) => {
@@ -505,18 +520,18 @@ export function exportProfileCourse(
       stop: `今天和档案记的不一样，这节课是照档案排的：先在网页上的「家庭与档案」把「${c.condition}」改成今天的情况、重新发课，再来练`,
     })),
   ];
-  const envelope: CourseDeliveryEnvelope = {
+  const envelopes: CourseDeliveryEnvelope[] = courses.map((c) => ({
     schema: DELIVERY_FORMAT,
-    course: r.course,
-    follow: r.follow.map((f) => ({ ...f, name: named(f.name), reason: named(f.reason) })),
+    course: c,
+    follow: r.follow.map((f) => ({ name: named(f.name), reason: named(f.reason) })),
     notes: r.notes.filter((n) => !checkLines.has(n)).map(named),
     checks,
     declaration: DECLARATION,
-    templateVersion: templates.plans.version,
+    templateVersion: templates.plans!.version,
     templateHash: templates.templateHash ?? "",
-    motionHashes,
-  };
-  return { envelope, course: r.course, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
+    motionHashes: hashesOf(c),
+  }));
+  return { envelope: envelopes[0], envelopes, course: courses[0], courses, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
 }
 
 /**
@@ -550,6 +565,7 @@ export function detectInvalidatedCourses(
     plans: templates.plans,
     rules: templates.rules,
     addOns,
+    trainingFor: (w: number) => trainingExportFor(ctx, w),
     now,
     timeZone: tz,
   };
@@ -724,7 +740,8 @@ export function prepareSessionImport(
   if (src.plan !== "yangxia.plans/1" || !Number.isInteger(src.segment)) {
     return reject("练的不是档案里导出的课程（样例课、手写的课），不导入");
   }
-  if (courseIdFor(src.product, src.segment, src.type ?? "标准", src.week, src.day ?? "", src.half === true) !== obj.course.id) {
+  // 拆成几部分的课：id 按第几部分重算（1 到 of 逐个试），从 id 认出部分，不信记录自报的
+  if (coursePartOf(obj.course.id, { ...src, product: src.product, segment: src.segment, week: src.week }) === undefined) {
     return reject("课程 id 和出处对不上（记录被改过）");
   }
   const segs = ((bundle.profile.segments ?? []) as Obj[]).filter((x) => x.n === src.segment);
