@@ -25,6 +25,17 @@ export interface CourseItem {
   quote: string[];
   /** 动作示意动图的片段号（course export 写，这一级有合适的动图才有；手写课程不用）。 */
   figure?: string;
+  /** 要领卡（阶段 9 培训期，course export 照模板 plans.json 的 cues 写；手写课程不用）。讲解文字不进 voice。 */
+  cues?: CourseCues;
+}
+
+/** 一个动作的要领卡：做法、要点、常见错误、发力（模板原文），breath 是这一项定节奏的那条呼吸节奏原文。 */
+export interface CourseCues {
+  how: string;
+  points: string;
+  errors: string;
+  force: string;
+  breath?: string;
 }
 
 export interface SetsBlock {
@@ -77,8 +88,35 @@ export type BreathFloor = "pluck";
 
 export interface Coaching {
   floor?: BreathFloor;
-  /** 档案里本人的播放偏好（只记选择）；编排器里优先于本机偏好。 */
+  /** 档案里本人的播放偏好（只记选择）；编排器里优先于本机偏好。培训期的课照模板 breathCue.training 写。 */
   prefs?: Partial<Pick<PlaybackSettings, "breathLead" | "breathAfter" | "countTiming">>;
+  /** 按秒数的动作逐项下限（模板 breathCue 的 HOLD_FLOOR）：计时动作领完以后至少响提示音，不管 breathAfter。 */
+  timedFloor?: BreathFloor;
+  /** 阶段 9：这节课带培训期的内容（培训期那一周，或者用完次数以后保留提示的周）。 */
+  training?: true;
+  /** 开头（拆了的每部分开头）的呼吸练习：模板原文和秒数。 */
+  breathing?: CourseBreathing;
+  /** 讲解按每秒几个字留时间（模板 training.explain.charsPerSecond）；reminders 是模板发布了才有的提醒（讲解开头、末尾念、显示）。 */
+  explain?: { charsPerSecond: number; reminders?: CourseReminder[] };
+  /** 一天拆成几部分时的第几部分（几部分要当天练完，只算一次训练）。 */
+  part?: { n: number; of: number };
+}
+
+export interface CourseBreathing {
+  text: string;
+  inhale: number;
+  exhale: number;
+  count: number;
+  posture: string;
+  /** 呼吸练习时显示的提醒（模板发布了才有，例如头晕就停）。 */
+  reminders?: { id: string; text: string }[];
+}
+
+/** 讲解上的提醒（模板原话）：at 是讲解开头（start）还是末尾（end）。 */
+export interface CourseReminder {
+  id: string;
+  at: "start" | "end";
+  text: string;
 }
 
 /** 编排器怎么播。默认值见 settings.ts 的 DEFAULT_SETTINGS（沿用原版编排器的默认值）。 */

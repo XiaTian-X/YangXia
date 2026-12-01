@@ -1,5 +1,6 @@
 // 枚举"能导出的所有情形"：导出快照（export-snapshot.ts）和全量导出测试（real-templates.test.ts）共用。
-// 范围：成品、段型、周、日、条件两边、轮次，以及这一天用到的每个器材选项、每个可用难度级、半量、轮换、65 岁以上的加项。
+// 范围：成品、段型、周、日、条件两边、轮次，以及这一天用到的每个器材选项、每个可用难度级、半量、轮换、65 岁以上的加项、
+// 起始期的培训期（含拆分）和培训期之后。
 import type { ExportInput, PlansData, PlanRow, ProductPlan, RulesData } from "../src/plan.ts";
 import { addOnDefs, allowedLevels, dayRows, maxWeek, startLevel } from "../src/plan.ts";
 import type { Manifest } from "../src/manifest.ts";
@@ -85,6 +86,12 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
               });
               yield one("默认", base());
               yield one("半量", base(), { half: true });
+              // 阶段 9：起始期培训期的内容（第 1 周是培训周，第 2–4 周是用完次数以后保留讲解的周）、培训期之后的播放设置
+              if (!stable && ((rules as { training?: { products?: string[] } }).training?.products ?? []).includes(p.code)) {
+                yield one("培训期", base(), { training: { keep: true, group: "training" } });
+                yield one("培训期 半量", base(), { training: { keep: true, group: "training" }, half: true });
+                yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
+              }
               if (rows.some((r) => r.trim.kind === "rotate")) yield one("轮换第 2 次", base(), { sessionsDone: 1 });
               const here = options.filter((o) => rows.some((r) => r.trim.kind === "choose" && r.moves.includes(o)));
               for (const o of here) yield one(`选项 ${o}`, { ...base(), choices: [o, ...options.filter((x) => x !== o)] });

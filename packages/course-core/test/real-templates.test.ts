@@ -85,7 +85,10 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用
       seen.add(id);
       const r = exportCourse(c.input);
       if (!r.course) continue;
-      const errs = checkCourse(r.course, { manifest: src.manifest, readProduct: t!.readProduct, profile: c.input.profile, plans: src.plans, rules: src.rules, addOns: c.input.addOns }).filter((i) => i.level === "error");
+      // 培训期的变体：核对按同一个培训期输入重新导出；拆成几部分的每部分各自核对
+      const training = c.input.training ?? { keep: false, group: "untrained" as const };
+      const errs = (r.parts ?? [r.course]).flatMap((x) => checkCourse(x, { manifest: src.manifest, readProduct: t!.readProduct, profile: c.input.profile, plans: src.plans, rules: src.rules, addOns: c.input.addOns, trainingFor: () => training }))
+        .filter((i) => i.level === "error");
       if (errs.length) bad.push(`${c.key}：${errs.map((i) => i.message).join(" | ").slice(0, 200)}`);
     }
     expect(seen.size).toBeGreaterThan(100);

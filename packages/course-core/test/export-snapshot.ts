@@ -17,14 +17,20 @@ type Obj = Record<string, unknown>;
 
 function strip(v: unknown, drop: Set<string>): unknown {
   if (Array.isArray(v)) return v.map((x) => strip(x, drop));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Obj).filter(([k]) => !drop.has(k)).map(([k, x]) => [k, strip(x, drop)]));
+  if (v && typeof v === "object") {
+    const keys = Object.keys(v as Obj);
+    const out = Object.fromEntries(Object.entries(v as Obj).filter(([k]) => !drop.has(k)).map(([k, x]) => [k, strip(x, drop)]).filter(([, x]) => x !== undefined));
+    // 只因为去掉了忽略的字段才变空的对象（例如只多了新字段的 coaching），当作没有
+    return keys.length && keys.every((k) => drop.has(k) || (v as Obj)[k] === undefined || out[k] === undefined) && !Object.keys(out).length ? undefined : out;
+  }
   return v;
 }
 
 function result(c: SweepCase, drop: Set<string>): string {
   const r = exportCourse(c.input);
   const course = r.course ? { ...r.course, source: { ...r.course.source, templates: undefined } } : null;
-  return JSON.stringify(strip({ course, follow: r.follow, notes: r.notes, issues: r.issues }, drop));
+  const parts = r.parts?.map((x) => ({ id: x.id, name: x.name, part: x.coaching?.part, items: x.blocks.flatMap((b) => b.items.map((it) => it.exercise)) }));
+  return JSON.stringify(strip({ course, parts, follow: r.follow, notes: r.notes, issues: r.issues }, drop));
 }
 
 const sha = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 16);
@@ -113,9 +119,10 @@ function check(src: SweepSource & { readProduct: (name: string) => string | null
     n++;
     const r = exportCourse(c.input);
     const errs = r.issues.filter((i) => i.level === "error");
-    const chk = r.course
-      ? checkCourse(r.course, { manifest: src.manifest, readProduct: src.readProduct, profile: c.input.profile, plans: src.plans, rules: src.rules, addOns: c.input.addOns }).filter((i) => i.level === "error")
-      : [];
+    const training = c.input.training ?? { keep: false, group: "untrained" as const };
+    // 拆成几部分的每部分各自核对（核对按同一个培训期输入重新导出、重新拆分）
+    const chk = (r.parts ?? (r.course ? [r.course] : [])).flatMap((x) =>
+      checkCourse(x, { manifest: src.manifest, readProduct: src.readProduct, profile: c.input.profile, plans: src.plans, rules: src.rules, addOns: c.input.addOns, trainingFor: () => training }).filter((i) => i.level === "error"));
     if (errs.length || chk.length) bad.push(`${c.key}：${[...errs, ...chk].map((i) => i.message).join(" | ").slice(0, 200)}`);
   }
   console.log(`全量导出 ${n} 种情形，${bad.length} 种有错误`);

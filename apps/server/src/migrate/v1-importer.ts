@@ -299,11 +299,14 @@ export function importV1Entries(
       const half = src.half === true ? 1 : 0;
       const status: "superseded" | "archived" = c.archived ? "archived" : "superseded";
       const courseJson = JSON.stringify(c.raw);
+      // 阶段 9：命令行导出的拆成几部分的课（coaching.part），照它记第几部分
+      const cp = (c.raw.coaching as Obj | undefined)?.part as { n?: unknown; of?: unknown } | undefined;
+      const part = Number.isInteger(cp?.n) && Number.isInteger(cp?.of) ? { n: cp!.n as number, of: cp!.of as number } : { n: 1, of: 1 };
       db.prepare(
         `INSERT INTO courses
-          (id, profile_id, course_id, segment, week, day, half, status, archived_segment, legacy_path,
+          (id, profile_id, course_id, segment, week, day, half, part, parts, status, archived_segment, legacy_path,
            course_json, follow_json, notes_json, template_version, template_hash, motion_hashes_json, snapshot_hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, '', '{}', ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, '', '{}', ?, ?, ?)`,
       ).run(
         newId(),
         profileId,
@@ -312,6 +315,8 @@ export function importV1Entries(
         cWeek,
         cDay,
         half,
+        part.n,
+        part.of,
         status,
         c.archivedSegment ?? null,
         c.name,

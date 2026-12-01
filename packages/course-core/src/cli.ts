@@ -46,6 +46,7 @@ import { currentSegment, stableParam } from "./plan.ts";
 import { DECLARATION, PROFILE_FORMAT, SESSION_FORMAT } from "./profile.ts";
 import { REVIEW_FORMAT, type SessionFile } from "./progress.ts";
 import { nextSegmentOptions, openNextSegment } from "./next-segment.ts";
+import { trainingExportFor } from "./training.ts";
 import { failedRedlineCases } from "./redlines.ts";
 import { activeAddOns } from "./senior.ts";
 import { buildSrt } from "./srt.ts";
@@ -254,7 +255,7 @@ function packageIssues(profile: Record<string, any>, courses: ProfileCourseItem[
     }
     const dirPart = p.name.slice(0, p.name.length - basename(p.name).length);
     const same = `${p.name.slice(0, -".html".length)}.json`;
-    const tail = /^(?:.+-)?(第\d+段-第\d+周-.+日(?:-半量)?)\.html$/.exec(basename(p.name))?.[1];
+    const tail = /^(?:.+-)?(第\d+段-第\d+周-.+日(?:-半量)?(?:-第\d+部分)?)\.html$/.exec(basename(p.name))?.[1];
     const json = byName.get(same) ?? (tail ? byName.get(`${dirPart}${tail}.json`) : undefined);
     if (!json) {
       err("没有对应的课程 JSON（课程检查只认 JSON）：删掉课程包，或者重新导出");
@@ -299,16 +300,23 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
   const seg = currentSegment(profile)!;
   const oi = rest.indexOf("--out");
   const custom = oi >= 0 && rest[oi + 1] ? rest[oi + 1] : null;
-  const stem = `第${seg.n}段-第${r.course.source.week}周-${day}日${r.course.source.half ? "-半量" : ""}`;
-  const out = custom ?? join(dir, "课程", `${stem}.json`);
-  mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, JSON.stringify(r.course, null, 2) + "\n");
-  console.log(`已导出：${out}`);
-  const pkg = custom
-    ? (/\.json$/i.test(custom) ? custom.replace(/\.json$/i, ".html") : `${custom}.html`)
-    : join(dir, "课程", `${safeCode(String(profile.code ?? basename(dir)))}-${stem}.html`);
-  if (resolve(pkg) === resolve(sequencerPath())) console.log(`没出课程包：${pkg} 就是打包好的编排器，换一个 --out 路径`);
-  else await writePackage(t, r.course, pkg, rest.includes("--no-package"), resolveTimeZone(undefined, profile));
+  // 拆成几部分的（培训期的课估算超过上限）：每部分各一个文件，要当天练完、只算一次训练
+  const courses = r.courses ?? [r.course];
+  for (const c of courses) {
+    const part = c.coaching?.part;
+    const stem = `第${seg.n}段-第${c.source.week}周-${day}日${c.source.half ? "-半量" : ""}${part ? `-第${part.n}部分` : ""}`;
+    const withPart = (f: string) => (part ? f.replace(/(\.json)?$/i, `-第${part.n}部分$1`) : f);
+    const out = custom ? withPart(custom) : join(dir, "课程", `${stem}.json`);
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, JSON.stringify(c, null, 2) + "\n");
+    console.log(`已导出：${out}`);
+    const pkg = custom
+      ? (/\.json$/i.test(out) ? out.replace(/\.json$/i, ".html") : `${out}.html`)
+      : join(dir, "课程", `${safeCode(String(profile.code ?? basename(dir)))}-${stem}.html`);
+    if (resolve(pkg) === resolve(sequencerPath())) console.log(`没出课程包：${pkg} 就是打包好的编排器，换一个 --out 路径`);
+    else await writePackage(t, c, pkg, rest.includes("--no-package"), resolveTimeZone(undefined, profile));
+  }
+  if (courses.length > 1) console.log(`这一天拆成 ${courses.length} 部分：按顺序练，要当天练完，算一次训练`);
   console.log(DECLARATION.replace(/^> /, "声明："));
   return print(r.issues);
 }
@@ -675,7 +683,8 @@ async function main(argv: string[]): Promise<number> {
       const wk = ((profile.segments ?? []) as any[]).filter((s) => s.n === src.segment && s.week === src.week).pop();
       if (wk && typeof wk.start === "string") addOns = activeAddOns(buildAssessContext(bundle, t), wk.start);
     }
-    const issues = checkCourse(raw, { manifest: t.manifest, readProduct: t.readProduct, profile, plans: t.plans, rules: t.rules, addOns });
+    const tctx = bundle ? buildAssessContext(bundle, t) : null;
+    const issues = checkCourse(raw, { manifest: t.manifest, readProduct: t.readProduct, profile, plans: t.plans, rules: t.rules, addOns, ...(tctx ? { trainingFor: (w: number) => trainingExportFor(tctx, w) } : {}) });
     if (profile) {
       if (bundle) {
         issues.push(...[...collectProgressIssues(bundle, t), ...collectRecordIssues(bundle, t)].filter((i) => i.level === "error"));
