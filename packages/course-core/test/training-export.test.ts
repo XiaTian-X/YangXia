@@ -82,6 +82,9 @@ describe("培训期课程的导出", () => {
     if (card) expect(items[0].cues).toMatchObject({ points: card.points, errors: card.errors, force: card.force });
     expect(validateCourse(c).issues.filter((i) => i.level === "error")).toEqual([]);
     expect(check(t, p, c)).toEqual([]);
+    // 培训期的课呼吸提示锁定：手改成领 2 次、安静，报错（不是只提醒）
+    const edited = { ...c, coaching: { ...c.coaching!, prefs: { ...c.coaching!.prefs, breathLead: 2, breathAfter: "quiet" } } } as Course;
+    expect(check(t, p, edited).map((i) => i.path).join()).toMatch(/coaching\.prefs/);
     // 不带培训期的同一节课去核对：报错（培训期的内容对不上）
     const plain = { ...c, coaching: { prefs: c.coaching!.prefs }, blocks: c.blocks.map((b) => ({ ...b, items: b.items.map(({ cues: _c, ...it }) => it) })) } as Course;
     expect(check(t, p, plain).map((i) => i.path).join()).toMatch(/coaching\.training/);
@@ -231,6 +234,9 @@ describe("几部分只算一次", () => {
       raw: { schema: SESSION_FORMAT, course: { id: c.id, name: c.name, source: c.source }, startedAt: `${day(29)}T0${h}:00:00.000Z`, endedAt: `${day(29)}T0${h}:30:00.000Z`,
         feeling: "正好", items: [], symptoms: { pain: false, dizzy: false, chest: false } },
     });
+    // 今天只练了第 1 部分就重新发布这一天：轮换不往前走，后面几部分照样用同一个选择
+    const halfDay = exportProfileCourse({ ...bundle, sessions: [sess(parts[0], 1)] as never }, t, { week: 3, day: d, now });
+    expect(halfDay.courses!.map((c) => JSON.stringify(c.blocks))).toEqual(parts.map((c) => JSON.stringify(c.blocks)));
     const withSessions = { ...bundle, sessions: parts.map((c, i) => sess(c, i + 1)) as never };
     const rf = reviewForm(withSessions, t, { now: noon(day(34)) });
     if ("error" in rf) throw new Error(rf.error);

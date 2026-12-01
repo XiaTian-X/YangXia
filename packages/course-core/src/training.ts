@@ -183,8 +183,28 @@ export function trainingRule(ctx: AssessContext, segIndex: number): { rule: Trai
 export type Mastery = "掌握" | "没掌握" | "没做";
 
 /** 被评的那一周（按 `start`，不按评估日期）最后一份掌握评估的结论。 */
+/** 文件名末尾的序号："…-培训.json" 是 1，"…-培训-2.json" 是 2（同一天同一种做了几份）。 */
+function recordSeq(name: string): number {
+  const m = /-(\d+)\.json$/.exec(name);
+  return m ? Number(m[1]) : 1;
+}
+
+/** 评估记录按日期、同一天按文件名的序号排（不按读进来的先后：命令行按文件名读，"-2" 排在没有序号的前面）。 */
+export function sortRecords(list: AssessFile[]): AssessFile[] {
+  return list
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => {
+      const dx = String(x.a.raw?.date ?? "");
+      const dy = String(y.a.raw?.date ?? "");
+      if (dx !== dy) return dx < dy ? -1 : 1;
+      return recordSeq(x.a.name) - recordSeq(y.a.name) || x.i - y.i;
+    })
+    .map((x) => x.a);
+}
+
 function masteryOf(ctx: AssessContext, seg: Seg, e: SegmentEntry): Mastery {
-  const a = ctx.assessments.filter((x) => x.raw?.kind === "培训" && x.raw.segment === seg.n && x.raw.start === e.start).pop();
+  // 同一周做了几份的，按日期、同一天按文件名的序号（"-2"、"-3"）取最后一份，不按读进来的先后
+  const a = sortRecords(ctx.assessments.filter((x) => x.raw?.kind === "培训" && x.raw.segment === seg.n && x.raw.start === e.start)).pop();
   const r = a?.raw?.conclusion?.result;
   return r === "掌握" ? "掌握" : a ? "没掌握" : "没做";
 }
@@ -195,6 +215,9 @@ function weekSymptoms(ctx: AssessContext, e: SegmentEntry): boolean {
   const n = (k: string) => (typeof rv[k] === "number" ? rv[k] : 0);
   return rv.symptoms === true || n("falls") > 0 || n("nearFalls") > 0 || n("dizzy") > 0;
 }
+
+/** 培训期第 1 周有不适：一律重来（算一遍），不管掌握没有、用没用完次数。 */
+export const WEEK1_SYMPTOM_REASON = "这一周有不适：不往第 2 周走，再练一遍第 1 周（算一遍）；照成品\"疼了怎么办\"处理";
 
 export interface Week1Decision {
   /** 这一段第几遍练第 1 周（1 起）。 */
@@ -226,7 +249,7 @@ export function week1Decision(ctx: AssessContext, entryIndex: number): Week1Deci
   const symptoms = weekSymptoms(ctx, e);
   const mastery = masteryOf(ctx, seg, e);
   const base = { attempt, maxRepeats, symptoms, mastery };
-  if (symptoms) return { ...base, next: "repeat", reason: "这一周有不适：不往第 2 周走，再练一遍第 1 周（算一遍）；照成品\"疼了怎么办\"处理" };
+  if (symptoms) return { ...base, next: "repeat", reason: WEEK1_SYMPTOM_REASON };
   if (mastery === "掌握") return { ...base, next: "week2", reason: "掌握评估：掌握了，照常进第 2 周" };
   if (attempt < 1 + maxRepeats) {
     return { ...base, next: "repeat", reason: mastery === "没做" ? "这一周还没做掌握评估（没做按没掌握算）：先做评估，掌握了才进第 2 周" : `掌握评估：还没掌握，再练一遍第 1 周（最多再练 ${maxRepeats} 遍）` };
@@ -330,7 +353,11 @@ function lastFeels(ctx: AssessContext, start: string, end: string): Record<strin
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 /** 掌握评估的结论（由命令重算）：必做项全是 1 才算掌握；这一周有动作最后一次记的是"做不到下限或后面几下变形"的，要领那一项按否算。 */
-export function masteryConclusion(ctx: AssessContext, f: AssessFile): Obj | null {
+/**
+ * 掌握评估的结论。`opts.blocked` 给了就照它（评估那一刻锁成否的项），不照现在的练习记录重算——
+ * 核对时用来分清"写错了"和"评估以后才补传的记录改了"。
+ */
+export function masteryConclusion(ctx: AssessContext, f: AssessFile, opts: { blocked?: string[] } = {}): Obj | null {
   const mr = masteryRules(ctx.rules);
   const r = f.raw;
   const at = assessedEntry(ctx, r);
@@ -340,9 +367,9 @@ export function masteryConclusion(ctx: AssessContext, f: AssessFile): Obj | null
   const bp = mr.byProduct[code];
   const tests = (Array.isArray(r.tests) ? r.tests : []) as Obj[];
   const valueOf = (id: string) => tests.find((t) => t.id === id)?.value;
-  const blocked = new Set<string>();
+  const blocked = new Set<string>(opts.blocked ?? []);
   const feelLine = bp?.feel;
-  if (feelLine && mr.feel?.blocks) {
+  if (!opts.blocked && feelLine && mr.feel?.blocks) {
     const feels = lastFeels(ctx, r.start, addDays(r.start, 6));
     if (Object.values(feels).includes(feelLine)) blocked.add(mr.feel.blocks);
   }
@@ -384,6 +411,9 @@ export function masteryIssues(ctx: AssessContext, f: AssessFile): Issue[] {
   });
   for (const id of ids) if (!tests.some((t) => t.id === id)) err("tests", `少了自查项「${id}」：四项都要逐项答是 / 否`);
   if (typeof r.date === "string" && r.date < addDays(r.start, 6)) err("date", `掌握评估在这一周的周末复盘时做（${addDays(r.start, 6)} 起）`);
+  // 已经往后走了（下一项排上了）还补做这一遍的评估：最晚到下一周结束（不然用完次数照 afterMax 进了第 2 周以后，补一份"掌握"就撤掉了培训期提示）
+  const moved = at.index + 1 < (ctx.profile.segments as SegmentEntry[]).length;
+  if (moved && typeof r.date === "string" && r.date > addDays(r.start, 13)) err("date", `这一周之后已经排了下一周：掌握评估最晚 ${addDays(r.start, 13)} 做，之后不能补`);
   const bp = mr.byProduct[code];
   if (bp?.companion && r.companion !== true) err("companion", "65 岁以上的掌握评估要家人在场（没有家人在场的按没做评估算）");
   for (const k of ["body", "base", "prereqs", "fallRisk", "goal", "reasons"]) if (r[k] !== undefined) err(k, `掌握评估只记四项是 / 否、被评的那一周和日期，不记 ${k}`);
@@ -399,6 +429,11 @@ export function trainingIssues(ctx: AssessContext): Issue[] {
   const p = ctx.profile;
   if (p.trainingSince !== undefined && !(typeof p.trainingSince === "string" && DATE.test(p.trainingSince))) err("trainingSince", "trainingSince 是日期 YYYY-MM-DD（这天以后开始的段判定培训期）");
   const ss = (Array.isArray(p.segments) ? p.segments : []) as SegmentEntry[];
+  // 截止点只能是建档那天，或者旧档案第一次开新段那一段的开始日期——不能挪到以后（挪了新手就跳过了培训期）
+  if (typeof p.trainingSince === "string" && DATE.test(p.trainingSince) && p.trainingSince !== p.startDate && !ss.some((e, i) => e.start === p.trainingSince && (i === 0 || ss[i - 1].n !== e.n))) {
+    err("trainingSince", `trainingSince 只能是建档那天（${p.startDate ?? "startDate"}）或者某一段开始的那天，现在是 ${p.trainingSince}`);
+  }
+  if (p.trainingSince === undefined && ss.some((e) => typeof e.training === "boolean")) err("trainingSince", "档案里有段写了有没有培训期（training），却没有 trainingSince：培训期判定的截止点不能删");
   ss.forEach((e, i) => {
     if (e.training !== undefined && typeof e.training !== "boolean") err(`segments[${i}].training`, "training 是 true / false（这一段有没有培训期）");
   });

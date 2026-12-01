@@ -85,9 +85,14 @@ fun SummaryScreen(
     /** 阶段 9：拆成几部分的课，这是第几部分（不是最后一部分时能"接着练下一部分"）。 */
     nextPartMinutes: Int? = null,
     onSubmitAndContinue: ((symptoms: List<String>, feel: String, note: String, perItem: Map<Int, ItemNote>) -> Unit)? = null,
+    /** 点了"结束"、没播完：拆成几部分的这一部分不算练完（不给"接着练"，今天要练从这一部分重新开始）。 */
+    endedEarly: Boolean = false,
+    /** 下一部分开练前有练前确认要答：接着练先回今天页答完再开始。 */
+    nextPartAsks: Boolean = false,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
+    val canContinue = more && !endedEarly
     val items = remember(course.id) { course.allItems() }
     val planned = remember(course.id) { course.plannedPerItem() }
     val gym = course.source.product.contains("健身房")
@@ -108,7 +113,7 @@ fun SummaryScreen(
                     Text("✓", color = YangXiaColors.Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
                 Column {
-                    Text(if (part != null && more) "第 ${part.n} 部分练完了" else "练完了", fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
+                    Text(if (part != null && endedEarly) "第 ${part.n} 部分提前结束了" else if (part != null && more) "第 ${part.n} 部分练完了" else "练完了", fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
                     Text(
                         if (part != null) "第 ${course.source.week} 周 · ${course.source.day} 日 · 一共 ${part.of} 部分" else "$profileCode · ${course.name}",
                         fontSize = 14.sp,
@@ -220,7 +225,10 @@ fun SummaryScreen(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().testTag("summary-bottom").background(YangXiaColors.Ground).padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (more && onSubmitAndContinue != null && symptoms.isEmpty()) {
+            if (part != null && endedEarly && symptoms.isEmpty()) {
+                Text("这一部分没练完，不算练完：今天还要练的话，从第 ${part.n} 部分重新开始。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
+            }
+            if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
                 // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
                 Button(
                     onClick = { onSubmitAndContinue(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
@@ -231,7 +239,7 @@ fun SummaryScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (busy) "正在保存…" else if (feeling == null) "先选整体感受" else "保存，接着练第 ${part!!.n + 1} 部分", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        if (feeling != null && !busy) Text(listOfNotNull(nextPartMinutes?.let { "约 $it 分钟" }, "先做呼吸练习").joinToString(" · "), fontSize = 12.sp)
+                        if (feeling != null && !busy) Text(listOfNotNull(nextPartMinutes?.let { "约 $it 分钟" }, if (nextPartAsks) "先答练前确认" else "先做呼吸练习").joinToString(" · "), fontSize = 12.sp)
                     }
                 }
                 OutlinedButton(
@@ -246,13 +254,13 @@ fun SummaryScreen(
                     enabled = !busy && feeling != null,
                     modifier = Modifier.fillMaxWidth().height(56.dp).testTag("summary-save"),
                     shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (more) YangXiaColors.Danger else YangXiaColors.Accent),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (more && symptoms.isNotEmpty()) YangXiaColors.Danger else YangXiaColors.Accent),
                 ) {
                     Text(
                         when {
                             busy -> "正在保存…"
                             feeling == null -> "先选整体感受"
-                            more -> "保存，今天不练第 ${part!!.n + 1} 部分"
+                            more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part!!.n + 1} 部分"
                             else -> "保存并传回服务器"
                         },
                         fontSize = 18.sp,

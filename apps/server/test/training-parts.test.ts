@@ -2,6 +2,7 @@
 // 走法：新手建档（第 1 周是培训期）→ 第 1 周三遍都没掌握（掌握评估全否、复盘重来）→ 照规则进第 2、3 周 → 发布第 3 周会拆的那一天。
 import { afterEach, describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, buildReviewRecord, DECLARATION, fieldVisible, type ReviewForm } from "@yangxia/course-core";
+import { invalidateCourseDayInTx } from "../src/domain/profile-ops.ts";
 import { createTestServer, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
 let srv: TestServerHandle | null = null;
@@ -133,5 +134,25 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     expect((await inv.json()).ids).toHaveLength(parts.length);
     const left = s.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM courses WHERE profile_id = ? AND week = 3 AND day = ? AND status = 'active'").get(pid, published.day) as any;
     expect(left.n).toBe(0);
+    // 手机"今天"的作废列表写明第几部分（不显示成几条同名的"第 3 周 X 日"）
+    const today2 = await (await call(`/api/mobile/today?profileId=${pid}`)).json();
+    const gone = today2.invalidatedCourses.filter((c: any) => c.week === 3 && c.day === published.day);
+    expect(gone.map((c: any) => [c.part, c.parts]).sort()).toEqual(parts.map((_, i) => [i + 1, parts.length]));
+    // 自动作废（模板改动、找级）只命中其中一部分时，整天几部分一起作废
+    const re = await call(`/api/profiles/${pid}/courses/publish`, "POST", { week: 3, day: published.day });
+    expect(re.status).toBe(201);
+    const rows2 = s.ctx.getDb().prepare("SELECT id FROM courses WHERE profile_id = ? AND week = 3 AND day = ? AND status = 'active' ORDER BY part").all(pid, published.day) as any[];
+    expect(rows2).toHaveLength(parts.length);
+    const db = s.ctx.getDb();
+    db.exec("BEGIN IMMEDIATE");
+    const hit = invalidateCourseDayInTx(db, pid, rows2[rows2.length - 1].id, "模板改了第 2 部分的动作", new Date().toISOString());
+    db.exec("COMMIT");
+    expect(hit).toHaveLength(parts.length);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM courses WHERE profile_id = ? AND week = 3 AND day = ? AND status = 'active'").get(pid, published.day) as any).n).toBe(0);
+    // 培训期截止点只由服务端写：改档案时带上别的日期，照旧保留原值
+    const before = (await (await call(`/api/profiles/${pid}`)).json()).profile.trainingSince;
+    const patched = await call(`/api/profiles/${pid}`, "PATCH", { patch: { trainingSince: day(60) } });
+    expect(patched.status, await patched.clone().text()).toBe(200);
+    expect((await (await call(`/api/profiles/${pid}`)).json()).profile.trainingSince).toBe(before);
   });
 });

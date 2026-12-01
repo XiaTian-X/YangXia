@@ -78,15 +78,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
     void loadProgress();
   }, [profile.id]);
 
-  // 自己勾了有没有不适：下一周能怎么走跟着变
+  // 自己勾了有没有不适、65 岁以上填了摔倒头晕：下一周能怎么走跟着变（培训期第 1 周有不适一律能重来，表单照这个给）
   useEffect(() => {
     if (!form || form.symptomsLocked) return;
-    void loadForm(selfSymptoms === "有");
-    if (selfSymptoms === "有" && next === "advance") setNext("");
-  }, [selfSymptoms]);
-  useEffect(() => {
-    if (eventSym && next === "advance") setNext("");
-  }, [eventSym]);
+    void loadForm(selfSymptoms === "有" || eventSym);
+    if ((selfSymptoms === "有" || eventSym) && next === "advance") setNext("");
+  }, [selfSymptoms, eventSym]);
 
   const trainings = typeof values.trainings === "number" ? values.trainings : form?.minTrainings;
   const missing = [
@@ -268,7 +265,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
                 <button key={o.value} type="button" class="next-opt" aria-pressed={next === o.value} disabled={!o.allowed || (o.value === "advance" && noAdvance)}
                   onClick={() => setNext(o.value)}>
                   <span class="t">{o.label}</span>
-                  <span class="s">{!o.allowed ? o.reason ?? "这一周有不适：不能往上走"
+                  <span class="s">{o.value === "advance" && eventBlock && !symptoms ? eventBlock
+                    : !o.allowed ? o.reason ?? "这一周有不适：不能往上走"
                     : o.value === "advance" && symptoms ? "这一周有不适：不能往上走"
                     : o.value === "advance" && eventBlock ? eventBlock
                     : o.value === "repeat" ? `从 ${form.nextStart.slice(5)} 开始，照第 ${form.week} 周的量练` : o.value === "advance" ? `从 ${form.nextStart.slice(5)} 开始` : "复盘存好以后接着做"}</span>

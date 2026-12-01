@@ -180,7 +180,7 @@ interface PendingSessionDao {
         PendingSessionEntity::class,
     ],
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class YangXiaDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao

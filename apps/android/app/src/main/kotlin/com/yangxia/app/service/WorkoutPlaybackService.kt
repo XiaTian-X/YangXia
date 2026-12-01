@@ -238,7 +238,21 @@ class WorkoutPlaybackService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         acquireWakeLock()
-        startTicker()
+        // 阶段 9：课里有要念的原文（呼吸练习、讲解）、本机用系统语音的，先等系统语音初始化（最多 2.5 秒）再开始计时，
+        // 不然开头 0.08 秒那一拍的原文赶不上、整段只显示
+        val needVoice = payload.plan.timeline.events.any { !it.narration.isNullOrBlank() } &&
+            !forceOfflineVoice && enforcedSettings.voiceEngine != "embedded" && enforcedSettings.voiceVolume > 0
+        if (needVoice && !audioEngine.ttsInitDone) {
+            tickerJob = scope.launch {
+                val until = SystemClock.elapsedRealtime() + 2_500L
+                while (!audioEngine.ttsInitDone && SystemClock.elapsedRealtime() < until) delay(50L)
+                baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                tickerJob = null
+                startTicker()
+            }
+        } else {
+            startTicker()
+        }
     }
 
     private fun togglePause() {
@@ -350,9 +364,11 @@ class WorkoutPlaybackService : Service() {
     }
 
     private fun narrationOn(settings: PlaybackSettingsDto): Boolean =
-        audioEngine.ttsChineseAvailable && !forceOfflineVoice && settings.voiceEngine != "embedded"
+        audioEngine.ttsChineseAvailable && !forceOfflineVoice && settings.voiceEngine != "embedded" && settings.voiceVolume > 0
 
     private fun dispatchEventAudio(ev: TimelineEventDto, settings: PlaybackSettingsDto) {
+        // 讲解、呼吸练习那一段过去了，原文还没念完：停掉，不和下一组的准备、报数叠在一起
+        if (ev.state != "explain" && ev.state != "breathing") audioEngine.stopNarration()
         // 讲解、呼吸练习的原文（第一个事件带）：有系统中文语音才念，先念原文，同一刻的短口令改走离线音频
         val narration = ev.narration
         if (!narration.isNullOrBlank() && narrationOn(settings)) {

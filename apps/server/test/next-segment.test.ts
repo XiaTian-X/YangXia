@@ -140,6 +140,9 @@ describe("开下一段：接口", () => {
     const opts = await (await call(`/api/profiles/${pid}/next-segment`)).json();
     const ok = await (await call(`/api/profiles/${pid}/next-segment`, "POST", { optionId: "repeat-standard", start: day(29), trainingChoice: true, expectedVersion: opts.version })).json();
     expect(ok.segments.at(-1)).toMatchObject({ n: 2, start: day(29), training: true });
+    // 刷新、切页以后：接口照样说还能撤回（网页照这个显示"开好了"和撤回）
+    const reload = await (await call(`/api/profiles/${pid}/next-segment`)).json();
+    expect(reload.undoable).toMatchObject({ segment: 2, start: day(29), training: true });
     const undo = await call(`/api/profiles/${pid}/next-segment/undo`, "POST", { expectedVersion: ok.version });
     expect(undo.status).toBe(200);
     const back = await undo.json();
@@ -152,6 +155,7 @@ describe("开下一段：接口", () => {
     const again = await (await call(`/api/profiles/${pid}/next-segment`, "POST", { optionId: "repeat-standard", start: day(29), trainingChoice: false, expectedVersion: v0 })).json();
     expect((await call(`/api/profiles/${pid}/courses/publish`, "POST", { week: 1, day: "A" })).status).toBe(201);
     const v1 = (await (await call(`/api/profiles/${pid}`)).json()).version;
+    expect((await (await call(`/api/profiles/${pid}/next-segment`)).json()).undoable).toBeNull();
     const pub = await call(`/api/profiles/${pid}/next-segment/undo`, "POST", { expectedVersion: v1 });
     expect(pub.status).toBe(422);
     expect((await pub.json()).code).toBe("NEXT_SEGMENT_UNDO_PUBLISHED");
@@ -165,6 +169,7 @@ describe("开下一段：接口", () => {
     const pid = await toSegmentEnd(env);
     const v = (await (await call(`/api/profiles/${pid}/next-segment`)).json()).version;
     const today = await (await call(`/api/profiles/${pid}/next-segment`, "POST", { optionId: "repeat-standard", start: day(28), trainingChoice: false, expectedVersion: v })).json();
+    expect((await (await call(`/api/profiles/${pid}/next-segment`)).json()).undoable).toBeNull();
     const late = await call(`/api/profiles/${pid}/next-segment/undo`, "POST", { expectedVersion: today.version });
     expect(late.status).toBe(422);
   });

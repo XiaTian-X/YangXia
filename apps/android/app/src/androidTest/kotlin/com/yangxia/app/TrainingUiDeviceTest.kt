@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -250,7 +251,7 @@ class TrainingUiDeviceTest {
 
     // ---------- 今天页：一天拆成几部分 ----------
 
-    private fun envelope(f: Fixture, part: Int): String {
+    private fun envelope(f: Fixture, part: Int, fall: Boolean = false): String {
         val course = buildJsonObject {
             for ((k, v) in f.courseJson) if (k != "coaching") put(k, v)
             put("coaching", buildJsonObject {
@@ -264,6 +265,10 @@ class TrainingUiDeviceTest {
             put("follow", kotlinx.serialization.json.JsonArray(emptyList()))
             put("notes", kotlinx.serialization.json.JsonArray(emptyList()))
             put("minutes", if (part == 1) 18 else 21)
+            // 练前确认（65 岁以上的摔倒一问）：每一部分开练前都问
+            if (fall) put("checks", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject {
+                put("kind", "fall"); put("ask", "上次练完以后，有没有摔倒、差点摔倒、头晕"); put("stop", "今天先不跟练：告诉家人，先问医生。")
+            })))
         }.toString()
     }
 
@@ -274,16 +279,17 @@ class TrainingUiDeviceTest {
         val week = f.plan.course.source.week
         val profile = CachedProfileEntity("p1", "小夏", "a18", "18-39岁-居家版", true, false, null, null, "2026-11-02T00:00:00Z",
             trainingSegment = 1, trainingWeek = week, trainingAttempt = 2, trainingAfterMax = false)
-        val p1 = CachedCourseEntity("r1", "p1", "c1", "第 1 部分", 1, week, "A", false, "h", envelope(f, 1), null, "active", null, "2026-11-02T00:00:00Z", part = 1, parts = 2)
-        val p2 = CachedCourseEntity("r2", "p1", "c2", "第 2 部分", 1, week, "A", false, "h", envelope(f, 2), null, "active", null, "2026-11-02T00:00:00Z", part = 2, parts = 2)
-        var done by mutableStateOf(emptySet<String>())
+        val p1 = CachedCourseEntity("r1", "p1", "c1", "第 1 部分", 1, week, "A", false, "h", envelope(f, 1, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 1, parts = 2)
+        val p2 = CachedCourseEntity("r2", "p1", "c2", "第 2 部分", 1, week, "A", false, "h", envelope(f, 2, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 2, parts = 2)
+        var parts by mutableStateOf(com.yangxia.app.ui.screens.PartsToday())
+        var list by mutableStateOf(listOf(p2, p1))
         var started = ""
         safe {
             TodayScreen(
-                profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(p2, p1),
+                profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = list,
                 pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
                 onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onStartCourse = { started = it.courseRecordId }, onOpenSettings = {},
-                donePartsToday = done,
+                partsToday = parts,
             )
         }
         rule.waitForIdle()
@@ -292,15 +298,32 @@ class TrainingUiDeviceTest {
         rule.onNodeWithText("一共约 39 分钟").assertExists()
         rule.onNodeWithText("练完第 1 部分再开").assertExists()
         shot("今天页按部分")
+        // 第 1 部分：先答练前确认才能开始
+        rule.onNodeWithTag("today-checks").assertExists()
+        rule.onNodeWithText("没有").performClick()
         rule.onNodeWithText("开始第 1 部分", substring = true).assertIsEnabled().performClick()
         assertEquals("先练第 1 部分", "r1", started)
-        // 第 1 部分今天练完了：第 2 部分解锁，练前确认不再问
-        done = setOf("r1")
+        // 第 1 部分今天练完了：第 2 部分解锁，练前确认照样要答（用户 2026-12-01 定：每一部分都问）
+        parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1"))
         rule.waitForIdle()
+        rule.onNodeWithTag("today-checks").assertExists()
+        rule.onNodeWithText("先回答上面的练前确认", substring = true).assertExists()
+        rule.onNodeWithText("没有").performClick()
         rule.onNodeWithText("接着练第 2 部分", substring = true).assertIsEnabled().performClick()
         assertEquals("接着练第 2 部分", "r2", started)
-        assertTrue("第 2 部分不再问练前确认", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("today-checks")).fetchSemanticsNodes().isEmpty())
-        done = setOf("r1", "r2")
+        // 第 1 部分练的时候不舒服：剩下的部分今天不练
+        parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1"), stopped = setOf("r1"))
+        rule.waitForIdle()
+        rule.onNodeWithTag("today-parts-stopped").assertExists()
+        rule.onNodeWithText("今天先停下，剩下的部分不练").assertIsNotEnabled()
+        // 只剩一部分（另一部分作废了）：不能开练，先刷新
+        parts = com.yangxia.app.ui.screens.PartsToday()
+        list = listOf(p2)
+        rule.waitForIdle()
+        rule.onNodeWithTag("today-parts-incomplete").assertExists()
+        rule.onNodeWithText("这一天的几部分不全：先点「刷新」").assertIsNotEnabled()
+        list = listOf(p2, p1)
+        parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1", "r2"))
         rule.waitForIdle()
         rule.onNodeWithText("今天这几部分都练完了").assertExists()
     }

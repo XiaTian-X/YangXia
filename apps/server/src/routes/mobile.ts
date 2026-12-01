@@ -108,7 +108,7 @@ export function registerMobileRoutes(
       .all(profileId) as unknown as CourseDbRow[];
     const invalidatedRows = db
       .prepare(
-        "SELECT id, course_id, segment, week, day, half, invalidated_reason, snapshot_hash, updated_at FROM courses WHERE profile_id = ? AND status = 'invalidated' ORDER BY updated_at DESC LIMIT 30",
+        "SELECT id, course_id, segment, week, day, half, part, parts, invalidated_reason, snapshot_hash, updated_at FROM courses WHERE profile_id = ? AND status = 'invalidated' ORDER BY updated_at DESC LIMIT 30",
       )
       .all(profileId) as Record<string, unknown>[];
 
@@ -157,6 +157,9 @@ export function registerMobileRoutes(
         week: r.week,
         day: r.day,
         half: r.half === 1,
+        // 阶段 9：一天拆成几部分的，作废的是第几部分（手机上不写成几条同名的"第 N 周 X 日"）
+        part: (r.part as number | null) ?? 1,
+        parts: (r.parts as number | null) ?? 1,
         invalidatedReason: r.invalidated_reason,
         snapshotHash: r.snapshot_hash,
         updatedAt: r.updated_at,

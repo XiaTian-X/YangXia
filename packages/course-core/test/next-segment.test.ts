@@ -118,6 +118,8 @@ describe("开下一段：第三节的每一行", () => {
     expect(enter.entry).toMatchObject({ n: 2, type: "标准", week: 1, start: day(28), product: "18-39岁-居家版（稳定期）", phase: "稳定", training: false });
     expect(enter.productChange).toBe("18-39岁-居家版（稳定期）");
     expect(enter.tell.join()).toMatch(/按保持进稳定期/);
+    // 格式对、却不存在的日期（落在可选范围里）不能写进档案
+    expect(openNextSegment(bundle, t, { optionId: r.options[0].id, start: "2026-11-31", now })).toMatchObject({ code: "BAD_START" });
     for (const o of r.options) {
       const w = openNextSegment(bundle, t, { optionId: o.id, start: day(28), now });
       if ("error" in w) throw new Error(w.error);

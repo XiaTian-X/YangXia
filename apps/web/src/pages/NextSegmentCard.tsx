@@ -75,7 +75,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ opened: OpenNextSegmentResponse; start: string; training: boolean; today: string } | null>(null);
-  useEffect(() => { onStatus?.(done ? "opened" : data?.status ?? null); }, [data?.status, !!done]);
+  useEffect(() => { onStatus?.(done || data?.undoable ? "opened" : data?.status ?? null); }, [data?.status, !!done, !!data?.undoable]);
 
   const load = async (day?: string) => {
     try {
@@ -126,11 +126,12 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   };
 
   const undo = async () => {
-    if (!done) return;
+    const version = done ? done.opened.version : data?.undoable ? data.version : null;
+    if (version === null || version === undefined) return;
     setBusy(true);
     setError(null);
     try {
-      await apiRequest(`/api/profiles/${profile.id}/next-segment/undo`, { method: "POST", body: { expectedVersion: done.opened.version } });
+      await apiRequest(`/api/profiles/${profile.id}/next-segment/undo`, { method: "POST", body: { expectedVersion: version } });
       setDone(null);
       setOptionId("");
       setTraining(null);
@@ -149,9 +150,15 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   const next = seg !== null ? seg + 1 : null;
   const endKind = data.basis?.kind ?? "段末";
 
-  if (done) {
-    const o = done.opened.option;
-    const canUndo = done.start > done.today;
+  // 开好了：刚开的这一次，或者刷新、切页回来服务端说还能撤回的（开始日期没到、没发过课）
+  const u = data.undoable;
+  const view = done
+    ? { n: done.opened.option.entry.n, product: done.opened.option.entry.product, phase: done.opened.option.entry.phase, type: done.opened.option.entry.type,
+        start: done.start, training: done.training, productChange: done.opened.option.productChange, invalidated: done.opened.invalidatedCourses.length, canUndo: done.start > done.today }
+    : u ? { n: u.segment, product: u.product, phase: u.phase, type: u.type, start: u.start, training: u.training, productChange: null, invalidated: 0, canUndo: true } : null;
+  if (view) {
+    const o = { entry: { n: view.n, product: view.product, phase: view.phase, type: view.type }, productChange: view.productChange };
+    const canUndo = view.canUndo;
     return (
       <section class="section ns-done" aria-live="polite">
         <div class="row" style={{ gap: "14px", flexWrap: "nowrap" }}>
@@ -160,16 +167,16 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
           </span>
           <div>
             <h2 style={{ margin: 0, fontSize: "22px", fontWeight: 900 }}>第 {o.entry.n} 段开好了</h2>
-            <div class="muted" style={{ fontSize: "15px" }}>{o.entry.product} · {o.entry.phase === "稳定" ? "稳定期" : `起始期${o.entry.type}段`}第 1 周，{done.start.slice(5)} 开始</div>
+            <div class="muted" style={{ fontSize: "15px" }}>{o.entry.product} · {o.entry.phase === "稳定" ? "稳定期" : `起始期${o.entry.type}段`}第 1 周，{view.start.slice(5)} 开始</div>
           </div>
         </div>
         <div class="row">
           {o.productChange && <span class="quote">换成「{o.productChange}」</span>}
-          <span class="quote">{done.training ? "第 1 周是培训期" : "第 1 周不做培训期"}</span>
-          {data.basis && <span class="quote">依据：{data.basis.date.slice(5)} {data.basis.kind}评估（{data.basis.result}）</span>}
+          <span class="quote">{view.training ? "第 1 周是培训期" : "第 1 周不做培训期"}</span>
+          {done && data.basis && <span class="quote">依据：{data.basis.date.slice(5)} {data.basis.kind}评估（{data.basis.result}）</span>}
         </div>
-        {done.opened.invalidatedCourses.length > 0 && (
-          <div class="muted">上一段还没练的 {done.opened.invalidatedCourses.length} 节课已经作废</div>
+        {view.invalidated > 0 && (
+          <div class="muted">上一段还没练的 {view.invalidated} 节课已经作废</div>
         )}
         {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
         <div class="row">

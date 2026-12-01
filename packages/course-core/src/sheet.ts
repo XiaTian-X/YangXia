@@ -103,6 +103,8 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
         lines.push("");
       } else blockLines(r.course?.blocks ?? []);
       for (const f of r.follow) {
+        // 拆成几部分的：除有氧以外的照成品做已经写在对应的那一部分里，不再列一遍
+        if (r.parts && !/有氧/.test(`${f.name}${f.reason}`)) continue;
         // 有氧那一项：稳态还是间歇写在同一行，不让"按间歇做"和"这一周做稳态"并排打架
         if (cm && /有氧/.test(`${f.name}${f.reason}`)) {
           lines.push(`- 照成品做：${named(f.name)}——${cardioText}`);

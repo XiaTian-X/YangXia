@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   ASSESS_FORMAT,
   buildAssessContext,
+  checkRecord,
+  reviewForm,
   intakeForm,
   masteryConclusion,
   masteryLocked,
@@ -162,5 +164,75 @@ describe("建档写培训期", () => {
     const p2y = profileFromIntake(tt, { ...input, entryBase: 2, training: true } as never) as { profile: Obj };
     expect(p2y.profile.segments[0].training).toBe(true);
     expect(intakeForm(tt, { stage: "65 岁以上", product: CHAIR }).training?.mode).toBe("required");
+  });
+});
+
+describe("阶段 9 审查修订（核心库）", () => {
+  it("真实模板：第 3 遍没掌握、这一周有不适：复盘表单能选重来（推不了第 2 周、也不会因为用完次数卡死）", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const w1 = (k: number) => ({ n: 1, type: "标准", week: 1, start: day(7 * k), product: HOME, ...(k === 0 ? { training: true } : {}) });
+    const p3 = profile([w1(0), w1(1), w1(2)]);
+    const bundle = { profile: p3, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], assessments: [entry(0)], docs: [] } as never;
+    const now = new Date(`${day(21)}T02:00:00Z`);
+    const calm = reviewForm(bundle, t, { now }) as Obj;
+    expect(calm.training).toMatchObject({ next: "afterMax" });
+    expect(calm.next.find((o: Obj) => o.value === "repeat")).toMatchObject({ allowed: false });
+    const sick = reviewForm(bundle, t, { now, symptoms: true }) as Obj;
+    expect(sick.training).toMatchObject({ next: "repeat", reason: expect.stringMatching(/这一周有不适/) });
+    expect(sick.next.find((o: Obj) => o.value === "repeat")).toMatchObject({ allowed: true });
+    expect(sick.next.find((o: Obj) => o.value === "advance")).toMatchObject({ allowed: false });
+    // 存下有不适的复盘以后，档案核对照"有不适一律重来"放行第 4 遍
+    const p4 = profile([w1(0), w1(1), w1(2), w1(3)]);
+    const rd = { [`${day(14)}-第1周.json`]: { schema: REVIEW_FORMAT, start: day(14), week: 1, trainings: 3, symptoms: true, moves: [] } };
+    expect(trainingIssues(ctxOf(t, p4, { assessments: [entry(0)], reviewData: rd })).filter((i) => i.level === "error")).toEqual([]);
+  });
+
+  it("真实模板：掌握评估只核对掌握没有；之后复盘有不适、补传的记录改了要领那一项，都不把档案锁死", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const p = profile([{ n: 1, type: "标准", week: 1, start: day(0), product: HOME, training: true }]);
+    const ctx = ctxOf(t, p, { assessments: [entry(0)] });
+    const done = concluded(ctx, mastery(1, day(6), ["covered", "breath", "form", "force"], { start: day(0) }));
+    expect(done.raw.conclusion).toMatchObject({ result: "掌握", next: "week2" });
+    // 之后复盘勾了有不适：放行改成重来，存的 next 不再逐字比
+    const sick = { [`${day(0)}-第1周.json`]: { schema: REVIEW_FORMAT, start: day(0), week: 1, trainings: 3, symptoms: true, moves: [] } };
+    const after = ctxOf(t, p, { assessments: [entry(0), done], reviewData: sick });
+    expect(checkRecord(after, done as never, HOME, false).filter((i) => i.level === "error")).toEqual([]);
+    // 评估以后才补传一条"做不到下限"：只提醒，不报错
+    const late = ctxOf(t, p, { assessments: [entry(0), done], sessions: [{ name: "打卡/late.json", raw: { startedAt: `${day(3)}T01:00:00.000Z`, items: [{ exercise: "squat", setsPlanned: 2, setsDone: 2, feel: "做不到下限或后面几下变形" }] } }] });
+    const issues = checkRecord(late, done as never, HOME, false);
+    expect(issues.filter((i) => i.level === "error")).toEqual([]);
+    expect(issues.map((i) => i.message).join("\n")).toMatch(/评估以后补传的练习记录/);
+    // 手改结论（四项没全是却写掌握）照样报错
+    const forged = { ...done, raw: { ...done.raw, tests: done.raw.tests.map((x: Obj) => (x.id === "force" ? { ...x, value: 0 } : x)) } };
+    expect(checkRecord(ctx, forged as never, HOME, false).map((i) => i.code)).toContain("CONCLUSION_MISMATCH");
+  });
+
+  it("真实模板：同一周几份掌握评估按日期、序号取最后一份；排了下一周以后不能隔太久补做", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const w1 = { n: 1, type: "标准", week: 1, start: day(0), product: HOME, training: true };
+    const p = profile([w1]);
+    const ctx = ctxOf(t, p, { assessments: [entry(0)] });
+    const first = concluded(ctx, mastery(1, day(6), ["covered", "breath", "form"], { start: day(0) }));
+    const second = { ...concluded(ctx, mastery(1, day(6), ["covered", "breath", "form", "force"], { start: day(0) })), name: `评估/${day(6)}-培训-2.json` };
+    // 命令行按文件名读："-2" 排在前面；取的仍是 -2（后做的那份）
+    expect(week1Decision(ctxOf(t, p, { assessments: [entry(0), second, first] }), 0)).toMatchObject({ mastery: "掌握" });
+    const moved = profile([w1, { n: 1, type: "标准", week: 2, start: day(7), product: HOME }]);
+    const lateOne = mastery(1, day(20), ["covered", "breath", "form", "force"], { start: day(0) });
+    const mctx = ctxOf(t, moved, { assessments: [entry(0)] });
+    expect(checkRecord(mctx, concluded(mctx, lateOne) as never, HOME, false).map((i) => i.message).join("\n")).toMatch(/最晚 .* 做，之后不能补/);
+  });
+
+  it("真实模板：trainingSince 只能是建档那天或某一段开始那天；写了 training 的档案不能删 trainingSince", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const segs = [{ n: 1, type: "标准", week: 1, start: day(0), product: HOME, training: true }];
+    const msgs = (p: Obj) => trainingIssues(ctxOf(t, p, { assessments: [entry(0)] })).map((i) => i.message).join("\n");
+    expect(msgs(profile(segs))).not.toMatch(/trainingSince/);
+    expect(msgs(profile(segs, { trainingSince: day(30) }))).toMatch(/trainingSince 只能是建档那天/);
+    const { trainingSince: _drop, ...noSince } = profile(segs);
+    expect(msgs(noSince)).toMatch(/截止点不能删/);
   });
 });
