@@ -434,6 +434,10 @@ export function trainingIssues(ctx: AssessContext): Issue[] {
     err("trainingSince", `trainingSince 只能是建档那天（${p.startDate ?? "startDate"}）或者某一段开始的那天，现在是 ${p.trainingSince}`);
   }
   if (p.trainingSince === undefined && ss.some((e) => typeof e.training === "boolean")) err("trainingSince", "档案里有段写了有没有培训期（training），却没有 trainingSince：培训期判定的截止点不能删");
+  // 不是建档那天的截止点：只有旧档案第一次开新段才会这样（那一段按没有培训期）。从数据上分不出是不是手改的，提醒一句
+  if (typeof p.trainingSince === "string" && typeof p.startDate === "string" && p.trainingSince !== p.startDate) {
+    out.push({ level: "warning", path: "档案.json trainingSince", message: `培训期截止点（${p.trainingSince}）不是建档那天（${p.startDate}）：只有阶段 9 以前建的档案第一次开新段才会这样；不是的话照建档那天改回来，不然那一段起的培训期判定会被跳过` });
+  }
   ss.forEach((e, i) => {
     if (e.training !== undefined && typeof e.training !== "boolean") err(`segments[${i}].training`, "training 是 true / false（这一段有没有培训期）");
   });

@@ -76,6 +76,8 @@ data class TrainingChrome(
     val onPrevStage: () -> Unit,
     val onNextStage: () -> Unit,
     val onFinish: () -> Unit,
+    /** 这一刻正在念（念完、暂停以后不再写"正在念"）。 */
+    val narrating: Boolean = false,
 )
 
 @Composable
@@ -152,10 +154,12 @@ private fun NextLine(next: String) {
 }
 
 @Composable
-private fun VoiceLine(narrationOn: Boolean, onText: String, offText: String, trailing: (@Composable () -> Unit)? = null) {
+private fun VoiceLine(narrationOn: Boolean, narrating: Boolean, onText: String, doneText: String, offText: String, trailing: (@Composable () -> Unit)? = null) {
+    // 三种：正在念（绿点）；本机能念、这会儿没在念（念完了、暂停过）；本机没有中文语音（只显示）
+    val live = narrationOn && narrating
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("training-voice")) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(if (narrationOn) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted))
-        Text(if (narrationOn) onText else offText, color = if (narrationOn) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (live) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted))
+        Text(if (live) onText else if (narrationOn) doneText else offText, color = if (live) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
@@ -212,12 +216,12 @@ private fun BreathCount(n: Int, of: Int, inhale: Boolean) {
 }
 
 @Composable
-private fun BreathTextCard(text: String, reminders: List<String>, narrationOn: Boolean, modifier: Modifier) {
+private fun BreathTextCard(text: String, reminders: List<String>, narrationOn: Boolean, narrating: Boolean, modifier: Modifier) {
     Column(
         modifier = modifier.testTag("breath-text").clip(RoundedCornerShape(16.dp)).background(YangXiaColors.WorkoutCard).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        VoiceLine(narrationOn, onText = "正在念这段话", offText = "本机没有中文语音：这段话只显示，\"吸、呼\"照样念")
+        VoiceLine(narrationOn, narrating, onText = "正在念这段话", doneText = "这段话念过了，\"吸、呼\"照样念", offText = "本机没有中文语音：这段话只显示，\"吸、呼\"照样念")
         Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             reminders.forEach { Text(it, color = YangXiaColors.WorkoutStop, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold) }
             Text(text, color = Color(0xFFE4EBE6), fontSize = 14.sp, lineHeight = 22.sp)
@@ -251,7 +255,7 @@ fun BreathingPracticePanel(frame: LiveFrame, course: CourseDto, n: Int, of: Int,
                 Column(modifier = Modifier.weight(1.4f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SegmentBar(chrome.fills)
                     Text(b?.posture.orEmpty(), color = Color(0xFFC9D4CD), fontSize = 13.sp)
-                    BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, Modifier.weight(1f).fillMaxWidth())
+                    BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, chrome.narrating, Modifier.weight(1f).fillMaxWidth())
                     NextLine(frame.next)
                 }
                 Box(modifier = Modifier.weight(0.75f).fillMaxHeight()) { LandscapeControls(chrome) }
@@ -269,7 +273,7 @@ fun BreathingPracticePanel(frame: LiveFrame, course: CourseDto, n: Int, of: Int,
                     BreathCount(n, of, inhale)
                     Text(b?.posture.orEmpty(), color = Color(0xFFC9D4CD), fontSize = 13.sp, modifier = Modifier.testTag("breath-posture"))
                 }
-                BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, Modifier.fillMaxWidth().heightIn(max = if (compact) 150.dp else 200.dp))
+                BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, chrome.narrating, Modifier.fillMaxWidth().heightIn(max = if (compact) 150.dp else 200.dp))
                 NextLine(frame.next)
                 Controls(chrome, compact)
                 ShortSafety()
@@ -391,9 +395,9 @@ private fun ExplainCard(cues: com.yangxia.app.player.CuesDto, active: Int, live:
 }
 
 @Composable
-private fun ExplainTimer(narrationOn: Boolean, leftSec: Int, total: Int, progress: Float) {
+private fun ExplainTimer(narrationOn: Boolean, narrating: Boolean, leftSec: Int, total: Int, progress: Float) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.testTag("explain-timer")) {
-        VoiceLine(narrationOn, onText = "正在念要领", offText = "本机没有中文语音：只显示，时间照留") {
+        VoiceLine(narrationOn, narrating, onText = "正在念要领", doneText = "要领念过了，时间照留", offText = "本机没有中文语音：只显示，时间照留") {
             // 一个 Text 里拼两种颜色：分成两个 Text 会被 Row 的间距隔开，逗号前多出一块空白
             Text(
                 buildAnnotatedString {
@@ -456,7 +460,7 @@ fun ExplainPanel(
                         Text(item?.name.orEmpty(), color = YangXiaColors.WorkoutInk, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     MotionLottieCard(figure = figure, rawJson = figure?.let { motionRawMap[it.clip] }, fallbackNote = "", modifier = Modifier.weight(1f).fillMaxWidth(), paused = chrome.isPaused)
-                    ExplainTimer(chrome.narrationOn, leftSec, total, progress)
+                    ExplainTimer(chrome.narrationOn, chrome.narrating, leftSec, total, progress)
                 }
                 Column(modifier = Modifier.weight(1.45f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExplainTabs(active, live) { peek = if (it == live) null else it }
@@ -472,7 +476,7 @@ fun ExplainPanel(
                 MotionLottieCard(figure = figure, rawJson = figure?.let { motionRawMap[it.clip] }, fallbackNote = "", modifier = Modifier.fillMaxWidth().height(motionH), paused = chrome.isPaused)
                 ExplainTabs(active, live) { peek = if (it == live) null else it }
                 ExplainCard(cues, active, live, senior, startR, endR, { peek = null }, Modifier.weight(1f).fillMaxWidth())
-                ExplainTimer(chrome.narrationOn, leftSec, total, progress)
+                ExplainTimer(chrome.narrationOn, chrome.narrating, leftSec, total, progress)
                 NextLine(frame.next)
                 Controls(chrome, compact)
                 ShortSafety()

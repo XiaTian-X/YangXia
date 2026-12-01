@@ -54,6 +54,8 @@ data class WorkoutSessionState(
     val ttsChineseAvailable: Boolean = false,
     /** 阶段 9：讲解、呼吸练习的原文念不念（本机有中文语音、没选内置语音）；不念就只显示，时间照留。 */
     val narrationOn: Boolean = false,
+    /** 这一刻系统语音正在念讲解、呼吸练习的原文（念完、暂停以后是 false：界面不再写"正在念"）。 */
+    val narrating: Boolean = false,
 )
 
 object WorkoutPlaybackBus {
@@ -137,7 +139,9 @@ object WorkoutPlaybackBus {
 class WorkoutPlaybackService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var tickerJob: Job? = null
+    @Volatile private var tickerJob: Job? = null
+    /** 开练前等系统语音初始化的那一小会儿：时间轴还没开始走（这时暂停、跳段不把等的时间算成练过的）。 */
+    @Volatile private var waitingForVoice = false
     private lateinit var audioEngine: AndroidAudioEngine
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -243,6 +247,7 @@ class WorkoutPlaybackService : Service() {
         val needVoice = payload.plan.timeline.events.any { !it.narration.isNullOrBlank() } &&
             !forceOfflineVoice && enforcedSettings.voiceEngine != "embedded" && enforcedSettings.voiceVolume > 0
         if (needVoice && !audioEngine.ttsInitDone) {
+            waitingForVoice = true
             tickerJob = scope.launch {
                 val until = SystemClock.elapsedRealtime() + 2_500L
                 while (!audioEngine.ttsInitDone && SystemClock.elapsedRealtime() < until) delay(50L)
@@ -306,11 +311,13 @@ class WorkoutPlaybackService : Service() {
     }
 
     private fun currentElapsedSec(): Double {
+        if (waitingForVoice) return accumulatedSec
         val deltaMs = SystemClock.elapsedRealtime() - baseElapsedRealtimeMs
         return accumulatedSec + (deltaMs.coerceAtLeast(0L) / 1000.0)
     }
 
     private fun startTicker() {
+        waitingForVoice = false
         tickerJob?.cancel()
         tickerJob = scope.launch {
             try {
@@ -351,6 +358,7 @@ class WorkoutPlaybackService : Service() {
                             playedEventIndices = playedIndices.toList(),
                             ttsChineseAvailable = audioEngine.ttsChineseAvailable,
                             narrationOn = narrationOn(settings),
+                            narrating = audioEngine.narrating,
                         )
                     }
                     delay(33L)

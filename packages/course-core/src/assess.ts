@@ -548,7 +548,13 @@ function masteryCheck(ctx: AssessContext, f: AssessFile): Issue[] {
   // 只核对"掌握 / 没掌握"：照评估那一刻锁成否的项（存下的 blocked）重算；next、attempt 跟着之后的复盘、档案现算，不逐字比
   const stored = Array.isArray(c.blocked) ? (c.blocked as string[]) : [];
   const atTime = masteryConclusion(ctx, f, { blocked: stored });
-  if (!atTime || c.result !== atTime.result) {
+  // 被评的那一周还是档案最后一项（还没往后走）：照现在的记录重算，对不上就是错（不能手写"掌握"绕过锁成否的项）；
+  // 已经排了下一周的，才照评估那一刻的算、补传记录引起的变化只提醒
+  const ss = (ctx.profile.segments ?? []) as { n: number; week: number; start: string }[];
+  const moved = ss.findIndex((e) => e.n === f.raw.segment && e.week === 1 && e.start === f.raw.start) < ss.length - 1;
+  if (!moved && c.result !== want.result) {
+    out.push({ level: "error", path: `${f.name} conclusion`, message: `写的结论和按规则重算的不一致：应该是 ${JSON.stringify(want)}（用 npm run course -- assess 算）`, code: "CONCLUSION_MISMATCH" });
+  } else if (!atTime || c.result !== atTime.result) {
     out.push({ level: "error", path: `${f.name} conclusion`, message: `写的结论和按规则重算的不一致：应该是 ${JSON.stringify(want)}（用 npm run course -- assess 算）`, code: "CONCLUSION_MISMATCH" });
   } else if (c.result !== want.result || !sameJson([...stored].sort(), [...((want.blocked as string[] | undefined) ?? [])].sort())) {
     // 评估以后才补传的练习记录改了要领那一项：结论照评估那一刻的，提醒一句
@@ -771,7 +777,7 @@ export function cycleEnd(ctx: AssessContext, n: number, opts: { afterDoctor?: bo
   // 65 岁以上：最后一轮（第 9–12 周）摔倒、差点摔倒、头晕（含周期末坐站测试停下的原因是头晕），A65_STABLE_FALL；
   // 重复的周每一份复盘都算（头晕那一周不能往上走，会重复一遍）
   const lastRound = ss.filter((s) => s.week >= 9).map((s) => ctx.reviewData[reviewDataName(s)] ?? {});
-  const endRec = ctx.assessments.filter((a) => a.raw?.kind === "周期末" && a.raw.segment === n).pop();
+  const endRec = sortRecords(ctx.assessments.filter((a) => a.raw?.kind === "周期末" && a.raw.segment === n)).pop();
   const fallsOrDizzy = lastRound.some((rv) => (rv.falls ?? 0) + (rv.nearFalls ?? 0) + (rv.dizzy ?? 0) > 0)
     || ((endRec?.raw.tests ?? []) as Obj[]).some((x) => x.stopReason === "头晕");
   const test = (c: { kind: string }) => c.kind === "fallsOrDizzy" ? fallsOrDizzy && !opts.afterDoctor
@@ -790,7 +796,7 @@ export function cycleEnd(ctx: AssessContext, n: number, opts: { afterDoctor?: bo
  * 结论是"先看医生"（65 岁以上第 0 行）、医生说接着练的，照跳过第 0 行重算的结论（记录里只能写"先看医生"）。
  */
 export function cycleHold(ctx: AssessContext, n: number): boolean {
-  const rec = ctx.assessments.filter((a) => a.raw?.kind === "周期末" && a.raw.segment === n).pop();
+  const rec = sortRecords(ctx.assessments.filter((a) => a.raw?.kind === "周期末" && a.raw.segment === n)).pop();
   if (!rec) return false;
   if (rec.raw.conclusion?.next?.hold === true) return true;
   if (rec.raw.conclusion?.next?.phase !== "不开") return false;

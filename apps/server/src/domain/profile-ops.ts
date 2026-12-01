@@ -107,14 +107,21 @@ export function invalidateAffectedCoursesInTx(
   if (!invalid.length) return [];
 
   const byName = new Map(state.activeCourseItems.map((c) => [c.name, c.rowId]));
+  const byRow = new Map(state.activeCourseItems.map((c) => [c.rowId, c]));
   const nowIso = now.toISOString();
+  const out: InvalidatedCourse[] = [...invalid];
   for (const inv of invalid) {
     const rowId = byName.get(inv.name);
     if (!rowId) continue;
-    // 拆成几部分的只有一部分核对不过（比如模板改动只碰到第 2 部分）：整天一起作废
-    invalidateCourseDayInTx(db, profileId, rowId, inv.reason, nowIso);
+    // 拆成几部分的只有一部分核对不过（比如模板改动只碰到第 2 部分）：整天一起作废，跟着作废的几部分也列进清单
+    for (const id of invalidateCourseDayInTx(db, profileId, rowId, inv.reason, nowIso)) {
+      const item = byRow.get(id);
+      if (item && !out.some((x) => x.name === item.name)) {
+        out.push({ name: item.name, courseId: String((item.raw as Obj)?.id ?? ""), reason: `同一天拆成几部分的另一部分作废了：${inv.reason}` });
+      }
+    }
   }
-  return invalid;
+  return out;
 }
 
 function uniqueSessionPath(db: DatabaseSync, profileId: string, suggested: string): string {
@@ -607,6 +614,8 @@ export function submitReviewOp(
     delete safePatch.schema;
     delete safePatch.code;
     delete safePatch.timezone;
+    // 培训期截止点只由服务端写（建档、开下一段），复盘带的 patch 改不了
+    delete safePatch.trainingSince;
     const candidateProfile: Obj = { ...beforeProfile, ...safePatch, schema: PROFILE_FORMAT };
     if (input.next && input.nextSegmentEntry) {
       throw new AppError(400, "INVALID_INPUT", "next 和 nextSegmentEntry 只能给一个");
