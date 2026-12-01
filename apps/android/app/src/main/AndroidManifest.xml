@@ -12,6 +12,13 @@
     <!-- 相机仅用于可选扫码配对，无相机设备仍可手动输入配对码 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- Android 11 起要声明才看得见系统语音引擎；不写的话 TextToSpeech 连不上，中文语音一律退回离线音频（K60 上核对出来的） -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
