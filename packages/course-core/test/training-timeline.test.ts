@@ -57,9 +57,16 @@ describe("培训期的时间轴", () => {
       const tl = buildTimeline(tr, { settings: settingsOf(tr, override) });
       const practice = tl.events.filter((e) => e.state === "breathing");
       expect(practice.length).toBe(60);
-      expect(practice[0].narration).toBe(tr.coaching!.breathing!.text);
+      // 原文后面接着念模板发布的呼吸练习提醒（没发布就只有原文）
+      expect(practice[0].narration).toBe([tr.coaching!.breathing!.text, ...(tr.coaching!.breathing!.reminders ?? []).map((r) => r.text)].join(""));
       expect(practice.filter((e) => e.voice || e.breathPluck).length).toBe(12); // 每口开头一次：6 次 × 吸、呼
     }
+    // 模板发布了呼吸练习的提醒：接在原文后面一起念，呼吸练习的时长不变
+    const withRem = course(true, { breathing: { ...tr.coaching!.breathing!, reminders: [{ id: "dizzy", text: "觉得头晕、手麻，就停下来正常呼吸。" }] } });
+    const remTl = buildTimeline(withRem);
+    const remPractice = remTl.events.filter((e) => e.state === "breathing");
+    expect(remPractice[0].narration).toBe("用鼻子慢慢吸气，再慢慢呼气，中间不停住。觉得头晕、手麻，就停下来正常呼吸。");
+    expect(remPractice.length).toBe(60);
     const tl = buildTimeline(tr);
     const base = buildTimeline(plain);
     // 多出来的正好是呼吸练习加每个动作一段讲解（循环在循环前把整块讲一遍）

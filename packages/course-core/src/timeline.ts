@@ -207,7 +207,8 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
 
   /**
    * 开头的呼吸练习：按模板写的秒数走，不受"领几次"和下限影响；口令只用离线词表念得出的"吸""呼"，
-   * 关了语音报数的改成每口开头响提示音；模板原文放在第一拍的 narration（有系统语音时念）。
+   * 关了语音报数的改成每口开头响提示音；模板原文放在第一拍的 narration（有系统语音时念），
+   * 模板发布的呼吸练习提醒（头晕就停）接在原文后面一起念（模板 r4："念不念跟原文一样"；不改呼吸练习的时长）。
    */
   const pushPractice = (itemIndex: number) => {
     if (!practice) return;
@@ -229,7 +230,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             isLastThree: false, isSetFinalRep: false, isCountJumpBeat: head, dotIdx: k % 4, totalDots: 4,
             barProgress: Math.round(((k + 1) / secs) * 100), phaseGroup: id, itemIndex,
             view: { practice: { phase, n, of: practice.count, secLeft: secs - k } },
-            ...(n === 1 && phase === "inhale" && head ? { narration: practice.text } : {}) });
+            ...(n === 1 && phase === "inhale" && head ? { narration: [practice.text, ...(practice.reminders ?? []).map((r) => r.text)].join("") } : {}) });
           t += 1;
         }
       }
