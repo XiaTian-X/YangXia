@@ -5,7 +5,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
+// 这些用例起子进程跑命令行：全量并发时 5 秒不够（单跑都过），放宽到 60 秒
+vi.setConfig({ testTimeout: 60_000 });
 import { ASSESS_FORMAT } from "../src/assess.ts";
 import { loadTemplates, sequencerStamp, templatesDir } from "../src/node.ts";
 import { PACKAGE_FORMAT, unpackCourse } from "../src/package.ts";

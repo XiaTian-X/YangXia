@@ -35,6 +35,7 @@ import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSes
 import { checkProgress, checkProgressLog, progressOn, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
 import { activeAddOns, addOnIssues } from "./senior.ts";
 import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
+import { followOfPart } from "./split.ts";
 import type { Course, Issue } from "./types.ts";
 import { SOURCE_KEYS, validateCourse } from "./validate.ts";
 
@@ -520,10 +521,11 @@ export function exportProfileCourse(
       stop: `今天和档案记的不一样，这节课是照档案排的：先在网页上的「家庭与档案」把「${c.condition}」改成今天的情况、重新发课，再来练`,
     })),
   ];
-  const envelopes: CourseDeliveryEnvelope[] = courses.map((c) => ({
+  // 拆成几部分的：照成品做的几项照原顺序放进对应的那一部分（和计划单同一个分法），手机上每部分只列自己的
+  const envelopes: CourseDeliveryEnvelope[] = courses.map((c, k) => ({
     schema: DELIVERY_FORMAT,
     course: c,
-    follow: r.follow.map((f) => ({ name: named(f.name), reason: named(f.reason) })),
+    follow: (courses.length > 1 ? followOfPart(r.follow, courses, k) : r.follow).map((f) => ({ name: named(f.name), reason: named(f.reason) })),
     notes: r.notes.filter((n) => !checkLines.has(n)).map(named),
     checks,
     declaration: DECLARATION,

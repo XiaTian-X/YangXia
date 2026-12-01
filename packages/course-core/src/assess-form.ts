@@ -6,8 +6,8 @@ import { addDays, dateInZone } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { fallRiskRules, FRAIL, SEVERITY, SKIPPED, UNTESTED } from "./fallrisk.ts";
 import { cycleGoals } from "./goals.ts";
-import { currentSegment } from "./plan.ts";
-import { masteryItems, masteryRules, trainingWeekOf, week1Decision } from "./training.ts";
+import { currentSegment, dayRows } from "./plan.ts";
+import { masteryItems, masteryLocked, masteryRules, trainingWeekOf, week1Decision } from "./training.ts";
 
 type Obj = Record<string, any>;
 
@@ -68,6 +68,23 @@ export interface AssessmentForm {
   summary: string[];
   /** 命令行打印的文字。 */
   lines: string[];
+  /** 掌握评估（培训）：网页照设计稿单独排版用的结构化内容（sections 里的字段照旧，记录照旧由 buildAssessmentRecord 组装）。 */
+  mastery?: MasteryView;
+}
+
+/** 掌握评估的网页视图：被评的那一周、四项、被练习记录锁成否的那一项、这一周讲过的要领卡。 */
+export interface MasteryView {
+  attempt: number;
+  maxRepeats: number;
+  start: string;
+  end: string;
+  /** 65 岁以上：要家人在场（字段 companion）。 */
+  companion: boolean;
+  items: { id: string; key: string; text: string }[];
+  /** 练习记录里有动作最后一次记的是成品那一句：这一项按否算（网页锁成否、写原因）。 */
+  locked: { id: string; key: string; reason: string } | null;
+  /** 这一周跟练课程里讲过的动作的要领卡（成品原文）。 */
+  cards: { exercise: string; name: string; points: string; errors: string; force: string }[];
 }
 
 const KIND_LIST = ["入门", "段末", "周期末", "触发", "培训"] as const;
@@ -465,6 +482,34 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
     ] });
   }
   form.sections.push({ id: "mastery", title: "掌握评估：四项自查", notes, fields });
+  // 网页视图：锁成否的那一项、这一周讲过的要领卡（第 1 周排的训练日里能导出成课程的动作，按出现顺序）
+  const plan = ctx.plans?.products[form.product];
+  const cueOf = (id: string) => (plan as Obj | undefined)?.cues?.[id] as Obj | undefined;
+  const lock = masteryLocked(ctx, form.code, e.start);
+  const cards: MasteryView["cards"] = [];
+  if (plan && ctx.rules) {
+    for (const dname of [...new Set(plan.rows.map((r) => r.day))]) {
+      for (const r of dayRows(plan, ctx.rules, ctx.profile, e.type ?? "标准", 1, dname)) {
+        if (!(r as Obj).export?.ok) continue;
+        for (const mv of r.moves) {
+          const c = cueOf(mv);
+          if (c && !cards.some((x) => x.exercise === mv)) cards.push({ exercise: mv, name: String(c.name ?? mv), points: String(c.points ?? ""), errors: String(c.errors ?? ""), force: String(c.force ?? "") });
+        }
+      }
+    }
+  }
+  form.mastery = {
+    attempt: tw.attempt,
+    maxRepeats: d?.maxRepeats ?? 0,
+    start: e.start,
+    end,
+    companion: !!bp?.companion,
+    items: items.map((x) => ({ id: x.id, key: `tests.${x.id}.value`, text: x.text })),
+    locked: lock && items.some((x) => x.id === lock.item)
+      ? { id: lock.item, key: `tests.${lock.item}.value`, reason: `练习记录里${lock.moves.map((m) => `「${String(cueOf(m)?.name ?? m)}」`).join("")}最后一次的感受是"${lock.feel}"：这一项按否算` }
+      : null,
+    cards,
+  };
   form.lines.push(`培训评估 · ${form.product}（未经专业审核，不是医学建议）`);
   form.lines.push(...form.summary);
   form.lines.push(`记录写 kind: "培训"、segment: ${e.n}、start: "${e.start}"、tests: [{ id, value: 1 是 / 0 否 }]${bp?.companion ? "、companion: true（家人在场）" : ""}`);

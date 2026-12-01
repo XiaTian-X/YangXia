@@ -6,10 +6,6 @@ import { useEffect, useState } from "preact/hooks";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { NextSegmentResponse, OpenNextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
 
-function localToday(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 function addDay(iso: string, n: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
@@ -21,15 +17,15 @@ function datesIn(r: { earliest: string; latest: string }): string[] {
   for (let d = r.earliest; d <= r.latest && out.length < 7; d = addDay(d, 1)) out.push(d);
   return out;
 }
-function dayLabel(iso: string): string {
-  const today = localToday();
+/** "今天""明天"照服务端的日子算（开始日期最晚是服务端的明天），不看这台电脑的钟。 */
+function dayLabel(iso: string, today: string): string {
   const rel = iso === today ? "今天" : iso === addDay(today, 1) ? "明天" : `周${"日一二三四五六"[new Date(`${iso}T00:00:00Z`).getUTCDay()]}`;
   return `${iso.slice(5)} ${rel}`;
 }
 
-/** 判定原因：模板"培训期给谁"那一行的原话（几句用"；"连着）；旧档案的那一句不是原话，不加引号。 */
+/** 判定原因：模板"培训期给谁"那一行的原话（几句用"；"连着）；旧档案的那一句不是原话，不加引号。开下一段不是建档，建档那一句不列。 */
 function quotes(why: string): string {
-  return why.startsWith("这一段开始时") ? why : why.split("；").map((q) => `「${q}」`).join("");
+  return why.startsWith("这一段开始时") ? why : why.split("；").filter((q) => !q.startsWith("建档时")).map((q) => `「${q}」`).join("");
 }
 
 const TRAINING_TEXT: Record<NextSegmentOption["training"], string> = {
@@ -61,13 +57,15 @@ function StateCard({ tone, label, path, children }: { tone: "plain" | "warn" | "
   );
 }
 
-export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onNavigate }: {
+export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onNavigate, onStatus }: {
   profile: ProfileSummary;
   /** 复盘、评估存好以后加一，重新算。 */
   refreshKey: number;
   onOpened: () => void;
   onGoAssess: (kind: "段末" | "周期末") => void;
   onNavigate?: (tab: TabId) => void;
+  /** 一段练完、这张卡是这一页主要的事时告诉页面（页面把这一段最后一周的复盘收起来）。 */
+  onStatus?: (status: NextSegmentResponse["status"] | "opened" | null) => void;
 }) {
   const [data, setData] = useState<NextSegmentResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -76,7 +74,8 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   const [training, setTraining] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ opened: OpenNextSegmentResponse; start: string; training: boolean } | null>(null);
+  const [done, setDone] = useState<{ opened: OpenNextSegmentResponse; start: string; training: boolean; today: string } | null>(null);
+  useEffect(() => { onStatus?.(done ? "opened" : data?.status ?? null); }, [data?.status, !!done]);
 
   const load = async (day?: string) => {
     try {
@@ -116,7 +115,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
         body: { expectedVersion: data.version ?? undefined, optionId: opt.id, start, ...(opt.training === "choose" ? { trainingChoice: training === true } : {}) },
       });
       const tr = opt.training === "required" || (opt.training === "choose" && training === true);
-      setDone({ opened, start, training: tr });
+      setDone({ opened, start, training: tr, today: addDay(data.start!.latest, -1) });
       onOpened();
     } catch (e) {
       setError(formatApiError(e));
@@ -152,7 +151,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
 
   if (done) {
     const o = done.opened.option;
-    const canUndo = done.start > localToday();
+    const canUndo = done.start > done.today;
     return (
       <section class="section ns-done" aria-live="polite">
         <div class="row" style={{ gap: "14px", flexWrap: "nowrap" }}>
@@ -235,6 +234,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   // ready
   const opt = data.options.find((o) => o.id === optionId) ?? null;
   const dates = data.start ? datesIn(data.start) : [];
+  const today = data.start ? addDay(data.start.latest, -1) : "";
   const ready = !!opt && !!start && (opt.training !== "choose" || training !== null);
   const label = !opt ? "先选一种开法" : opt.training === "choose" && training === null ? "先答培训期那一问" : `照规则核对后开第 ${next} 段`;
 
@@ -311,11 +311,11 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
         <div class="stack" style={{ gap: "8px" }}>
           <h3 class="h3">开始日期</h3>
           <div class="pills" role="group" aria-label="开始日期">
-            {dates.map((d) => <button key={d} type="button" class="pill" aria-pressed={start === d} onClick={() => pickDate(d)}>{dayLabel(d)}</button>)}
+            {dates.map((d) => <button key={d} type="button" class="pill" aria-pressed={start === d} onClick={() => pickDate(d)}>{dayLabel(d, today)}</button>)}
           </div>
           <div class="muted">
             最早 {data.start!.earliest.slice(5)}（这一周满 7 天、评估做完），最晚明天。
-            {start > localToday() ? "明天开始的，发课之前还能撤回。" : "今天开始的，开了就不能在网页上撤回。"}
+            {start > today ? "明天开始的，发课之前还能撤回。" : "今天开始的，开了就不能在网页上撤回。"}
           </div>
         </div>
       )}

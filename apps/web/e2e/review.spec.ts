@@ -155,10 +155,14 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await page.getByRole("button", { name: "去做掌握评估" }).click();
     await expect(page.getByRole("heading", { name: "培训评估" })).toBeVisible();
     await page.getByLabel("哪天做的").fill("2026-11-08");
-    await yn("评估时有家人在旁边", "是");
+    // 设计稿"掌握评估"：四项逐项是 / 否，答完之前不能保存，下面实时写照规则会算成什么
+    await expect(page.getByRole("button", { name: "保存掌握评估" })).toBeDisabled();
+    await yn("评估时有家人在旁边", "有家人在");
     for (const q of [/这一周练了 2 次以上/, /每一组都跟上了呼吸/, /对照要领卡/, /每个动作都知道哪里用力/]) await yn(q, "是");
-    await page.getByRole("button", { name: "提交，由服务端重算结论" }).click();
-    await expect(page.getByRole("heading", { name: "结论" })).toBeVisible();
+    await expect(page.locator(".ms-verdict")).toContainText("掌握");
+    await expect(page.getByRole("heading", { name: "对照要领卡" })).toBeVisible();
+    await page.getByRole("button", { name: "保存掌握评估" }).click();
+    await expect(page.locator(".ms-verdict")).toContainText("服务端重算的结论");
     await expect(page.getByText("结论：掌握").first()).toBeVisible();
     expect(await page.locator("main").innerText()).not.toMatch(CLI);
 

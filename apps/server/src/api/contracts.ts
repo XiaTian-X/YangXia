@@ -101,12 +101,28 @@ export interface ScheduleCourse {
   week: number;
   day: string;
   half: boolean;
+  /** 一天拆成几部分时第几部分、一共几部分（不拆的 1 / 1）。 */
+  part: number;
+  parts: number;
   status: "active" | "superseded" | "invalidated" | "archived";
   invalidatedReason: string | null;
   snapshotHash: string;
   createdAt: string;
   updatedAt: string;
   envelope: CourseDeliveryEnvelope;
+}
+
+/** 排课页每天的预览（阶段 9）：按现在这一周、默认轮换、整量估算多长，要不要拆成几部分。 */
+export interface DayPreview {
+  /** 整节课约几分钟（向上取整）。 */
+  minutes: number | null;
+  /** 这一周的课带培训期的内容（呼吸练习、讲解）。 */
+  training: boolean;
+  moves: string[];
+  /** 估算超过上限、在动作之间拆开的几部分；不拆是 null。 */
+  parts: { n: number; minutes: number; moves: string[]; follow: string[] }[] | null;
+  /** 不拆时照成品做、不在跟练里的几项。 */
+  follow: string[];
 }
 
 export interface ScheduleResponse {
@@ -122,7 +138,9 @@ export interface ScheduleResponse {
   days: string[];
   /** 每一天里"轮换"的组：组名 → 能选的动作。 */
   pickGroupsByDay: Record<string, Record<string, string[]>>;
+  /** 阶段 9：这一周每天估算多长、要不要拆成几部分（按默认轮换、整量）。 */
+  dayPreview: Record<string, DayPreview>;
   activeCourses: ScheduleCourse[];
-  invalidatedCourses: { id: string; courseId: string; segment: number; week: number; day: string; half: boolean; invalidatedReason: string | null; updatedAt: string }[];
+  invalidatedCourses: { id: string; courseId: string; segment: number; week: number; day: string; half: boolean; part: number; parts: number; invalidatedReason: string | null; updatedAt: string }[];
   recentSessions: { id: string; course_id: string; started_at: string; ended_at: string | null; has_symptoms: number; edited: number; stale_course: number; legacy_path: string | null }[];
 }

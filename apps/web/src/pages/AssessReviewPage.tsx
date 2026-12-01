@@ -34,6 +34,10 @@ export function AssessReviewPage({
   };
   // 开了下一段：复盘、评估两块按新的一段重来（卡自己留着"开好了"那一屏）
   const [openKey, setOpenKey] = useState(0);
+  // 一段练完、卡上就是下一步（能开、先看医生、请用助手、等几天）：这一段最后一周的复盘已经写了，收起来，要改再展开
+  const [nsStatus, setNsStatus] = useState<string | null>(null);
+  const [showDoneReview, setShowDoneReview] = useState(false);
+  const segmentDone = !!nsStatus && ["ready", "doctor", "unsupported", "wait"].includes(nsStatus);
   const opened = () => {
     setOpenKey((k) => k + 1);
     onRefreshProfiles();
@@ -81,12 +85,17 @@ export function AssessReviewPage({
       </div>
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
-      <NextSegmentCard profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate}
+      <NextSegmentCard profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); setShowDoneReview(false); }}
         onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} />
-      {part === "review" ? (
+      {part === "review" && segmentDone && !showDoneReview ? (
+        <div class="notice plain row-between">
+          <span>这一段最后一周的复盘已经写了。手机后来又传了练习记录、要改复盘的，展开再改。</span>
+          <button type="button" class="btn small" onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>
+        </div>
+      ) : part === "review" ? (
         <ReviewPanel key={openKey} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
       ) : (
-        <AssessPanel key={openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} />
+        <AssessPanel key={openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => setPart("review")} />
       )}
     </div>
   );
