@@ -132,6 +132,10 @@ class YangXiaRepository(context: Context) {
                 conflictMessage = existing?.conflictMessage,
                 playbackJson = p.playback?.toString() ?: existing?.playbackJson,
                 updatedAt = nowIso,
+                trainingSegment = existing?.trainingSegment,
+                trainingWeek = existing?.trainingWeek,
+                trainingAttempt = existing?.trainingAttempt,
+                trainingAfterMax = existing?.trainingAfterMax ?: false,
             )
         }
         if (entities.isEmpty()) {
@@ -172,6 +176,10 @@ class YangXiaRepository(context: Context) {
                 conflictMessage = conflictMsg,
                 playbackJson = today.playback?.toString(),
                 updatedAt = nowIso,
+                trainingSegment = prof.training?.segment,
+                trainingWeek = prof.training?.week,
+                trainingAttempt = prof.training?.attempt,
+                trainingAfterMax = prof.training?.afterMax ?: false,
             ),
         )
 
@@ -205,6 +213,8 @@ class YangXiaRepository(context: Context) {
                 status = "active",
                 invalidatedReason = null,
                 updatedAt = c.updatedAt.ifBlank { nowIso },
+                part = c.part.coerceAtLeast(1),
+                parts = c.parts.coerceAtLeast(1),
             )
         }
 
@@ -232,6 +242,8 @@ class YangXiaRepository(context: Context) {
                 status = "invalidated",
                 invalidatedReason = ic.invalidatedReason ?: "规则或模板已变更，此课已作废",
                 updatedAt = ic.updatedAt.ifBlank { nowIso },
+                part = existing?.part ?: 1,
+                parts = existing?.parts ?: 1,
             )
         }
         db.courseDao().upsertAll(activeEntities + invalidatedEntities)

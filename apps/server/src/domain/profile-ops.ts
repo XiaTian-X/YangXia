@@ -23,6 +23,7 @@ import {
   followOfPart,
   nextSegmentOptions,
   trainingExportFor,
+  trainingWeekOf,
   nextWeekEntry,
   nextWeekGoalRevert,
   openNextSegment,
@@ -1606,6 +1607,20 @@ export function submitMobileSessionOp(
       invalidatedCourses,
     };
   });
+}
+
+/**
+ * 手机"今天"页的培训期标记（阶段 9）：档案现在这一周是培训期的第几遍，或者用完次数以后保留提示的周。
+ * 不是培训期的周返回 null。
+ */
+export function trainingWeekNow(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date()): { segment: number; week: number; attempt: number; afterMax: boolean } | null {
+  const state = loadProfileState(db, profileId);
+  const ss = (state.bundle.profile as Obj).segments as Obj[] | undefined;
+  if (!Array.isArray(ss) || !ss.length) return null;
+  const idx = ss.length - 1;
+  const w = trainingWeekOf(buildAssessContext(state.bundle, templates, { now }), idx);
+  if (!w.training && !w.afterMax) return null;
+  return { segment: ss[idx].n, week: ss[idx].week, attempt: w.attempt, afterMax: w.afterMax };
 }
 
 /** 排课页每天的预览（阶段 9，设计稿"排课：一天拆成几部分"）：按现在这一周、默认轮换、整量估算多长，要不要拆、拆成几部分各有哪些动作。 */

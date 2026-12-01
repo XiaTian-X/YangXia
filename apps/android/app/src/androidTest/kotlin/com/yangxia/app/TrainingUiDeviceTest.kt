@@ -1,0 +1,371 @@
+package com.yangxia.app
+
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.database.sqlite.SQLiteDatabase
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.player.PlayerPlanResultDto
+import com.yangxia.app.player.QuickJsTimelineProvider
+import com.yangxia.app.service.WorkoutPhaseStatus
+import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.storage.CachedProfileEntity
+import com.yangxia.app.storage.YangXiaDatabase
+import com.yangxia.app.ui.screens.TodayScreen
+import com.yangxia.app.ui.screens.WorkoutScreen
+import com.yangxia.app.ui.theme.YangXiaTheme
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * 阶段 9（9e、9f）真机核对（K60）：培训期的呼吸练习、讲解两屏（竖屏、横屏）都在屏幕里、互不重叠；
+ * 讲解照进度一项项走、能点别的项先看再回来；只显示时时间照留；今天页一天拆成几部分按顺序解锁；
+ * Room 1 → 2 迁移不丢没传上的练习记录；本机的中文语音真能念讲解。位置打到 logcat（标签 TrainingUi）。
+ */
+@RunWith(AndroidJUnit4::class)
+class TrainingUiDeviceTest {
+
+    @get:Rule
+    val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val testAssets = InstrumentationRegistry.getInstrumentation().context.assets
+    private val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @After
+    fun restoreOrientation() {
+        rule.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+
+    // ---------- 样例：黄金测试集里的培训期课程（第 1 / 2 部分，带要领卡、呼吸练习），用真机上的 QuickJS 排时间轴 ----------
+
+    private class Fixture(val plan: PlayerPlanResultDto, val courseJson: JsonObject)
+
+    private fun fixture(): Fixture = runBlocking {
+        val golden = json.parseToJsonElement(testAssets.open("golden-player.json").bufferedReader().use { it.readText() }).jsonObject
+        val case = golden["cases"]!!.jsonArray.map { it.jsonObject }.first { it["id"]!!.jsonPrimitive.content == "training-part-locked" }
+        val provider = QuickJsTimelineProvider({ appContext.assets.open("player-runtime.js").bufferedReader().use { it.readText() } })
+        val plan = try {
+            provider.buildPlayerPlan(case["course"]!!.toString(), case["devicePrefs"]?.toString() ?: "{}", case["userPatch"]?.toString())
+        } finally {
+            provider.close()
+        }
+        Fixture(plan, case["course"]!!.jsonObject)
+    }
+
+    private fun eventTime(f: Fixture, state: String, pick: (com.yangxia.app.player.TimelineEventDto) -> Boolean = { true }): Double {
+        val ev = f.plan.timeline.events.firstOrNull { it.state == state && pick(it) }
+        assertNotNull("样例课程里要有 $state 的时刻", ev)
+        return ev!!.time
+    }
+
+    private fun state(f: Fixture, t: Double, narration: Boolean) = WorkoutSessionState(
+        status = WorkoutPhaseStatus.PLAYING,
+        profileCode = "小夏",
+        course = f.plan.course,
+        plan = f.plan,
+        elapsedSec = t,
+        narrationOn = narration,
+    )
+
+    // ---------- 位置核对（和 Mi6UiLayoutTest 同一套） ----------
+
+    private fun bounds(tag: String): Rect = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    private fun safe(content: @Composable () -> Unit) {
+        rule.setContent { YangXiaTheme { Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("safe-area")) { content() } } }
+    }
+
+    private fun rootRect(): Rect = rule.onNodeWithTag("safe-area").fetchSemanticsNode().boundsInRoot
+    private fun dp(px: Float) = px / appContext.resources.displayMetrics.density
+    private fun describe(name: String, r: Rect) = "$name=[${dp(r.left).toInt()},${dp(r.top).toInt()} ${dp(r.width).toInt()}×${dp(r.height).toInt()}dp]"
+
+    /** 截一张图放进应用的缓存目录（training-shots/），核对时用 run-as 取出来和设计稿对照。 */
+    private fun shot(name: String) {
+        val bmp = rule.onRoot().captureToImage().asAndroidBitmap()
+        val dir = java.io.File(appContext.cacheDir, "training-shots").apply { mkdirs() }
+        java.io.File(dir, "$name.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun assertLayout(screen: String, tags: List<String>) {
+        shot(screen)
+        val root = rootRect()
+        val rects = tags.associateWith { bounds(it) }
+        Log.i("TrainingUi", "$screen ${android.os.Build.MODEL} ${describe("安全区", root)}；" + rects.entries.joinToString("；") { describe(it.key, it.value) })
+        for ((tag, r) in rects) {
+            assertTrue("$screen：$tag 没有显示出来（${describe(tag, r)}）", r.width > 1f && r.height > 1f)
+            val tol = 1f
+            assertTrue(
+                "$screen：$tag 超出屏幕（${describe(tag, r)}，窗口 ${dp(root.width).toInt()}×${dp(root.height).toInt()}dp）",
+                r.left >= root.left - tol && r.top >= root.top - tol && r.right <= root.right + tol && r.bottom <= root.bottom + tol,
+            )
+        }
+        val list = rects.entries.toList()
+        for (i in list.indices) for (j in i + 1 until list.size) {
+            val (a, ra) = list[i]
+            val (b, rb) = list[j]
+            val inter = ra.intersect(rb)
+            assertFalse("$screen：$a 和 $b 重叠（${describe(a, ra)}、${describe(b, rb)}）", inter.width > 1f && inter.height > 1f)
+        }
+    }
+
+    private fun setOrientation(landscape: Boolean) {
+        rule.activityRule.scenario.onActivity {
+            it.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        val want = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+        rule.waitUntil(10_000) {
+            var ok = false
+            rule.activityRule.scenario.onActivity { ok = it.resources.configuration.orientation == want && it.window.decorView.width > 0 }
+            ok
+        }
+    }
+
+    private fun stateDesc(tag: String): String? =
+        rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
+
+    private val controls = listOf("workout-pause", "workout-stage-上一段", "workout-stage-下一段", "workout-safety")
+
+    // ---------- 呼吸练习 ----------
+
+    private val breathTags = listOf("training-header", "workout-segments", "breath-ring", "breath-count", "breath-text", "workout-next-card") + controls
+
+    @Test
+    fun breathingPortraitFits() {
+        val f = fixture()
+        setOrientation(landscape = false)
+        val t = eventTime(f, "breathing") { it.view.practice?.phase == "exhale" } + 0.5
+        safe { WorkoutScreen(state(f, t, narration = false), emptyMap(), emptyMap(), {}, {}, {}, {}) }
+        rule.waitForIdle()
+        assertLayout("呼吸练习竖屏", breathTags)
+        rule.onNodeWithText("呼吸练习").assertExists()
+        // 次数照课程里呼吸练习的 count（样例是 2 次），第一次呼气时显示第 1 次
+        val count = f.plan.course.coaching?.breathing?.count
+        assertNotNull(count)
+        rule.onNodeWithText("第 1 / $count 次").assertExists()
+        rule.onNodeWithText("本机没有中文语音：这段话只显示，\"吸、呼\"照样念").assertExists()
+        val ring = rule.onNodeWithTag("breath-ring").fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
+        assertTrue("环上写的是呼气：$ring", ring?.startsWith("呼气") == true)
+        // 呼吸练习原文整段在（只显示时照样能读全）
+        val text = f.plan.course.coaching?.breathing?.text.orEmpty()
+        assertTrue(text.isNotBlank())
+        rule.onNodeWithText(text).assertExists()
+    }
+
+    @Test
+    fun breathingLandscapeFits() {
+        val f = fixture()
+        setOrientation(landscape = true)
+        val t = eventTime(f, "breathing") + 1.0
+        safe { WorkoutScreen(state(f, t, narration = true), emptyMap(), emptyMap(), {}, {}, {}, {}) }
+        rule.waitForIdle()
+        assertLayout("呼吸练习横屏", listOf("workout-segments", "breath-ring", "breath-count", "breath-text", "workout-next-card") + controls)
+        assertTrue("横屏：环在原文左边", bounds("breath-ring").right <= bounds("breath-text").left)
+        assertTrue("横屏：暂停在原文右边", bounds("workout-pause").left >= bounds("breath-text").right)
+        rule.onNodeWithText("正在念这段话").assertExists()
+    }
+
+    // ---------- 讲解 ----------
+
+    private val explainTags = listOf("training-header", "workout-segments", "workout-motion", "explain-tabs", "explain-content", "explain-timer", "workout-next-card") + controls
+
+    @Test
+    fun explainPortraitFitsAndFollowsProgress() {
+        val f = fixture()
+        setOrientation(landscape = false)
+        val ev = f.plan.timeline.events.first { it.state == "explain" && it.view.explain?.itemIndex == 0 }
+        val total = ev.view.explain!!.total
+        var t by mutableStateOf(ev.time + 0.5)
+        safe { WorkoutScreen(state(f, t, narration = false), emptyMap(), emptyMap(), {}, {}, {}, {}) }
+        rule.waitForIdle()
+        assertLayout("讲解竖屏", explainTags)
+        assertEquals("刚开始讲：呼吸", "讲解 呼吸", stateDesc("explain-content"))
+        rule.onNodeWithText("本机没有中文语音：只显示，时间照留").assertExists()
+        // 只显示时时间照留：一共几秒照时间轴
+        rule.onNodeWithText("，共 $total 秒", substring = true).assertExists()
+        rule.onNodeWithText("秒 ，", substring = true).assertDoesNotExist()
+        // 点"错误"先看，再回到正在讲的
+        rule.onNodeWithTag("explain-tab-3").performClick()
+        assertEquals("讲解 错误", stateDesc("explain-content"))
+        rule.onNodeWithTag("explain-back", useUnmergedTree = true).performClick()
+        assertEquals("讲解 呼吸", stateDesc("explain-content"))
+        // 快讲完：走到发力
+        t = ev.time + total - 0.3
+        rule.waitForIdle()
+        assertEquals("讲解 发力", stateDesc("explain-content"))
+        Log.i("TrainingUi", "讲解 $total 秒，竖屏核对完")
+    }
+
+    @Test
+    fun explainLandscapeFits() {
+        val f = fixture()
+        setOrientation(landscape = true)
+        val t = eventTime(f, "explain") + 0.5
+        safe { WorkoutScreen(state(f, t, narration = true), emptyMap(), emptyMap(), {}, {}, {}, {}) }
+        rule.waitForIdle()
+        assertLayout("讲解横屏", listOf("workout-motion", "explain-tabs", "explain-content", "explain-timer", "workout-next-card") + controls)
+        assertTrue("横屏：动作示意在要领卡左边", bounds("workout-motion").right <= bounds("explain-content").left)
+        assertTrue("横屏：暂停在要领卡右边", bounds("workout-pause").left >= bounds("explain-content").right)
+        rule.onNodeWithText("正在念要领").assertExists()
+    }
+
+    // ---------- 今天页：一天拆成几部分 ----------
+
+    private fun envelope(f: Fixture, part: Int): String {
+        val course = buildJsonObject {
+            for ((k, v) in f.courseJson) if (k != "coaching") put(k, v)
+            put("coaching", buildJsonObject {
+                for ((k, v) in f.courseJson["coaching"]!!.jsonObject) if (k != "part") put(k, v)
+                put("part", buildJsonObject { put("n", part); put("of", 2) })
+            })
+        }
+        return buildJsonObject {
+            put("schema", "yangxia.delivery/1")
+            put("course", course)
+            put("follow", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("notes", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("minutes", if (part == 1) 18 else 21)
+        }.toString()
+    }
+
+    @Test
+    fun todayListsPartsInOrder() {
+        val f = fixture()
+        setOrientation(landscape = false)
+        val week = f.plan.course.source.week
+        val profile = CachedProfileEntity("p1", "小夏", "a18", "18-39岁-居家版", true, false, null, null, "2026-11-02T00:00:00Z",
+            trainingSegment = 1, trainingWeek = week, trainingAttempt = 2, trainingAfterMax = false)
+        val p1 = CachedCourseEntity("r1", "p1", "c1", "第 1 部分", 1, week, "A", false, "h", envelope(f, 1), null, "active", null, "2026-11-02T00:00:00Z", part = 1, parts = 2)
+        val p2 = CachedCourseEntity("r2", "p1", "c2", "第 2 部分", 1, week, "A", false, "h", envelope(f, 2), null, "active", null, "2026-11-02T00:00:00Z", part = 2, parts = 2)
+        var done by mutableStateOf(emptySet<String>())
+        var started = ""
+        safe {
+            TodayScreen(
+                profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(p2, p1),
+                pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
+                onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onStartCourse = { started = it.courseRecordId }, onOpenSettings = {},
+                donePartsToday = done,
+            )
+        }
+        rule.waitForIdle()
+        if (week == 1) rule.onNodeWithText("培训期 · 第 2 遍").assertExists()
+        rule.onNodeWithTag("today-parts").assertExists()
+        rule.onNodeWithText("一共约 39 分钟").assertExists()
+        rule.onNodeWithText("练完第 1 部分再开").assertExists()
+        shot("今天页按部分")
+        rule.onNodeWithText("开始第 1 部分", substring = true).assertIsEnabled().performClick()
+        assertEquals("先练第 1 部分", "r1", started)
+        // 第 1 部分今天练完了：第 2 部分解锁，练前确认不再问
+        done = setOf("r1")
+        rule.waitForIdle()
+        rule.onNodeWithText("接着练第 2 部分", substring = true).assertIsEnabled().performClick()
+        assertEquals("接着练第 2 部分", "r2", started)
+        assertTrue("第 2 部分不再问练前确认", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("today-checks")).fetchSemanticsNodes().isEmpty())
+        done = setOf("r1", "r2")
+        rule.waitForIdle()
+        rule.onNodeWithText("今天这几部分都练完了").assertExists()
+    }
+
+    // ---------- Room 1 → 2：不丢没传上的练习记录 ----------
+
+    @Test
+    fun roomMigrationKeepsPendingSessions() {
+        val name = "migration-check-${System.nanoTime()}.db"
+        appContext.deleteDatabase(name)
+        val file = appContext.getDatabasePath(name).apply { parentFile?.mkdirs() }
+        // 照版本 1 的 Room 建表语句建一个旧库，放一条没传上的练习记录、一节缓存的课、一份档案
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL("CREATE TABLE IF NOT EXISTS `cached_profiles` (`profileId` TEXT NOT NULL, `code` TEXT NOT NULL, `age` TEXT NOT NULL, `product` TEXT NOT NULL, `supportedForWorkout` INTEGER NOT NULL, `hasConflict` INTEGER NOT NULL, `conflictMessage` TEXT, `playbackJson` TEXT, `updatedAt` TEXT NOT NULL, PRIMARY KEY(`profileId`))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `cached_courses` (`courseRecordId` TEXT NOT NULL, `profileId` TEXT NOT NULL, `courseId` TEXT NOT NULL, `courseName` TEXT NOT NULL, `segment` INTEGER NOT NULL, `week` INTEGER NOT NULL, `day` TEXT NOT NULL, `half` INTEGER NOT NULL, `snapshotHash` TEXT NOT NULL, `envelopeJson` TEXT NOT NULL, `precomputedPlanJson` TEXT, `status` TEXT NOT NULL, `invalidatedReason` TEXT, `updatedAt` TEXT NOT NULL, PRIMARY KEY(`courseRecordId`))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `cached_motions` (`clipId` TEXT NOT NULL, `hash` TEXT NOT NULL, `jsonContent` TEXT NOT NULL, `lastUsedAt` INTEGER NOT NULL, PRIMARY KEY(`clipId`))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `pending_sessions` (`idempotencyKey` TEXT NOT NULL, `profileId` TEXT NOT NULL, `courseRecordId` TEXT, `courseId` TEXT NOT NULL, `courseSnapshotHash` TEXT, `startedAt` TEXT NOT NULL, `sessionJson` TEXT NOT NULL, `lastErrorCode` TEXT, `lastErrorMessage` TEXT, `retryCount` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`idempotencyKey`))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            db.execSQL("INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c1a40d764262c7cb97ac49d8ff13b12f')")
+            db.execSQL("INSERT INTO cached_profiles VALUES ('p1','小夏','a18','18-39岁-居家版',1,0,NULL,NULL,'2026-11-02T00:00:00Z')")
+            db.execSQL("INSERT INTO cached_courses VALUES ('r1','p1','c1','第 1 周 A 日',1,1,'A',0,'h','{}',NULL,'active',NULL,'2026-11-02T00:00:00Z')")
+            db.execSQL("INSERT INTO pending_sessions VALUES ('k1','p1','r1','c1','h','2026-11-02T01:00:00Z','{\"schema\":\"yangxia.session/1\"}',NULL,NULL,0,1)")
+            db.version = 1
+        }
+        val room = YangXiaDatabase.build(appContext, name)
+        try {
+            runBlocking {
+                val pending = room.pendingSessionDao().listAll()
+                assertEquals("没传上的练习记录一条不少", listOf("k1"), pending.map { it.idempotencyKey })
+                val c = room.courseDao().getByRecordId("r1")
+                assertNotNull("缓存的课还在", c)
+                assertEquals(1, c!!.part)
+                assertEquals(1, c.parts)
+                val p = room.profileDao().getById("p1")
+                assertNotNull(p)
+                assertEquals(null, p!!.trainingAttempt)
+                assertFalse(p.trainingAfterMax)
+            }
+            assertEquals(2, room.openHelper.readableDatabase.version)
+        } finally {
+            room.close()
+            appContext.deleteDatabase(name)
+        }
+    }
+
+    // ---------- 本机中文语音真能念讲解（没有中文语音的手机跳过） ----------
+
+    @Test
+    fun narrationSpeaksWithSystemChineseVoice() {
+        val engine = AndroidAudioEngine(appContext, enableTts = true)
+        try {
+            val deadline = System.currentTimeMillis() + 8_000
+            while (!engine.ttsChineseAvailable && System.currentTimeMillis() < deadline) Thread.sleep(100)
+            Log.i("TrainingUi", "${android.os.Build.MODEL} 系统中文语音：${engine.ttsChineseAvailable}")
+            assumeTrue("这台手机没有系统中文语音（讲解只显示）", engine.ttsChineseAvailable)
+            assertTrue("念讲解原文", engine.speakNarration("屁股先往后找椅子。", 20))
+            assertTrue(engine.narrating)
+            // 念原文的时候，短口令改走离线音频，不打断原文
+            engine.speak(text = "吸", tokens = listOf("吸"), bpm = 60, volumePct = 20, forceOffline = false)
+            assertTrue("短口令没把原文打断", engine.narrating)
+            val done = System.currentTimeMillis() + 10_000
+            while (engine.narrating && System.currentTimeMillis() < done) Thread.sleep(100)
+            assertFalse("原文念完了", engine.narrating)
+        } finally {
+            engine.close()
+        }
+    }
+}

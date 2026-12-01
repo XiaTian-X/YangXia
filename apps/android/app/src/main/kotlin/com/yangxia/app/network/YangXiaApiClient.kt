@@ -71,6 +71,9 @@ data class MobileActiveCourseDto(
     val week: Int = 1,
     val day: String = "",
     val half: Boolean = false,
+    /** 阶段 9：一天拆成几部分时第几部分、一共几部分（旧服务端没有，按 1 / 1）。 */
+    val part: Int = 1,
+    val parts: Int = 1,
     val snapshotHash: String = "",
     val updatedAt: String = "",
     /** 保留服务端原始 JSON 信封，避免 DTO 往返重序列化剥离 coaching.floor 等安全字段。 */
@@ -100,6 +103,16 @@ data class MobileTodayProfileDto(
     val version: Int = 1,
     val hasConflict: Boolean = false,
     val conflict: JsonObject? = null,
+    /** 阶段 9：现在这一周是培训期第几遍、或者用完次数以后保留提示的周；不是培训期是 null。 */
+    val training: MobileTrainingWeekDto? = null,
+)
+
+@Serializable
+data class MobileTrainingWeekDto(
+    val segment: Int = 0,
+    val week: Int = 0,
+    val attempt: Int = 0,
+    val afterMax: Boolean = false,
 )
 
 @Serializable

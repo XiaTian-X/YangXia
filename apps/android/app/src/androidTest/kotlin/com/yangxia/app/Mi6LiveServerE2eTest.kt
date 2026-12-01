@@ -76,6 +76,15 @@ class Mi6LiveServerE2eTest {
 
             val prefs = repo.prefsStore.prefsFlow.first()
             val (env, rawCourseJson, plan) = repo.buildPlanForCachedCourse(active, prefs, adult.playbackJson)
+            // 阶段 9：服务端的"今天"带培训期第几遍、课带第几部分；课是培训期的，手机缓存的档案要记着同一周、第几遍
+            val refreshed = repo.db.profileDao().listAll().first { it.profileId == adult.profileId }
+            val sameDay = courses.filter { it.status == "active" && it.week == active.week && it.day == active.day && !it.half }
+            Log.i("Mi6LiveE2E", "培训期=${env.course.coaching?.training} 第 ${refreshed.trainingWeek} 周第 ${refreshed.trainingAttempt} 遍；这一天 ${sameDay.map { "${it.part}/${it.parts}" }}")
+            assertEquals("这一天的几部分从 1 编到 parts", (1..active.parts).toList(), sameDay.map { it.part }.sorted())
+            if (env.course.coaching?.training == true) {
+                assertEquals("培训期的课：档案记着同一周", active.week, refreshed.trainingWeek)
+                assertTrue("培训期第几遍从 1 起", (refreshed.trainingAttempt ?: 0) >= 1)
+            }
             // 第一轮修复：服务端给每节课带约几分钟；练前确认是结构化的 checks（18–39 居家没有每次确认的条件）
             val envDto = repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), active.envelopeJson)
             assertTrue("课程要带约几分钟（${envDto.minutes}）", (envDto.minutes ?: 0) > 0)

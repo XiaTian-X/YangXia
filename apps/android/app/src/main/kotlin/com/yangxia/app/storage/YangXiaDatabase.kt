@@ -1,6 +1,7 @@
 package com.yangxia.app.storage
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -10,6 +11,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "cached_profiles")
@@ -23,6 +26,11 @@ data class CachedProfileEntity(
     val conflictMessage: String?,
     val playbackJson: String?,
     val updatedAt: String,
+    /** 阶段 9：现在这一周是培训期的哪一段、第几周、第几遍；用完次数以后保留提示的周 afterMax。数据库版本 2 加的列。 */
+    val trainingSegment: Int? = null,
+    val trainingWeek: Int? = null,
+    val trainingAttempt: Int? = null,
+    @ColumnInfo(defaultValue = "0") val trainingAfterMax: Boolean = false,
 )
 
 @Entity(tableName = "cached_courses")
@@ -41,6 +49,9 @@ data class CachedCourseEntity(
     val status: String, // "active" | "invalidated"
     val invalidatedReason: String?,
     val updatedAt: String,
+    /** 阶段 9：一天拆成几部分时第几部分、一共几部分（不拆的 1 / 1）。数据库版本 2 加的列。 */
+    @ColumnInfo(defaultValue = "1") val part: Int = 1,
+    @ColumnInfo(defaultValue = "1") val parts: Int = 1,
 )
 
 @Entity(tableName = "cached_motions")
@@ -168,7 +179,7 @@ interface PendingSessionDao {
         CachedMotionEntity::class,
         PendingSessionEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class YangXiaDatabase : RoomDatabase() {
@@ -181,13 +192,33 @@ abstract class YangXiaDatabase : RoomDatabase() {
         @Volatile
         private var instance: YangXiaDatabase? = null
 
+        const val NAME = "yangxia_mobile_cache.db"
+
+        /**
+         * 1 → 2（阶段 9）：课程缓存加"第几部分 / 一共几部分"两列，档案缓存加培训期第几遍。写真的迁移：没传上的练习记录（pending_sessions）一条不能丢，
+         * 版本号往上走不能落到下面的"清表重建"。
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cached_courses` ADD COLUMN `part` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `cached_courses` ADD COLUMN `parts` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `cached_profiles` ADD COLUMN `trainingSegment` INTEGER")
+                db.execSQL("ALTER TABLE `cached_profiles` ADD COLUMN `trainingWeek` INTEGER")
+                db.execSQL("ALTER TABLE `cached_profiles` ADD COLUMN `trainingAttempt` INTEGER")
+                db.execSQL("ALTER TABLE `cached_profiles` ADD COLUMN `trainingAfterMax` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** 打开（测试用别的文件名）。清表重建只留给降级和没有迁移的版本，往上走的版本都要有迁移。 */
+        fun build(context: Context, name: String = NAME): YangXiaDatabase =
+            Room.databaseBuilder(context.applicationContext, YangXiaDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2)
+                .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+                .build()
+
         fun getInstance(context: Context): YangXiaDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    YangXiaDatabase::class.java,
-                    "yangxia_mobile_cache.db",
-                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { instance = it }
+                instance ?: build(context).also { instance = it }
             }
     }
 }

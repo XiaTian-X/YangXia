@@ -52,6 +52,8 @@ data class WorkoutSessionState(
     val lastEventIndex: Int = -1,
     val playedEventIndices: List<Int> = emptyList(),
     val ttsChineseAvailable: Boolean = false,
+    /** 阶段 9：讲解、呼吸练习的原文念不念（本机有中文语音、没选内置语音）；不念就只显示，时间照留。 */
+    val narrationOn: Boolean = false,
 )
 
 object WorkoutPlaybackBus {
@@ -334,6 +336,7 @@ class WorkoutPlaybackService : Service() {
                             lastEventIndex = (nextEventIdx - 1).coerceAtLeast(-1),
                             playedEventIndices = playedIndices.toList(),
                             ttsChineseAvailable = audioEngine.ttsChineseAvailable,
+                            narrationOn = narrationOn(settings),
                         )
                     }
                     delay(33L)
@@ -346,7 +349,15 @@ class WorkoutPlaybackService : Service() {
         }
     }
 
+    private fun narrationOn(settings: PlaybackSettingsDto): Boolean =
+        audioEngine.ttsChineseAvailable && !forceOfflineVoice && settings.voiceEngine != "embedded"
+
     private fun dispatchEventAudio(ev: TimelineEventDto, settings: PlaybackSettingsDto) {
+        // 讲解、呼吸练习的原文（第一个事件带）：有系统中文语音才念，先念原文，同一刻的短口令改走离线音频
+        val narration = ev.narration
+        if (!narration.isNullOrBlank() && narrationOn(settings)) {
+            audioEngine.speakNarration(narration, (settings.voiceVolume * ev.voiceVolScale).roundToInt().coerceIn(0, 100))
+        }
         if (ev.cueType != "none") {
             audioEngine.playCue(
                 cueType = ev.cueType,

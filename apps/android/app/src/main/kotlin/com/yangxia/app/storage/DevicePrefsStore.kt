@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -66,7 +67,22 @@ class DevicePrefsStore(private val context: Context) {
         }
     }
 
+    /**
+     * 阶段 9：一天拆成几部分时，哪几部分今天已经练完（"课程记录 id|本机日期"）。只留本机、只记 id 和日期，
+     * 用来决定第 2 部分什么时候能开；三天前的自己清掉。
+     */
+    val donePartsFlow: Flow<Set<String>> = context.yangXiaDataStore.data.map { it[KEY_DONE_PARTS] ?: emptySet() }
+
+    suspend fun markPartDone(courseRecordId: String, localDate: String) {
+        context.yangXiaDataStore.edit { p ->
+            val keepAfter = java.time.LocalDate.parse(localDate).minusDays(3).toString()
+            val cur = (p[KEY_DONE_PARTS] ?: emptySet()).filter { it.substringAfter('|') >= keepAfter }.toSet()
+            p[KEY_DONE_PARTS] = cur + "$courseRecordId|$localDate"
+        }
+    }
+
     companion object {
+        private val KEY_DONE_PARTS = stringSetPreferencesKey("done_parts")
         private val KEY_ACTIVE_PROFILE = stringPreferencesKey("active_profile_id")
         private val KEY_VOICE_VOL = intPreferencesKey("voice_vol")
         private val KEY_CUE_VOL = intPreferencesKey("cue_vol")
