@@ -8,13 +8,14 @@ import type { Course, CourseItem } from "./types.ts";
 export type LiveBreath = "inhale" | "exhale" | null;
 
 export interface StageInfo {
-  kind: "prep" | "set" | "rest";
+  /** breath：开头的呼吸练习；explain：讲解（阶段 9 培训期）。 */
+  kind: "prep" | "set" | "rest" | "breath" | "explain";
   itemIndex: number;
   set: number;
 }
 
 export function parseStage(id: string): StageInfo | null {
-  const m = /^ex-(\d+)-(prep|set|rest)(?:-(\d+))?$/.exec(id);
+  const m = /^ex-(\d+)-(prep|set|rest|breath|explain)(?:-(\d+))?$/.exec(id);
   return m ? { kind: m[2] as StageInfo["kind"], itemIndex: Number(m[1]), set: m[3] ? Number(m[3]) : 0 } : null;
 }
 
@@ -41,7 +42,7 @@ export interface LiveSeg {
 }
 
 export interface LiveFrame {
-  mode: "prep" | "action" | "rest";
+  mode: "prep" | "action" | "rest" | "breathing" | "explain";
   title: string;
   sub: string;
   /** 圈里的大数字和下面的小字；over 是大数字上面的一行 */
@@ -140,6 +141,29 @@ export function liveFrame(course: Course, tl: Timeline, idx: number, t: number):
       frame.big = ev.view.count !== null ? String(ev.view.count) : "";
       frame.ring = 0;
     }
+  } else if (ev.state === "breathing" && ev.view.practice) {
+    // 开头的呼吸练习：圈里是这一口还剩几秒，环按这一口走了多少
+    const p = ev.view.practice;
+    const b = course.coaching?.breathing;
+    const all = (p.phase === "inhale" ? b?.inhale : b?.exhale) ?? p.secLeft;
+    const left = Math.max(0, p.secLeft - Math.max(0, t - ev.time));
+    frame.title = "呼吸练习";
+    frame.sub = `第 ${p.n} / ${p.of} 次`;
+    frame.over = p.phase === "inhale" ? "吸气" : "呼气";
+    frame.big = String(Math.ceil(left - 0.001));
+    frame.small = "秒";
+    frame.ring = Math.min(1, Math.max(0, 1 - left / Math.max(1, all)));
+    frame.phase = b?.posture ?? "";
+  } else if (ev.state === "explain" && ev.view.explain) {
+    // 讲解：要领卡由画面按 itemIndex 从课程里读；圈里是这一段还剩几秒
+    const x = ev.view.explain;
+    const left = Math.max(0, x.secLeft - Math.max(0, t - ev.time));
+    frame.title = items[x.itemIndex]?.name ?? "";
+    frame.sub = `${head} · 讲解`;
+    frame.over = "讲解";
+    frame.big = String(Math.ceil(left - 0.001));
+    frame.small = `秒，共 ${x.total} 秒`;
+    frame.ring = Math.min(1, Math.max(0, left / Math.max(1, x.total)));
   } else if (ev.state === "prep") {
     frame.sub = `${head} · 准备`;
     frame.title = item?.name ?? "";
@@ -186,6 +210,8 @@ export function liveFrame(course: Course, tl: Timeline, idx: number, t: number):
   if (ev.state === "prep" && nextOfStage && nextOfStage.kind === "set" && info.kind !== "set") {
     frame.next = `${items[nextOfStage.itemIndex]?.name ?? ""} · 第 ${nextOfStage.set} ${units[nextOfStage.itemIndex] ?? "组"}`;
   } else if (!nextStage || !nInfo) frame.next = "最后一段，做完就练完了";
+  else if (nInfo.kind === "explain") frame.next = `讲解：${items[nInfo.itemIndex]?.name ?? ""}`;
+  else if (nInfo.kind === "prep") frame.next = `${items[nInfo.itemIndex]?.name ?? ""} · 第 ${nInfo.set || 1} ${units[nInfo.itemIndex] ?? "组"}`;
   else if (nInfo.kind === "rest") {
     const [a, b] = stageSpan(tl, stageIndex + 1);
     const aInfo = after ? parseStage(after.id) : null;
@@ -193,7 +219,7 @@ export function liveFrame(course: Course, tl: Timeline, idx: number, t: number):
   } else frame.next = describe(nInfo);
   if (ev.state === "rest" && nInfo && nInfo.kind !== "rest") {
     const ni = items[nInfo.itemIndex];
-    if (ni) frame.nextItem = { name: ni.name, detail: tempoText(ni), set: `第 ${nInfo.set} / ${setTotalOf(tl, nInfo.itemIndex) || 1} ${units[nInfo.itemIndex] ?? "组"}`, itemIndex: nInfo.itemIndex };
+    if (ni) frame.nextItem = { name: ni.name, detail: tempoText(ni), set: `第 ${nInfo.set || 1} / ${setTotalOf(tl, nInfo.itemIndex) || 1} ${units[nInfo.itemIndex] ?? "组"}`, itemIndex: nInfo.itemIndex };
   }
 
   // 顶部的分段进度和"整节课"列表：准备段不单列
@@ -222,7 +248,10 @@ export function segTitle(course: Course, tl: Timeline, id: string): string {
   const items = courseItems(course);
   if (!p) return id;
   if (p.kind === "rest") return tl.stages.find((s) => s.id === id)?.label === "换项休" ? "换项休息" : `${unitsOf(course)[p.itemIndex] ?? "组"}间休息`;
+  if (p.kind === "breath") return "呼吸练习";
   const it = items[p.itemIndex];
+  if (p.kind === "explain") return it ? `讲解 · ${it.name}` : id;
+  if (p.kind === "prep") return it ? `准备 · ${it.name}` : id;
   return it ? `${it.name} · 第 ${p.set} ${unitsOf(course)[p.itemIndex] ?? "组"}` : id;
 }
 

@@ -19,7 +19,9 @@ export function srtCues(events: TimelineEvent[], totalDuration: number): SrtCue[
   const subs = events.filter((ev) => ev.srtText && ev.srtText.trim().length > 0);
   return subs.map((ev, i) => {
     const next = i < subs.length - 1 ? subs[i + 1].time : totalDuration - 0.1;
-    return { index: i + 1, start: ev.time, end: Math.max(ev.time + 0.12, Math.min(next - 0.02, ev.time + 3.8)), text: ev.srtText! };
+    // 讲解那一行一直显示到讲解结束（念的原文长）；别的最多 3.8 秒
+    const hold = ev.view?.explain ? ev.view.explain.secLeft : 3.8;
+    return { index: i + 1, start: ev.time, end: Math.max(ev.time + 0.12, Math.min(next - 0.02, ev.time + hold)), text: ev.srtText! };
   });
 }
 

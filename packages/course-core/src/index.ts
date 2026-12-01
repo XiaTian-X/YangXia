@@ -3,7 +3,7 @@
 // 注意：package.ts（含嵌入块字面量）和 node.ts（含 node:fs）严禁从这里导出，均仅从 @yangxia/course-core/node 导出。
 export type * from "./types.ts";
 export { addDays, DAY_MS, dateInZone, dayNumber, daysBetween, hhmmInZone, isValidTimeZone, resolveTimeZone, YMD_RE } from "./date.ts";
-export { applyFloor, breathFloor, DEFAULT_SETTINGS, LEGACY_BREATH, mergeSettings, normalizeSettings, SETTING_CHECKS, settingsOf } from "./settings.ts";
+export { applyFloor, breathFloor, DEFAULT_SETTINGS, LEGACY_BREATH, lockTraining, mergeSettings, normalizeSettings, SETTING_CHECKS, settingsOf } from "./settings.ts";
 export { ATOMIC_TOKENS, RECORD_WORDS, TOKEN_SYLLABLES, canSpeak, estimateVoiceSeconds, numberTokens, recordUnits, voiceTokens, type RecordUnits } from "./voice.ts";
 export { repBeats, holdBreathText, type Beat } from "./tempo.ts";
 export { buildTimeline, itemSpec, type CueType, type Stage, type Timeline, type TimelineEvent, type TimelineOptions } from "./timeline.ts";

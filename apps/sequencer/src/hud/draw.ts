@@ -49,7 +49,8 @@ export function applyEvent(s: HudState, ev: TimelineEvent): void {
   s.dotIdx = ev.dotIdx;
   s.totalDots = ev.totalDots;
   s.setProgress = ev.setProgress;
-  s.state = ev.state;
+  // 阶段 9 的呼吸练习、讲解：编排器不出新画面（决定 4 A），照"准备"的样子画（文字照时间轴的标签）
+  s.state = ev.state === "breathing" || ev.state === "explain" ? "prep" : ev.state;
   s.isLastThree = ev.isLastThree;
   s.pulseScale = ev.isCountJumpBeat ? 1.26 : 1.06;
 }

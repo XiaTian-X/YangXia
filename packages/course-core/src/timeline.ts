@@ -3,6 +3,7 @@
 // 不读页面，只吃课程数据和播放设置。新增：每侧、循环、按人群的提示语、以秒为单位的节奏。
 import type { MotionSpan } from "./figure-motion.ts";
 import { settingsOf } from "./settings.ts";
+import { explainSeconds, explainText } from "./explain.ts";
 import { repBeats } from "./tempo.ts";
 import type { Age, Course, CourseItem, PlaybackSettings } from "./types.ts";
 import { estimateVoiceSeconds } from "./voice.ts";
@@ -32,6 +33,10 @@ export interface EventView {
   sideSwitch: boolean;
   /** 计时动作做完那一拍。 */
   done: boolean;
+  /** 阶段 9：开头的呼吸练习——这一口是吸还是呼、第几次、一共几次、这一口还剩几秒。 */
+  practice: { phase: "inhale" | "exhale"; n: number; of: number; secLeft: number } | null;
+  /** 阶段 9：讲解——讲的是第几个动作（要领卡从课程里按下标读）、这一段还剩几秒、一共几秒。 */
+  explain: { itemIndex: number; secLeft: number; total: number } | null;
 }
 
 /**
@@ -47,7 +52,7 @@ export function breathOf(text: string): "inhale" | "exhale" | null {
   return inhale && !exhale ? "inhale" : exhale && !inhale ? "exhale" : null;
 }
 
-const NO_VIEW: Omit<EventView, "breath"> = { lead: false, tempo: null, rep: null, secLeft: null, restTotal: null, count: null, side: null, sideSwitch: false, done: false };
+const NO_VIEW: Omit<EventView, "breath"> = { lead: false, tempo: null, rep: null, secLeft: null, restTotal: null, count: null, side: null, sideSwitch: false, done: false, practice: null, explain: null };
 
 export type CueType = "intro-cue" | "count-321" | "count-go" | "up" | "sub" | "hold" | "rep" | "rest-tick" | "side-switch" | "none";
 
@@ -57,7 +62,7 @@ export interface TimelineEvent {
   bpm: number;
   cueType: CueType;
   style: PlaybackSettings["sound"];
-  state: "prep" | "action" | "rest";
+  state: "prep" | "action" | "rest" | "breathing" | "explain";
   display: string;
   tag: string;
   label: string;
@@ -82,6 +87,11 @@ export interface TimelineEvent {
   itemIndex: number;
   /** 跟练画面用的结构化字段。 */
   view: EventView;
+  /**
+   * 阶段 9：有系统语音时念的原文（呼吸练习开头念模板原文、讲解开头念要领卡）；不进 voice（离线词表说不出）。
+   * 只在一段的第一拍有。
+   */
+  narration?: string | null;
 }
 
 export interface Stage {
@@ -114,6 +124,8 @@ interface Segment {
   setTotal: number;
   circuit: boolean;
   restAfter: number;
+  /** 这一段之前要讲解的动作（下标）：逐个动作的第 1 组前讲它自己；循环第 1 轮第一个动作前把整块讲一遍。 */
+  explainBefore: number[];
 }
 
 export function itemSpec(item: CourseItem, setTotal: number): string {
@@ -129,7 +141,7 @@ function segmentsOf(course: Course): { segments: Segment[]; items: CourseItem[] 
       for (const item of block.items) {
         const itemIndex = items.push(item) - 1;
         const total = item.sets ?? 1;
-        for (let s = 1; s <= total; s++) segments.push({ item, itemIndex, set: s, setTotal: total, circuit: false, restAfter: item.rest });
+        for (let s = 1; s <= total; s++) segments.push({ item, itemIndex, set: s, setTotal: total, circuit: false, restAfter: item.rest, explainBefore: s === 1 ? [itemIndex] : [] });
       }
     } else {
       const base = items.length;
@@ -138,7 +150,8 @@ function segmentsOf(course: Course): { segments: Segment[]; items: CourseItem[] 
         block.items.forEach((item, k) => {
           const lastOfRound = k === block.items.length - 1;
           const restAfter = lastOfRound && r < block.rounds ? (block.restBetweenRounds ?? item.rest) : item.rest;
-          segments.push({ item, itemIndex: base + k, set: r, setTotal: block.rounds, circuit: true, restAfter });
+          segments.push({ item, itemIndex: base + k, set: r, setTotal: block.rounds, circuit: true, restAfter,
+            explainBefore: r === 1 && k === 0 ? block.items.map((_, j) => base + j) : [] });
         });
       }
     }
@@ -168,6 +181,12 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     return voiceDur(text) <= dur - 0.05 ? text : null;
   };
   const unit = (seg: Segment) => (seg.circuit ? "轮" : "组");
+  // 阶段 9：培训期的呼吸练习、讲解、按秒数的动作逐项下限
+  const co = course.coaching;
+  const practice = co?.breathing;
+  const explain = co?.explain;
+  const timedFloor = co?.timedFloor === "pluck";
+  const explainable = (i: number) => !!explain && !!items[i]?.cues;
 
   const events: TimelineEvent[] = [];
   const stages: Stage[] = [];
@@ -186,6 +205,60 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     else motion.push(span);
   };
 
+  /**
+   * 开头的呼吸练习：按模板写的秒数走，不受"领几次"和下限影响；口令只用离线词表念得出的"吸""呼"，
+   * 关了语音报数的改成每口开头响提示音；模板原文放在第一拍的 narration（有系统语音时念）。
+   */
+  const pushPractice = (itemIndex: number) => {
+    if (!practice) return;
+    const id = `ex-${itemIndex}-breath`;
+    const from = t;
+    stages.push({ id, label: "呼吸练习", isRest: false, firstEventIdx: events.length });
+    for (let n = 1; n <= practice.count; n++) {
+      for (const [phase, secs] of [["inhale", practice.inhale], ["exhale", practice.exhale]] as const) {
+        const word = phase === "inhale" ? "吸" : "呼";
+        const what = phase === "inhale" ? "吸气" : "呼气";
+        for (let k = 0; k < secs; k++) {
+          const head = k === 0;
+          push({ time: t, beatDur: 1, cueType: head ? "up" : "sub", state: "breathing", display: `${secs - k}`,
+            tag: `呼吸练习 · 第 ${n}/${practice.count} 次`, label: `${what} ${secs} 秒`,
+            breathText: `${phase === "inhale" ? "🌬️" : "💨"} ${what} ${secs} 秒`,
+            srtText: head ? `呼吸练习 · 第 ${n}/${practice.count} 次 · ${what} ${secs} 秒` : null,
+            voice: head && st.voiceBake ? word : null, voiceVolScale: 1, voiceOffset: 0,
+            breathPluck: head && !st.voiceBake ? { direction: phase, isRestPhase: false } : null,
+            isLastThree: false, isSetFinalRep: false, isCountJumpBeat: head, dotIdx: k % 4, totalDots: 4,
+            barProgress: Math.round(((k + 1) / secs) * 100), phaseGroup: id, itemIndex,
+            view: { practice: { phase, n, of: practice.count, secLeft: secs - k } },
+            ...(n === 1 && phase === "inhale" && head ? { narration: practice.text } : {}) });
+          t += 1;
+        }
+      }
+    }
+    addMotion({ kind: "pose", pose: "start", itemIndex, start: from, end: t, note: "ready" });
+  };
+  /** 讲解：每个动作一段，时长按字数（和拆分估算同一个算法）；要领卡从课程里读，念的原文放在第一拍的 narration。 */
+  const pushExplain = (idxs: number[]) => {
+    for (const i of idxs) {
+      const it = items[i];
+      if (!explain || !it?.cues) continue;
+      const total = explainSeconds(it.cues, explain.charsPerSecond, explain.reminders);
+      const text = explainText(it.cues, explain.reminders);
+      const id = `ex-${i}-explain`;
+      const from = t;
+      stages.push({ id, label: `${i + 1}.讲解`, isRest: false, firstEventIdx: events.length });
+      for (let k = 0; k < total; k++) {
+        push({ time: t, beatDur: 1, cueType: k === 0 ? "intro-cue" : "none", state: "explain", display: `${total - k}s`,
+          tag: `讲解 · ${it.name}`, label: `讲解：${it.name}`, breathText: "🌬️ 自然呼吸",
+          srtText: k === 0 ? `【讲解 · ${it.name}】${text}` : null, voice: null, voiceVolScale: 1, voiceOffset: 0, breathPluck: null,
+          isLastThree: false, isSetFinalRep: false, isCountJumpBeat: k === 0, dotIdx: k % 4, totalDots: 4,
+          barProgress: Math.round(((k + 1) / total) * 100), phaseGroup: id, itemIndex: i,
+          view: { explain: { itemIndex: i, secLeft: total - k, total } }, ...(k === 0 ? { narration: text } : {}) });
+        t += 1;
+      }
+      addMotion({ kind: "pose", pose: "start", itemIndex: i, start: from, end: t, note: "ready" });
+    }
+  };
+
   segments.forEach((seg, segIdx) => {
     const { item, itemIndex } = seg;
     const exName = item.name;
@@ -198,6 +271,12 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     const u = unit(seg);
     const isVeryLast = segIdx === segments.length - 1;
     const spec = itemSpec(item, total);
+
+    // ---- 培训期：开头的呼吸练习、第一个动作（循环是整块）的讲解 ----
+    if (segIdx === 0) {
+      pushPractice(itemIndex);
+      pushExplain(seg.explainBefore.filter(explainable));
+    }
 
     // ---- 整套课程开头的预备倒计时 ----
     if (segIdx === 0 && st.preCountdown) {
@@ -280,7 +359,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             else if (both) {
               mainVoice = both;
               breathVoice = word;
-            } else if (spoken || afterPluck) pluck = dir;
+            } else if (spoken || afterPluck || timedFloor) pluck = dir; // 按秒数的动作逐项下限（HOLD_FLOOR）
           }
           const voice = mainVoice ?? breathVoice;
           let srt: string;
@@ -392,17 +471,35 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     });
 
     // ---- 组间 / 换项 / 轮间休息 ----
+    // 培训期：下一个动作要讲解的，讲解接在休息后面（休息照处方、一秒不少，讲解另算时长，决定 6 A）：
+    // 休息的最后 3 秒倒数挪到讲解之后，成为下一组的准备
     const restSeconds = seg.restAfter;
-    if (!isVeryLast && restSeconds > 0) {
-      const next = segments[segIdx + 1];
+    const nextSeg = isVeryLast ? null : segments[segIdx + 1];
+    const nextExplain = nextSeg ? nextSeg.explainBefore.filter(explainable) : [];
+    if (!isVeryLast && (restSeconds > 0 || nextExplain.length)) {
+      const next = nextSeg!;
       const toNextItem = next.itemIndex !== itemIndex;
       const nextSpec = itemSpec(next.item, next.setTotal);
       const restId = `ex-${itemIndex}-rest-${s}`;
+      const prepId = `ex-${next.itemIndex}-prep-${next.set}`;
       const restStart = t;
-      stages.push({ id: restId, label: toNextItem ? "换项休" : `休${s}`, isRest: true, firstEventIdx: events.length });
+      const countFrom = Math.min(3, restSeconds);
+      const preTicks = nextExplain.length ? restSeconds - countFrom : restSeconds;
+      if (preTicks > 0) stages.push({ id: restId, label: toNextItem ? "换项休" : `休${s}`, isRest: true, firstEventIdx: events.length });
+      let explained = false;
+      let afterExplain = t;
+      const explainNow = () => {
+        if (explained || !nextExplain.length) return;
+        explained = true;
+        addMotion({ kind: "pose", pose: "start", itemIndex: next.itemIndex, start: restStart, end: t, note: toNextItem ? "next-item" : "next-set" });
+        pushExplain(nextExplain);
+        afterExplain = t;
+        stages.push({ id: prepId, label: "准备", isRest: false, firstEventIdx: events.length });
+      };
       const window = Math.max(0, restSeconds - 3 - 2);
       const maxBreathElapsed = 2 + Math.floor(window / 4) * 4;
       for (let secLeft = restSeconds; secLeft >= 1; secLeft--) {
+        if (secLeft === countFrom) explainNow();
         const elapsed = restSeconds - secLeft;
         const last3 = secLeft <= 3;
         let mainVoice: string | null = null;
@@ -428,27 +525,30 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
         const nextNo = next.set;
         let srt = toNextItem ? `⏭ 换项休息 ${secLeft}s · 下一项：${next.item.name} (${nextSpec})` : `☕ ${u === "轮" ? "轮间" : "组间"}休息 ${secLeft}s · ${breathLabel}`;
         if (last3) srt = `⚡ 即将开始：${next.item.name} · 倒计时 ${secLeft}`;
-        push({ time: t, beatDur, cueType: last3 ? "count-321" : "rest-tick", state: "rest", display: last3 ? `${secLeft}` : `${secLeft}s`,
+        push({ time: t, beatDur, cueType: last3 ? "count-321" : "rest-tick", state: explained ? "prep" : "rest", display: last3 ? `${secLeft}` : `${secLeft}s`,
           tag: toNextItem ? `⏭ 换项休息 · 下一项：${next.item.name} (${nextSpec})` : `☕ 休息 · 接下来 ${exName} 第 ${nextNo}/${next.setTotal} ${unit(next)}`,
           label: toNextItem ? `⏭ 接下来：${next.item.name} (${secLeft}秒)` : last3 ? `⚡ 准备第 ${nextNo} ${unit(next)}` : `休息 (${secLeft}秒)`,
           breathText: last3 ? "⚡ 准备开始" : breathLabel, srtText: srt, voice, voiceVolScale: mainVoice ? 1 : Math.min(0.88, bVol),
           voiceOffset: -0.01, breathPluck: pluck, isLastThree: false, isSetFinalRep: false, isCountJumpBeat: last3,
-          dotIdx: elapsed % 4, totalDots: 4, barProgress: Math.round((secLeft / restSeconds) * 100), phaseGroup: restId, itemIndex,
+          dotIdx: elapsed % 4, totalDots: 4, barProgress: Math.round((secLeft / restSeconds) * 100), phaseGroup: explained ? prepId : restId, itemIndex: explained ? next.itemIndex : itemIndex,
           view: last3 ? { count: secLeft } : { secLeft, restTotal: restSeconds > 3 ? restSeconds : null } });
         t += last3 ? countdownStepDur : 1;
       }
+      explainNow();
       const nextPrefix = totalItems > 1 ? `动作 ${next.itemIndex + 1}/${totalItems} · ${next.item.name}` : next.item.name;
       const nextTimed = next.item.mode === "timed";
+      const goGroup = explained ? prepId : restId;
+      const goItem = explained ? next.itemIndex : itemIndex;
       push({ time: t, beatDur, cueType: "count-go", state: "prep", display: "开始", tag: `${nextPrefix} · 开始`, label: "开始",
         breathText: "🌬️ 吸气准备", srtText: `▶ ${next.item.name} · 开始`, voice: "开始", voiceVolScale: 1, voiceOffset: 0, breathPluck: null,
-        isLastThree: false, isSetFinalRep: false, isCountJumpBeat: true, dotIdx: 3, totalDots: 4, barProgress: 100, phaseGroup: restId, itemIndex });
+        isLastThree: false, isSetFinalRep: false, isCountJumpBeat: true, dotIdx: 3, totalDots: 4, barProgress: 100, phaseGroup: goGroup, itemIndex: goItem });
       t += 0.75;
       push({ time: t, beatDur, cueType: "none", state: "prep", display: nextTimed ? `${next.item.duration}s` : `0 / ${next.item.reps}`,
         tag: `${nextPrefix} · 即将起拍`, label: nextTimed ? `马上开始 ${next.item.duration} 秒计时` : `马上开始 ${next.item.name}`,
         breathText: "💨 准备呼气", srtText: null, voice: null, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false,
-        isSetFinalRep: false, isCountJumpBeat: false, dotIdx: 3, totalDots: 4, barProgress: nextTimed ? 100 : 0, phaseGroup: restId, itemIndex });
+        isSetFinalRep: false, isCountJumpBeat: false, dotIdx: 3, totalDots: 4, barProgress: nextTimed ? 100 : 0, phaseGroup: goGroup, itemIndex: goItem });
       t += 0.85;
-      addMotion({ kind: "pose", pose: "start", itemIndex: next.itemIndex, start: restStart, end: t, note: toNextItem ? "next-item" : "next-set" });
+      addMotion({ kind: "pose", pose: "start", itemIndex: next.itemIndex, start: explained ? afterExplain : restStart, end: t, note: toNextItem ? "next-item" : "next-set" });
     }
   });
 

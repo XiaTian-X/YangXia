@@ -108,5 +108,15 @@ export function mergeSettings(course: Pick<Course, "presentation" | "coaching">,
  * override 是编排器这次的设置；编排器载入课程时把本机偏好放在档案偏好之前（档案优先），见 apps/sequencer。
  */
 export function settingsOf(course: Pick<Course, "presentation" | "age" | "coaching">, override: unknown = {}): PlaybackSettings {
-  return applyFloor(mergeSettings(course, override), breathFloor(course));
+  return applyFloor(lockTraining(mergeSettings(course, override), course), breathFloor(course));
+}
+
+/**
+ * 阶段 9：培训期的课，呼吸提示（领几次、领完以后）照课程写的（模板 breathCue.training），
+ * 不受档案偏好和本机设置影响；报数时机等其余设置照旧。
+ */
+export function lockTraining(st: PlaybackSettings, course: Pick<Course, "coaching">): PlaybackSettings {
+  if (course.coaching?.training !== true) return st;
+  const p = normalizeSettings(course.coaching.prefs);
+  return { ...st, ...(p.breathLead !== undefined ? { breathLead: p.breathLead } : {}), ...(p.breathAfter !== undefined ? { breathAfter: p.breathAfter } : {}) };
 }

@@ -163,7 +163,16 @@ class QuickJsTimelineProvider(
                   + "\t" + (v.count != null ? v.count : "")
                   + "\t" + esc(v.side || "")
                   + "\t" + (v.sideSwitch ? 1 : 0)
-                  + "\t" + (v.done ? 1 : 0);
+                  + "\t" + (v.done ? 1 : 0)
+                  // 第 31–38 列（阶段 9）：呼吸练习（吸呼、第几次、一共几次、这一口还剩几秒）、讲解（第几个动作、还剩几秒、一共几秒）、念的原文
+                  + "\t" + (v.practice ? (v.practice.phase === "inhale" ? "i" : "e") : "")
+                  + "\t" + (v.practice ? v.practice.n : "")
+                  + "\t" + (v.practice ? v.practice.of : "")
+                  + "\t" + (v.practice ? v.practice.secLeft : "")
+                  + "\t" + (v.explain ? v.explain.itemIndex : "")
+                  + "\t" + (v.explain ? v.explain.secLeft : "")
+                  + "\t" + (v.explain ? v.explain.total : "")
+                  + "\t" + (e.narration != null ? "1" + esc(e.narration) : "");
               }
               var head = globalThis.__yxToJniSafeJson({
                 course: plan.course,
@@ -224,7 +233,7 @@ class QuickJsTimelineProvider(
         val headJson = packed.substring(0, firstNl)
         val head = json.decodeFromString(PlayerPlanResultDto.serializer(), headJson)
         val events = ArrayList<TimelineEventDto>(1024)
-        val cols = Array(30) { "" }
+        val cols = Array(38) { "" }
         var pos = firstNl + 1
         val len = packed.length
         while (pos < len) {
@@ -243,7 +252,7 @@ class QuickJsTimelineProvider(
         var col = 0
         var cStart = start
         var i = start
-        while (i < end && col < 29) {
+        while (i < end && col < 37) {
             if (src[i] == '\t') {
                 cols[col++] = src.substring(cStart, i)
                 cStart = i + 1
@@ -308,7 +317,19 @@ class QuickJsTimelineProvider(
                 side = cols[27].takeIf { it.isNotEmpty() }?.let(::unescapeCell),
                 sideSwitch = cols[28] == "1",
                 done = cols[29] == "1",
+                practice = if (cols[30].isNotEmpty()) PracticeDto(
+                    phase = if (cols[30] == "i") "inhale" else "exhale",
+                    n = cols[31].toIntOrNull() ?: 1,
+                    of = cols[32].toIntOrNull() ?: 1,
+                    secLeft = cols[33].toIntOrNull() ?: 0,
+                ) else null,
+                explain = if (cols[34].isNotEmpty()) ExplainViewDto(
+                    itemIndex = cols[34].toInt(),
+                    secLeft = cols[35].toIntOrNull() ?: 0,
+                    total = cols[36].toIntOrNull() ?: 0,
+                ) else null,
             ),
+            narration = if (cols[37].startsWith("1")) unescapeCell(cols[37].substring(1)) else null,
         )
     }
 

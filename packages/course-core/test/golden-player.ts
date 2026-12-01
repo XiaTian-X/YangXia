@@ -258,6 +258,59 @@ export function buildGoldenFixture(): GoldenFixtureFile {
     ],
   };
 
+  // 阶段 9 培训期：开头的呼吸练习、每个动作第一组前讲解（循环整块在循环前讲）、讲解接在换项休息后面、
+  // 按秒数的动作逐项下限、呼吸提示锁定培训期的设置（课程第 1 部分）
+  const cues = (how: string) => ({ how, points: "膝盖和脚尖同向", errors: "膝盖内扣", force: "脚跟发力", breath: "下蹲吸气，起身呼气" });
+  const trainingCourse: Course = {
+    schema: "yangxia.course/1",
+    id: "c_golden009",
+    name: "黄金边界：培训期 · 第 1 部分",
+    age: "a18",
+    source: { product: "18-39岁-居家版", week: 1, day: "A", plan: "yangxia.plans/1" },
+    coaching: {
+      prefs: { breathLead: "all", breathAfter: "pluck" },
+      timedFloor: "pluck",
+      training: true,
+      breathing: { text: "用鼻子慢慢吸气，再慢慢呼气，中间不停住。", inhale: 2, exhale: 3, count: 2, posture: "坐着或站着都行" },
+      explain: { charsPerSecond: 4, reminders: [{ id: "dizzy", at: "end", text: "觉得头晕就停下来正常呼吸。" }] },
+      part: { n: 1, of: 2 },
+    },
+    blocks: [
+      {
+        kind: "sets",
+        items: [
+          { exercise: "squat", name: "徒手深蹲", mode: "reps", sets: 2, reps: 2, rest: 12,
+            tempo: { start: "down", down: 2, up: 1 }, quote: ["2 组 × 2 次"], figure: "squat", cues: cues("屁股向后坐") },
+          { exercise: "plank", name: "平板支撑", mode: "timed", sets: 1, duration: 8, rest: 10, quote: ["1 组 × 8 秒"], figure: "plank", cues: cues("手肘在肩膀正下方") },
+        ],
+      },
+      {
+        kind: "circuit",
+        rounds: 2,
+        restBetweenRounds: 10,
+        items: [
+          { exercise: "squat", name: "深蹲", mode: "reps", reps: 2, rest: 0, tempo: { start: "down", down: 1, up: 1 }, quote: ["循环 2 轮"], cues: cues("蹲到大腿平") },
+          { exercise: "plank", name: "平板", mode: "timed", duration: 6, rest: 0, quote: ["循环 2 轮"], cues: cues("身体成一条线") },
+        ],
+      },
+    ],
+  };
+  const stateIdx = (plan: PlayerPlanResult) => {
+    const ev = plan.timeline.events;
+    const firstOf = (f: (e: (typeof ev)[number]) => boolean) => ev.findIndex(f);
+    const out = [
+      firstOf((e) => e.state === "breathing"),
+      firstOf((e) => e.state === "breathing" && e.view.practice?.phase === "exhale"),
+      firstOf((e) => e.state === "explain"),
+      firstOf((e) => e.state === "explain" && (e.view.explain?.secLeft ?? 0) === 2),
+      firstOf((e) => e.state === "explain" && e.view.explain?.itemIndex === 1),
+      firstOf((e) => e.state === "explain" && e.view.explain?.itemIndex === 3),
+      firstOf((e) => e.state === "prep" && e.view.count === 2 && e.phaseGroup.includes("-prep-")),
+      firstOf((e) => e.isTimedMode === true && e.breathPluck !== null && !e.view.lead),
+    ];
+    return out.filter((i) => i >= 0);
+  };
+
   // 含 505 个码点（带 Emoji 代理对）的备注，用于锁死 Unicode 码点截断 500 字
   const emojiNote = "  " + "💪".repeat(505) + "  ";
 
@@ -318,6 +371,16 @@ export function buildGoldenFixture(): GoldenFixtureFile {
         const swap = plan.timeline.events.findIndex((e) => /^(左侧|右侧)$/.test(e.display));
         return swap >= 0 ? [swap] : [];
       },
+    }),
+    buildCase("training-part-locked", "培训期（第 1 部分）：呼吸练习、讲解接在换项休息后、循环整块讲；设备和用户改安静、领 1 次也照培训期全程领", trainingCourse, clips, {
+      devicePrefs: { breathLead: 1, breathAfter: "quiet" },
+      userPatch: { breathAfter: "quiet" },
+      extraSampleIdx: stateIdx,
+      sessionInput: { playedIndices: (plan) => plan.timeline.events.map((_, k) => k) },
+    }),
+    buildCase("training-voice-off", "培训期 + 关闭语音报数：呼吸练习每口开头改响提示音；计时动作逐项下限", trainingCourse, clips, {
+      userPatch: { voiceBake: false },
+      extraSampleIdx: stateIdx,
     }),
   ];
 

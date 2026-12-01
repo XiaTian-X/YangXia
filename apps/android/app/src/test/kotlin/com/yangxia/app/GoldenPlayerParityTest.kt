@@ -78,7 +78,7 @@ class GoldenPlayerParityTest {
         val provider = QuickJsTimelineProvider({ runtimeFile.readText() }, json)
         try {
             val cases = goldenRoot["cases"]!!.jsonArray
-            assertEquals("应包含全部 8 个跨端黄金用例", 8, cases.size)
+            assertEquals("应包含全部 10 个跨端黄金用例", 10, cases.size)
 
             for (caseEl in cases) {
                 val cObj = caseEl.jsonObject
@@ -112,6 +112,21 @@ class GoldenPlayerParityTest {
                     assertEquals("[$caseId] ev[$idx].cueType", expEv["cueType"]!!.jsonPrimitive.content, actualEv.cueType)
                     val expTokens = expEv["voiceTokens"]?.takeIf { it.toString() != "null" }?.jsonArray?.map { it.jsonPrimitive.content }
                     assertEquals("[$caseId] ev[$idx].voiceTokens", expTokens, actualEv.voiceTokens)
+                    // 阶段 9：状态、呼吸练习、讲解、念的原文经打包的列原样到安卓
+                    assertEquals("[$caseId] ev[$idx].state", expEv["state"]!!.jsonPrimitive.content, actualEv.state)
+                    val expView = expEv["view"]!!.jsonObject
+                    val expPractice = expView["practice"]?.takeIf { it.toString() != "null" }?.jsonObject
+                    assertEquals("[$caseId] ev[$idx].view.practice", expPractice?.let {
+                        com.yangxia.app.player.PracticeDto(it["phase"]!!.jsonPrimitive.content, it["n"]!!.jsonPrimitive.int, it["of"]!!.jsonPrimitive.int, it["secLeft"]!!.jsonPrimitive.int)
+                    }, actualEv.view.practice)
+                    val expExplain = expView["explain"]?.takeIf { it.toString() != "null" }?.jsonObject
+                    assertEquals("[$caseId] ev[$idx].view.explain", expExplain?.let {
+                        com.yangxia.app.player.ExplainViewDto(it["itemIndex"]!!.jsonPrimitive.int, it["secLeft"]!!.jsonPrimitive.int, it["total"]!!.jsonPrimitive.int)
+                    }, actualEv.view.explain)
+                    val expNarration = expEv["narration"]?.takeIf { it.toString() != "null" }?.jsonPrimitive?.content
+                    assertEquals("[$caseId] ev[$idx].narration", expNarration, actualEv.narration)
+                    val expPluck = expEv["breathPluck"]?.takeIf { it.toString() != "null" }?.jsonObject?.get("direction")?.jsonPrimitive?.content
+                    assertEquals("[$caseId] ev[$idx].breathPluck", expPluck, actualEv.breathPluck?.direction)
                 }
 
                 // 3. 纯 Kotlin 60fps LiveViewMath.liveFrame 与 motionAt 逐帧误差 < 1e-4

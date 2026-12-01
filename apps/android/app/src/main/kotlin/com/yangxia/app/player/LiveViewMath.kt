@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
  */
 object LiveViewMath {
 
-    private val STAGE_RE = Regex("^ex-(\\d+)-(prep|set|rest)(?:-(\\d+))?$")
+    private val STAGE_RE = Regex("^ex-(\\d+)-(prep|set|rest|breath|explain)(?:-(\\d+))?$")
     // 显示状态、数字、倒数一律读时间轴事件的 view 字段；下面几个正则只做给人看的文字整理（去掉前面的图标、"第 N 次 · "）
     private val STRIP_LEAD_RE = Regex("^[^\\p{L}\\p{N}]+")
     private val REP_PREFIX_RE = Regex("^第 \\d+ 次 · ")
@@ -173,6 +173,31 @@ object LiveViewMath {
                     ring = 0.0
                 }
             }
+            ev.state == "breathing" && ev.view.practice != null -> {
+                // 开头的呼吸练习：圈里是这一口还剩几秒，环按这一口走了多少（1:1 复刻 live-view.ts）
+                val p = ev.view.practice
+                val b = course.coaching?.breathing
+                val all = (if (p.phase == "inhale") b?.inhale else b?.exhale) ?: p.secLeft
+                val leftSec = max(0.0, p.secLeft.toDouble() - max(0.0, t - ev.time))
+                title = "呼吸练习"
+                sub = "第 ${p.n} / ${p.of} 次"
+                over = if (p.phase == "inhale") "吸气" else "呼气"
+                big = ceil(leftSec - 0.001).toInt().coerceAtLeast(0).toString()
+                small = "秒"
+                ring = (1.0 - leftSec / max(1, all).toDouble()).coerceIn(0.0, 1.0)
+                phase = b?.posture ?: ""
+            }
+            ev.state == "explain" && ev.view.explain != null -> {
+                // 讲解：要领卡由画面按 itemIndex 从课程里读；圈里是这一段还剩几秒
+                val x = ev.view.explain
+                val leftSec = max(0.0, x.secLeft.toDouble() - max(0.0, t - ev.time))
+                title = items.getOrNull(x.itemIndex)?.name ?: ""
+                sub = "$head · 讲解"
+                over = "讲解"
+                big = ceil(leftSec - 0.001).toInt().coerceAtLeast(0).toString()
+                small = "秒，共 ${x.total} 秒"
+                ring = (leftSec / max(1, x.total).toDouble()).coerceIn(0.0, 1.0)
+            }
             ev.state == "prep" -> {
                 sub = "$head · 准备"
                 title = item?.name ?: ""
@@ -225,6 +250,8 @@ object LiveViewMath {
             ev.state == "prep" && nextOfStage != null && nextOfStage.kind == "set" && info.kind != "set" ->
                 "${items.getOrNull(nextOfStage.itemIndex)?.name ?: ""} · 第 ${nextOfStage.set} ${units.getOrElse(nextOfStage.itemIndex) { "组" }}"
             nextStage == null || nInfo == null -> "最后一段，做完就练完了"
+            nInfo.kind == "explain" -> "讲解：${items.getOrNull(nInfo.itemIndex)?.name ?: ""}"
+            nInfo.kind == "prep" -> "${items.getOrNull(nInfo.itemIndex)?.name ?: ""} · 第 ${if (nInfo.set != 0) nInfo.set else 1} ${units.getOrElse(nInfo.itemIndex) { "组" }}"
             nInfo.kind == "rest" -> {
                 val (a, b) = stageSpan(tl, stageIndex + 1)
                 val aInfo = after?.let { parseStage(it.id) }
@@ -244,7 +271,7 @@ object LiveViewMath {
                 LiveNextItem(
                     name = ni.name,
                     detail = tempoText(ni),
-                    set = "第 ${nInfo.set} / ${setTotalOf(tl, nInfo.itemIndex).coerceAtLeast(1)} ${units.getOrElse(nInfo.itemIndex) { "组" }}",
+                    set = "第 ${if (nInfo.set != 0) nInfo.set else 1} / ${setTotalOf(tl, nInfo.itemIndex).coerceAtLeast(1)} ${units.getOrElse(nInfo.itemIndex) { "组" }}",
                     itemIndex = nInfo.itemIndex,
                 )
             }

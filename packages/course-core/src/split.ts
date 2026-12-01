@@ -3,26 +3,11 @@
 //   接在换项休息后面，休息照处方、一秒不少（决定 6 A）；
 // - 呼吸练习：每部分开头一段，按模板写的秒数；
 // - 拆分：估算超过模板 split.maxMinutes 就在动作之间拆，循环整块不拆；几部分尽量一样长（先求最少几部分，再让最长的一部分最短）。
+import { explainSeconds } from "./explain.ts";
 import { buildTimeline } from "./timeline.ts";
-import type { Block, Course, CourseCues, CourseItem, CourseReminder } from "./types.ts";
+import type { Block, Course, CourseItem } from "./types.ts";
 
-/** 讲解时长的余量（主仓库设计值 EXPLAIN_MARGIN，决定 7 A）：系统语音比每秒 4 字慢时不被下一句打断。 */
-export const EXPLAIN_MARGIN = 1.15;
-
-/**
- * 讲解念的文字，照模板 explain.order：呼吸 → 做法 → 要点 → 常见错误 → 发力；
- * 模板发布了提醒的，开头的提醒（start）放最前、末尾的（end）放最后。
- */
-export function explainText(c: CourseCues, reminders: CourseReminder[] = []): string {
-  const at = (w: "start" | "end") => reminders.filter((r) => r.at === w).map((r) => r.text);
-  return [...at("start"), c.breath, c.how, c.points, c.errors, c.force, ...at("end")].filter((x): x is string => typeof x === "string" && x.length > 0).join("。");
-}
-
-/** 一段讲解留几秒：字数（不算空白，标点照算：念的时候要停顿）÷ 每秒几个字 × 余量，向上取整。 */
-export function explainSeconds(c: CourseCues, charsPerSecond: number, reminders: CourseReminder[] = []): number {
-  const chars = [...explainText(c, reminders).replace(/\s/g, "")].length;
-  return Math.ceil((chars / charsPerSecond) * EXPLAIN_MARGIN);
-}
+export { EXPLAIN_MARGIN, explainSeconds, explainText } from "./explain.ts";
 
 /** 呼吸练习留几秒。 */
 export function breathingSeconds(course: Course): number {
@@ -36,16 +21,16 @@ export function explainedItems(course: Course): CourseItem[] {
   return course.blocks.flatMap((b) => b.items).filter((it) => !!it.cues);
 }
 
-/** 培训期多出来的时长：呼吸练习加讲解（9d 之前时间轴还不排这两段，估算另加；9d 起时间轴自己排）。 */
+/** 培训期多出来的时长：呼吸练习加讲解（时间轴按同样的秒数排这两段）。 */
 export function trainingExtraSeconds(course: Course): number {
   const ex = course.coaching?.explain;
   const explain = ex ? explainedItems(course).reduce((s, it) => s + explainSeconds(it.cues!, ex.charsPerSecond, ex.reminders), 0) : 0;
   return breathingSeconds(course) + explain;
 }
 
-/** 一节课估算多长（秒）：时间轴总长加培训期多出来的。 */
+/** 一节课估算多长（秒）：时间轴总长（培训期的课里时间轴已经排了呼吸练习和讲解）。 */
 export function estimateCourseSeconds(course: Course): number {
-  return buildTimeline(course).totalDuration + trainingExtraSeconds(course);
+  return buildTimeline(course).totalDuration;
 }
 
 /** 拆分的单位：逐个动作的块里每个动作一个，循环整块一个。 */
