@@ -176,8 +176,16 @@ describe("培训期课程的导出", () => {
     const it0 = c.blocks[0].items[0];
     expect(explainSeconds(it0.cues!, 4, rem as never)).toBeGreaterThan(explainSeconds(it0.cues!, 4));
     expect(validateCourse(c).issues.filter((i) => i.level === "error")).toEqual([]);
+    // 真模板（v4-phase9-reminders 合并以后）发布了提醒：照原话带上
+    const real = (t.rules as Obj).training.byProduct["a65·chair"];
+    const day0 = t.plans!.products[CHAIR].segments["标准"].days[0];
+    if (real.explain?.reminders) expect(exp(t, p, 1, day0).course!.coaching?.explain?.reminders).toEqual(real.explain.reminders);
     // 没发布提醒的模板：课程里没有
-    expect(exp(t, p, 1, t.plans!.products[CHAIR].segments["标准"].days[0]).course!.coaching?.explain?.reminders).toBeUndefined();
+    const bare = JSON.parse(JSON.stringify(t.rules)) as Obj;
+    delete bare.training.byProduct["a65·chair"].explain.reminders;
+    delete bare.training.byProduct["a65·chair"].breathing.reminders;
+    const t3 = { ...t, rules: bare } as unknown as TemplateBundle;
+    expect(exp(t3, p, 1, day0, ctxOf(t3, p)).course!.coaching?.explain?.reminders).toBeUndefined();
   });
 });
 

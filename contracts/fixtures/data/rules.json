@@ -5612,7 +5612,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -5660,7 +5667,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a40·bw": {
@@ -5675,7 +5688,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -5723,7 +5743,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a18·home": {
@@ -5738,7 +5764,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -5786,7 +5819,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a40·home": {
@@ -5801,7 +5840,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -5849,7 +5895,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a18·gym": {
@@ -5864,7 +5916,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -5912,7 +5971,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a40·gym": {
@@ -5927,7 +5992,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -5975,7 +6047,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a13·bw": {
@@ -5990,7 +6068,14 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -6037,7 +6122,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐着或站着都行"
+     "posture": "坐着或站着都行",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、手麻，就停下来正常呼吸。"
+      }
+     ]
     }
    },
    "a65·chair": {
@@ -6052,7 +6143,19 @@
      "firstSetOnly": true,
      "circuit": "beforeBlock",
      "breathingSource": "item",
-     "charsPerSecond": 4
+     "charsPerSecond": 4,
+     "reminders": [
+      {
+       "id": "seated",
+       "at": "start",
+       "text": "坐在 B 椅上听讲解；站着做的动作，讲完扶好椅子再站起来。"
+      },
+      {
+       "id": "dizzy",
+       "at": "end",
+       "text": "觉得头晕、眼前发黑，就停下来正常呼吸，坐着歇好了再说。"
+      }
+     ]
     },
     "week": 1,
     "decideAt": "segmentStart",
@@ -6096,7 +6199,13 @@
      "exhale": 6,
      "count": 6,
      "seconds": 60,
-     "posture": "坐在 B 椅上，双脚踩实，手扶着椅子坐稳"
+     "posture": "坐在 B 椅上，双脚踩实，手扶着椅子坐稳",
+     "reminders": [
+      {
+       "id": "dizzy",
+       "text": "觉得头晕、眼前发黑，就停下来正常呼吸，坐着歇好了再说。"
+      }
+     ]
     }
    }
   },
@@ -6825,6 +6934,104 @@
      }
     ],
     "note": "现有规矩：65 岁以上的测试家人在场、医生同意之后（设计值 TRAINING_A65）"
+   }
+  ],
+  "reminders": [
+   {
+    "id": "dizzy",
+    "products": [
+     "a18·bw",
+     "a40·bw",
+     "a18·home",
+     "a40·home",
+     "a18·gym",
+     "a40·gym"
+    ],
+    "when": [
+     "breathing",
+     "explainEnd"
+    ],
+    "text": "觉得头晕、手麻，就停下来正常呼吸。",
+    "quotes": [
+     {
+      "section": "动作库",
+      "text": "发力时呼气、还原时吸气。不要长时间憋气"
+     },
+     {
+      "section": "动作库",
+      "text": "憋气会让血压骤升、容易头晕"
+     }
+    ],
+    "note": "设计值 TRAINING_REMINDERS：慢呼吸练习和讲解里的呼吸都是练换气，照动作库的呼吸规矩，头晕就先停下来、照常呼吸；胸痛胸闷、眼前发黑这些照《安全须知》训练中的红旗信号处理，提醒不替代它"
+   },
+   {
+    "id": "dizzy",
+    "products": [
+     "a13·bw"
+    ],
+    "when": [
+     "breathing",
+     "explainEnd"
+    ],
+    "text": "觉得头晕、手麻，就停下来正常呼吸。",
+    "quotes": [
+     {
+      "section": "练习 1 · 数呼吸",
+      "text": "练的时候觉得头晕、手麻，就停下来正常呼吸"
+     },
+     {
+      "section": "动作库",
+      "text": "平板支撑这类静止动作也要正常呼吸"
+     }
+    ],
+    "note": "设计值 TRAINING_REMINDERS：照第三章数呼吸的原话；眼前发黑、站不稳这些照《安全须知》\"训练中出现这些情况：立刻停下\"处理，提醒不替代它"
+   },
+   {
+    "id": "dizzy",
+    "products": [
+     "a65·chair"
+    ],
+    "when": [
+     "breathing",
+     "explainEnd"
+    ],
+    "text": "觉得头晕、眼前发黑，就停下来正常呼吸，坐着歇好了再说。",
+    "quotes": [
+     {
+      "section": "睡前放松练习",
+      "text": "练的时候头晕，就停下来正常呼吸"
+     },
+     {
+      "section": "练的时候出现这些情况",
+      "text": "头晕、眼前发黑、站不稳"
+     },
+     {
+      "section": "平衡 4 个",
+      "text": "慢慢坐到身后的 B 椅上，歇好了再说"
+     }
+    ],
+    "note": "设计值 TRAINING_REMINDERS、TRAINING_A65：照第三章放松练习和安全须知\"立刻停下，先坐下\"的原话；讲解时本来就坐着，歇好了再站起来"
+   },
+   {
+    "id": "seated",
+    "products": [
+     "a65·chair"
+    ],
+    "when": [
+     "explainStart"
+    ],
+    "text": "坐在 B 椅上听讲解；站着做的动作，讲完扶好椅子再站起来。",
+    "quotes": [
+     {
+      "section": "三条安全规矩",
+      "text": "所有站着做的平衡动作，手都要扶着椅背、墙或厨房台面"
+     },
+     {
+      "section": "1. 站起来的时候头晕",
+      "text": "起床、从椅子上站起来都分两步：先坐一会儿，再慢慢站"
+     }
+    ],
+    "note": "设计值 TRAINING_REMINDERS、TRAINING_A65：动作库\"全部扶着做\"；听讲解时没在做动作、手不一定扶着，坐着听；坐着做的动作（坐站起、坐姿夹背划船）讲完照动作的做法开始"
    }
   ]
  },
