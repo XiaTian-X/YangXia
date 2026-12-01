@@ -224,7 +224,7 @@ fun TodayScreen(
                 trainingLine(env, selected, activeProfile)?.let { TrainingLineCard(it) }
                 if (isParted) PartsCard(parts = group!!, minutes = partMinutes, done = donePartsToday, nextIdx = nextIdx, stopped = stoppedToday, incomplete = incomplete)
 
-                if (checks.isNotEmpty()) {
+                if (checks.isNotEmpty() && !allPartsDone && !stoppedToday && !incomplete) {
                     ChecksCard(checks = checks, answers = answers, onAnswer = { i, v -> answers[i] = v })
                 }
 

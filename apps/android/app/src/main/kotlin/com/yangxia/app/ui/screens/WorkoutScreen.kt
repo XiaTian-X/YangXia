@@ -130,7 +130,7 @@ fun WorkoutScreen(
         timeline?.let { tl -> tl.events.getOrNull(LiveViewMath.eventIndexAt(tl.events, state.elapsedSec)) }
     }
     if (frame != null && course != null && evNow != null) {
-        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish)
+        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating)
         val practice = evNow.view.practice
         val explain = evNow.view.explain
         if (frame.mode == "breathing" && practice != null) {

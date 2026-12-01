@@ -803,8 +803,7 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
         tctx,
         this.name,
         pid,
-        // 摘要里写明本人答的培训期（要 / 不要），不只放在明细里
-        `确认开下一段（${args.start} 开始）${typeof args.trainingChoice === "boolean" ? `：第 1 周的培训期本人答"${args.trainingChoice ? "要" : "不要"}"` : ""}`,
+        "确认开下一段",
         args,
         () => {
           const db = tctx.ctx.getDb();
@@ -824,7 +823,8 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
           const entry = { ...opt.entry, start: args.start, training };
           return {
             expectedVersion: r.version,
-            summary: `确认开第 ${String(entry.n)} 段：${opt.label}，${args.start} 起${training ? "，第 1 周是培训期" : ""}`,
+            // 本人选的培训期写明本人答的（要 / 不要）；规则定的照规则写
+            summary: `确认开第 ${String(entry.n)} 段：${opt.label}，${args.start} 起，${opt.training === "choose" ? `第 1 周的培训期本人答"${training ? "要" : "不要"}"` : training ? "第 1 周是培训期" : "第 1 周不做培训期"}`,
             preview: {
               action: "open_next_segment",
               basis: r.basis,

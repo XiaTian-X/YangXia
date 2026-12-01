@@ -441,6 +441,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     startCourse(nextPart)
                     return@runCatching
                 }
+                // 回今天页时选中下一部分那一天（同时发了几天课的，不跳到别的一天上）
+                if (asks) _focusCourseId.value = nextPart!!.courseRecordId
                 _message.value = when {
                     asks -> "第 ${part!!.n} 部分存好了：答完下面的练前确认，就开始第 ${part.n + 1} 部分"
                     report.syncedCount > 0 -> "练习记录已保存并同步至服务端"

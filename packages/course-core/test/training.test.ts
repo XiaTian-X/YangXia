@@ -199,11 +199,16 @@ describe("阶段 9 审查修订（核心库）", () => {
     const sick = { [`${day(0)}-第1周.json`]: { schema: REVIEW_FORMAT, start: day(0), week: 1, trainings: 3, symptoms: true, moves: [] } };
     const after = ctxOf(t, p, { assessments: [entry(0), done], reviewData: sick });
     expect(checkRecord(after, done as never, HOME, false).filter((i) => i.level === "error")).toEqual([]);
-    // 评估以后才补传一条"做不到下限"：只提醒，不报错
-    const late = ctxOf(t, p, { assessments: [entry(0), done], sessions: [{ name: "打卡/late.json", raw: { startedAt: `${day(3)}T01:00:00.000Z`, items: [{ exercise: "squat", setsPlanned: 2, setsDone: 2, feel: "做不到下限或后面几下变形" }] } }] });
+    // 已经进了第 2 周，才补传一条"做不到下限"：只提醒，不报错
+    const badRec = [{ name: "打卡/late.json", raw: { startedAt: `${day(3)}T01:00:00.000Z`, items: [{ exercise: "squat", setsPlanned: 2, setsDone: 2, feel: "做不到下限或后面几下变形" }] } }];
+    const p2 = profile([{ n: 1, type: "标准", week: 1, start: day(0), product: HOME, training: true }, { n: 1, type: "标准", week: 2, start: day(7), product: HOME }]);
+    const late = ctxOf(t, p2, { assessments: [entry(0), done], sessions: badRec });
     const issues = checkRecord(late, done as never, HOME, false);
     expect(issues.filter((i) => i.level === "error")).toEqual([]);
     expect(issues.map((i) => i.message).join("\n")).toMatch(/评估以后补传的练习记录/);
+    // 还在第 1 周（没往后走）：评估之前就有这条记录，手写"掌握"、不带 blocked，照样报错
+    const still = ctxOf(t, p, { assessments: [entry(0), done], sessions: badRec });
+    expect(checkRecord(still, done as never, HOME, false).map((i) => i.code)).toContain("CONCLUSION_MISMATCH");
     // 手改结论（四项没全是却写掌握）照样报错
     const forged = { ...done, raw: { ...done.raw, tests: done.raw.tests.map((x: Obj) => (x.id === "force" ? { ...x, value: 0 } : x)) } };
     expect(checkRecord(ctx, forged as never, HOME, false).map((i) => i.code)).toContain("CONCLUSION_MISMATCH");

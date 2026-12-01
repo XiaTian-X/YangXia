@@ -106,6 +106,7 @@ class TrainingUiDeviceTest {
         plan = f.plan,
         elapsedSec = t,
         narrationOn = narration,
+        narrating = narration,
     )
 
     // ---------- 位置核对（和 Mi6UiLayoutTest 同一套） ----------
