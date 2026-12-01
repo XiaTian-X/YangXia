@@ -268,3 +268,52 @@ pre.code-box {
 
 .num { font-family: var(--num); font-variant-numeric: tabular-nums; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---- 阶段 9：开下一段、培训期（设计稿"养夏 · 培训期与开下一段设计"） ---- */
+.verdict { font-size: 26px; font-weight: 900; color: var(--accent-strong); background: var(--accent-soft); padding: 6px 18px; border-radius: 14px; line-height: 1.3; }
+.verdict.danger { color: var(--danger-ink); background: var(--danger-soft); font-size: 20px; }
+.quote { font-size: 14px; background: var(--ground); border: 1px solid var(--line-2); padding: 5px 12px; border-radius: 999px; line-height: 1.5; }
+.chip { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); }
+.chip.choose { background: var(--warn-soft); color: var(--warn-ink); }
+.chip.required { background: var(--accent-soft); color: var(--accent-strong); }
+.chip.must { background: #9A5B12; color: #FFFFFF; padding: 2px 9px; }
+.chip.solid { background: var(--accent); color: var(--accent-ink); }
+.chip.info { background: var(--inhale-soft); color: var(--inhale-ink); }
+.ns-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.ns-opt { min-height: 120px; border-radius: 18px; padding: 16px; text-align: left; display: flex; flex-direction: column; align-items: stretch; gap: 8px; background: var(--surface); border: 1px solid #CFC8BA; color: var(--ink); }
+.ns-opt[aria-pressed="true"] { background: #F2F8F4; border: 2px solid var(--accent); }
+.ns-opt:disabled { background: #F3F1EC; border: 1px dashed #CFC8BA; color: var(--ink-3); opacity: 1; }
+.ns-opt .head { display: flex; gap: 10px; align-items: center; }
+.ns-opt .radio { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid #A5AEA8; box-sizing: border-box; }
+.ns-opt[aria-pressed="true"] .radio { border: 5px solid var(--accent); background: #FFFFFF; }
+.ns-opt:disabled .radio { border-style: dashed; }
+.ns-opt .t { font-size: 17px; font-weight: 700; line-height: 1.45; }
+.ns-opt .s { padding-left: 26px; font-size: 14px; color: var(--ink-2); line-height: 1.6; }
+.ns-issue { margin-left: 26px; background: var(--surface); border-radius: 12px; padding: 10px 12px; font-size: 14px; line-height: 1.6; color: var(--ink); }
+.ns-next { margin-left: 26px; display: flex; gap: 8px; font-size: 14px; line-height: 1.6; color: var(--warn-ink); }
+.ask-box { background: var(--warn-soft); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.ask-box h3 { margin: 0; font-size: 17px; color: #5E3A0C; }
+.ask-box .why { font-size: 14px; color: #5E3A0C; line-height: 1.7; }
+.ask-box .what { background: var(--surface); border-radius: 14px; padding: 12px 14px; font-size: 14px; line-height: 1.7; color: var(--ink); }
+.choice2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.choice { min-height: 78px; border-radius: 16px; padding: 12px 14px; text-align: left; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; background: var(--surface); border: 1px solid #D9C9A8; color: var(--ink); }
+.choice[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.choice .t { font-size: 17px; font-weight: 700; }
+.choice .s { font-size: 13px; line-height: 1.5; }
+.tell-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; line-height: 1.6; color: var(--ink); }
+.ns-submit { border-top: 1px solid #EFEBE2; padding-top: 18px; gap: 14px; }
+.ns-state-head { display: flex; align-items: center; gap: 10px; }
+.ns-state-icon { width: 36px; height: 36px; border-radius: 12px; background: var(--surface-2); color: var(--ink-2); display: flex; align-items: center; justify-content: center; flex: none; }
+.ns-state-label { font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.ns-state-msg { font-size: 17px; font-weight: 700; line-height: 1.6; }
+.ns-state.warn .ns-state-icon { background: var(--warn-soft); color: #9A5B12; }
+.ns-state.warn .ns-state-label { color: var(--warn-ink); }
+.ns-state.danger { background: #FFF8F6; border-color: #F0C9C1; }
+.ns-state.danger .ns-state-icon { background: var(--danger-soft); color: var(--danger); }
+.ns-state.danger .ns-state-label { color: var(--danger-ink); }
+.ns-state.info .ns-state-icon { background: var(--inhale-soft); color: var(--inhale-ink); }
+.ns-state.info .ns-state-label { color: var(--inhale-ink); }
+.ns-issues { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.ns-issues li { background: var(--ground); border-radius: 12px; padding: 8px 12px; font-size: 14px; line-height: 1.6; }
+.ns-done { border: 2px solid var(--accent); }
+.ns-done-icon { width: 52px; height: 52px; border-radius: 16px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; flex: none; }

@@ -3,7 +3,7 @@ import { BmiCheck } from "../components/BmiCheck.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import { qrSvgPath } from "../lib/qr.ts";
-import type { AuthMe, ProfileSummary } from "../types.ts";
+import type { AuthMe, NextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
 import { OnboardWizard } from "./OnboardWizard.tsx";
 
 function todayIso(): string {
@@ -51,13 +51,23 @@ export function FamilyProfilesPage({
   selectedProfile,
   onSelectProfile,
   onRefreshProfiles,
+  onNavigate,
 }: {
   me: AuthMe;
   profiles: ProfileSummary[];
   selectedProfile: ProfileSummary | null;
   onSelectProfile: (id: string) => void;
   onRefreshProfiles: () => void;
+  /** 一段练完、能开下一段时，去"评估与复盘"开。 */
+  onNavigate?: (tab: TabId) => void;
 }) {
+  // 阶段 9-0b：最后一段练完、做了段末 / 周期末评估，这里提示去开下一段（开在"评估与复盘"那张卡上）
+  const [nextSeg, setNextSeg] = useState<NextSegmentResponse | null>(null);
+  useEffect(() => {
+    setNextSeg(null);
+    if (!selectedProfile?.canManage) return;
+    apiRequest<NextSegmentResponse>(`/api/profiles/${selectedProfile.id}/next-segment`).then(setNextSeg).catch(() => setNextSeg(null));
+  }, [selectedProfile?.id, selectedProfile?.currentSegment?.n]);
   const [devices, setDevices] = useState<any[]>([]);
   const [auditData, setAuditData] = useState<{ issues: any[]; auditLogs: any[] } | null>(null);
   const [profileDetail, setProfileDetail] = useState<any>(null);
@@ -243,6 +253,13 @@ export function FamilyProfilesPage({
         </div>
       )}
       {notice && <div class="banner ok">{notice}</div>}
+      {!showCreate && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
+        <div class={`banner ${nextSeg.status === "ready" ? "ok" : nextSeg.status === "doctor" ? "danger" : "info"}`} role="status">
+          <strong>第 {nextSeg.segment} 段练完了{nextSeg.basis ? `（${nextSeg.basis.kind}评估：${nextSeg.basis.result}）` : ""}</strong>
+          <span>{nextSeg.status === "ready" ? `可以开第 ${nextSeg.segment + 1} 段了：到"评估与复盘"选开法。` : nextSeg.message}</span>
+          {onNavigate && <div><button type="button" class="btn small primary" onClick={() => onNavigate("assess")}>去"评估与复盘"</button></div>}
+        </div>
+      )}
 
       {showCreate && !me.isTeen && (
         <OnboardWizard

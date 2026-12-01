@@ -165,7 +165,7 @@ export function App() {
           )}
           {tab === "assess" && (
             <AssessReviewPage profile={selectedProfile} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
-              onOpenPlan={() => handleNavigate("schedule")} />
+              onOpenPlan={() => handleNavigate("schedule")} onNavigate={handleNavigate} />
           )}
           {tab === "profiles" && (
             <FamilyProfilesPage
@@ -174,6 +174,7 @@ export function App() {
               selectedProfile={selectedProfile}
               onSelectProfile={(id) => setSelectedProfileId(id)}
               onRefreshProfiles={() => void loadProfiles()}
+              onNavigate={handleNavigate}
             />
           )}
           {tab === "docs" && <DocsMealPage profile={selectedProfile} initialDocHint={docHint} />}
