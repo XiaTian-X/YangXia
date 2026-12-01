@@ -660,7 +660,9 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const db = ctx.getDb();
     assertProfileAccess(db, actor, id, "manage");
-    const r = nextSegmentOptionsOp(db, ctx.templates.current(), id, ctx.now());
+    // 本人改了开始日期：按那一天重算（要照实告诉的话、被拒的原因可能跟着变）；不合格式的按建议的那天
+    const start = c.req.query("start");
+    const r = nextSegmentOptionsOp(db, ctx.templates.current(), id, ctx.now(), start && /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : undefined);
     return c.json({ declaration: DECLARATION, ...r } satisfies NextSegmentResponse);
   });
 

@@ -8,6 +8,8 @@ export type {
   AssessmentListItem,
   AuthMeResponse as AuthMe,
   IntakeFormResponse,
+  NextSegmentResponse,
+  OpenNextSegmentResponse,
   ProfileSummary,
   ProfilesResponse,
   ProgressFormResponse,

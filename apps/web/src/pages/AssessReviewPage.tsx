@@ -1,8 +1,9 @@
 // 评估与复盘：两块——评估（AssessPanel）、周复盘与个人进度（ReviewPanel），都照核心库算好的表单渲染。
 import { useState } from "preact/hooks";
 import { apiRequest, formatApiError } from "../lib/api.ts";
-import type { ProfileSummary } from "../types.ts";
+import type { ProfileSummary, TabId } from "../types.ts";
 import { AssessPanel } from "./AssessPanel.tsx";
+import { NextSegmentCard } from "./NextSegmentCard.tsx";
 import { ReviewPanel } from "./ReviewPanel.tsx";
 
 export function AssessReviewPage({
@@ -10,18 +11,33 @@ export function AssessReviewPage({
   isAdmin,
   onRefreshProfiles,
   onOpenPlan,
+  onNavigate,
 }: {
   profile: ProfileSummary | null;
   isAdmin: boolean;
   onRefreshProfiles: () => void;
   /** 看这一周的计划单（在排课中心）。 */
   onOpenPlan?: () => void;
+  /** 开下一段以后去排课中心发课、开不了时打开助手。 */
+  onNavigate?: (tab: TabId) => void;
 }) {
   const [part, setPart] = useState<"review" | "assess">("review");
   const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | "培训" | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // 复盘、评估存好以后加一："开下一段"卡重新算
+  const [nsKey, setNsKey] = useState(0);
+  const changed = () => {
+    setNsKey((k) => k + 1);
+    onRefreshProfiles();
+  };
+  // 开了下一段：复盘、评估两块按新的一段重来（卡自己留着"开好了"那一屏）
+  const [openKey, setOpenKey] = useState(0);
+  const opened = () => {
+    setOpenKey((k) => k + 1);
+    onRefreshProfiles();
+  };
 
   if (!profile) {
     return <div class="section">先在"家庭与档案"选一份档案，或者新建一份。</div>;
@@ -65,10 +81,12 @@ export function AssessReviewPage({
       </div>
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
+      <NextSegmentCard profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate}
+        onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} />
       {part === "review" ? (
-        <ReviewPanel profile={profile} onChanged={onRefreshProfiles} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
+        <ReviewPanel key={openKey} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
       ) : (
-        <AssessPanel profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={onRefreshProfiles} />
+        <AssessPanel key={openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} />
       )}
     </div>
   );
