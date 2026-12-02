@@ -25,6 +25,7 @@ import type { AuthActor } from "../auth/permissions.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
+import { assertLinkableMember } from "../domain/consent-ops.ts";
 import { AppError, withTransaction } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { DEFAULT_ZIP_LIMITS, extractZipStrict, type ZipEntry } from "./zip.ts";
@@ -260,12 +261,7 @@ export function importV1Entries(
   }
 
   return withTransaction(db, () => {
-    if (opts.memberUserId) {
-      const m = db.prepare("SELECT id, disabled_at FROM users WHERE id = ?").get(opts.memberUserId) as
-        | { id: string; disabled_at: string | null }
-        | undefined;
-      if (!m || m.disabled_at) throw new AppError(404, "MEMBER_NOT_FOUND", "关联的成员账号不存在或已停用");
-    }
+    if (opts.memberUserId) assertLinkableMember(db, actor, actor.userId, opts.memberUserId);
 
     const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(profile.code);
     if (dup) {

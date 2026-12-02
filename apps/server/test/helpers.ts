@@ -9,15 +9,21 @@ import {
   type Manifest,
   type MotionsData,
   type PlansData,
+  requiredConsents,
   type RulesData,
+  healthVersion,
 } from "@yangxia/course-core";
 import { templatesDir } from "@yangxia/course-core/node";
 import type { AgentRuntime } from "../src/agent/runtime/interface.ts";
 import { memorySetupCode } from "../src/auth/setup-code.ts";
 import { createApp } from "../src/app.ts";
+import { MIN_ANDROID_VERSION_CODE } from "../src/auth/client-version.ts";
 import { createTrustedProxyMatcher, type ServerConfig } from "../src/config.ts";
 import { createServerContext, type ServerContext } from "../src/context.ts";
 import { openDatabase } from "../src/db/database.ts";
+import { consentChannel } from "../src/db/settings.ts";
+import type { ProfileRowMeta } from "../src/db/lock.ts";
+import { consentContext } from "../src/domain/consent-ops.ts";
 import { TemplatesManager, type TemplatesSnapshot } from "../src/templates/manager.ts";
 
 const REPO_ROOT = new URL("../../../", import.meta.url).pathname;
@@ -70,13 +76,42 @@ export interface TestResponse extends Response {
   json(): Promise<any>;
 }
 
+type ReqInit = RequestInit & { token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string };
+
+/** 测试用：照现在的版本把这份档案要的确认直接补进库里（训练、菜单都补）。只给测试用，正经的确认只能走确认接口。 */
+export function confirmAll(srv: Pick<TestServerHandle, "ctx">, profileId: string): void {
+  const db = srv.ctx.getDb();
+  const snap = srv.ctx.templates.current();
+  const meta = db.prepare("SELECT * FROM profiles WHERE id = ?").get(profileId) as unknown as ProfileRowMeta;
+  for (const scope of ["训练", "菜单"] as const) {
+    const ctx = consentContext(db, snap, meta, scope);
+    for (const n of requiredConsents(String(meta.age), { managed: ctx.managed })) {
+      const version = n.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion;
+      if (!version) continue;
+      db.prepare(
+        `INSERT INTO consents (id, profile_id, kind, scope, version, by_whom, via, actor_user_id, session_kind, product, template_version, consent_date, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, '网页', NULL, 'web', NULL, NULL, '2026-11-02', '2026-11-02T00:00:00.000Z')`,
+      ).run(`${profileId}-${scope}-${n.kind}-${n.by}-${version}-${Math.random()}`, profileId, n.kind, scope, version, n.by);
+    }
+  }
+}
+
+/** 建档请求里补上健康信息的确认（测试不关心确认的用；关心的用 rawConsent）。 */
+function withConsents(body: string, seenVersion: string): string {
+  const o = JSON.parse(body) as Record<string, any>;
+  if (o.consents) return body;
+  const minor = ["a06", "a13"].includes(o.profile?.age) || ["小学", "初中", "高中"].includes(o.input?.answers?.stage);
+  return JSON.stringify({ ...o, consents: [{ kind: "健康信息", by: minor ? "监护人" : "本人", inPerson: o.isManaged === true && !minor, seenVersion }] });
+}
+
 export interface TestServerHandle {
   app: ReturnType<typeof createApp>;
   ctx: ServerContext;
   tempDir: string;
   setNow(d: Date): void;
   getNow(): Date;
-  req(path: string, init?: RequestInit & { token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string }): Promise<TestResponse>;
+  /** rawConsent：建档请求原样发，不替测试补确认；client：手机接口的版本头（默认够新，"" 是不带）。 */
+  req(path: string, init?: ReqInit): Promise<TestResponse>;
   cleanup(): void;
 }
 
@@ -123,10 +158,7 @@ export async function createTestServer(opts: {
 
   const app = createApp(ctx);
 
-  async function req(
-    path: string,
-    init: RequestInit & { token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string } = {},
-  ): Promise<TestResponse> {
+  async function req(path: string, init: ReqInit = {}): Promise<TestResponse> {
     const headers = new Headers(init.headers);
     if (init.token) headers.set("Authorization", `Bearer ${init.token}`);
     if (init.cookie) headers.set("Cookie", init.cookie);
@@ -134,7 +166,16 @@ export async function createTestServer(opts: {
     if (init.origin) headers.set("Origin", init.origin);
     const url = path.startsWith("http") ? path : `http://localhost${path}`;
     const env = init.remoteIp ? { incoming: { socket: { remoteAddress: init.remoteIp } } } : { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
-    return (await app.request(url, { ...init, headers }, env)) as TestResponse;
+    if (/^\/api\/(mobile\/|auth\/(pair|login))/.test(path) && init.client !== "") headers.set("X-YangXia-Client", init.client ?? `android/${MIN_ANDROID_VERSION_CODE}`);
+    const creating = init.method === "POST" && /^\/api\/profiles(\/from-intake|\/import-v1)?$/.test(path) && !init.rawConsent;
+    const body = creating && typeof init.body === "string" && !path.endsWith("import-v1") ? withConsents(init.body, healthVersion(consentChannel(ctx.getDb()))) : init.body;
+    const res = (await app.request(url, { ...init, body, headers }, env)) as TestResponse;
+    if (creating && res.status === 201) {
+      const made = (await res.clone().json()) as { id?: string; report?: { profileId?: string } };
+      const id = made.id ?? made.report?.profileId;
+      if (id) confirmAll({ ctx }, id);
+    }
+    return res;
   }
 
   return {

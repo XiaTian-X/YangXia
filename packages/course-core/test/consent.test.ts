@@ -111,6 +111,19 @@ describe("缺哪几条、拦在哪", () => {
     expect(codes(rs, ctx, "助手")).toEqual(["CONSENT_OUTDATED"]);
     expect(codes(rs, ctx, "收筛查")).toEqual([]);
   });
+  it("取消服务商（现在是\"无\"）：确认过发给哪一家的都算数；反过来，从\"无\"换成有服务商要重新确认", () => {
+    const none = { ...ctx, healthVersion: "H1-无" };
+    const rs = [rec("健康信息", "本人", "H1-deepseek-境内"), rec("风险告知", "本人", "R1-aaa")];
+    expect(consentGaps(rs, none)).toEqual([]);
+    expect(consentGaps([rec("健康信息", "本人", "H1-命令行"), rs[1]], none).map((g) => g.status)).toEqual(["过期"]);
+    expect(consentGaps([rec("健康信息", "本人", "H2-deepseek-境内"), rs[1]], none).map((g) => g.status)).toEqual(["过期"]);
+  });
+  it("建档收筛查：13–17 岁这时只要监护人的健康信息确认；别的年龄段要自己那一份", () => {
+    const teen = { ...ctx, age: "a13" };
+    expect(codes([rec("健康信息", "监护人", "H1-deepseek-境内")], teen, "收筛查")).toEqual([]);
+    expect(codes([rec("健康信息", "本人", "H1-deepseek-境内")], teen, "收筛查")).toEqual(["CONSENT_MISSING"]);
+    expect(codes([rec("健康信息", "监护人", "H1-deepseek-境内")], teen, "出课")).toHaveLength(3);
+  });
   it("《安全须知》变了（风险告知过期）：停课，不停助手；说清旧版本和新版本（按日期取最近一条）", () => {
     const rs = [rec("健康信息", "本人", "H1-deepseek-境内"), rec("风险告知", "本人", "R1-old2", { date: "2026-11-30" }), rec("风险告知", "本人", "R1-old1", { date: "2026-10-01" })];
     expect(codes(rs, ctx, "出课")).toEqual(["CONSENT_OUTDATED"]);

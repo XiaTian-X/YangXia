@@ -71,14 +71,6 @@ export function getOwnedThread(db: DatabaseSync, threadId: string, userId: strin
   return row;
 }
 
-/** 仅允许未绑档对话一次性绑定到新建档案，禁止已绑档对话被覆盖改绑。 */
-export function bindThreadProfile(db: DatabaseSync, threadId: string, profileId: string, now = new Date()): boolean {
-  const res = db
-    .prepare("UPDATE agent_threads SET profile_id = ?, updated_at = ? WHERE id = ? AND profile_id IS NULL")
-    .run(profileId, now.toISOString(), threadId);
-  return Number(res.changes ?? 0) === 1;
-}
-
 export function deleteThread(db: DatabaseSync, threadId: string, userId: string): void {
   getOwnedThread(db, threadId, userId);
   db.prepare("DELETE FROM agent_threads WHERE id = ? AND user_id = ?").run(threadId, userId);

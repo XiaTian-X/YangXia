@@ -26,7 +26,6 @@ export interface ToolContext {
   /** 用户确认提交时从待确认卡透传的档案乐观锁版本，防 TOCTOU 覆盖或静默抹除迟到冲突。 */
   expectedVersion?: number;
   confirmHook?: ConfirmationStageHook;
-  onBindProfile?: (profileId: string) => void;
 }
 
 export interface ToolExecutionResult {

@@ -1,17 +1,20 @@
 // 养夏自托管后端主入口（Node 24 + Hono + 内置 node:sqlite）。
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
-import { runAutoBackup } from "./backup/backup.ts";
+import { autoBackupTick } from "./backup/auto.ts";
+import { removeRestoreLeftovers, removeStaleTempDirs } from "./backup/backup.ts";
 import { loadConfig } from "./config.ts";
 import { createServerContext } from "./context.ts";
 import { fileSetupCode } from "./auth/setup-code.ts";
 import { loadOrCreateMasterKey } from "./crypto/master-key.ts";
-import { openDatabase } from "./db/database.ts";
+import { openServerDatabase } from "./db/open.ts";
 import { TemplatesManager } from "./templates/manager.ts";
 
 async function main() {
   const config = loadConfig();
-  const db = openDatabase(config.dbPath);
+  const db = openServerDatabase(config);
+  removeRestoreLeftovers(config.dbPath, db);
+  removeStaleTempDirs();
   const masterKey = loadOrCreateMasterKey(config.masterKeyPath);
   const templates = await TemplatesManager.create(config.templatesDir);
   const users = (db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n;
@@ -19,29 +22,11 @@ async function main() {
   const ctx = createServerContext({ db, config, templates, masterKey, setupCode: setup.store });
   const app = createApp(ctx);
 
-  // 可选定期自动加密备份检查（每 15 分钟检查一次是否达到配置间隔）
-  let lastAutoBackupMs = 0;
+  // 定期自动加密备份：每 15 分钟看一次到没到间隔，再按时间清过期的（网页上能开关；关掉了也清）
   const backupTimer = setInterval(async () => {
-    if (!config.backupPassphrase) return;
     try {
-      const curDb = ctx.getDb();
-      const enabledRow = curDb
-        .prepare("SELECT value_enc FROM app_settings WHERE key = 'backup.autoEnabled' AND is_secret = 0")
-        .get() as { value_enc: string } | undefined;
-      if (enabledRow?.value_enc !== "true") return;
-      const intervalRow = curDb
-        .prepare("SELECT value_enc FROM app_settings WHERE key = 'backup.intervalHours' AND is_secret = 0")
-        .get() as { value_enc: string } | undefined;
-      const keepRow = curDb
-        .prepare("SELECT value_enc FROM app_settings WHERE key = 'backup.keepCount' AND is_secret = 0")
-        .get() as { value_enc: string } | undefined;
-      const intervalMs = Math.max(1, Number(intervalRow?.value_enc) || 24) * 3_600_000;
-      const keepCount = Math.max(1, Number(keepRow?.value_enc) || 7);
-      const nowMs = Date.now();
-      if (nowMs - lastAutoBackupMs < intervalMs) return;
-      const res = await runAutoBackup(ctx.getDb(), config.backupDir, config.backupPassphrase, keepCount);
-      lastAutoBackupMs = nowMs;
-      console.log(`[yangxia-server] 自动加密备份完成：${res.filePath}`);
+      const res = await autoBackupTick({ getDb: () => ctx.getDb(), backupDir: config.backupDir, passphrase: config.backupPassphrase });
+      if (res.filePath) console.log(`[yangxia-server] 自动加密备份完成：${res.filePath}`);
     } catch (err) {
       console.error("[yangxia-server] 自动备份失败：", err);
     }

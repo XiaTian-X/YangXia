@@ -2,17 +2,19 @@
 // - 强制步数上限 maxSteps=8、单轮超时 90s、同一工具连续校验失败 3 次（含 SDK tool-error）自动熔断引导网页可视表单；
 // - SSE 断开或主动取消立即触发 AbortSignal 中断上游模型；
 // - 高危写入强制落两阶段确认卡，绑定 expectedVersion 乐观锁与防盲签 preview，确认时原子抢占 processing 防并发重放；
-// - 只读权限成员（13–17 岁及其他无 manage 权限代管成员）仅暴露安全只读工具；已绑档对话禁止调用 create_profile。
+// - 只读权限成员（13–17 岁及其他无 manage 权限代管成员）仅暴露安全只读工具；助手不建档（S1 决定 10：筛查不在确认之前发给服务商）。
+import type { DatabaseSync } from "node:sqlite";
 import { assertProfileAccess, canPerformOnProfile, isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
 import type { ServerContext } from "../context.ts";
 import { AppError } from "../db/lock.ts";
+import { consentChannel } from "../db/settings.ts";
+import { assertConsent } from "../domain/consent-ops.ts";
 import { buildSystemPrompt, type SkillName } from "./prompts/skills.ts";
 import { loadAgentLlmConfig } from "./runtime/config.ts";
 import type { AgentEvent, AgentMessage, AgentRuntime, AgentToolSpec } from "./runtime/interface.ts";
 import { VercelAiRuntime } from "./runtime/vercel-ai.ts";
 import {
   appendMessage,
-  bindThreadProfile,
   claimPendingConfirmation,
   cleanupExpiredThreads,
   createPendingConfirmation,
@@ -40,6 +42,20 @@ export interface RunAgentTurnOptions {
 }
 
 const activeThreadTurns = new Set<string>();
+const turnAborts = new Map<string, AbortController>();
+
+/** 中止绑着这份档案、正在生成回复的对话（撤回、删档案时用），返回中止了几个。 */
+export function abortTurnsForProfile(db: DatabaseSync, profileId: string): number {
+  const ids = (db.prepare("SELECT id FROM agent_threads WHERE profile_id = ?").all(profileId) as { id: string }[]).map((r) => r.id);
+  let n = 0;
+  for (const id of ids) {
+    const ac = turnAborts.get(id);
+    if (!ac) continue;
+    ac.abort("profile_withdrawn");
+    n++;
+  }
+  return n;
+}
 
 export function resolveAgentRuntime(ctx: ServerContext, override?: AgentRuntime): AgentRuntime {
   if (override) return override;
@@ -83,6 +99,18 @@ function loadConversationHistory(ctx: ServerContext, threadId: string): AgentMes
   return kept.reverse();
 }
 
+/**
+ * 助手能不能读这份档案、这个对话能不能再发消息（S1b）：健康信息没确认、换了服务商要重新确认、本人撤回了的都不行；
+ * 服务商在哪还没选的，也没法让人确认，先请管理员选。对话每轮会把历史重新发出去，所以拦在发消息，不只拦工具。
+ */
+export function assertAgentConsent(ctx: ServerContext, actor: AuthActor, profileId: string): void {
+  const db = ctx.getDb();
+  const meta = assertProfileAccess(db, actor, profileId, "read_basic");
+  const ch = consentChannel(db);
+  if (ch.provider && !ch.region) throw new AppError(409, "PROVIDER_REGION_REQUIRED", "管理员要先在系统设置里选大模型服务商在哪（境内、境外、本机），大家才知道档案摘要会发到哪里");
+  assertConsent(db, ctx.templates.current(), meta, "助手");
+}
+
 export async function* runAgentTurn(
   ctx: ServerContext,
   actor: AuthActor,
@@ -105,6 +133,7 @@ export async function* runAgentTurn(
       if (!canPerformOnProfile(actor, meta, "manage")) {
         readOnlyMode = true;
       }
+      assertAgentConsent(ctx, actor, thread.profile_id);
     }
 
     // 清理过期历史对话（排除当前活跃对话，杜绝外键级联崩流）
@@ -132,6 +161,7 @@ export async function* runAgentTurn(
 
     // 合并客户端断开信号、90s 单轮超时信号与熔断中止信号
     const turnAbort = new AbortController();
+    turnAborts.set(opts.threadId, turnAbort);
     const onParentAbort = () => turnAbort.abort(opts.signal.reason ?? "client_disconnected");
     if (opts.signal.aborted) turnAbort.abort("client_disconnected");
     else opts.signal.addEventListener("abort", onParentAbort, { once: true });
@@ -140,7 +170,6 @@ export async function* runAgentTurn(
       turnAbort.abort("turn_timeout");
     }, opts.turnTimeoutMs ?? AGENT_TURN_TIMEOUT_MS);
 
-    let currentProfileId = thread.profile_id;
     const consecutiveFailures = new Map<string, number>();
     const stagedConfirmations: Extract<AgentEvent, { type: "confirmation_required" }>[] = [];
     const guardState: { circuitBroken: { toolName: string; message: string } | null } = { circuitBroken: null };
@@ -165,9 +194,7 @@ export async function* runAgentTurn(
     const toolCtx: ToolContext = {
       actor,
       threadId: thread.id,
-      get profileId() {
-        return currentProfileId;
-      },
+      profileId: thread.profile_id,
       ctx,
       enforceTwoPhaseConfirm: true,
       confirmHook: {
@@ -194,22 +221,10 @@ export async function* runAgentTurn(
           return { confirmationId: row.id };
         },
       },
-      onBindProfile(newPid) {
-        if (currentProfileId !== null) return;
-        if (bindThreadProfile(ctx.getDb(), thread.id, newPid, ctx.now())) {
-          currentProfileId = newPid;
-        }
-      },
     };
 
-    // 工具裁剪：
-    // 1. 只读账号（青少年或仅具 read_basic 成员）仅暴露 readOnly=true 的 3 个安全工具；
-    // 2. 已绑档对话移除 create_profile，杜绝模型误创或覆盖改绑。
-    const allowedTools = ALL_BUSINESS_TOOLS.filter((t) => {
-      if (readOnlyMode && !t.readOnly) return false;
-      if (thread.profile_id !== null && t.name === "create_profile") return false;
-      return true;
-    });
+    // 工具裁剪：只读账号（青少年或仅具 read_basic 成员）仅暴露 readOnly=true 的 3 个安全工具
+    const allowedTools = ALL_BUSINESS_TOOLS.filter((t) => !readOnlyMode || t.readOnly);
 
     const wrappedTools: AgentToolSpec[] = allowedTools.map((def) => ({
       name: def.name,
@@ -350,6 +365,7 @@ export async function* runAgentTurn(
     }
   } finally {
     activeThreadTurns.delete(opts.threadId);
+    turnAborts.delete(opts.threadId);
   }
 }
 
@@ -370,7 +386,9 @@ export async function resolvePendingConfirmation(
     throw new AppError(409, "CONFIRMATION_PROFILE_MISMATCH", "确认卡与当前对话绑定的档案不一致，请重新发起操作");
   }
   if (row.profile_id) {
-    assertProfileAccess(db, actor, row.profile_id, "manage");
+    const meta = assertProfileAccess(db, actor, row.profile_id, "manage");
+    // 确认卡不再发给服务商，所以换了服务商不拦；缺健康信息确认、本人撤回了的不写
+    if (input.decision === "confirm") assertConsent(db, ctx.templates.current(), meta, "收筛查");
   }
   if (row.status !== "pending") {
     throw new AppError(409, "CONFIRMATION_ALREADY_HANDLED", `该确认卡已处理（当前状态：${row.status}）`);
@@ -403,6 +421,8 @@ export async function resolvePendingConfirmation(
   const def = BUSINESS_TOOL_MAP.get(row.tool_name);
   if (!def) {
     finishProcessingConfirmation(ctx.getDb(), row.id, "cancelled");
+    // 升级前留下的建档确认卡：助手不再建档
+    if (row.tool_name === "create_profile") throw new AppError(410, "TOOL_REMOVED", "助手不再建档：请到网页「家庭与档案」的建档向导里建");
     throw new AppError(500, "UNKNOWN_TOOL", `找不到工具：${row.tool_name}`);
   }
 
@@ -422,9 +442,6 @@ export async function resolvePendingConfirmation(
       ctx,
       enforceTwoPhaseConfirm: false,
       expectedVersion: row.expected_version ?? undefined,
-      onBindProfile(newPid) {
-        bindThreadProfile(ctx.getDb(), thread.id, newPid, now);
-      },
     };
     const result = await def.execute(parsed.data, commitCtx);
     if (!result.ok) {

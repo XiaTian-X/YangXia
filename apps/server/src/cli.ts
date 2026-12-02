@@ -7,7 +7,7 @@ import { decryptAndVerifyBackup, exportEncryptedBackup, writeRestoredSqliteFile 
 import { loadConfig } from "./config.ts";
 import { hashPassword, validatePassword } from "./crypto/password.ts";
 import { writeAuditLog } from "./db/audit.ts";
-import { openDatabase } from "./db/database.ts";
+import { openServerDatabase } from "./db/open.ts";
 import { withTransaction } from "./db/lock.ts";
 
 async function main() {
@@ -25,7 +25,7 @@ async function main() {
       console.error(`错误：${err}`);
       process.exit(2);
     }
-    const db = openDatabase(config.dbPath);
+    const db = openServerDatabase(config);
     try {
       const user = db.prepare("SELECT id, username FROM users WHERE username = ? COLLATE NOCASE").get(username) as
         | { id: string; username: string }
@@ -63,7 +63,7 @@ async function main() {
       console.error("用法：npm run server:cli -- backup-export <输出.yxbackup> <备份口令>");
       process.exit(2);
     }
-    const db = openDatabase(config.dbPath);
+    const db = openServerDatabase(config);
     try {
       const { buffer, strippedSecretCount } = await exportEncryptedBackup(db, passphrase);
       writeFileSync(outFile, buffer, { mode: 0o600 });
@@ -83,6 +83,8 @@ async function main() {
     const buf = readFileSync(inFile);
     const { sqliteBytes, header } = await decryptAndVerifyBackup(buf, passphrase);
     writeRestoredSqliteFile(config.dbPath, sqliteBytes);
+    // 恢复完马上打开一次：撤回过的档案按撤回记录再删一遍，不等服务启动
+    openServerDatabase(config).close();
     console.log(`已从 ${header.createdAt} 的加密备份恢复至 ${config.dbPath}（外部模型 API Key 需在系统设置页重新填写）。`);
     return;
   }

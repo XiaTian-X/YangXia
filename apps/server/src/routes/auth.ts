@@ -11,6 +11,7 @@ import {
   SESSION_COOKIE,
   setSessionCookie,
 } from "../auth/middleware.ts";
+import { requireClientVersion } from "../auth/client-version.ts";
 import { isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
 import type { ServerContext } from "../context.ts";
 import { hashPassword, validatePassword, verifyPassword } from "../crypto/password.ts";
@@ -145,6 +146,7 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
     }
 
     const body = LoginSchema.parse(await c.req.json());
+    if (body.kind === "mobile_account") requireClientVersion(c);
     const userKey = `user:${body.username.toLowerCase()}`;
     const userWait = ctx.authLimiter.check(userKey, nowMs);
     if (userWait !== null) {
@@ -206,6 +208,7 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
 
   app.post("/api/auth/pair", async (c) => {
     requireJsonContentType(c);
+    requireClientVersion(c);
     const now = ctx.now();
     const nowMs = now.getTime();
     const ip = getClientIp(c, ctx.config);

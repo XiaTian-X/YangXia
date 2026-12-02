@@ -4,9 +4,13 @@ import { z } from "zod";
 import { DECLARATION, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../auth/permissions.ts";
+import { requireClientVersion } from "../auth/client-version.ts";
+import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import type { CourseDbRow } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
+import { assertConsent, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
+import { withdrawalsPath } from "../domain/withdraw.ts";
 import { courseRowToEnvelope, submitMobileSessionOp, trainingWeekNow, updatePlaybackOp } from "../domain/profile-ops.ts";
 
 const MotionsBatchSchema = z.object({
@@ -32,6 +36,10 @@ const UpdatePlaybackSchema = z.object({
     countTiming: z.enum(["on-up", "on-rep"]).optional(),
   }),
 });
+
+/** 手机上只确认本人那一份（训练用的）；版本、在哪由服务端推。 */
+const MobileConsentSchema = z.object({ profileId: z.string().uuid().optional(), kind: z.enum(["风险告知", "健康信息"]), seenVersion: z.string().min(1).max(80) });
+const MobileWithdrawSchema = z.object({ profileId: z.string().uuid().optional() });
 
 function resolveTargetProfileId(actor: AuthActor, requested?: string | null): string {
   if (actor.sessionKind === "mobile_bound") {
@@ -73,7 +81,39 @@ export function registerMobileRoutes(
     });
   });
 
+  // 有记录的确认（S1b）：要哪几条、告知全文；在手机上确认本人那一份
+  app.get("/api/mobile/consents", (c) => {
+    const actor = c.get("actor");
+    const db = ctx.getDb();
+    const meta = assertProfileAccess(db, actor, resolveTargetProfileId(actor, c.req.query("profileId")), "read_basic");
+    return c.json({ declaration: DECLARATION, ...mobileConsent(db, ctx.templates.current(), actor, meta, { allNotices: true }) });
+  });
+
+  app.post("/api/mobile/consents", async (c) => {
+    const actor = c.get("actor");
+    const body = MobileConsentSchema.parse(await c.req.json());
+    const db = ctx.getDb();
+    const profileId = resolveTargetProfileId(actor, body.profileId);
+    assertProfileAccess(db, actor, profileId, "read_basic");
+    confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, profileId, { kind: body.kind, by: "本人", seenVersion: body.seenVersion }, ctx.now());
+    const meta = assertProfileAccess(db, actor, profileId, "read_basic");
+    return c.json({ ok: true, ...mobileConsent(db, ctx.templates.current(), actor, meta) }, 201);
+  });
+
+  // 本人在手机上撤回（决定 5）：立即停课、停助手；删档案在网页上做
+  app.post("/api/mobile/withdraw", async (c) => {
+    const actor = c.get("actor");
+    const body = MobileWithdrawSchema.parse(await c.req.json().catch(() => ({})));
+    const db = ctx.getDb();
+    const profileId = resolveTargetProfileId(actor, body.profileId);
+    assertProfileAccess(db, actor, profileId, "read_basic");
+    const res = requestWithdrawOp(db, withdrawalsPath(ctx.config.dataDir), actor, profileId, ctx.now());
+    abortTurnsForProfile(db, profileId);
+    return c.json({ ok: true, ...res });
+  });
+
   app.get("/api/mobile/today", (c) => {
+    requireClientVersion(c);
     const actor = c.get("actor");
     const db = ctx.getDb();
     const profileId = resolveTargetProfileId(actor, c.req.query("profileId"));
@@ -103,9 +143,13 @@ export function registerMobileRoutes(
       });
     }
 
-    const activeRows = db
-      .prepare("SELECT * FROM courses WHERE profile_id = ? AND status = 'active' ORDER BY segment DESC, week DESC, day ASC, half ASC")
-      .all(profileId) as unknown as CourseDbRow[];
+    // 缺确认（或者本人撤回了）：不给课，手机先显示确认页；换了服务商的不停课，只提示可以重新确认
+    const consent = mobileConsent(db, ctx.templates.current(), actor, meta);
+    const activeRows = consent.blocked
+      ? []
+      : (db
+          .prepare("SELECT * FROM courses WHERE profile_id = ? AND status = 'active' ORDER BY segment DESC, week DESC, day ASC, half ASC")
+          .all(profileId) as unknown as CourseDbRow[]);
     const invalidatedRows = db
       .prepare(
         "SELECT id, course_id, segment, week, day, half, part, parts, invalidated_reason, snapshot_hash, updated_at FROM courses WHERE profile_id = ? AND status = 'invalidated' ORDER BY updated_at DESC LIMIT 30",
@@ -134,6 +178,8 @@ export function registerMobileRoutes(
       },
       supported: true,
       declaration: DECLARATION,
+      consentRequired: consent.blocked ? consent.status : null,
+      consentSuggested: !consent.blocked && consent.status.items.some((i) => i.status !== "齐") ? consent.status : null,
       playback: profile.playback ?? {},
       // 每节课带上约几分钟（照本人的播放偏好排出的时间轴总长，向上取整），手机"今天"页显示
       activeCourses: activeRows.map((r) => {
@@ -169,6 +215,7 @@ export function registerMobileRoutes(
   });
 
   app.get("/api/mobile/courses/:id", (c) => {
+    requireClientVersion(c);
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
@@ -178,6 +225,7 @@ export function registerMobileRoutes(
     // 校验对该课程所属档案的访问权限（mobile_bound 必锁定 bound_profile_id）
     resolveTargetProfileId(actor, row.profile_id);
     const meta = assertProfileAccess(db, actor, row.profile_id, "read_basic");
+    assertConsent(db, ctx.templates.current(), meta, "出课");
     const payload = courseRowToEnvelope(row);
 
     const withTimeline = c.req.query("withTimeline") === "1";
