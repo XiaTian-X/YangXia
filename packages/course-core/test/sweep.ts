@@ -1,8 +1,10 @@
 // 枚举"能导出的所有情形"：导出快照（export-snapshot.ts）和全量导出测试（real-templates.test.ts）共用。
 // 范围：成品、段型、周、日、条件两边、轮次，以及这一天用到的每个器材选项、每个可用难度级、半量、轮换、65 岁以上的加项、
-// 起始期的培训期（含拆分）和培训期之后。
+// 起始期的培训期（含拆分）和培训期之后、从起始期升上来的稳定期照"培训期之后"的播放设置。
+// 档案走不到的组合不枚举（档案检查会拦）：不设直接进入的成品没有稳定期第 1 轮；减量段第 1 轮只在跨年龄段换版、
+// 上一个年龄段能得出减量结论时才有。
 import type { ExportInput, PlansData, PlanRow, ProductPlan, RulesData } from "../src/plan.ts";
-import { addOnDefs, allowedLevels, dayRows, maxWeek, startLevel } from "../src/plan.ts";
+import { addOnDefs, allowedLevels, dayRows, maxWeek, stableParam, startLevel } from "../src/plan.ts";
 import type { Manifest } from "../src/manifest.ts";
 import { PROFILE_FORMAT } from "../src/profile.ts";
 
@@ -31,6 +33,27 @@ const plus = (d: string, k: number) => new Date(new Date(`${d}T12:00:00Z`).getTi
 /** 这份成品"按器材选一个"的所有选项（含括号占位），按训练单顺序去重。 */
 export function chooseOptions(p: ProductPlan): string[] {
   return [...new Set(p.rows.filter((r) => r.trim.kind === "choose").flatMap((r) => r.moves))];
+}
+
+/** 有基础的人能直接进稳定期（稳定期第 1 轮）：和档案检查认的门槛一样，三个"有基础"参数都登记了。 */
+export function directEntry(rules: RulesData, code: string): boolean {
+  return ["有基础每周力量天数", "有基础俯卧撑级", "有基础俯卧撑次数"].every((n) => stableParam(rules, code, n) !== undefined);
+}
+
+/** 跨年龄段换版从哪个年龄段来（满 13、18、40、65 岁）。 */
+const AGE_BEFORE: Record<string, string> = { a13: "a06", a18: "a13", a40: "a18", a65: "a40" };
+
+/**
+ * 起始期减量段能不能是第 1 轮（这个年龄段还没练完过一轮）：减量段只由段末、周期末的结论开出来，同一个年龄段里前面一定练完过一轮
+ * （中途换场地、重来也照被换掉的那一段）；只有跨年龄段换版时段型照上一段的结论带过来，新年龄段才从第 1 轮算——
+ * 上一个年龄段的段末（起始期）或周期末（稳定期"训练没达标"）要能得出减量。6–12 岁没有减量结论，所以 13–17 岁的减量段至少是第 2 轮。
+ */
+export function reducedFirstRound(rules: RulesData, age: string): boolean {
+  const before = AGE_BEFORE[age];
+  const r = rules as { nextRound?: { next?: string; products?: string[] }[]; stable?: { nextCycle?: { next?: { type?: string }; products?: string[] }[] } };
+  const fromBefore = (products?: string[]) => (products ?? []).some((c) => c.split("·")[0] === before);
+  return !!before && ((r.nextRound ?? []).some((x) => x.next === "减量" && fromBefore(x.products))
+    || (r.stable?.nextCycle ?? []).some((x) => x.next?.type === "减量" && fromBefore(x.products)));
 }
 
 /** 档案的段：前面练完 round - 1 轮，这一段走到第 week 周。稳定期的 round 只分"直接进入"（1）和"从起始期升上来"（2）。 */
@@ -71,8 +94,10 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
     const last = maxWeek(stable ? "稳定" : "起始", rules);
     const options = chooseOptions(p);
     const addOns = stable ? addOnDefs(rules, p.code) : [];
+    const trained = ((rules as { training?: { products?: string[] } }).training?.products ?? []).includes(p.code);
     for (const type of Object.keys(p.segments)) {
-      for (const round of stable ? [1, 2] : [1, 2, 3]) {
+      for (const round of stable ? (directEntry(rules, p.code) ? [1, 2] : [2]) : [1, 2, 3]) {
+        if (type === "减量" && round === 1 && !reducedFirstRound(rules, p.age)) continue;
         for (let week = 1; week <= last; week++) {
           for (const day of p.segments[type].days) {
             for (const side of [true, false]) {
@@ -87,11 +112,13 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
               yield one("默认", base());
               yield one("半量", base(), { half: true });
               // 阶段 9：起始期培训期的内容（第 1 周是培训周，第 2–4 周是用完次数以后保留讲解的周）、培训期之后的播放设置
-              if (!stable && ((rules as { training?: { products?: string[] } }).training?.products ?? []).includes(p.code)) {
+              if (!stable && trained) {
                 yield one("培训期", base(), { training: { keep: true, group: "training" } });
                 yield one("培训期 半量", base(), { training: { keep: true, group: "training" }, half: true });
                 yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
               }
+              // 从起始期升上来的稳定期（第 2 轮）：起始期过了培训期的人照"培训期之后"的播放设置；直接进入的人没有过培训期
+              if (stable && trained && round === 2) yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
               if (rows.some((r) => r.trim.kind === "rotate")) yield one("轮换第 2 次", base(), { sessionsDone: 1 });
               const here = options.filter((o) => rows.some((r) => r.trim.kind === "choose" && r.moves.includes(o)));
               for (const o of here) yield one(`选项 ${o}`, { ...base(), choices: [o, ...options.filter((x) => x !== o)] });
