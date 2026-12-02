@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkCourse } from "../src/check.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
-import { dayRows, exportCourse, figureFor, maxWeek, NO_TEMPO_REASON } from "../src/plan.ts";
+import { dayRows, exportCourse, figureFor, maxWeek, NO_TEMPO_REASON, stableParam } from "../src/plan.ts";
 import { PROFILE_FORMAT } from "../src/profile.ts";
-import { sweepCases } from "./sweep.ts";
+import { directEntry, reducedFirstRound, sweepCases } from "./sweep.ts";
 
 const t = (await templatesDir()) ? await loadTemplates() : null;
 const START = "2025-01-06";
@@ -61,6 +61,26 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每份成品每段每周每
 describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用级", () => {
   const src = { plans: t!.plans!, rules: t!.rules!, manifest: t!.manifest };
   const cases = [...sweepCases(src)];
+
+  it("只枚举档案走得到的组合：稳定期第 1 轮只给能直接进入的，减量段第 1 轮只给跨年龄段换版来得了的；升上来的稳定期有培训期之后", () => {
+    const has = (product: string, part: string, variant?: string) => cases.some((c) => c.product === product && c.key.includes(part) && (!variant || c.variant === variant));
+    const trained = (src.rules as { training?: { products?: string[] } }).training?.products ?? [];
+    for (const [name, p] of Object.entries(src.plans.products)) {
+      if (p.phase === "稳定") {
+        // 档案检查认的门槛（三个"有基础"参数）和模板登记的"直接进入"是 / 否要一致
+        const dp = stableParam(src.rules, p.code, "直接进入");
+        if (dp) expect(directEntry(src.rules, p.code), `${name} 直接进入登记的是"${dp.value}"`).toBe(dp.value === "是");
+        expect(has(name, "|第1轮|"), `${name} 第 1 轮`).toBe(directEntry(src.rules, p.code));
+        expect(has(name, "|第2轮|", "培训期之后"), `${name} 第 2 轮培训期之后`).toBe(trained.includes(p.code));
+        expect(has(name, "|第1轮|", "培训期之后"), `${name} 第 1 轮（直接进入）没有过培训期`).toBe(false);
+      } else if (p.segments["减量"]) {
+        expect(has(name, "|减量|第1轮|"), `${name} 减量段第 1 轮`).toBe(reducedFirstRound(src.rules, p.age));
+      }
+    }
+    // 两种排除都真的起作用（模板改了导致一个都不排除，这里会提醒回头看枚举）
+    expect(Object.values(src.plans.products).some((p) => p.phase === "稳定" && !directEntry(src.rules, p.code))).toBe(true);
+    expect(Object.values(src.plans.products).some((p) => p.phase !== "稳定" && p.segments["减量"] && !reducedFirstRound(src.rules, p.age))).toBe(true);
+  });
 
   it("全部情形都能导出；标了可导出的动作都读得出节奏", () => {
     const bad: string[] = [];
