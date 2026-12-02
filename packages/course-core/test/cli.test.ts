@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ASSESS_FORMAT } from "../src/assess.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
+import { confirmAll } from "./helpers.ts";
 import { PROFILE_FORMAT } from "../src/profile.ts";
 import { REVIEW_FORMAT } from "../src/progress.ts";
 
@@ -33,6 +34,7 @@ function dir(name: string, product: string, extra: Record<string, any>, files: R
   const d = join(root, name);
   mkdirSync(join(d, "评估"), { recursive: true });
   writeFileSync(join(d, "档案.json"), JSON.stringify(p));
+  confirmAll(d, t!, p);
   for (const [f, v] of Object.entries(files)) writeFileSync(join(d, f), JSON.stringify(v));
   return d;
 }

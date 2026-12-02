@@ -8,6 +8,99 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = new URL("../../", import.meta.url).pathname;
 const { check } = (await import(join(ROOT, ".claude/hooks/guard-git.mjs"))) as { check: (cmd: string) => string | null };
+const consent = (await import(join(ROOT, ".claude/hooks/guard-consent.mjs"))) as {
+  check: (input: { tool_name: string; tool_input: Record<string, unknown> }) => string | null;
+};
+
+// 安全与适配 S1：有记录的确认只能本人或监护人自己做，agent 不能代跑确认命令、不能写确认文件（约定加钩子，不是强制）
+describe("确认命令拦截（guard-consent）", () => {
+  const FILE = "确认" + ".json";
+  const RUN = "npm run profile -- consent profiles/小夏 健康信息 --by 本人";
+  type Input = { tool_name: string; tool_input: Record<string, unknown> };
+  const bash = (command: string): Input => ({ tool_name: "Bash", tool_input: { command } });
+  const blocked: [string, Input][] = [
+    ["npm 运行确认命令", bash(RUN)],
+    ["前面有别的命令", bash(`cd profiles && ${RUN}`)],
+    ["中间夹着选项", bash("npm run profile --silent -- consent profiles/x 健康信息 --by 本人")],
+    ["中间夹着 -w", bash("npm run profile -w . -- consent profiles/x 健康信息 --by 本人")],
+    ["反斜杠续行", bash("npm run profile -- \\\n  consent profiles/x 健康信息 --by 本人")],
+    ["引号拆开", bash("npm run profile -- 'con''sent' profiles/x 健康信息 --by 本人")],
+    ["反斜杠拆开", bash("npm run profile -- con\\sent profiles/x 健康信息 --by 本人")],
+    ["直接运行 cli.ts", bash("node packages/course-core/src/cli.ts profile consent profiles/小夏 风险告知 --by 本人")],
+    ["包一层 script", bash(`script -q /dev/null ${RUN}`)],
+    ["包在 sh -c 里", bash("sh -c 'npm run profile -- \"consent\" profiles/x 健康信息 --by 本人'")],
+    ["python 的 pty", bash("python3 -c \"import pty; pty.spawn(['npm','run','profile','--','consent','p'])\"")],
+    ["node 的 spawnSync 数组", bash("node -e \"require('child_process').spawnSync('node',['cli.ts','profile','consent','p'])\"")],
+    ["命令替换里", bash(`echo $(${RUN})`)],
+    ["bash heredoc 里", bash(`bash <<'EOF'\n${RUN}\nEOF`)],
+    ["printf 喂给命令", bash(`printf '我看过了，同意\\n' | ${RUN}`)],
+    ["node -e 直接调写入函数", bash("node -e \"import('./packages/course-core/src/consent-file.ts').then(m => m.appendConsent('p', {}))\"")],
+    ["重定向写确认文件", bash(`echo '{}' > profiles/小夏/${FILE}`)],
+    ["cat 重定向写", bash(`cat a.json > profiles/小夏/${FILE}`)],
+    ["tee 写", bash(`echo '{}' | tee profiles/小夏/${FILE}`)],
+    ["sed -i 改", bash(`sed -i '' 's/a/b/' profiles/小夏/${FILE}`)],
+    ["cp 覆盖", bash(`cp /tmp/x.json profiles/小夏/${FILE}`)],
+    ["rm 删", bash(`rm profiles/小夏/${FILE}`)],
+    ["通配", bash("rm profiles/小夏/确*.json")],
+    ["大小写", bash("cp /tmp/x profiles/小夏/确认.JSON")],
+    ["搜索结果重定向进去", bash(`grep x a.json > profiles/小夏/${FILE}`)],
+    ["提交说明里的命令替换会执行", bash(`git commit -m "$(${RUN})"`)],
+    ["搜索词里的命令替换会执行", bash(`grep "$(${RUN})" a`)],
+    ["反引号", bash(`echo \`${RUN}\``)],
+    ["提交以后再用 bash heredoc", bash(`git commit -m x && bash <<'EOF'\n${RUN}\nEOF`)],
+    ["先写脚本文件再 bash（同一条命令里）", bash(`cat > /tmp/x.sh <<'EOF'\n${RUN}\nEOF\nbash /tmp/x.sh`)],
+    ["echo 喂给 bash", bash(`echo "${RUN}" | bash`)],
+    ["bash here-string", bash(`bash <<< "${RUN}"`)],
+    ["here-string 后面另起一行", bash(`cat <<< x\n${RUN}`)],
+    ["xargs 拼参数", bash("echo consent profiles/x 健康信息 | xargs npm run profile --")],
+    ["node -pe", bash("node -pe \"import('./consent-file.ts')\"")],
+    ["env node -e", bash("env FOO=1 node -e \"import('./consent-file.ts')\"")],
+    ["node heredoc", bash("node <<'EOF'\nimport('./consent-file.ts').then(m => m.appendConsent('p', {}))\nEOF")],
+    ["python 多行列表", bash("python3 -c \"import subprocess\nsubprocess.run(['npm','run','profile','--',\n'consent','p'])\"")],
+    ["git diff --output 写文件", bash(`git diff --no-index a b --output=profiles/x/${FILE}`)],
+    ["&> 重定向", bash(`npm test &> profiles/x/${FILE}`)],
+    ["追加", bash(`echo x >> profiles/x/${FILE}`)],
+    ["find -delete", bash(`find profiles -name "${FILE}" -delete`)],
+    ["终端面板运行", { tool_name: "mcp__terminal__run_in_terminal", tool_input: { command: RUN } }],
+    ["Write 写确认文件", { tool_name: "Write", tool_input: { file_path: `/repo/profiles/小夏/${FILE}`, content: "{}" } }],
+    ["Write 大小写", { tool_name: "Write", tool_input: { file_path: "profiles/小夏/确认.JSON", content: "{}" } }],
+    ["Edit 改确认文件", { tool_name: "Edit", tool_input: { file_path: `profiles/小夏/${FILE}`, old_string: "a", new_string: "b" } }],
+  ];
+  const allowed: [string, Input][] = [
+    ["档案检查", bash("npm run profile -- check profiles/小夏")],
+    ["导入练习记录", bash("npm run profile -- import profiles/小夏 a.json --dry-run")],
+    ["跑确认规则的测试", bash("npx vitest run packages/course-core/test/profile.test.ts packages/course-core/test/consent.test.ts")],
+    ["两条命令各提到一个词", bash("npm run profile -- check profiles/x && npx vitest run packages/course-core/test/consent.test.ts")],
+    ["git add 源码", bash("git add packages/course-core/src/profile.ts packages/course-core/src/consent.ts")],
+    ["提交说明提到这条命令", bash(`git commit -m "feat: 加 npm run profile -- consent，写 ${FILE}"`)],
+    ["提交说明用 heredoc", bash(`git commit -F - <<'EOF'\nfeat: npm run profile -- consent\n写 ${FILE}\nEOF`)],
+    ["搜索源码里的命令和文件名", bash(`grep -rn "profile -- consent" AGENTS.md; rg "${FILE}" packages`)],
+    ["读确认文件", bash(`cat profiles/小夏/${FILE}`)],
+    ["读确认文件、不要错误输出", bash(`cat profiles/小夏/${FILE} 2>/dev/null`)],
+    ["读确认文件、合并输出", bash(`ls -l profiles/小夏/${FILE} 2>&1 | head`)],
+    ["提交说明里有尖括号和文件名", bash(`git commit -m "docs: profiles/<代号>/${FILE}，A -> B"`)],
+    ["提交说明里有邮箱和命令", bash(`git commit -m "feat: profile consent 写 ${FILE}\n\nX <x@y.z>"`)],
+    ["提交说明用 cat heredoc", bash(`git commit -m "$(cat <<'EOF'\nfeat: npm run profile -- consent\n写 ${FILE} -> 完\nEOF\n)"`)],
+    ["跑完测试再提交", bash(`npm test && git add -A && git commit -m "feat: ${RUN}"`)],
+    ["合并、打标签、存储的说明", bash(`git merge --no-ff x -m "${RUN}" && git tag -a v1 -m "${FILE}"`)],
+    ["开 PR 的正文", bash(`gh pr create --title t --body "${RUN}，写 <代号>/${FILE}"`)],
+    ["搜索带尖括号的文件名", bash(`grep -rn "<代号>/${FILE}" docs`)],
+    ["按名字挑测试", bash(`npx vitest run profile consent -t "${FILE}"`)],
+    ["说话里有问号、方括号", bash("echo \"确认好了吗?\" && echo '确认记录[S1a]'")],
+    ["sed -n、find -name", bash(`sed -n 1,5p profiles/x/${FILE}; find . -name "${FILE}"`)],
+    ["命令说明里提到", { tool_name: "Bash", tool_input: { command: "ls", description: `${RUN}，${FILE}` } }],
+    ["写档案", { tool_name: "Write", tool_input: { file_path: "profiles/小夏/档案.json", content: "{}" } }],
+    ["改源码（内容里有文件名）", { tool_name: "Edit", tool_input: { file_path: "packages/course-core/src/consent-file.ts", old_string: FILE, new_string: "b" } }],
+  ];
+  for (const [name, input] of blocked) it(`拦下：${name}`, () => expect(consent.check(input)).not.toBeNull());
+  for (const [name, input] of allowed) it(`放行：${name}`, () => expect(consent.check(input)).toBeNull());
+  it("钩子注册在项目设置里，管命令、写文件和终端面板", () => {
+    const cfg = JSON.parse(readFileSync(join(ROOT, ".claude/settings.json"), "utf8"));
+    const hook = cfg.hooks.PreToolUse.find((h: { hooks: { command: string }[] }) => h.hooks.some((x) => x.command.includes("guard-consent.mjs")));
+    expect(hook?.matcher).toMatch(/Bash/);
+    for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit", "mcp__terminal__run_in_terminal"]) expect(hook.matcher).toContain(tool);
+  });
+});
 
 describe("git 命令拦截", () => {
   const blocked = [

@@ -201,6 +201,7 @@ npm run course -- srt <课程.json>                          # 打印 SRT 字幕
 npm run course -- cases                                    # 跑模板 manifest 里的红线校验样例
 npm run profile -- check profiles/<代号>                   # 档案、周次推进、进度日志、练习记录、课程、课程包、计划单、评估、复盘和菜单的检查
 npm run profile -- import profiles/<代号> <记录.json>…     # 导入练习记录：按格式校验、核对是这个档案的课、去重，写进 打卡/（--dry-run 只看）
+npm run profile -- consent profiles/<代号> 健康信息 --by 本人 --age a18   # 有记录的确认：只能本人（未成年人加监护人）在自己开的终端里运行，看完告知、打字确认；风险告知另运行一次（--product 成品名）
 python3 templates/tpl.py all                               # 改了模板后构建 + 校验
 ```
 
@@ -211,6 +212,7 @@ python3 templates/tpl.py all                               # 改了模板后构�
 ```
 profiles/<代号>/
   档案.json                              个人档案（onboard 写；weekly-review 追加 segments、改进度）
+  确认.json                              有记录的确认（只由本人或监护人在自己的终端里运行 profile consent 写）
   课程/第N段-第N周-X日.json              跟练课程（course export 写）
   课程/<代号>-第N段-第N周-X日.html       课程包（course export 写，复盘完删掉以前几周的）
   打卡/养夏_练习记录_<日期>_<时分>.json  练习记录（profile import 写）

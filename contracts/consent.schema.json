@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yangxia.consents/1",
+  "title": "养夏有记录的确认（命令行）",
+  "description": "命令行档案的确认记录：profiles/<代号>/确认.json，只由本人（或监护人）在自己开的终端里运行 npm run profile -- consent 写，agent 不能写、不能改（钩子拦）。服务端不用这个文件，存在单独的 consents 表里。版本、谁要确认、拦在哪见 docs/安全与适配 S1 细化方案（有记录的确认、撤回和删除）.md。属于个人数据，不提交。",
+  "type": "object",
+  "required": ["schema", "records"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "yangxia.consents/1" },
+    "records": {
+      "type": "array",
+      "description": "每确认一次追加一条，各版本都留；同一种、同一个人、同一个版本不重复记。",
+      "items": {
+        "type": "object",
+        "required": ["kind", "version", "by", "via", "date"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["风险告知", "健康信息"] },
+          "version": {
+            "type": "string",
+            "pattern": "^[RH]\\d+-",
+            "description": "确认时的版本。风险告知：R<文字版本>-<这份成品《安全须知》一节规整后的 32 位哈希>（换成品而内容一样的不变）；健康信息：H<文字版本>-命令行（服务端是服务商和地区）。"
+          },
+          "by": { "enum": ["本人", "监护人"], "description": "成年人本人；6–12 岁监护人；13–17 岁监护人和本人各一条。" },
+          "via": { "enum": ["网页", "网页·当面", "手机", "命令行"], "description": "命令行写的都是 命令行。" },
+          "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "确认那天（档案时区）。" },
+          "product": { "type": "string", "description": "当时的成品（只作证据，不进版本）；菜单的风险告知是 全家餐饮模板。" },
+          "templateVersion": { "type": "string", "description": "当时的模板版本（只作证据）。" }
+        }
+      }
+    }
+  }
+}

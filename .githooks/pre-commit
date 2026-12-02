@@ -43,6 +43,8 @@ CONTENT = [
 ]
 # 声明自己是个人档案 / 练习记录的数据文件（JSON 的 "schema": "…"，含压成一行的 {"schema":…}；或 Markdown 开头的 schema: …）
 PERSONAL = re.compile(rb'(^|[\n{,])\s*"?schema"?\s*:\s*"?yangxia\.(profile|session|review|assessment)/')
+# 主仓库扩展：命令行的确认记录（安全与适配 S1）
+PERSONAL_CONSENTS = re.compile(rb'(^|[\n{,])\s*"?schema"?\s*:\s*"?yangxia\.consents/')
 TEMPLATE_DIRS = ("content/", "tools/", "dist/")   # 模板仓库：改了这些就要跑 tpl.py check
 
 
@@ -92,6 +94,8 @@ def main():
                 problems.append(f"{path}：内容里像是有{what}")
         if not path.startswith(FIXTURE_PREFIXES) and PERSONAL.search(blob):
             problems.append(f"{path}：这是个人档案或练习记录，只能放在 profiles/（不提交）")
+        if not path.startswith(FIXTURE_PREFIXES) and PERSONAL_CONSENTS.search(blob):
+            problems.append(f"{path}：这是有记录的确认（个人数据），只能放在 profiles/（不提交）")
     problems += template_checks(paths)
     if problems:
         print("提交前检查没通过：", file=sys.stderr)
