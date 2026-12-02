@@ -109,7 +109,8 @@ export type ConsentChannel =
 export function healthVersion(c: ConsentChannel): string {
   if (c.channel === "命令行") return `H${HEALTH_TEXT_VERSION}-命令行`;
   if (!c.provider) return `H${HEALTH_TEXT_VERSION}-无`;
-  return `H${HEALTH_TEXT_VERSION}-${c.provider}-${c.region ?? "未声明"}`;
+  // 自己填了地址的：地址换了就是换了一家，哈希进版本
+  return `H${HEALTH_TEXT_VERSION}-${c.provider}${c.label ? `.${hash(c.label)}` : ""}-${c.region ?? "未声明"}`;
 }
 
 // ---------- 谁要确认 ----------
@@ -159,13 +160,22 @@ function matches(r: ConsentRecord, need: ConsentNeed, scope: ConsentScope): bool
   return need.kind === "健康信息" || (r.product === MENU_PRODUCT) === (scope === "菜单");
 }
 
+/**
+ * 这一版确认算不算数：一样就算；现在没有大模型服务商（H…-无）的，确认过发给哪一家的都算——
+ * 取消服务商、恢复备份后没有服务商，不让已有的确认失效。
+ */
+function satisfies(version: string, want: string): boolean {
+  const none = /^(H\d+-)无$/.exec(want);
+  return version === want || (!!none && version.startsWith(none[1]) && version !== `${none[1]}命令行`);
+}
+
 /** 缺哪几条：同一种、同一个人（风险告知还要同一件事），有一条是现在的版本就算齐。 */
 export function consentGaps(records: readonly ConsentRecord[], ctx: ConsentContext): ConsentGap[] {
   const out: ConsentGap[] = [];
   for (const need of requiredConsents(ctx.age, { managed: ctx.managed })) {
     const want = need.kind === "风险告知" ? ctx.riskVersion : ctx.healthVersion;
     const mine = records.filter((r) => matches(r, need, ctx.scope));
-    if (want && mine.some((r) => r.version === want)) continue;
+    if (want && mine.some((r) => satisfies(r.version, want))) continue;
     const base = { ...need, scope: ctx.scope, want };
     if (!mine.length) out.push({ ...base, status: "缺" });
     else out.push({ ...base, status: "过期", have: [...mine].sort((a, b) => a.date.localeCompare(b.date)).pop()!.version });
@@ -177,7 +187,7 @@ export function consentGaps(records: readonly ConsentRecord[], ctx: ConsentConte
  * 拦在哪（S1 细化方案 3.5）：
  * - 出课：课程、计划单、段末和周期末评估、开下一段、菜单——缺或过期的风险告知、缺健康信息都拦；健康信息过期（换了服务商）不拦（决定 7）。
  * - 助手：助手读这份档案、绑档案的对话发消息——健康信息缺或过期都拦。
- * - 收筛查：建档时收筛查——缺健康信息拦。
+ * - 收筛查：建档时收筛查——缺健康信息拦；未成年人这时只要监护人的（13–17 岁本人那一份可以之后在手机上确认，没确认前不出课）。
  */
 export type ConsentGate = "出课" | "助手" | "收筛查";
 
@@ -185,6 +195,7 @@ export type ConsentGate = "出课" | "助手" | "收筛查";
 export function blockingGaps(records: readonly ConsentRecord[], ctx: ConsentContext, gate: ConsentGate): ConsentGap[] {
   return consentGaps(records, ctx).filter((g) => {
     if (g.kind === "风险告知") return gate === "出课" && g.want !== null;
+    if (gate === "收筛查") return g.status === "缺" && (ctx.age !== "a13" || g.by === "监护人");
     return gate === "助手" || g.status === "缺";
   });
 }
@@ -321,7 +332,9 @@ export function healthNoticeText(o: { audience: ConsentBy; age: string; channel:
       name
         ? `发给谁：配置了大模型助手。和助手对话时，你说的话和档案摘要（包括筛查、训练条件这类健康信息）会发给「${name}」（${c.region ?? "在哪没有声明"}）。`
         : "发给谁：没有配置大模型，不发给任何人。",
-      "不想用了可以撤回：撤回就删掉档案和记录，自动备份到期清掉。删不到的：已经发给大模型服务商的内容、别人手里的手动备份；不绑档案的助手对话要自己在对话页删；已经下到手机上的课，手机联网之前还能打开。",
+      "不想用了可以撤回：在手机上撤回，马上停课、停助手；在网页上撤回并删除，档案、课程、练习记录、复盘、评估和绑这份档案的助手对话都删掉，自动备份到期清掉。",
+      "删了以后还留着的：什么时候确认、什么时候撤回、看的是哪一版告知、谁操作的，还有档案和账号的编号（没有代号，没有健康内容）。",
+      "删不到的：已经发给大模型服务商的内容、别人手里的手动备份、以前从命令行导入时的原文件；不绑档案的助手对话要自己在对话页删；家里别人的档案、全家菜单里写到的；已经下到手机上的课，手机联网之前还能打开；硬盘、快照这一层做不到物理擦除。",
     );
   }
   if (o.age === "a06" || o.age === "a13") lines.push("", o.audience === "监护人" ? "孩子的信息由你（监护人）确认。" : "你的监护人也要确认。");

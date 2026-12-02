@@ -14,8 +14,50 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA busy_timeout = 5000;");
+  // 删掉的内容用 0 覆盖（S1b 撤回并删除要擦掉）；只对当前连接有效，每次打开都要设，用 ON 不用 FAST（FAST 会留在空闲页里）
+  db.exec("PRAGMA secure_delete = ON;");
+  const before = appliedVersions(db);
   runMigrations(db);
+  if (dbPath !== ":memory:") scrubOnce(db, before.size === 0);
   return db;
+}
+
+/** 擦过一次的标记：在它之前（没开 secure_delete 的版本）删的东西会留在空闲页里。 */
+const SCRUBBED_KEY = "system.secureDeleteSince";
+
+/**
+ * 第一次升到带 secure_delete 的这一版：重排一次，清掉以前删的东西留在空闲页里的内容（新库什么都没有，只记标记）。
+ * 没擦成的（磁盘不够、被占用）不记标记，下次打开再擦。
+ */
+function scrubOnce(db: DatabaseSync, fresh: boolean): void {
+  if (db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(SCRUBBED_KEY)) return;
+  if (!fresh && !scrub(db)) {
+    console.warn("[yangxia-server] 清理以前删过的内容没做成（磁盘空间不够，或者数据库被占用）：下次启动再做");
+    return;
+  }
+  db.prepare("INSERT INTO app_settings (key, value_enc, iv, tag, is_secret, updated_at) VALUES (?, '5', '', '', 0, ?) ON CONFLICT(key) DO NOTHING").run(SCRUBBED_KEY, new Date().toISOString());
+}
+
+function appliedVersions(db: DatabaseSync): Set<number> {
+  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
+  if (!has) return new Set();
+  return new Set((db.prepare("SELECT version FROM schema_migrations").all() as { version: number }[]).map((r) => r.version));
+}
+
+/**
+ * 擦掉删过的内容：重排整个库（VACUUM），再把 WAL 并进主文件、截断。
+ * 返回擦干净没有：磁盘空间不够（重排要和库差不多大的空间）、别的连接占着的是没有——不抛错，删除本身已经做完了。
+ * 文件系统层面（SSD、写时复制、快照）做不到物理擦除，告知里照实写。
+ */
+export function scrub(db: DatabaseSync): boolean {
+  try {
+    db.exec("VACUUM;");
+    const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE);").get() as { busy?: number } | undefined;
+    return (r?.busy ?? 0) === 0;
+  } catch (err) {
+    console.warn("[yangxia-server] 擦除没做成：", err instanceof Error ? err.message : err);
+    return false;
+  }
 }
 
 export function runMigrations(db: DatabaseSync): void {

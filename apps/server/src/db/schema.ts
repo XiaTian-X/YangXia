@@ -271,4 +271,39 @@ CREATE UNIQUE INDEX idx_courses_active_unique
   WHERE status = 'active';
 `,
   },
+  {
+    // 安全与适配 S1b：有记录的确认（不放进档案，各版本都留）、撤回记录（和数据目录的 withdrawals.jsonl 对照，跟着备份走）
+    version: 5,
+    name: "005_consents_and_withdrawals",
+    sql: `
+CREATE TABLE consents (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('风险告知', '健康信息')),
+  scope TEXT NOT NULL DEFAULT '训练' CHECK (scope IN ('训练', '菜单')),
+  version TEXT NOT NULL,
+  by_whom TEXT NOT NULL CHECK (by_whom IN ('本人', '监护人')),
+  via TEXT NOT NULL CHECK (via IN ('网页', '网页·当面', '手机')),
+  actor_user_id TEXT,
+  session_kind TEXT NOT NULL,
+  product TEXT,
+  template_version TEXT,
+  consent_date TEXT NOT NULL,
+  withdrawn_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_consents_profile ON consents(profile_id, kind);
+CREATE TABLE withdrawals (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('删除', '撤回请求', '恢复')),
+  profile_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  actor_user_id TEXT,
+  member_user_id TEXT,
+  scrubbed_at TEXT
+);
+CREATE INDEX idx_withdrawals_profile ON withdrawals(profile_id, at);
+ALTER TABLE profiles ADD COLUMN withdraw_requested_at TEXT;
+`,
+  },
 ];

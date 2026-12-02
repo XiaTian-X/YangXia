@@ -44,6 +44,10 @@ import { generatePairingCode, newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow, type DocumentDbRow } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
+import { removeRestoreLeftovers } from "../backup/backup.ts";
+import { assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
+import { memberToDelete, withdrawalsPath, withdrawProfile } from "../domain/withdraw.ts";
+import { abortTurnsForProfile } from "../agent/service.ts";
 import {
   appendProgressLogOp,
   archiveSegmentOp,
@@ -62,12 +66,26 @@ import {
   updateProfileOp,
 } from "../domain/profile-ops.ts";
 
+/** 建档时看过告知、确认了的；版本、在哪确认由服务端推，不收客户端的。 */
+const ConsentInputSchema = z.object({
+  kind: z.enum(["风险告知", "健康信息"]),
+  by: z.enum(["本人", "监护人"]),
+  scope: z.enum(["训练", "菜单"]).optional(),
+  /** 代管的人：本人在场、自己看完了告知。 */
+  inPerson: z.boolean().optional(),
+  /** 看的是哪一版告知（告知接口给的）：看过以后变了的不收。 */
+  seenVersion: z.string().min(1).max(80),
+});
+
+const WithdrawSchema = z.object({ code: z.string().min(1).max(40) });
+
 const CreateProfileSchema = z.object({
   profile: z.record(z.string(), z.unknown()),
   timezone: z.string().min(1).max(64).optional(),
   isManaged: z.boolean().optional(),
   memberUserId: z.string().uuid().nullable().optional(),
   initialAssessment: z.record(z.string(), z.unknown()).optional(),
+  consents: z.array(ConsentInputSchema).max(8).optional(),
 });
 
 const UpdateProfileSchema = z.object({
@@ -131,6 +149,7 @@ const CreateFromIntakeSchema = z.object({
   initialAssessment: z.record(z.string(), z.unknown()).optional(),
   isManaged: z.boolean().optional(),
   memberUserId: z.string().uuid().nullable().optional(),
+  consents: z.array(ConsentInputSchema).max(8).optional(),
 });
 
 const ProgressLogSchema = z.object({
@@ -273,6 +292,7 @@ export function registerProfileRoutes(
       declaration: DECLARATION,
       profiles: rows.map((r) => {
         const parsed = JSON.parse(r.profile_json) as Record<string, any>;
+        const canManage = canPerformOnProfile(actor, r, "manage");
         return {
           id: r.id,
           code: r.code,
@@ -286,8 +306,10 @@ export function registerProfileRoutes(
           version: r.version,
           hasConflict: r.has_conflict === 1,
           conflict: r.conflict_json ? JSON.parse(r.conflict_json) : null,
-          canManage: canPerformOnProfile(actor, r, "manage"),
+          canManage,
           currentSegment: currentSegment(parsed),
+          consentMissing: canManage ? consentStatus(db, ctx.templates.current(), actor, r).items.filter((i) => i.scope === "训练" && i.status !== "齐").length : 0,
+          withdrawRequestedAt: r.withdraw_requested_at,
           updatedAt: r.updated_at,
           createdAt: r.created_at,
         };
@@ -322,6 +344,7 @@ export function registerProfileRoutes(
         isManaged: body.isManaged,
         memberUserId: body.memberUserId,
         ...(body.initialAssessment ? { initialAssessment: body.initialAssessment } : {}),
+        consents: body.consents,
       },
       ctx.now(),
     );
@@ -370,11 +393,54 @@ export function registerProfileRoutes(
       version: meta.version,
       hasConflict: meta.has_conflict === 1,
       conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+      withdrawRequestedAt: meta.withdraw_requested_at,
       canManage: true,
       profile,
       updatedAt: meta.updated_at,
       createdAt: meta.created_at,
     });
+  });
+
+  // 有记录的确认（S1b）。告知全文：建档向导里档案还没建，也用这一个（只带年龄段、成品名，不带个人信息）
+  app.get("/api/consents/notice", (c) => {
+    const q = z
+      .object({ kind: z.enum(["风险告知", "健康信息"]), audience: z.enum(["本人", "监护人"]), age: z.enum(["a06", "a13", "a18", "a40", "a65"]), product: z.string().max(60).optional(), scope: z.enum(["训练", "菜单"]).optional() })
+      .parse({ kind: c.req.query("kind"), audience: c.req.query("audience"), age: c.req.query("age"), product: c.req.query("product"), scope: c.req.query("scope") });
+    return c.json({ declaration: DECLARATION, notice: consentNotice(ctx.getDb(), ctx.templates.current(), q) });
+  });
+
+  app.get("/api/profiles/:id/consents", (c) => {
+    const actor = c.get("actor");
+    const db = ctx.getDb();
+    const meta = assertProfileAccess(db, actor, c.req.param("id"), "read_basic");
+    return c.json({ declaration: DECLARATION, status: consentStatus(db, ctx.templates.current(), actor, meta, { allNotices: true }) });
+  });
+
+  app.post("/api/profiles/:id/consents", async (c) => {
+    const actor = c.get("actor");
+    const id = c.req.param("id");
+    const body = ConsentInputSchema.parse(await c.req.json());
+    const db = ctx.getDb();
+    assertProfileAccess(db, actor, id, "read_basic");
+    const done = confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, id, body, ctx.now());
+    const meta = assertProfileAccess(db, actor, id, "read_basic");
+    return c.json({ ok: true, ...done, status: consentStatus(db, ctx.templates.current(), actor, meta) }, 201);
+  });
+
+  // 撤回并删除：独立成年人本人；代管档案和未成年人档案由管理员或 owner 照本人、监护人的要求。只在网页上，要输代号
+  app.post("/api/profiles/:id/withdraw", async (c) => {
+    const actor = c.get("actor");
+    const id = c.req.param("id");
+    const body = WithdrawSchema.parse(await c.req.json());
+    const db = ctx.getDb();
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    if (actor.sessionKind !== "web") throw new AppError(403, "WITHDRAW_ON_WEB", "删除档案要在网页上做；手机上可以先撤回同意、停用");
+    if (body.code.trim() !== meta.code) throw new AppError(400, "WITHDRAW_CODE_MISMATCH", "输入的代号和档案的代号不一样，没有删除");
+    const aborted = abortTurnsForProfile(db, id);
+    const member = memberToDelete(db, id);
+    const res = withdrawProfile(db, withdrawalsPath(ctx.config.dataDir), { profileId: id, actorUserId: actor.userId, actorSessionId: actor.sessionId, now: ctx.now() });
+    const left = removeRestoreLeftovers(ctx.config.dbPath, db);
+    return c.json({ ok: true, deletedMember: member !== null && res.deletedMemberUserId === member, abortedTurns: aborted, scrubbed: res.scrubbed && left.length === 0 });
   });
 
   app.patch("/api/profiles/:id", async (c) => {
@@ -422,6 +488,7 @@ export function registerProfileRoutes(
     if (meta.age === "a06") {
       throw new AppError(400, "UNSUPPORTED_FOR_MOBILE", "6–12 岁家长版无手机跟练课程，无需生成手机绑定码");
     }
+    assertNotWithdrawn(meta);
     const now = ctx.now();
     const code = generatePairingCode();
     const codeHash = sha256Hex(code);
@@ -727,6 +794,7 @@ export function registerProfileRoutes(
     const courseRows = db
       .prepare("SELECT * FROM courses WHERE profile_id = ? AND status IN ('active', 'invalidated') ORDER BY updated_at DESC LIMIT 40")
       .all(id) as unknown as CourseDbRow[];
+    const showCourses = (actor.sessionKind === "web" && canPerformOnProfile(actor, meta, "manage")) || !mobileConsent(db, snap, actor, meta).blocked;
     const recentSessions = db
       .prepare(
         "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
@@ -746,7 +814,8 @@ export function registerProfileRoutes(
       days,
       pickGroupsByDay,
       dayPreview: meta.age === "a06" ? {} : schedulePreview(db, snap, id, ctx.now()),
-      activeCourses: courseRows.filter((r) => r.status === "active").map(courseRowToEnvelope),
+      // 排课页给管的人看，课照列；别的人、手机上，缺确认的和取课一样不给
+      activeCourses: showCourses ? courseRows.filter((r) => r.status === "active").map(courseRowToEnvelope) : [],
       invalidatedCourses: courseRows
         .filter((r) => r.status === "invalidated")
         .map((r) => ({

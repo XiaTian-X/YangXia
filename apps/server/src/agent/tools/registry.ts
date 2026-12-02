@@ -16,7 +16,6 @@ import {
   inspectEndSummary,
   isValidTimeZone,
   PROFILE_FORMAT,
-  resolveTimeZone,
   REVIEW_FORMAT,
   screeningFor,
   type Issue,
@@ -28,7 +27,6 @@ import {
   appendProgressLogOp,
   archiveSegmentOp,
   auditProfileForMutation,
-  createProfileOp,
   generatePlanSheetOp,
   nextSegmentOptionsOp,
   openNextSegmentOp,
@@ -46,7 +44,7 @@ const DATE_STR = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 function requireBoundProfileId(tctx: ToolContext): string {
   if (!tctx.profileId) {
-    throw new AppError(400, "NO_PROFILE_BOUND", "当前对话尚未绑定档案：请先通过建档工具创建档案，或在网页端切换到目标档案");
+    throw new AppError(400, "NO_PROFILE_BOUND", "当前对话尚未绑定档案：请在网页的建档向导里建档，或者切换到目标档案再开对话");
   }
   return tctx.profileId;
 }
@@ -346,111 +344,7 @@ const readTemplateSectionTool: BusinessToolDef<{ docName: string; query?: string
   },
 };
 
-// ---------- 写入域 1：建档（仅未绑档对话可用；含医生同意声明时强制两阶段确认卡） ----------
-
-function profileHasDoctorClearance(p: Obj): boolean {
-  if (p?.screening?.doctorCleared === true) return true;
-  if (Array.isArray(p?.weightClear) && p.weightClear.length > 0) return true;
-  if (Array.isArray(p?.cardioClear) && p.cardioClear.length > 0) return true;
-  if (Array.isArray(p?.addClear) && p.addClear.length > 0) return true;
-  if (Array.isArray(p?.dietByPro) && p.dietByPro.length > 0) return true;
-  return false;
-}
-
-const createProfileTool: BusinessToolDef<{
-  profile: Record<string, unknown>;
-  timezone?: string;
-  isManaged?: boolean;
-}> = {
-  name: "create_profile",
-  description: "新建个人或家庭代管档案（仅未绑定档案的建档对话可调用）：自动执行全套规则与筛查门禁；若含医生同意标记（doctorCleared: true 等）须走确认卡。",
-  parameters: z.object({
-    profile: z.record(z.string(), z.unknown()).describe("完整档案对象（含 code/stage/age/venue/product/startDate/segments/screening 等）"),
-    timezone: z.string().optional().describe("IANA 时区，默认 Asia/Shanghai"),
-    isManaged: z.boolean().optional().describe("是否管理员代管子档案（仅管理员可设 true）"),
-  }),
-  async execute(args, tctx) {
-    try {
-      if (tctx.profileId !== null) {
-        return {
-          ok: false,
-          code: "THREAD_ALREADY_BOUND",
-          message: "当前对话已绑定档案，禁止在已绑档对话中另建或改绑档案；请新建独立建档对话或在网页端创建",
-        };
-      }
-      const raw = args.profile as Obj;
-      const needsConfirm = profileHasDoctorClearance(raw);
-      const commit = (): ToolExecutionResult => {
-        const db = tctx.ctx.getDb();
-        const res = createProfileOp(
-          db,
-          tctx.ctx.templates.current(),
-          tctx.actor,
-          {
-            profile: args.profile,
-            timezone: args.timezone,
-            isManaged: args.isManaged,
-          },
-          tctx.ctx.now(),
-        );
-        tctx.onBindProfile?.(res.id);
-        return {
-          ok: true,
-          data: { profileId: res.id, version: res.version, code: res.profile.code, warnings: res.warnings },
-        };
-      };
-
-      if (!needsConfirm) return commit();
-
-      return stageOrCommit(
-        tctx,
-        this.name,
-        null,
-        `确认新建档案「${String(raw.code ?? "")}」（含医生同意标记）`,
-        args,
-        () => {
-          const db = tctx.ctx.getDb();
-          if (args.isManaged && tctx.actor.role !== "admin") {
-            throw new AppError(403, "FORBIDDEN", "只有管理员可以创建代管子档案");
-          }
-          const tz = resolveTimeZone(args.timezone ?? raw.timezone, raw);
-          if (!isValidTimeZone(tz)) throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${tz}`);
-          const candidate: Obj = { ...raw, schema: PROFILE_FORMAT, timezone: tz };
-          const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(String(candidate.code ?? ""));
-          if (dup) throw new AppError(409, "PROFILE_CODE_CONFLICT", "该档案代号不可用，请更换其他代号");
-          const snap = tctx.ctx.templates.current();
-          const issues = auditProfileForMutation(
-            { profile: candidate, timeZone: tz, sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] },
-            snap,
-            tctx.ctx.now(),
-          );
-          if (issues.some((i) => i.level === "error")) {
-            throw new AppError(422, "PROFILE_VALIDATION_FAILED", "档案未通过规则校验", { issues });
-          }
-          const sc = summarizeScreening(candidate.screening);
-          return {
-            summary: `确认新建档案「${String(candidate.code)}」（${String(candidate.product)}，医生同意：${sc.doctorCleared ? `是，日期 ${String(sc.doctorDate ?? "未填")}` : "否"}）`,
-            preview: {
-              action: "create_profile",
-              code: candidate.code,
-              product: candidate.product,
-              age: candidate.age,
-              screening: sc,
-              weightClear: candidate.weightClear ?? null,
-              cardioClear: candidate.cardioClear ?? null,
-              addClear: candidate.addClear ?? null,
-              dietByPro: candidate.dietByPro ?? null,
-            },
-            warnings: issues.filter((i) => i.level === "warning"),
-          };
-        },
-        commit,
-      );
-    } catch (err) {
-      return wrapToolError(err);
-    }
-  },
-};
+// 助手不建档（S1 决定 10）：筛查不在确认之前发给服务商，建档走网页向导
 
 // ---------- 写入域 2a–2e：受控档案更新（拆为 5 个扁平强类型子工具） ----------
 
@@ -1293,7 +1187,6 @@ export const ALL_BUSINESS_TOOLS: BusinessToolDef<any>[] = [
   getIntakeAndBedtimeTool,
   inspectAssessmentTool,
   readTemplateSectionTool,
-  createProfileTool,
   updateScreeningAndDoctorTool,
   updateProgressLogTool,
   updateConditionsAndChoicesTool,

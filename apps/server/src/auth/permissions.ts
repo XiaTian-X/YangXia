@@ -36,6 +36,10 @@ const MOBILE_BOUND_WHITELIST: { method: string; pattern: RegExp }[] = [
   { method: "POST", pattern: /^\/api\/mobile\/motions\/batch$/ },
   { method: "POST", pattern: /^\/api\/mobile\/sessions$/ },
   { method: "PATCH", pattern: /^\/api\/mobile\/playback$/ },
+  // 有记录的确认、撤回（S1b）：只能是本人那一份，由 consentActor 按会话认
+  { method: "GET", pattern: /^\/api\/mobile\/consents$/ },
+  { method: "POST", pattern: /^\/api\/mobile\/consents$/ },
+  { method: "POST", pattern: /^\/api\/mobile\/withdraw$/ },
 ];
 
 export function isAllowedForMobileBound(method: string, path: string): boolean {

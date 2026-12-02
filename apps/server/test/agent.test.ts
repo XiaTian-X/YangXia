@@ -178,7 +178,7 @@ describe("阶段 3：SDK 隔离与 Agent 元信息/加密配置", () => {
   });
 });
 
-describe("阶段 3：Mock LLM 全流程（建档 -> 确认卡评估 -> 排课 -> 周复盘 -> 家庭菜单）", () => {
+describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘 -> 家庭菜单）", () => {
   it("跑通建档筛查拦截、高危评估两阶段确认（覆盖伪造结论）、排课发布、周复盘推进与家庭菜单红线", async () => {
     let scriptStep: (req: AgentTurnRequest) => AsyncIterable<AgentEvent> = async function* () {
       yield { type: "done", finishReason: "stop", text: "" };
@@ -189,102 +189,47 @@ describe("阶段 3：Mock LLM 全流程（建档 -> 确认卡评估 -> 排课 ->
     });
     const manifest = srv.ctx.templates.current().manifest;
 
-    // 1a. 先在一个独立建档对话验证：缺筛查被拦、筛查有“是”可建档但被禁发课，且已绑档对话严禁二次 create_profile 覆盖改绑
-    const waitDocThreadId = (
-      await (
-        await srv.req("/api/agent/threads", {
-          method: "POST",
-          cookie,
-          csrf: true,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ skill: "onboard", title: "待医审建档" }),
-        })
-      ).json()
-    ).thread.id as string;
+    const post = (path: string, body: unknown, extra: Record<string, unknown> = {}) =>
+      srv.req(path, { method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...extra });
+    const newThread = async (body: Record<string, unknown>) => (await (await post("/api/agent/threads", body)).json()).thread.id as string;
 
+    // 1a. 建档说明的对话：助手不建档（S1 决定 10：筛查不在确认之前发给服务商），只能查问卷、成品、上床时间
     const toolResults: Record<string, any> = {};
     scriptStep = async function* (req) {
-      const getIntake = req.tools.find((t) => t.name === "get_intake_and_bedtime")!;
-      const createProfile = req.tools.find((t) => t.name === "create_profile")!;
-      const pubCourse = req.tools.find((t) => t.name === "publish_course")!;
-
-      toolResults.intake = await getIntake.execute({ age: "a18", stage: "18–39 岁", wake: "07:00" });
-
-      // 缺少安全筛查 -> 必拦截
-      const missingScreenProfile = makeA18HomeProfile(manifest, "缺筛查");
-      delete (missingScreenProfile as any).screening;
-      toolResults.missingScreenCreate = await createProfile.execute({ profile: missingScreenProfile });
-
-      // 筛查有“是”但没医生同意 -> 允许保存建档但带警告，且绝不允许发课
-      const yesScreenProfile = makeA18HomeProfile(manifest, "待医审", {
-        screening: {
-          ...screeningAllNo(manifest, "a18", "2026-11-02", false),
-          answers: screeningAllNo(manifest, "a18", "2026-11-02", false).answers.map((a, idx) =>
-            idx === 0 ? { ...a, answer: "是" } : a,
-          ),
-        },
-      });
-      toolResults.yesScreenCreate = await createProfile.execute({ profile: yesScreenProfile });
-      toolResults.blockedPublishBeforeDoctor = await pubCourse.execute({ week: 1, day: "A" });
-
-      // 已绑档对话内再次调 create_profile -> 必返 THREAD_ALREADY_BOUND 杜绝改绑
-      toolResults.rebindBlocked = await createProfile.execute({ profile: makeA18HomeProfile(manifest, "试图改绑") });
-
-      yield { type: "done", finishReason: "stop", text: "待医审建档测试完成。" };
+      toolResults.toolNames = req.tools.map((t) => t.name);
+      toolResults.intake = await req.tools.find((t) => t.name === "get_intake_and_bedtime")!.execute({ age: "a18", stage: "18–39 岁", wake: "07:00" });
+      yield { type: "done", finishReason: "stop", text: "请到网页的建档向导里建档。" };
     };
-    const r0 = await srv.req(`/api/agent/threads/${waitDocThreadId}/messages`, {
-      method: "POST",
-      cookie,
-      csrf: true,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "测试筛查与防改绑" }),
-    });
+    const r0 = await post(`/api/agent/threads/${await newThread({ skill: "onboard", title: "建档说明" })}/messages`, { text: "帮我建档" });
     expect(r0.status).toBe(200);
     await readSseEvents(r0);
+    expect(toolResults.toolNames).not.toContain("create_profile");
     expect(toolResults.intake.ok).toBe(true);
     expect(toolResults.intake.data.bedtime).toBeTruthy();
-    expect(toolResults.missingScreenCreate.ok).toBe(false);
-    expect(toolResults.yesScreenCreate.ok).toBe(true);
-    expect(toolResults.yesScreenCreate.data.warnings.length).toBeGreaterThan(0);
-    expect(toolResults.blockedPublishBeforeDoctor.ok).toBe(false);
-    expect(toolResults.rebindBlocked.ok).toBe(false);
-    expect(toolResults.rebindBlocked.code).toBe("THREAD_ALREADY_BOUND");
 
-    // 1b. 新建主流程建档对话并正常建档「小夏」
-    const tRes = await srv.req("/api/agent/threads", {
-      method: "POST",
-      cookie,
-      csrf: true,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ skill: "onboard", title: "首次建档" }),
-    });
-    expect(tRes.status).toBe(201);
-    const threadId = (await tRes.json()).thread.id as string;
-
+    // 筛查有"是"、医生没同意：能建档，但助手发不了课；缺筛查的建不了
+    const noScreen = makeA18HomeProfile(manifest, "缺筛查") as Record<string, unknown>;
+    delete noScreen.screening;
+    expect((await post("/api/profiles", { profile: noScreen })).status).toBe(422);
+    const waitDoc = await (
+      await post("/api/profiles", {
+        profile: makeA18HomeProfile(manifest, "待医审", {
+          screening: { ...screeningAllNo(manifest, "a18", "2026-11-02", false), answers: screeningAllNo(manifest, "a18", "2026-11-02", false).answers.map((a, idx) => (idx === 0 ? { ...a, answer: "是" } : a)) },
+        }),
+      })
+    ).json();
+    expect(waitDoc.warnings.length).toBeGreaterThan(0);
     scriptStep = async function* (req) {
-      const createProfile = req.tools.find((t) => t.name === "create_profile")!;
-      const okProfile = makeA18HomeProfile(manifest, "小夏");
-      toolResults.okCreate = await createProfile.execute({ profile: okProfile });
-      yield { type: "text_delta", text: `${DECLARATION}\n已为您建档「小夏」。` };
-      yield { type: "done", finishReason: "stop", text: `${DECLARATION}\n已为您建档「小夏」。` };
+      toolResults.blockedPublishBeforeDoctor = await req.tools.find((t) => t.name === "publish_course")!.execute({ week: 1, day: "A" });
+      yield { type: "done", finishReason: "stop", text: "先问医生。" };
     };
+    await readSseEvents(await post(`/api/agent/threads/${await newThread({ profileId: waitDoc.id, skill: "course-export" })}/messages`, { text: "发课" }));
+    expect(toolResults.blockedPublishBeforeDoctor.ok).toBe(false);
+    expect(toolResults.blockedPublishBeforeDoctor.code).not.toBe("CONSENT_REQUIRED");
 
-    const r1 = await srv.req(`/api/agent/threads/${threadId}/messages`, {
-      method: "POST",
-      cookie,
-      csrf: true,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "帮我建档，早上 7 点起床" }),
-    });
-    expect(r1.status).toBe(200);
-    const ev1 = await readSseEvents(r1);
-    expect(ev1.some((e) => e.event === "done")).toBe(true);
-    expect(toolResults.okCreate.ok).toBe(true);
-    const profileId = toolResults.okCreate.data.profileId as string;
-
-    // 核对 thread 已自动绑定到新档案
-    const tDetail = await (await srv.req(`/api/agent/threads/${threadId}`, { cookie })).json();
-    expect(tDetail.thread.profileId).toBe(profileId);
+    // 1b. 网页建好「小夏」，再在这份档案下开对话
+    const profileId = (await (await post("/api/profiles", { profile: makeA18HomeProfile(manifest, "小夏") })).json()).id as string;
+    const threadId = await newThread({ profileId, skill: "general", title: "小夏" });
 
     // 3. 高危操作：提交入门评估（模型故意伪造 conclusion） -> 必须生成确认卡且此时数据库尚未落库！
     scriptStep = async function* (req) {
@@ -864,20 +809,14 @@ describe("阶段 3 复审回归：迁移保数据、长对话窗口、TOCTOU 乐
     expect(observedLastMessage).toBe("这是第 61 条最新用户消息");
   });
 
-  it("确认卡 TOCTOU 乐观锁、防盲签 preview、医生同意建档拦截、65+ 防跌倒确认卡、SDK tool-error 熔断与异常脱敏", async () => {
-    let mode: "doctorCreate" | "toctou" | "seniorNoFall" | "sdkToolError" | "rawErrorLeak" = "doctorCreate";
+  it("确认卡 TOCTOU 乐观锁、防盲签 preview、65+ 防跌倒确认卡、SDK tool-error 熔断与异常脱敏", async () => {
+    let mode: "toctou" | "seniorNoFall" | "sdkToolError" | "rawErrorLeak" = "seniorNoFall";
     const results: Record<string, any> = {};
     const { srv, cookie } = await setupAdmin({
       now: new Date("2026-11-02T03:00:00.000Z"),
       agentRuntimeFactory: () =>
         createMockRuntime(async function* (req) {
-          if (mode === "doctorCreate") {
-            const create = req.tools.find((t) => t.name === "create_profile")!;
-            results.docCreate = await create.execute({
-              profile: makeA65Profile(srv.ctx.templates.current().manifest, "长辈甲"),
-            });
-            yield { type: "done", finishReason: "stop", text: "请确认 65+ 医生同意建档。" };
-          } else if (mode === "toctou") {
+          if (mode === "toctou") {
             const upScreen = req.tools.find((t) => t.name === "update_screening_and_doctor")!;
             results.card = await upScreen.execute({ cardioClear: [{ date: "2026-11-02" }] });
             yield { type: "done", finishReason: "stop", text: "请确认更新有氧医生同意。" };
@@ -902,42 +841,23 @@ describe("阶段 3 复审回归：迁移保数据、长对话窗口、TOCTOU 乐
     });
     const manifest = srv.ctx.templates.current().manifest;
 
-    // 1. 建档含 doctorCleared: true 必须强制落确认卡（含防盲签 preview）
+    // 1. 65 岁以上的档案在网页上建（助手不建档）
+    const seniorPid = (
+      await (
+        await srv.req("/api/profiles", {
+          method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profile: makeA65Profile(manifest, "长辈甲") }),
+        })
+      ).json()
+    ).id as string;
     const tDocId = (
       await (
         await srv.req("/api/agent/threads", {
-          method: "POST",
-          cookie,
-          csrf: true,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ skill: "onboard" }),
+          method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profileId: seniorPid, skill: "course-export" }),
         })
       ).json()
     ).thread.id as string;
-
-    const rDoc = await srv.req(`/api/agent/threads/${tDocId}/messages`, {
-      method: "POST",
-      cookie,
-      csrf: true,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "给 65 岁长辈建档（医生已同意）" }),
-    });
-    const evDoc = await readSseEvents(rDoc);
-    const docConfirmEv = evDoc.find((e) => e.event === "confirmation_required");
-    expect(docConfirmEv).toBeTruthy();
-    expect(docConfirmEv!.data.preview.screening.doctorCleared).toBe(true);
-    expect(results.docCreate.pendingConfirmation).toBe(true);
-
-    // 确认前未落库；确认后落库并绑定到 tDocId
-    const confirmDoc = await srv.req(`/api/agent/threads/${tDocId}/confirm`, {
-      method: "POST",
-      cookie,
-      csrf: true,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirmationId: results.docCreate.confirmationId, decision: "confirm" }),
-    });
-    expect(confirmDoc.status).toBe(200);
-    const seniorPid = (await confirmDoc.json()).result.data.profileId as string;
 
     // 2. 65+ 传 confirmedNoFall: true 必须强制落确认卡，防模型代确认
     mode = "seniorNoFall";

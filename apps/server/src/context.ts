@@ -4,7 +4,8 @@ import type { ServerConfig } from "./config.ts";
 import { AUTH_LIMIT_POLICY, PAIR_LIMIT_POLICY, RateLimiter } from "./auth/rate-limit.ts";
 import { atomicStageRestoreSqliteFile } from "./backup/backup.ts";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "./crypto/password.ts";
-import { openDatabase } from "./db/database.ts";
+import { openServerDatabase } from "./db/open.ts";
+import { applyWithdrawals, withdrawalsPath } from "./domain/withdraw.ts";
 import { AppError } from "./db/lock.ts";
 import type { AgentRuntime } from "./agent/runtime/interface.ts";
 import { memorySetupCode, type SetupCodeStore } from "./auth/setup-code.ts";
@@ -68,6 +69,7 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
       try {
         if (opts.onRestoreDb) {
           currentDb = opts.onRestoreDb(sqliteBytes, currentDb);
+          applyWithdrawals(currentDb, withdrawalsPath(opts.config.dataDir));
           return;
         }
         if (opts.config.dbPath === ":memory:") {
@@ -78,12 +80,12 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
         const staged = atomicStageRestoreSqliteFile(opts.config.dbPath, sqliteBytes);
         try {
           // 2. 打开并校验新库成功后再删除 .bak
-          currentDb = openDatabase(opts.config.dbPath);
+          currentDb = openServerDatabase(opts.config);
           staged.commit();
         } catch (err) {
           // 3. 若打开新库失败，立刻回滚 .bak 并重开原库，确保服务永不处于悬空已关闭状态
           staged.rollback();
-          currentDb = openDatabase(opts.config.dbPath);
+          currentDb = openServerDatabase(opts.config);
           throw err;
         }
       } finally {

@@ -1,5 +1,8 @@
 // v1.0.0 迁移导入、换机可用加密备份/恢复与系统加密设置端点。
 import { Hono } from "hono";
+import type { BackupStatusResponse } from "../api/contracts.ts";
+import { autoBackupFiles } from "../backup/auto.ts";
+import { backupSettings, checkSettingsPatch, consentChannel } from "../db/settings.ts";
 import { z } from "zod";
 import { isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
 import { decryptAndVerifyBackup, exportEncryptedBackup, RESTORE_NOTICE_TEXT, runAutoBackup } from "../backup/backup.ts";
@@ -169,6 +172,18 @@ export function registerOpsRoutes(
     return c.json({ ok: true, fileName: res.filePath.split("/").pop(), prunedCount: res.pruned.length });
   });
 
+  // 定期备份的现状：配没配口令（不显示口令）、开没开、上次什么时候、目录里有几份
+  app.get("/api/admin/backup/status", (c) => {
+    requireAdmin(c.get("actor"));
+    const files = autoBackupFiles(ctx.config.backupDir);
+    return c.json({
+      passphraseConfigured: !!ctx.config.backupPassphrase,
+      ...backupSettings(ctx.getDb()),
+      files: files.length,
+      newest: files.at(-1) ? new Date(files.at(-1)!.at).toISOString() : null,
+    } satisfies BackupStatusResponse);
+  });
+
   // 换机可用加密备份恢复
   app.post("/api/admin/backup/restore", async (c) => {
     const actor = c.get("actor");
@@ -228,6 +243,7 @@ export function registerOpsRoutes(
       updated_at: string;
     }[];
     return c.json({
+      channel: consentChannel(db),
       settings: rows.map((r) =>
         r.is_secret === 1
           ? { key: r.key, isSecret: true, configured: true, updatedAt: r.updated_at }
@@ -244,8 +260,13 @@ export function registerOpsRoutes(
     const now = ctx.now();
     const nowIso = now.toISOString();
     const updatedKeys: string[] = [];
+    const cleared = checkSettingsPatch(db, body.items);
 
     withTransaction(db, () => {
+      for (const key of cleared) {
+        db.prepare("DELETE FROM app_settings WHERE key = ?").run(key);
+        updatedKeys.push(key);
+      }
       for (const item of body.items) {
         updatedKeys.push(item.key);
         if (item.value === null) {
@@ -279,6 +300,6 @@ export function registerOpsRoutes(
       });
     });
 
-    return c.json({ ok: true, updatedKeys });
+    return c.json({ ok: true, updatedKeys, channel: consentChannel(db) });
   });
 }

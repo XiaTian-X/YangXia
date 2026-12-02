@@ -7,7 +7,7 @@ import { assertProfileAccess, canPerformOnProfile, isTeenMemberAccount, type Aut
 import type { ServerContext } from "../context.ts";
 import { AGENT_DISCLOSURE, MIN_MODEL_REQUIREMENT, type SkillName } from "../agent/prompts/skills.ts";
 import { loadAgentLlmConfig } from "../agent/runtime/config.ts";
-import { resolveAgentRuntime, resolvePendingConfirmation, runAgentTurn } from "../agent/service.ts";
+import { assertAgentConsent, resolveAgentRuntime, resolvePendingConfirmation, runAgentTurn } from "../agent/service.ts";
 import {
   createThread,
   deleteThread,
@@ -17,6 +17,7 @@ import {
   listThreads,
 } from "../agent/store/threads.ts";
 import { AppError } from "../db/lock.ts";
+import { consentChannel } from "../db/settings.ts";
 
 const CreateThreadSchema = z.object({
   profileId: z.string().uuid().nullable().optional(),
@@ -68,7 +69,9 @@ export function registerAgentRoutes(
     } catch {
       configured = false;
     }
+    const ch = consentChannel(db);
     return c.json({
+      providerRegion: ch.region,
       configured: configured || !!ctx.agentRuntimeFactory,
       provider,
       model,
@@ -168,6 +171,7 @@ export function registerAgentRoutes(
       if (!isTeenMemberAccount(db, actor) && !canPerformOnProfile(actor, meta, "read_basic")) {
         throw new AppError(403, "FORBIDDEN", "无权访问该档案");
       }
+      assertAgentConsent(ctx, actor, thread.profile_id);
     }
     assertAgentQuota(actor.userId, ctx.now().getTime());
     const runtimeOverride = ctx.agentRuntimeFactory ? ctx.agentRuntimeFactory() : undefined;

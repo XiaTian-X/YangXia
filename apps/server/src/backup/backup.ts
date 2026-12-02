@@ -5,18 +5,22 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "../crypto/password.ts";
@@ -311,7 +315,14 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
   const tempStage = `${targetDbPath}.restore-${rand}.tmp`;
   const backupOld = `${targetDbPath}.pre-restore-${rand}.bak`;
 
-  writeFileSync(tempStage, sqliteBytes, { mode: 0o600 });
+  // 先落盘再改名：断电时正式库不会是一个空文件
+  const fd = openSync(tempStage, "w", 0o600);
+  try {
+    writeFileSync(fd, sqliteBytes);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   const hadOriginal = existsSync(targetDbPath);
   try {
     if (hadOriginal) {
@@ -321,6 +332,7 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
       if (existsSync(targetDbPath + suffix)) unlinkSync(targetDbPath + suffix);
     }
     renameSync(tempStage, targetDbPath);
+    fsyncDir(dir);
     try {
       chmodSync(targetDbPath, 0o600);
     } catch {
@@ -351,6 +363,83 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
       }
     },
   };
+}
+
+const leftovers = (dbPath: string, mark: string) =>
+  dbPath === ":memory:" || !existsSync(dirname(dbPath)) ? [] : readdirSync(dirname(dbPath)).filter((f) => f.startsWith(`${basename(dbPath)}.${mark}-`)).map((f) => join(dirname(dbPath), f));
+
+/** 改名落盘（有的文件系统不支持对目录 fsync：不支持就算了）。 */
+function fsyncDir(dir: string): void {
+  try {
+    const fd = openSync(dir, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 恢复到一半断电：正式库已经挪成 .bak、新库还没放上去（或者是个空文件）的，把 .bak 放回来，不然会开出一个空库。 */
+export function recoverInterruptedRestore(dbPath: string): boolean {
+  if (dbPath === ":memory:" || (existsSync(dbPath) && statSync(dbPath).size > 0)) return false;
+  const bak = leftovers(dbPath, "pre-restore").filter((f) => statSync(f).size > 0).sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs).at(-1);
+  if (!bak) return false;
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
+  renameSync(bak, dbPath);
+  fsyncDir(dirname(dbPath));
+  return true;
+}
+
+/** 删得掉的删，删不掉的只说一声（返回没删掉的）。 */
+function removeQuietly(paths: string[]): string[] {
+  return paths.filter((f) => {
+    try {
+      rmSync(f, { recursive: true, force: true });
+      return false;
+    } catch (err) {
+      console.warn(`[yangxia-server] 清不掉 ${f}：`, err instanceof Error ? err.message : err);
+      return true;
+    }
+  });
+}
+
+/**
+ * 恢复中断时留在数据库旁边的旧库、临时库里有完整的旧内容：清掉。
+ * 正式库要像样（有账号、完整性查得过）才清——不然那个 .bak 可能是唯一的一份。返回没清掉的。
+ */
+export function removeRestoreLeftovers(dbPath: string, db: DatabaseSync): string[] {
+  if (dbPath === ":memory:" || !existsSync(dbPath)) return [];
+  const found = [...leftovers(dbPath, "pre-restore"), ...leftovers(dbPath, "restore")];
+  if (!found.length) return [];
+  const users = (db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n;
+  const ok = (db.prepare("PRAGMA quick_check;").get() as { quick_check?: string } | undefined)?.quick_check === "ok";
+  if (users === 0 || !ok) {
+    console.warn(`[yangxia-server] 数据库旁边有上次恢复备份留下的文件，现在的库${users === 0 ? "没有账号" : "完整性有问题"}，先不清：${found.map((f) => basename(f)).join("、")}`);
+    return found;
+  }
+  return removeQuietly(found);
+}
+
+/** 备份、恢复用的临时目录，正常做完就删；断电留下的（超过一小时）启动时清掉。 */
+export function removeStaleTempDirs(now = Date.now(), root = tmpdir()): string[] {
+  try {
+    const old = readdirSync(root)
+      .filter((f) => f.startsWith("yangxia-bkp-") || f.startsWith("yangxia-restore-"))
+      .map((f) => join(root, f))
+      .filter((f) => {
+        try {
+          return now - statSync(f).mtimeMs > 3_600_000;
+        } catch {
+          return false;
+        }
+      });
+    return removeQuietly(old);
+  } catch {
+    return [];
+  }
 }
 
 /** 离线 CLI 使用的简单原子落盘接口。 */

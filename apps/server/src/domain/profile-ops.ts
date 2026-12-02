@@ -48,8 +48,9 @@ import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
-import { AppError, withProfileLock, withTransaction } from "../db/lock.ts";
+import { AppError, withProfileLock, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { assertConsent, assertLinkableMember, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
 
 type Obj = Record<string, any>;
 
@@ -157,6 +158,8 @@ export interface CreateProfileInput {
   isManaged?: boolean;
   memberUserId?: string | null;
   initialAssessment?: Obj;
+  /** 建档时看过告知、确认了的（S1b）：谁、在哪、版本都由服务端按会话推，不信客户端。助手、迁移不带。 */
+  consents?: ConfirmInput[];
 }
 
 export function createProfileOp(
@@ -247,14 +250,7 @@ export function createProfileOp(
   }
 
   return withTransaction(db, () => {
-    if (input.memberUserId) {
-      const m = db.prepare("SELECT id, disabled_at FROM users WHERE id = ?").get(input.memberUserId) as
-        | { id: string; disabled_at: string | null }
-        | undefined;
-      if (!m || m.disabled_at) {
-        throw new AppError(404, "MEMBER_NOT_FOUND", "关联的成员账号不存在或已停用");
-      }
-    }
+    if (input.memberUserId) assertLinkableMember(db, actor, actor.userId, input.memberUserId);
 
     const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(profile.code);
     if (dup) {
@@ -294,6 +290,11 @@ export function createProfileOp(
         nowIso,
       );
     }
+
+    // 先有健康信息的确认，才收筛查这些健康信息（S1b）；不够就整个不建
+    const meta = db.prepare("SELECT * FROM profiles WHERE id = ?").get(id) as unknown as ProfileRowMeta;
+    for (const c of input.consents ?? []) insertConsentInTx(db, templates, actor, meta, c, now);
+    assertConsent(db, templates, meta, "收筛查");
 
     writeAuditLog(db, {
       actorUserId: actor.userId,
@@ -394,14 +395,7 @@ export function updateProfileOp(
       if (meta.is_managed !== 1 || actor.role !== "admin") {
         throw new AppError(403, "FORBIDDEN", "只有管理员可修改代管档案关联成员");
       }
-      if (input.memberUserId !== null) {
-        const m = db.prepare("SELECT id, disabled_at FROM users WHERE id = ?").get(input.memberUserId) as
-          | { id: string; disabled_at: string | null }
-          | undefined;
-        if (!m || m.disabled_at) {
-          throw new AppError(404, "MEMBER_NOT_FOUND", "关联的成员账号不存在或已停用");
-        }
-      }
+      if (input.memberUserId !== null && input.memberUserId !== meta.member_user_id) assertLinkableMember(db, actor, meta.owner_user_id, input.memberUserId);
       nextMemberUserId = input.memberUserId;
     }
 
@@ -521,6 +515,9 @@ export function submitAssessmentOp(
     const rawRecord: Obj = { ...input.record, schema: ASSESS_FORMAT };
     delete rawRecord.conclusion;
     const kind = String(rawRecord.kind ?? "");
+    if (kind === "段末" || kind === "周期末") assertConsent(db, templates, meta, "出课");
+    // 本人撤回了、还没删的：不再收新的身体测量；触发评估（摔倒、生病这类）照收
+    else if (kind !== "触发") assertNotWithdrawn(meta);
     const logicalPath = uniqueAssessmentPath(db, profileId, String(rawRecord.date ?? ""), kind, input.logicalPath);
     const ev = evaluateAssessment(state.bundle, templates, kind, { name: logicalPath, raw: rawRecord }, { now });
     if (ev.error) {
@@ -809,6 +806,7 @@ export function generatePlanSheetOp(
   now = new Date(),
 ) {
   return withProfileLock(db, profileId, expectedVersion, (meta) => {
+    assertConsent(db, templates, meta, "出课");
     const state = loadProfileState(db, profileId);
     const res = generateProfileSheet(state.bundle, templates, { now });
     const errs = onlyErrors(res.issues);
@@ -905,6 +903,7 @@ export function saveDocumentOp(
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
     const cleanTitle = input.title.trim().replace(/[/\\]+/g, "-").slice(0, 80);
     if (!cleanTitle) throw new AppError(400, "INVALID_TITLE", "文档标题不能为空");
+    if (input.docType === "menu") assertConsent(db, templates, meta, "出课", "菜单");
     const legacyPath = input.docType === "monthly_summary" ? "复盘/月度总结.md" : `菜单/${cleanTitle}.md`;
 
     const state = loadProfileState(db, profileId, {
@@ -1001,6 +1000,8 @@ export function publishCourseOp(
         { conflict },
       );
     }
+
+    assertConsent(db, templates, meta, "出课");
 
     const state = loadProfileState(db, profileId);
     if (state.bundle.profile.age === "a65" && input.confirmedNoFall !== true) {
@@ -1179,6 +1180,7 @@ export function openNextSegmentOp(
   now = new Date(),
 ) {
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    assertConsent(db, templates, meta, "出课");
     const before = JSON.parse(meta.profile_json) as Obj;
     const state = loadProfileState(db, profileId);
     const r = openNextSegment(state.bundle, templates, {
@@ -1410,6 +1412,8 @@ export function submitMobileSessionOp(
   now = new Date(),
 ): SubmitMobileSessionResult {
   return withProfileLock(db, profileId, undefined, (meta) => {
+    // 本人撤回了同意：不再收这份档案的练习记录
+    if (meta.withdraw_requested_at) throw new AppError(409, "CONSENT_WITHDRAWN", "本人已经撤回同意：这份档案不再收练习记录");
     // 1. 幂等键命中检查
     if (input.idempotencyKey) {
       const byKey = db

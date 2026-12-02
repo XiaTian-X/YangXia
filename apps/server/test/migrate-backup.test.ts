@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
 import { RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
 import { createZipBuffer } from "../src/migrate/zip.ts";
-import {
+import { confirmAll,
   createTestServer,
   extractSessionCookie,
   FAST_SCRYPT,
@@ -147,6 +147,14 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
       { path: "老用户甲/训练安排.ics", data: "BEGIN:VCALENDAR\nEND:VCALENDAR\n" },
     ]);
 
+    // 代管导入也不能把自己关联成本人（安全与适配 S1b）
+    const meId = (srv.ctx.getDb().prepare("SELECT id FROM users LIMIT 1").get() as { id: string }).id;
+    const selfLink = await srv.req("/api/profiles/import-v1", {
+      method: "POST", cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zipBase64: validZip.toString("base64"), isManaged: true, memberUserId: meId }),
+    });
+    expect((await selfLink.json()).code).toBe("MEMBER_IS_MANAGER");
+
     const impRes = await srv.req("/api/profiles/import-v1", {
       method: "POST",
       cookie,
@@ -154,8 +162,15 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
       origin: "http://localhost",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ zipBase64: validZip.toString("base64") }),
+      rawConsent: true,
     });
     expect(impRes.status).toBe(201);
+    // 导入不带确认：要补了才能发课
+    const imported = ((await impRes.clone().json()) as { report: { profileId: string } }).report.profileId;
+    expect((srv.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM consents").get() as { n: number }).n).toBe(0);
+    const pub = await srv.req(`/api/profiles/${imported}/courses/publish`, { method: "POST", cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ week: 1, day: "A" }) });
+    expect((await pub.json()).code).toBe("CONSENT_REQUIRED");
+    confirmAll(srv, imported);
     const impBody = await impRes.json();
     expect(impBody.report.counts.sessions).toBe(1);
     expect(impBody.report.counts.reviews).toBe(4);

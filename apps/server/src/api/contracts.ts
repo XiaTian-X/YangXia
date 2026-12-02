@@ -28,8 +28,59 @@ export interface ProfileSummary {
   conflict: Record<string, any> | null;
   canManage: boolean;
   currentSegment: { n: number; week: number; product: string; phase: string; type: string } | null;
+  /** 能管理的才有：训练用的确认缺几条、过期几条（菜单的另算）。 */
+  consentMissing: number;
+  withdrawRequestedAt: string | null;
   updatedAt: string;
   createdAt: string;
+}
+
+/** 一条要有的确认（安全与适配 S1b）。 */
+export interface ConsentItem {
+  kind: "风险告知" | "健康信息";
+  by: "本人" | "监护人";
+  scope: "训练" | "菜单";
+  status: "齐" | "缺" | "过期";
+  /** 现在的告知是哪一版（确认时带上看的那一版）；成品里没有《安全须知》是 null。 */
+  version: string | null;
+  message: string | null;
+  have: string | null;
+  /** 现在这个会话能不能确认这一条。 */
+  canConfirm: boolean;
+  /** 要勾"本人在场、自己看完了告知"才能在网页上当面确认。 */
+  needInPerson: boolean;
+  /** 不能确认的原因（请谁在哪确认）。 */
+  why: string | null;
+}
+
+/** 告知全文。 */
+export interface ConsentNotice {
+  kind: "风险告知" | "健康信息";
+  audience: "本人" | "监护人";
+  scope: "训练" | "菜单";
+  version: string;
+  text: string;
+}
+
+export interface ConsentStatus {
+  profileId: string;
+  age: string;
+  managed: boolean;
+  /** 本人在手机上撤回了、还没删的时间。 */
+  withdrawRequestedAt: string | null;
+  items: ConsentItem[];
+  /** 要看的告知：缺的、过期的那几条（查确认的接口给全部，齐的也能再看一遍）。 */
+  notices: ConsentNotice[];
+}
+
+export interface BackupStatusResponse {
+  passphraseConfigured: boolean;
+  autoEnabled: boolean;
+  intervalHours: number;
+  keepCount: number;
+  lastAutoAt: string | null;
+  files: number;
+  newest: string | null;
 }
 
 export interface ProfilesResponse {
