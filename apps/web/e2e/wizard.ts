@@ -4,6 +4,12 @@ import { expect, type Page } from "@playwright/test";
 export interface Persona {
   code: string;
   stage: string;
+  /** 给谁：不写按学段（小学、初中、高中是未成年人，其余是自己）；代管的成年人写 managed。 */
+  who?: "self" | "managed" | "minor";
+  /** 代管成年人的安全须知：现在一起看（默认）、以后本人在手机上看。 */
+  riskLater?: boolean;
+  /** 关联的成员账号。 */
+  member?: string;
   /** 18–64 岁的场地选项原话。 */
   venue?: string;
   product: string;
@@ -28,16 +34,36 @@ export interface Persona {
   startDate: string;
   /** 入门评估：在第 7 步里填；"later" 是以后再做。 */
   entry: "later" | ((page: Page) => Promise<void>);
+  /** 点"创建档案"之前做的事（比如服务端换了服务商：看过以后告知变了，要重新看）。 */
+  beforeCreate?: () => Promise<void>;
+}
+
+const WHO = { self: "我自己", managed: "家里的老人、成年人", minor: "未成年人" };
+
+/** 看完告知、勾上：没滚到底勾不了。 */
+export async function readNotice(page: Page, region: RegExp): Promise<void> {
+  const box = page.getByRole("region", { name: region });
+  await expect(box).toBeVisible();
+  const check = page.locator(".consent-check input");
+  if (await box.evaluate((el) => el.scrollHeight > el.clientHeight + 8)) await expect(check).toBeDisabled();
+  await box.evaluate((el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
+  await expect(check).toBeEnabled();
+  await check.check();
 }
 
 const next = (page: Page) => page.getByRole("button", { name: "下一步", exact: true }).click();
 
 export async function createProfileByWizard(page: Page, p: Persona): Promise<void> {
-  // 第 1 步：告知 + 代号
-  await expect(page.getByRole("heading", { name: "建档之前先说清楚" })).toBeVisible();
+  // 第 1 步：使用范围、给谁、代号
+  await expect(page.getByRole("heading", { name: "建档之前" })).toBeVisible();
+  await expect(page.getByText("只给家里人自用")).toBeVisible();
   await expect(page.getByRole("button", { name: "下一步", exact: true })).toBeDisabled();
-  await page.getByLabel("档案代号").fill(p.code);
-  await page.getByLabel("我看过上面四条").check();
+  const who = p.who ?? (/^(小学|初中|高中)/.test(p.stage) ? "minor" : "self");
+  const whoGroup = page.getByRole("group", { name: "这份档案给谁" });
+  await expect(whoGroup.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await whoGroup.getByRole("button", { name: WHO[who] }).click();
+  if (p.member) await page.getByLabel(/关联的成员账号/).selectOption({ label: p.member });
+  await page.getByLabel(/档案代号/).fill(p.code);
   await next(page);
 
   // 第 2 步：学段（学龄前不能选）、场地
@@ -47,14 +73,30 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   if (p.venue) await page.getByRole("button", { name: p.venue }).click();
   await next(page);
 
-  // 第 3 步：成品（只列起始期，不含附册；推荐只是标出来）
+  // 第 3 步：健康信息（问任何身体情况之前；没看完、没勾不能往下）
+  await expect(page.getByRole("heading", { name: /这些健康信息/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一步", exact: true })).toBeDisabled();
+  await readNotice(page, /健康信息告知全文/);
+  await next(page);
+
+  // 第 4 步：成品（只列起始期，不含附册；推荐只是标出来）
   await expect(page.getByRole("button", { name: /附册/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /稳定期/ })).toHaveCount(0);
   await page.getByRole("button", { name: new RegExp(p.product) }).click();
   if (p.direct) await page.getByLabel("有训练基础，直接从稳定期开始").check();
   await next(page);
 
-  // 第 4 步：安全筛查逐项答（不预选）
+  // 第 5 步：安全须知（这份成品的原文）
+  await expect(page.getByRole("heading", { name: "安全须知", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一步", exact: true })).toBeDisabled();
+  if (who === "managed" && p.riskLater) await page.getByRole("button", { name: /以后本人在手机上看/ }).click();
+  else {
+    if (who === "managed") await page.getByRole("button", { name: /现在一起看/ }).click();
+    await readNotice(page, /安全须知全文/);
+  }
+  await next(page);
+
+  // 第 6 步：安全筛查逐项答（不预选）
   const groups = page.locator('.qbox [role="group"]');
   const n = await groups.count();
   for (let i = 0; i < n; i++) {
@@ -72,7 +114,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   }
   await next(page);
 
-  // 第 5 步：训练条件（默认"没确认"）、器材（不预选）
+  // 第 7 步：训练条件（默认"没确认"）、器材（不预选）
   for (const [ask, v] of p.conditions ?? []) {
     await page.getByRole("group", { name: new RegExp(ask) }).getByRole("button", { name: v, exact: true }).click();
   }
@@ -86,7 +128,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   for (const g of p.gear ?? []) await page.getByRole("button", { name: new RegExp(g) }).click();
   await next(page);
 
-  // 第 6 步：基本信息（不预填）
+  // 第 8 步：基本信息（不预填）
   if (p.birth) {
     await expect(page.getByLabel(/出生年月/)).toHaveValue("");
     await page.getByLabel(/出生年月/).fill(p.birth);
@@ -103,13 +145,48 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   if (p.wake) await page.getByLabel("平时几点起床").fill(p.wake);
   await next(page);
 
-  // 第 7 步：入门评估
+  // 第 9 步：入门评估
   if (p.entry === "later") await page.getByLabel(/以后再做/).check();
   else await p.entry(page);
   await next(page);
 
   // 核对、创建
   await expect(page.getByRole("heading", { name: "核对一遍" })).toBeVisible();
+  await p.beforeCreate?.();
   await page.getByRole("button", { name: "创建档案", exact: true }).click();
+  if (p.beforeCreate) {
+    // 看过以后变了：回到健康信息那一步，说清楚，重新看、重新勾才能往下
+    await expect(page.getByRole("heading", { name: /这些健康信息/ })).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("「健康信息」的告知在看过以后变了");
+    await expect(page.getByRole("button", { name: "下一步", exact: true })).toBeDisabled();
+    await readNotice(page, /健康信息告知全文/);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    for (let i = 0; i < 7; i++) await next(page);
+    await page.getByRole("button", { name: "创建档案", exact: true }).click();
+  }
   await expect(page.getByText(new RegExp(`已建档「${p.code}」`))).toBeVisible();
+}
+
+type Api = (page: Page, path: string, body?: unknown) => Promise<any>;
+
+/** 用接口建档（不走向导的规格用）：照现在的告知版本带上健康信息、安全须知的确认。 */
+export async function createByApi(page: Page, api: Api, path: "/api/profiles" | "/api/profiles/from-intake", body: Record<string, any>): Promise<any> {
+  let age: string;
+  let product: string;
+  if (body.profile) {
+    age = body.profile.age;
+    product = body.profile.segments?.at(-1)?.product ?? body.profile.product;
+  } else {
+    const form = (await api(page, "/api/intake/form", body.input.answers)).form;
+    age = form.age;
+    product = body.input.answers.direct && form.direct ? form.direct.product : body.input.answers.product;
+  }
+  const by = age === "a06" || age === "a13" ? "监护人" : "本人";
+  const consents = [];
+  for (const kind of ["健康信息", "风险告知"]) {
+    const q = new URLSearchParams({ kind, audience: by, age, product });
+    const { notice } = await api(page, `/api/consents/notice?${q}`);
+    consents.push({ kind, by, seenVersion: notice.version, ...(body.isManaged && by === "本人" ? { inPerson: true } : {}) });
+  }
+  return api(page, path, { ...body, consents });
 }

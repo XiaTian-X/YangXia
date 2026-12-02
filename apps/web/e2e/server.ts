@@ -1,6 +1,6 @@
 // 网页 e2e 共用：起一个真服务端（临时数据目录、文件初始化口令、模拟模型），返回地址和口令。
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,7 +12,7 @@ import { createApp } from "../../server/src/app.ts";
 import { fileSetupCode } from "../../server/src/auth/setup-code.ts";
 import { createTrustedProxyMatcher, type ServerConfig } from "../../server/src/config.ts";
 import { createServerContext } from "../../server/src/context.ts";
-import { openDatabase } from "../../server/src/db/database.ts";
+import { openServerDatabase } from "../../server/src/db/open.ts";
 import { TemplatesManager, type TemplatesSnapshot } from "../../server/src/templates/manager.ts";
 
 const REPO_ROOT = resolve(new URL("../../../", import.meta.url).pathname);
@@ -33,7 +33,12 @@ function loadFixtureSnapshot(): TemplatesSnapshot {
     plans,
     rules,
     motions,
-    readProduct: () => null,
+    // 样例成品是节选，多数没有《安全须知》一节；没有的补一段占位的，只够走通确认
+    readProduct: (name) => {
+      const p = join(FIX, "products", `${name}.md`);
+      const md = existsSync(p) ? readFileSync(p, "utf8") : `# ${name}\n`;
+      return /^## (给家长的)?安全须知/m.test(md) ? md : `${md}\n\n## 安全须知（开始前先读这一页）\n\n模板不在时的占位原文：${name}。\n`;
+    },
     version: manifest.version,
     dir: FIX,
     templateHash: "fixture-hash",
@@ -50,7 +55,7 @@ export async function startLiveTestServer() {
   let clock = new Date("2026-11-02T03:00:00.000Z");
   const tempDir = mkdtempSync(join(tmpdir(), "yangxia-web-e2e-"));
   const dbPath = join(tempDir, "yangxia.sqlite");
-  const db = openDatabase(dbPath);
+  const db = openServerDatabase({ dbPath, dataDir: tempDir });
   const snap = (await templatesDir()) ? (await TemplatesManager.create()).current() : loadFixtureSnapshot();
   const templates = new TemplatesManager(snap);
 

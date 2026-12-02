@@ -39,9 +39,12 @@ export function consentChannel(db: DatabaseSync): Extract<ConsentChannel, { chan
   return { channel: "服务端", provider, region, ...(provider === "openai-compatible" || baseUrl ? { label: hostOf(baseUrl) } : {}) };
 }
 
+/** OpenAI 兼容没填地址时实际用的地址（runtime/vercel-ai.ts 同一个默认）。 */
+const COMPAT_DEFAULT = "http://127.0.0.1:11434/v1";
+
 function hostOf(baseUrl: string | null): string {
   try {
-    return `自定义服务 ${new URL(baseUrl ?? "").host}`;
+    return `自定义服务 ${new URL(baseUrl ?? COMPAT_DEFAULT).host}`;
   } catch {
     return "自定义服务";
   }

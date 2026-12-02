@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { MarkdownView } from "../components/MarkdownView.tsx";
+import { ConsentHint } from "../components/ConsentHint.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary, ScheduleResponse, TabId } from "../types.ts";
 
@@ -66,14 +67,11 @@ export function SchedulePage({
       <div class="card">
         <h2 class="h2">尚未建立或选择档案</h2>
         <p class="muted">
-          请先前往「家庭与档案」使用可视向导建档（无需配置大模型），或打开「养夏助手」引导建档。
+          请先到「家庭与档案」的建档向导里建档（不用配置大模型）。
         </p>
         <div class="row">
           <button class="btn primary" onClick={() => onNavigate("profiles")}>
-            前往可视向导建档
-          </button>
-          <button class="btn" onClick={() => onNavigate("agent")}>
-            使用养夏助手建档
+            去建档
           </button>
         </div>
       </div>
@@ -200,6 +198,7 @@ export function SchedulePage({
           )}
         </div>
       </div>
+      <ConsentHint profile={profile} onNavigate={onNavigate} />
 
       {data?.hasConflict && (
         <div class="banner danger" role="alert">

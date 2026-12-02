@@ -4,7 +4,7 @@
 import { existsSync, statSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
-import { createProfileByWizard } from "./wizard.ts";
+import { createProfileByWizard, readNotice } from "./wizard.ts";
 
 test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE 确认卡 + 0 外部请求", async ({ page }) => {
   const srv = await startLiveTestServer();
@@ -38,7 +38,7 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     expect(existsSync(srv.setupPath)).toBe(false);
 
     // 2. 家庭与档案：分步建档向导（不预选、不预填；入门评估在向导最后一步一起交）
-    await page.getByRole("button", { name: "前往可视向导建档" }).click();
+    await page.getByRole("button", { name: "去建档" }).click();
     await createProfileByWizard(page, {
       code: "小夏E2E",
       stage: "18–39 岁",
@@ -80,6 +80,15 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await household.getByRole("button", { name: "6–12 岁" }).click();
     await page.getByRole("button", { name: "保存设置" }).click();
     await expect(page.getByText("档案设置已保存")).toBeVisible();
+    // 没看菜单的安全须知：存不了；在确认里看完再存
+    await page.getByRole("button", { name: "饮食与模板" }).click();
+    await page.getByRole("button", { name: "校验红线并保存菜单" }).click();
+    await expect(page.getByRole("alert")).toContainText("本人还没确认「菜单的安全须知」");
+    await page.getByRole("button", { name: "家庭与档案" }).click();
+    await page.locator('[data-consent="风险告知-本人-菜单"]').getByRole("button", { name: "看完、确认" }).click();
+    await readNotice(page, /菜单的安全须知全文/);
+    await page.getByRole("button", { name: "确认", exact: true }).click();
+    await expect(page.locator('[data-consent="风险告知-本人-菜单"]')).toContainText("齐了");
     await page.getByRole("button", { name: "饮食与模板" }).click();
     await page.getByRole("button", { name: "校验红线并保存菜单" }).click();
     await expect(page.getByText(/已通过免责声明与全家安全红线校验/)).toBeVisible();
@@ -105,8 +114,10 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await page.getByRole("button", { name: "系统管理" }).click();
     const dummyKey = ["fake", "e2e", "secret", "key", "abcdef1234567890"].join("-");
     await page.getByPlaceholder(/填写外部模型 API Key/).fill(dummyKey);
-    await page.getByRole("button", { name: "保存模型配置" }).click();
-    await expect(page.getByText("API Key 已加密存储")).toBeVisible();
+    // 第一次设服务商（填了 Key）：先写清楚要重新确认，再保存
+    await expect(page.getByText("全家 1 份档案的健康信息都要重新看")).toBeVisible();
+    await page.getByRole("button", { name: "知道了，保存" }).click();
+    await expect(page.getByText("API Key 已加密存好")).toBeVisible();
     expect(await page.content()).not.toContain(dummyKey);
 
     await page.getByRole("button", { name: "重新加载模板" }).click();

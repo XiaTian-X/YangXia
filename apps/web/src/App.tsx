@@ -27,7 +27,8 @@ export function App() {
   const [tab, setTab] = useState<TabId>("schedule");
   const [docHint, setDocHint] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [llmConfigured, setLlmConfigured] = useState(false);
+  // 健康信息会发给谁（照服务商设置，和告知一样，不看有没有 Key）：没配置大模型是 null，没读到是 undefined（不写）
+  const [sendsTo, setSendsTo] = useState<string | null | undefined>(undefined);
 
   const loadProfiles = async () => {
     try {
@@ -40,6 +41,15 @@ export function App() {
       });
     } catch {
       setProfiles([]);
+    }
+  };
+
+  const loadSendsTo = async () => {
+    try {
+      const r = await apiRequest<{ providerName: string | null; providerRegion: string | null }>("/api/agent/info");
+      setSendsTo(r.providerName ? `「${r.providerName}」（${r.providerRegion ?? "在哪没有声明"}）` : null);
+    } catch {
+      setSendsTo(undefined);
     }
   };
 
@@ -58,7 +68,7 @@ export function App() {
         // 自动滑动续期会话
         void apiRequest("/api/auth/refresh", { method: "POST" }).catch(() => {});
         await loadProfiles();
-        void apiRequest<{ configured: boolean }>("/api/agent/info").then((r) => setLlmConfigured(!!r.configured)).catch(() => {});
+        await loadSendsTo();
       } catch {
         setMe(null);
       }
@@ -150,7 +160,7 @@ export function App() {
         <div class="declbar" role="note">
           <div class="declbar-in">
             <strong>{DECLARATION_TEXT}</strong>
-            <span>{llmConfigured ? "配置了大模型：和助手对话时，档案摘要会发给你配置的模型服务商" : "没有配置大模型：档案只存在这台服务器上，不发往别处"}</span>
+            {sendsTo !== undefined && <span>{sendsTo ? `和助手对话会把档案摘要发给${sendsTo}` : "没有配置大模型：档案只存在这台服务器上，不发往别处"}</span>}
           </div>
         </div>
       </header>
@@ -173,8 +183,9 @@ export function App() {
               profiles={profiles}
               selectedProfile={selectedProfile}
               onSelectProfile={(id) => setSelectedProfileId(id)}
-              onRefreshProfiles={() => void loadProfiles()}
+              onRefreshProfiles={loadProfiles}
               onNavigate={handleNavigate}
+              sendsTo={sendsTo}
             />
           )}
           {tab === "docs" && <DocsMealPage profile={selectedProfile} initialDocHint={docHint} />}
@@ -187,7 +198,7 @@ export function App() {
             />
           )}
           {tab === "admin" && me.user.role === "admin" && (
-            <AdminOpsPage onRefreshProfiles={() => void loadProfiles()} />
+            <AdminOpsPage onRefreshProfiles={() => { void loadProfiles(); void loadSendsTo(); }} />
           )}
         </main>
 

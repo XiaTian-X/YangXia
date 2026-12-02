@@ -144,7 +144,8 @@ export async function streamSsePost(
 export function formatApiError(err: unknown): string {
   if (err instanceof ApiError) {
     const d = err.details as { issues?: { level?: string; path?: string; message?: string }[] } | undefined;
-    if (Array.isArray(d?.issues) && d.issues.length) {
+    // 缺确认的：话里已经写了缺哪几条，不再列一遍
+    if (err.code !== "CONSENT_REQUIRED" && Array.isArray(d?.issues) && d.issues.length) {
       const lines = d.issues
         .filter((i) => i.level !== "warning")
         .slice(0, 6)
