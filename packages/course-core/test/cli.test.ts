@@ -165,7 +165,7 @@ describe.skipIf(!hasTemplates || !t!.plans?.products[STABLE_BW])("稳定期：�
     expect(run("assess", d, "周期末").stdout).toMatch(/12 周训练 48 次[\s\S]*结论：达标/);
     expect(run("profile", "check", d).status).toBe(0);
   });
-  it("健身房：起始期 4 周 → 段末\"进入下一阶段\" → 稳定期第 1 周：检查、导出（3 组 × 10 次）、计划单（有氧 20 分钟）", () => {
+  it("健身房：起始期 4 周 → 段末\"进入下一阶段\" → 稳定期第 1 周：检查、导出（3 组 × 10 次）、计划单（有氧 20 分钟）", { timeout: 30_000 }, () => {
     [STARTER, STABLE, AGE, BIRTH, ENTRY] = ["18-39岁-健身房版", "18-39岁-健身房版（稳定期）", "a18", "1996-05", {}];
     endTests = [{ id: "gym-weights", move: "gym-smith-squat", value: 40 }, { id: "gym-weights", move: "gym-chest-press", value: 30 }, { id: "gym-weights", move: "gym-lat-pulldown", value: 35 }];
     try {

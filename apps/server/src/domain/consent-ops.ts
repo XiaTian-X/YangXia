@@ -81,8 +81,15 @@ export function assertConsent(db: DatabaseSync, templates: TemplatesSnapshot, me
   const issues = consentIssues(records, ctx, gate);
   if (!issues.length) return;
   const gaps = blockingGaps(records, ctx, gate);
-  throw new AppError(409, "CONSENT_REQUIRED", `还没有确认：${issues.map((i) => i.message).join("；")}。请本人（未成年人加监护人）看完告知、自己确认`, { gaps, issues });
+  const said = [
+    ...issues.filter((i) => i.code === "CONSENT_NO_SECTION").map((i) => i.message),
+    ...gaps.map((g) => `${g.by}${g.status === "缺" ? "还没确认" : "要重新确认"}「${noticeName(g.kind, g.scope)}」`),
+  ];
+  throw new AppError(409, "CONSENT_REQUIRED", `${said.join("；")}。请看完告知、自己确认`, { gaps, issues });
 }
+
+/** 界面上的名字（网页、手机、报错同一个）。 */
+const noticeName = (kind: ConsentKind, scope: ConsentScope) => (kind === "健康信息" ? "健康信息" : scope === "菜单" ? "菜单的安全须知" : "安全须知");
 
 // ---------- 谁能确认 ----------
 
@@ -150,7 +157,7 @@ export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot
   const ctx = consentContext(db, templates, meta, scope);
   const version = input.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion;
   if (!version) throw new AppError(422, "CONSENT_NO_SECTION", "成品里找不到《安全须知》一节，没法确认风险告知：先把模板更新好");
-  if (input.seenVersion !== version) throw new AppError(409, "CONSENT_CHANGED", `「${input.kind}」的告知在看过以后变了：请重新看一遍再确认`, { kind: input.kind, seen: input.seenVersion, version });
+  if (input.seenVersion !== version) throw new AppError(409, "CONSENT_CHANGED", `「${noticeName(input.kind, scope)}」的告知在看过以后变了：请重新看一遍再确认`, { kind: input.kind, seen: input.seenVersion, version });
   db.prepare(
     `INSERT INTO consents (id, profile_id, kind, scope, version, by_whom, via, actor_user_id, session_kind, product, template_version, consent_date, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -230,6 +237,7 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
     for (const need of requiredConsents(age, { managed: ctx.managed })) {
       if (scope === "菜单" && need.kind === "健康信息") continue; // 健康信息只有一份
       const gap: ConsentGap | undefined = gaps.find((g) => g.kind === need.kind && g.by === need.by);
+      const last = records.filter((r) => r.kind === need.kind && r.by === need.by && (need.kind === "健康信息" || (r.product === MENU_PRODUCT) === (scope === "菜单"))).at(-1);
       const plain = consentActor(actor, meta, need.by, false);
       const inPerson = "error" in plain && plain.code === "CONSENT_IN_PERSON";
       items.push({
@@ -237,7 +245,7 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
         status: gap?.status ?? "齐",
         version: need.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion,
         message: gap ? gapMessage(gap) : null,
-        have: gap?.have ?? null,
+        have: last ? { version: last.version, date: last.date, via: last.via } : null,
         canConfirm: !("error" in plain) || inPerson,
         needInPerson: inPerson,
         why: "error" in plain && !inPerson ? plain.error : null,

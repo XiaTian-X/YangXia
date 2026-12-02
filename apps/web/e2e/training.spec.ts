@@ -4,6 +4,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { buildReviewRecord, DECLARATION, fieldVisible } from "@yangxia/course-core";
 import { startLiveTestServer } from "./server.ts";
+import { createByApi } from "./wizard.ts";
 
 type Obj = Record<string, any>;
 const PASS = "AdminPass123!";
@@ -66,7 +67,7 @@ test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部�
 
     // 新手（入门评估 base 0）：第一段第 1 周是培训期
     const screening = Object.fromEntries((f.form.screening.items as string[]).map((x) => [x, "否"]));
-    const created = await api(page, "/api/profiles/from-intake", {
+    const created = await createByApi(page, api, "/api/profiles/from-intake", {
       input: { answers: { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false }, screening }, startDate: day(0), timezone: "Asia/Shanghai", wake: "07:00", code: "培训甲", birth: "1995-05", body: "不记", choices: ["table-row"] },
       initialAssessment: { schema: "yangxia.assessment" + "/1", date: day(0), kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] },
     });

@@ -2,6 +2,7 @@
 // 6–12 岁入门。档案和每周复盘用接口准备，页面上不出现英文编号、年龄段代号、英文字段名、原始 JSON、命令行字样。
 import { expect, test, type Page } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
+import { createByApi } from "./wizard.ts";
 
 const PROFILE = "yangxia.profile" + "/1";
 const ASSESS = "yangxia.assessment" + "/1";
@@ -90,7 +91,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
 
     // 健身房（起始期）：入门只问基础；建档记一个重量，段末那一项照它显示
     const gymAnswers = { stage: "18–39 岁", venue: "gym", product: "18-39岁-健身房版" };
-    const gym = await api(page, "/api/profiles", {
+    const gym = await createByApi(page, api, "/api/profiles", {
       profile: {
         schema: PROFILE, code: "健身己", stage: "18–39 岁", age: "a18", venue: "gym", product: "18-39岁-健身房版", birth: "1995-05", body: "不记",
         timezone: "Asia/Shanghai", startDate: "2026-11-02", segments: [{ n: 1, type: "标准", week: 1, start: "2026-11-02", product: "18-39岁-健身房版" }],
@@ -106,7 +107,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     // 纯徒手、有基础：直接进稳定期（入门评估当场达线）
     const bwAnswers = { stage: "18–39 岁", venue: "bw", product: "18-39岁-纯徒手版" };
     const stable = "18-39岁-纯徒手版（稳定期）";
-    const bw = await api(page, "/api/profiles", {
+    const bw = await createByApi(page, api, "/api/profiles", {
       profile: {
         schema: PROFILE, code: "稳定庚", stage: "18–39 岁", age: "a18", venue: "bw", product: stable, birth: "1995-05", body: "不记", focus: { areas: ["训练"] },
         timezone: "Asia/Shanghai", startDate: "2026-11-02", segments: [{ n: 1, type: "标准", phase: "稳定", week: 1, start: "2026-11-02", product: stable }],
@@ -140,7 +141,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     // 65 岁以上：摔倒的触发评估，一周里摔了两次各写一个日期
     const seniorAnswers = { stage: "65 岁以上", product: "65岁以上-椅子辅助版" };
     const sItems = (await api(page, "/api/intake/form", seniorAnswers)).form.screening.items as string[];
-    await api(page, "/api/profiles/from-intake", {
+    await createByApi(page, api, "/api/profiles/from-intake", {
       input: {
         answers: { ...seniorAnswers, screening: Object.fromEntries(sItems.map((x) => [x, "否"])), conditions: { 家里没有别人: false } },
         code: "夏老辛", startDate: day(77), timezone: "Asia/Shanghai", wake: "07:00", birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: day(77),
@@ -155,7 +156,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     // 6–12 岁家长版：入门评估页不谈体重、热量、减肥
     const kidAnswers = { stage: "小学", product: "6-12岁-户外与游戏版（家长版）" };
     const kItems = (await api(page, "/api/intake/form", kidAnswers)).form.screening.items as string[];
-    await api(page, "/api/profiles/from-intake", {
+    await createByApi(page, api, "/api/profiles/from-intake", {
       input: {
         answers: { ...kidAnswers, screening: Object.fromEntries(kItems.map((x) => [x, "否"])) },
         code: "小宝壬", startDate: day(77), timezone: "Asia/Shanghai", wake: "07:00", school: { stage: "小学", entry: 2024 },

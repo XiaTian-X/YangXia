@@ -1,5 +1,20 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiRequest, formatApiError } from "../lib/api.ts";
+import type { BackupStatusResponse } from "../types.ts";
+
+/** 官方地址的服务商在哪（和服务端 db/settings.ts 一致）；自己填了地址的、OpenAI 兼容的要管理员选。 */
+const PRESET: Record<string, string> = { deepseek: "DeepSeek 官方：境内", openai: "OpenAI 官方：境外", anthropic: "Anthropic 官方：境外" };
+const REGIONS: [string, string][] = [["境内", "境内"], ["境外", "境外"], ["本机", "就在这台机器上"]];
+const localTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "还没有");
+
+function keepText(intervalHours: string, keepCount: string): string {
+  const h = Number(intervalHours) * Number(keepCount);
+  if (!Number.isFinite(h) || h <= 0) return "—";
+  return h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`;
+}
+
+/** 照表单算出来的"在哪"：官方地址按预设，自己填了地址的照选的（没选是 null）。 */
+const PRESET_REGION: Record<string, string> = { deepseek: "境内", openai: "境外", anthropic: "境外" };
 
 export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => void }) {
   const [settings, setSettings] = useState<any[]>([]);
@@ -12,6 +27,18 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [retentionDays, setRetentionDays] = useState("30");
+  const [region, setRegion] = useState("");
+  /** 现在存着的服务商、地址、在哪（没设过服务商的是 null）：和表单不一样就是要换。 */
+  const [saved, setSaved] = useState<{ provider: string | null; baseUrl: string; region: string | null }>({ provider: null, baseUrl: "", region: null });
+  const [profileTotal, setProfileTotal] = useState(0);
+  /** 现在的设置读到了才能存（没读到不知道是不是在换服务商）。 */
+  const [loaded, setLoaded] = useState(false);
+  /** 没设过服务商的，动过下拉框（或填了 Key）才算要设：不然存一下"对话留几天"也会变成发给 DeepSeek。 */
+  const [providerTouched, setProviderTouched] = useState(false);
+  const [backup, setBackup] = useState<BackupStatusResponse | null>(null);
+  const [autoOn, setAutoOn] = useState(false);
+  const [interval, setIntervalHours] = useState("24");
+  const [keep, setKeep] = useState("7");
 
   // 新增家庭成员
   const [newUsername, setNewUsername] = useState("");
@@ -31,22 +58,38 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // 各块分开刷新：存了这一块，不把另一块没存的改动冲掉
+  const loadUsers = async () => setUsers((await apiRequest<{ users: any[] }>("/api/admin/users")).users ?? []);
+  const loadTpl = async () => setTplMeta(await apiRequest<any>("/api/templates/meta"));
+  const loadBackup = async (form: boolean) => {
+    const b = await apiRequest<BackupStatusResponse>("/api/admin/backup/status");
+    setBackup(b);
+    if (!form) return;
+    setAutoOn(b.autoEnabled);
+    setIntervalHours(String(b.intervalHours));
+    setKeep(String(b.keepCount));
+  };
+  const loadSettings = async () => {
+    const sRes = await apiRequest<{ settings: any[]; profileTotal: number; channel: { provider: string | null; region: string | null } }>("/api/admin/settings");
+    const list = sRes.settings ?? [];
+    setSettings(list);
+    setProfileTotal(sRes.profileTotal ?? 0);
+    setProviderTouched(false);
+    setLoaded(true);
+    const getVal = (k: string) => list.find((x: any) => x.key === k)?.value ?? "";
+    if (getVal("agent.provider")) setProvider(getVal("agent.provider"));
+    if (getVal("agent.model")) setModel(getVal("agent.model"));
+    setBaseUrl(getVal("agent.baseUrl"));
+    setRegion(getVal("agent.providerRegion"));
+    setSaved({ provider: sRes.channel.provider, baseUrl: getVal("agent.baseUrl"), region: sRes.channel.region });
+    if (sRes.channel.provider) setProvider(sRes.channel.provider);
+    if (getVal("agent.retentionDays")) setRetentionDays(getVal("agent.retentionDays"));
+  };
+  /** 只刷新全家几份（导入以后），不动表单里没存的。 */
+  const loadTotal = async () => setProfileTotal((await apiRequest<{ profileTotal: number }>("/api/admin/settings")).profileTotal ?? 0);
   const load = async () => {
     try {
-      const [sRes, uRes, tRes] = await Promise.all([
-        apiRequest<{ settings: any[] }>("/api/admin/settings"),
-        apiRequest<{ users: any[] }>("/api/admin/users"),
-        apiRequest<any>("/api/templates/meta"),
-      ]);
-      const list = sRes.settings ?? [];
-      setSettings(list);
-      setUsers(uRes.users ?? []);
-      setTplMeta(tRes);
-      const getVal = (k: string) => list.find((x: any) => x.key === k)?.value ?? "";
-      if (getVal("agent.provider")) setProvider(getVal("agent.provider"));
-      if (getVal("agent.model")) setModel(getVal("agent.model"));
-      setBaseUrl(getVal("agent.baseUrl"));
-      if (getVal("agent.retentionDays")) setRetentionDays(getVal("agent.retentionDays"));
+      await Promise.all([loadSettings(), loadUsers(), loadTpl(), loadBackup(true)]);
     } catch (err) {
       setError(formatApiError(err));
     }
@@ -57,6 +100,12 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
   }, []);
 
   const hasApiKeyConfigured = settings.some((s) => s.key === "agent.apiKey" && s.configured);
+  const customUrl = provider === "openai-compatible" || baseUrl.trim() !== "";
+  // 没设过服务商、也没动过的，不存服务商
+  const setsProvider = saved.provider !== null || providerTouched || apiKey.trim() !== "";
+  const regionNow = customUrl ? region || null : PRESET_REGION[provider] ?? null;
+  // 换服务商、地址、在哪，或者第一次设：家里每个人的健康信息都要重新看
+  const switching = profileTotal > 0 && setsProvider && (provider !== saved.provider || baseUrl.trim() !== saved.baseUrl || regionNow !== saved.region);
   const restoreNotice = settings.find((s) => s.key === "system.restore_notice")?.value;
 
   const saveAgentSettings = async (e: Event) => {
@@ -66,18 +115,24 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
     setNotice(null);
     try {
       const items: { key: string; value: string | null; isSecret?: boolean }[] = [
-        { key: "agent.provider", value: provider },
-        { key: "agent.model", value: model.trim() || "deepseek-chat" },
-        { key: "agent.baseUrl", value: baseUrl.trim() || null },
         { key: "agent.retentionDays", value: retentionDays.trim() || "0" },
+        ...(setsProvider
+          ? [
+              { key: "agent.provider", value: provider },
+              { key: "agent.model", value: model.trim() || "deepseek-chat" },
+              { key: "agent.baseUrl", value: baseUrl.trim() || null },
+              { key: "agent.providerRegion", value: customUrl ? region || null : null },
+            ]
+          : []),
       ];
       if (apiKey.trim()) {
         items.push({ key: "agent.apiKey", value: apiKey.trim(), isSecret: true });
       }
       await apiRequest("/api/admin/settings", { method: "PATCH", body: { items } });
       setApiKey("");
-      setNotice("已加密保存外部大模型与对话保留配置（API Key 仅以 AES-256-GCM 密文落库，永不明文回显）");
-      await load();
+      setNotice("已保存大模型配置（API Key 加密存放，不再显示）");
+      await loadSettings();
+      onRefreshProfiles();
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -98,7 +153,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
       setNewUsername("");
       setNewPassword("");
       setNotice("已创建家庭成员账号");
-      await load();
+      await loadUsers();
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -116,7 +171,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
         body: {},
       });
       setNotice(`已原子热重载模板至版本 ${res.version}，受影响旧课程已自动作废 ${res.coursesInvalidated ?? 0} 节`);
-      await load();
+      await loadTpl();
       onRefreshProfiles();
     } catch (err) {
       setError(formatApiError(err));
@@ -151,6 +206,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
       setMigrateReport(res.report);
       setNotice("已完成 v1.0.0 档案迁移导入");
       onRefreshProfiles();
+      await loadTotal();
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -185,6 +241,24 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
     }
   };
 
+  const saveBackupSettings = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiRequest("/api/admin/settings", {
+        method: "PATCH",
+        body: { items: [{ key: "backup.autoEnabled", value: autoOn ? "true" : "false" }, { key: "backup.intervalHours", value: interval.trim() }, { key: "backup.keepCount", value: keep.trim() }] },
+      });
+      setNotice(autoOn ? "已打开定期自动备份" : "已关掉定期自动备份：以前自动备份的到期清掉");
+      await loadBackup(true);
+    } catch (err) {
+      setError(formatApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const triggerAutoBackup = async () => {
     setBusy(true);
     setError(null);
@@ -194,7 +268,8 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
         method: "POST",
         body: {},
       });
-      setNotice(`已完成服务端自动备份（${res.fileName}，轮转清理 ${res.prunedCount} 份旧备份）`);
+      setNotice(`已在服务器上备份一次（${res.fileName}，清掉 ${res.prunedCount} 份旧的）`);
+      await loadBackup(false);
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -249,15 +324,15 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
         {/* 外部模型与对话设置 */}
         <form class="card" onSubmit={saveAgentSettings}>
           <div class="row-between">
-            <h2 class="h2">外部大模型配置（可选）</h2>
+            <h2 class="h2">大模型（可选）</h2>
             <span class={hasApiKeyConfigured ? "tag ok" : "tag warn"}>
-              {hasApiKeyConfigured ? "API Key 已加密存储" : "未配置 Key"}
+              {hasApiKeyConfigured ? "API Key 已加密存好" : "还没填 API Key"}
             </span>
           </div>
           <div class="grid-2">
             <label class="field">
-              <span>模型提供方</span>
-              <select value={provider} onChange={(e) => setProvider((e.target as HTMLSelectElement).value)}>
+              <span>服务商</span>
+              <select value={provider} onChange={(e) => { setProvider((e.target as HTMLSelectElement).value); setRegion(""); setProviderTouched(true); }}>
                 <option value="deepseek">DeepSeek</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic (Claude)</option>
@@ -266,13 +341,33 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
             </label>
             <label class="field">
               <span>模型名称</span>
-              <input type="text" value={model} onInput={(e) => setModel((e.target as HTMLInputElement).value)} />
+              <input type="text" value={model} onInput={(e) => { setModel((e.target as HTMLInputElement).value); setProviderTouched(true); }} />
             </label>
           </div>
           <label class="field">
-            <span>自定义 Base URL（可选，默认使用官方地址）</span>
-            <input type="text" value={baseUrl} onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)} placeholder="留空走默认地址" />
+            <span>服务地址（换了地址，下面"在哪"要重新选）</span>
+            <input type="text" value={baseUrl} onInput={(e) => { setBaseUrl((e.target as HTMLInputElement).value); setRegion(""); setProviderTouched(true); }} placeholder={provider === "openai-compatible" ? "空着用 http://127.0.0.1:11434/v1（本机 Ollama）" : "空着用官方地址"} />
           </label>
+          <div class="stack">
+            <div class="h3">这个服务在哪 <span class="muted" style={{ fontWeight: 400 }}>每个人的健康信息告知里会写出来</span></div>
+            {!customUrl ? <div class="notice plain">{PRESET[provider]}</div> : (
+              <>
+                <div class="pills" role="group" aria-label="这个服务在哪">
+                  {REGIONS.map(([v, t]) => <button key={v} type="button" class="pill" aria-pressed={region === v} onClick={() => { setRegion(v); setProviderTouched(true); }}>{t}</button>)}
+                </div>
+                {!region && <div class="notice warn">自己填了地址，看不出在哪：选好之前，绑了档案的助手对话不能用；排课、练、复盘都不受影响。</div>}
+              </>
+            )}
+          </div>
+          {switching && (
+            <div class="notice warn" role="alert">
+              <strong>换服务商之前，先看这两件事</strong>
+              <ul class="tell-list" style={{ fontSize: "14px", color: "inherit", marginTop: "6px" }}>
+                <li>全家 {profileTotal} 份档案的健康信息都要重新看、重新确认；确认之前，那一份的助手停用，课照常出。</li>
+                <li>接着旧对话聊，旧内容会发给新的服务商：建议先到助手页把旧对话清掉。换了服务商，API Key 也要一起换：不填新的，旧的会发给新的一家。</li>
+              </ul>
+            </div>
+          )}
           <div class="grid-2">
             <label class="field">
               <span>新 API Key（留空表示不修改）</span>
@@ -288,8 +383,8 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
               <input type="number" min={0} max={3650} value={retentionDays} onInput={(e) => setRetentionDays((e.target as HTMLInputElement).value)} />
             </label>
           </div>
-          <button class="btn primary" type="submit" disabled={busy}>
-            保存模型配置
+          <button class="btn primary" type="submit" disabled={busy || !loaded}>
+            {switching ? "知道了，保存" : "保存大模型配置"}
           </button>
         </form>
 
@@ -306,6 +401,39 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
               <button class="btn primary small" onClick={reloadTemplates} disabled={busy}>
                 重新加载模板
               </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h2 class="h2">定期自动备份</h2>
+              <button type="button" class="switch" role="switch" aria-checked={autoOn} aria-label="定期自动备份" onClick={() => setAutoOn(!autoOn)}><span class="track"><span class="knob" /></span></button>
+            </div>
+            {backup && (
+              <div class="stat3">
+                <div><span class="k">上次备份</span><span class="v num">{localTime(backup.newest ?? backup.lastAutoAt)}</span></div>
+                <div><span class="k">目录里有</span><span class="v num">{backup.files} 份</span></div>
+                <div><span class="k">备份口令</span><span class="v">{backup.passphraseConfigured ? "配好了" : "没配"}</span></div>
+              </div>
+            )}
+            {backup && !backup.passphraseConfigured && (
+              <div class="notice danger">部署时没配备份口令（<code>YANGXIA_BACKUP_PASSPHRASE</code>）：打开了也不会备份。口令只在服务器上配，这里不显示、不能改。</div>
+            )}
+            {backup && (
+              <div class="grid-2">
+                <label class="field"><span>隔多少小时备一次（1–720）</span><input type="number" min={1} max={720} value={interval} onInput={(e) => setIntervalHours((e.target as HTMLInputElement).value)} /></label>
+                <label class="field"><span>留几份（1–100）</span><input type="number" min={1} max={100} value={keep} onInput={(e) => setKeep((e.target as HTMLInputElement).value)} /></label>
+              </div>
+            )}
+            <div class="muted">
+              {autoOn
+                ? `加密存在服务器的备份目录里。过了"份数 × 间隔"（${keepText(interval, keep)}）的自动清掉，至少留最新的一份；改小了，下一次检查就按新的清。`
+                : `关着：不再备份，以前自动备份的过了"份数 × 间隔"（${keepText(interval, keep)}）也会清掉，一份都不留。手动导出的不受影响。`}
+            </div>
+            <div class="row">
+              <button type="button" class="btn primary small" onClick={() => void saveBackupSettings()} disabled={busy}>保存备份设置</button>
+              {backup && (autoOn !== backup.autoEnabled || interval !== String(backup.intervalHours) || keep !== String(backup.keepCount)) && <span class="tag warn">改了还没保存</span>}
+              <button type="button" class="btn small" onClick={() => void triggerAutoBackup()} disabled={busy || !backup?.passphraseConfigured}>现在备一次</button>
             </div>
           </div>
 
@@ -388,13 +516,11 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
             <button class="btn primary small" type="submit" disabled={busy}>
               导出 .yxbackup
             </button>
-            <button type="button" class="btn small" onClick={triggerAutoBackup} disabled={busy}>
-              触发自动备份
-            </button>
           </form>
 
           <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
 
+          <div class="muted">撤回并删除过的档案，恢复以后会再删一遍；手机上撤回过的照样停着。换一台机器恢复，把数据目录里的 withdrawals.jsonl 一起带过去。</div>
           <form class="stack" onSubmit={restoreBackup}>
             <label class="field">
               <span>从加密备份恢复（将覆盖当前数据库，并在失败时自动回滚）</span>

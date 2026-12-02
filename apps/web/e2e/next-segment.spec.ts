@@ -4,6 +4,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { buildAssessmentRecord, buildReviewRecord, DECLARATION, fieldVisible } from "@yangxia/course-core";
 import { startLiveTestServer } from "./server.ts";
+import { createByApi } from "./wizard.ts";
 
 type Obj = Record<string, any>;
 const PASS = "AdminPass123!";
@@ -77,7 +78,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
     // 居家版、有基础（入门评估 base 2）：第 1 段没问培训期、按不要；4 周每周练 4 次
     const home = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },
       { code: "开段甲", birth: "1995-05", body: "不记", choices: ["table-row"] });
-    const created = await api(page, "/api/profiles/from-intake", {
+    const created = await createByApi(page, api, "/api/profiles/from-intake", {
       input: home,
       initialAssessment: { schema: "yangxia.assessment" + "/1", date: day(0), kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 2, value: 8 }] },
     });
@@ -127,7 +128,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
     const senior = await intakeInput(page, { stage: "65 岁以上", product: "65岁以上-椅子辅助版" },
       { code: "开段老", birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: day(0) });
     await at(page, srv, `${day(0)}T03:00:00.000Z`);
-    const sp = (await api(page, "/api/profiles/from-intake", { input: senior })).id as string;
+    const sp = (await createByApi(page, api, "/api/profiles/from-intake", { input: senior })).id as string;
     await assess(page, sp, "入门", day(0), {
       companion: true, doctorCleared: true, doctorDate: day(0), "tests.chair-stand-30s.value": 10, "tests.chair-stand-30s.hands": "扶椅子", "tests.chair-stand-30s.done": true,
       "fallRisk.askedOn": day(0), "fallRisk.general.fell": false, "fallRisk.general.unsteady": false, "fallRisk.general.fear": false, "fallRisk.needsSupport": false, "fallRisk.hardToStand": false, "fallRisk.dizzy": false,

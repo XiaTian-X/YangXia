@@ -28,8 +28,10 @@ export interface ProfileSummary {
   conflict: Record<string, any> | null;
   canManage: boolean;
   currentSegment: { n: number; week: number; product: string; phase: string; type: string } | null;
-  /** 能管理的才有：训练用的确认缺几条、过期几条（菜单的另算）。 */
+  /** 训练用的确认缺几条、过期几条（菜单的另算）。 */
   consentMissing: number;
+  /** 缺确认（或者本人撤回了），不出课。 */
+  consentBlocked: boolean;
   withdrawRequestedAt: string | null;
   updatedAt: string;
   createdAt: string;
@@ -44,7 +46,8 @@ export interface ConsentItem {
   /** 现在的告知是哪一版（确认时带上看的那一版）；成品里没有《安全须知》是 null。 */
   version: string | null;
   message: string | null;
-  have: string | null;
+  /** 最近一次确认：哪一版、哪天、在哪；从来没确认过是 null。 */
+  have: { version: string; date: string; via: string } | null;
   /** 现在这个会话能不能确认这一条。 */
   canConfirm: boolean;
   /** 要勾"本人在场、自己看完了告知"才能在网页上当面确认。 */
@@ -71,6 +74,17 @@ export interface ConsentStatus {
   items: ConsentItem[];
   /** 要看的告知：缺的、过期的那几条（查确认的接口给全部，齐的也能再看一遍）。 */
   notices: ConsentNotice[];
+}
+
+/** 撤回并删除之前给人看的：会连带什么。 */
+export interface WithdrawPreview {
+  /** 绑定这份档案的手机几台。 */
+  devices: number;
+  memberUsername: string | null;
+  /** 关联的成员账号会不会一起删（只关联这一份、名下没有别的档案、不是管理员的才删）。 */
+  memberDeleted: boolean;
+  /** 自动备份多久清掉，一句话。 */
+  backupKeep: string;
 }
 
 export interface BackupStatusResponse {

@@ -2,6 +2,7 @@
 // 65 岁以上入门评估（坐站、家人在旁、医生同意、跌倒风险自查问卷和步态）照表单交，结论是人话；页面不出现命令行字样。
 import { expect, test, type Page } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
+import { createByApi } from "./wizard.ts";
 
 const CLI = /npm run|档案\.json|course (export|assess|plan)|\{\}/;
 
@@ -39,7 +40,7 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     // 准备：居家版一份（入门评估一起交）、发布 A 日、手机回传一条带头晕的记录
     const home = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },
       { code: "复盘甲", birth: "1995-05", body: "不记", choices: ["table-row"] });
-    const created = await api(page, "/api/profiles/from-intake", {
+    const created = await createByApi(page, api, "/api/profiles/from-intake", {
       input: home,
       initialAssessment: { schema: "yangxia.assessment" + "/1", date: "2026-11-02", kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] },
     });
@@ -104,7 +105,7 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     // 65 岁以上：建档时没做入门评估，现在照表单交（含跌倒风险自查）
     const senior = await intakeInput(page, { stage: "65 岁以上", product: "65岁以上-椅子辅助版" },
       { code: "夏老", birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: "2026-11-02" });
-    await api(page, "/api/profiles/from-intake", { input: senior });
+    await createByApi(page, api, "/api/profiles/from-intake", { input: senior });
     await page.reload();
     const seniorId = await page.getByLabel("切换当前档案").locator("option", { hasText: "夏老" }).getAttribute("value");
     await page.getByLabel("切换当前档案").selectOption(seniorId!);

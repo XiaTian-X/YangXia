@@ -38,12 +38,14 @@ import type {
   ProgressLogResponse,
   ReviewFormResponse,
   ScheduleResponse,
+  WithdrawPreview,
 } from "../api/contracts.ts";
 import type { ServerContext } from "../context.ts";
 import { generatePairingCode, newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow, type DocumentDbRow } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
+import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
 import { assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
 import { memberToDelete, withdrawalsPath, withdrawProfile } from "../domain/withdraw.ts";
@@ -293,6 +295,7 @@ export function registerProfileRoutes(
       profiles: rows.map((r) => {
         const parsed = JSON.parse(r.profile_json) as Record<string, any>;
         const canManage = canPerformOnProfile(actor, r, "manage");
+        const consent = mobileConsent(db, ctx.templates.current(), actor, r);
         return {
           id: r.id,
           code: r.code,
@@ -308,7 +311,8 @@ export function registerProfileRoutes(
           conflict: r.conflict_json ? JSON.parse(r.conflict_json) : null,
           canManage,
           currentSegment: currentSegment(parsed),
-          consentMissing: canManage ? consentStatus(db, ctx.templates.current(), actor, r).items.filter((i) => i.scope === "训练" && i.status !== "齐").length : 0,
+          consentMissing: consent.status.items.filter((i) => i.status !== "齐").length,
+          consentBlocked: consent.blocked,
           withdrawRequestedAt: r.withdraw_requested_at,
           updatedAt: r.updated_at,
           createdAt: r.created_at,
@@ -425,6 +429,25 @@ export function registerProfileRoutes(
     const done = confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, id, body, ctx.now());
     const meta = assertProfileAccess(db, actor, id, "read_basic");
     return c.json({ ok: true, ...done, status: consentStatus(db, ctx.templates.current(), actor, meta) }, 201);
+  });
+
+  app.get("/api/profiles/:id/withdraw/preview", (c) => {
+    const actor = c.get("actor");
+    const id = c.req.param("id");
+    const db = ctx.getDb();
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    const member = meta.member_user_id ? (db.prepare("SELECT username FROM users WHERE id = ?").get(meta.member_user_id) as { username: string } | undefined) : undefined;
+    const devices = (db.prepare("SELECT COUNT(*) AS n FROM auth_sessions WHERE bound_profile_id = ? AND revoked_at IS NULL AND expires_at > ?").get(id, ctx.now().toISOString()) as { n: number }).n;
+    const b = backupSettings(db);
+    const hours = b.intervalHours * b.keepCount;
+    return c.json({
+      preview: {
+        devices,
+        memberUsername: member?.username ?? null,
+        memberDeleted: memberToDelete(db, id) !== null,
+        backupKeep: hours % 24 === 0 ? `最多 ${hours / 24} 天` : `最多 ${hours} 小时`,
+      } satisfies WithdrawPreview,
+    });
   });
 
   // 撤回并删除：独立成年人本人；代管档案和未成年人档案由管理员或 owner 照本人、监护人的要求。只在网页上，要输代号

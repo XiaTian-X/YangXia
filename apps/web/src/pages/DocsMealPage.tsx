@@ -115,6 +115,7 @@ export function DocsMealPage({
               <span>菜单与采购清单正文</span>
               <textarea value={menuMd} onInput={(e) => setMenuMd((e.target as HTMLTextAreaElement).value)} required />
             </label>
+            <div class="muted">第一次存菜单之前，{profile.age === "a06" ? "监护人" : profile.age === "a13" ? "监护人和本人" : "本人"}要先在「家庭与档案」的确认里看完「菜单的安全须知」。</div>
             <button class="btn primary" type="submit" disabled={busy}>
               {busy ? "校验保存中..." : "校验红线并保存菜单"}
             </button>

@@ -1,0 +1,133 @@
+// 这份档案的确认（S1c 设计稿"家庭与档案"）：每一条齐不齐、谁在哪确认；能确认的在这里看完、确认，不能的写清楚请谁在哪确认。
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { ConsentReader } from "../components/ConsentReader.tsx";
+import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
+import type { ConsentItem, ConsentNotice, ConsentStatus, ProfileSummary } from "../types.ts";
+
+const key = (i: Pick<ConsentItem, "kind" | "by" | "scope">) => `${i.kind}-${i.by}-${i.scope}`;
+const kindName = (i: ConsentItem) => (i.kind === "健康信息" ? "健康信息" : i.scope === "菜单" ? "菜单的安全须知" : "安全须知");
+
+export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; onChanged: () => void }) {
+  const [status, setStatus] = useState<ConsentStatus | null>(null);
+  const [open, setOpen] = useState<ConsentItem | null>(null);
+  // 勾的是哪一版（告知在看过以后变了，旧的勾不算）
+  const [checkedVersion, setCheckedVersion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const minor = profile.age === "a06" || profile.age === "a13";
+  const byName = (i: ConsentItem) => (i.by === "监护人" ? "监护人" : minor ? "孩子本人" : "本人");
+
+  const load = async () => {
+    try {
+      setStatus((await apiRequest<{ status: ConsentStatus }>(`/api/profiles/${profile.id}/consents`)).status);
+    } catch (e) {
+      setError(formatApiError(e));
+    }
+  };
+  useEffect(() => { void load(); }, [profile.id, profile.withdrawRequestedAt]);
+
+  // 弹窗：打开时焦点进去，Esc 关上，关上以后焦点回到点的那个按钮
+  const dialog = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      opener.current?.focus();
+      opener.current = null;
+      return;
+    }
+    opener.current ??= document.activeElement as HTMLElement | null;
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(null); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open ? key(open) : ""]);
+
+  const start = (i: ConsentItem) => {
+    setError(null);
+    setCheckedVersion("");
+    setOpen(i);
+  };
+  const notice: ConsentNotice | undefined = open ? status?.notices.find((n) => n.kind === open.kind && n.audience === open.by && n.scope === open.scope) : undefined;
+
+  const checked = !!notice && checkedVersion === notice.version;
+
+  const confirm = async () => {
+    if (!open || !notice || !checked) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/profiles/${profile.id}/consents`, {
+        method: "POST",
+        body: { kind: open.kind, by: open.by, scope: open.scope, seenVersion: notice.version, ...(open.needInPerson ? { inPerson: true } : {}) },
+      });
+      setOpen(null);
+      onChanged();
+    } catch (e) {
+      setCheckedVersion("");
+      setError(formatApiError(e));
+      if (!(e instanceof ApiError) || e.code !== "CONSENT_CHANGED") setOpen(null);
+    } finally {
+      // 新的状态、告知取回来之前不让再点
+      await load();
+      setBusy(false);
+    }
+  };
+
+  if (!status) return error ? <div class="banner danger" role="alert">{error}</div> : null;
+  const lead = profile.age === "a13" ? "监护人和孩子本人各看一遍" : minor ? "监护人看" : profile.isManaged ? "要本人看：本人在场、由管的人代点，或者本人在自己手机上" : "本人自己看、自己确认";
+  const line = (i: ConsentItem) =>
+    i.status === "齐" ? (i.have ? `${i.have.date} 在${i.have.via === "网页·当面" ? "网页当面" : i.have.via}确认` : "")
+      : status.withdrawRequestedAt ? (i.kind === "健康信息" ? `已撤回；${profile.age === "a13" ? "监护人和本人两份都重新确认，就恢复" : "重新看完、确认，就恢复"}` : `已撤回；${i.scope === "菜单" ? "存菜单" : "出课"}之前要重新确认`)
+      : i.status === "过期" && i.scope === "菜单" ? "菜单的安全须知变了：存菜单之前重新看"
+      : i.status === "过期" ? (i.kind === "健康信息" ? "大模型服务商换了，发给谁变了：重新看完之前助手不能用，课照常" : "《安全须知》变了：重新看完之前不出课")
+      : i.scope === "菜单" ? "存菜单之前确认" : "没确认之前不出课、不出计划单";
+  const tagOf = (i: ConsentItem) => (i.status === "齐" ? ["ok", "齐了"] : i.status === "过期" ? ["info", "要重新确认"] : ["warn", "缺"]);
+
+  return (
+    <section class="section" aria-label="确认">
+      <div class="row-between">
+        <h2 style={{ margin: 0, fontSize: "19px" }}>{profile.code} 的确认</h2>
+        <span class="muted">{lead}</span>
+      </div>
+      {error && !open && <div class="banner danger" role="alert">{error}</div>}
+      <div class="cs-list">
+        {status.items.map((i) => (
+          <div class="cs-row" key={key(i)} data-consent={key(i)}>
+            <span class={`cs-dot ${i.status === "齐" ? "ok" : i.status === "过期" ? "old" : ""}`} aria-hidden="true" />
+            <span class="what"><span class="t">{kindName(i)} · {byName(i)}</span><span class="muted">{line(i)}</span></span>
+            <span class={`tag ${tagOf(i)[0]}`}>{tagOf(i)[1]}</span>
+            {i.status !== "齐" && i.canConfirm && i.version && (
+              <button type="button" class="btn primary" onClick={() => start(i)}>{i.needInPerson ? "本人在场，一起看" : i.status === "过期" ? "看完、重新确认" : "看完、确认"}</button>
+            )}
+            {i.status !== "齐" && !i.canConfirm && <span class="why">{i.why}</span>}
+            {i.status !== "齐" && !i.version && <span class="why">成品里找不到《安全须知》一节：先把模板更新好</span>}
+            {i.status === "齐" && i.version && <button type="button" class="btn small" onClick={() => start(i)}>再看一遍</button>}
+          </div>
+        ))}
+      </div>
+      <div class="muted">《安全须知》的内容变了要重新确认；换了大模型服务商，健康信息要重新确认——没确认之前助手不能用，课照常出。</div>
+
+      {open && notice && (
+        <div class="modal-mask" onClick={() => setOpen(null)}>
+          <div class="modal-box" style={{ maxWidth: "660px" }} role="dialog" aria-modal="true" tabIndex={-1} ref={dialog} aria-label={`${kindName(open)}，${byName(open)}`} onClick={(e) => e.stopPropagation()}>
+            <div class="row-between">
+              <h2 class="h2">{kindName(open)} · {byName(open)}{open.status === "过期" ? " · 重新确认" : ""}</h2>
+              <button type="button" class="btn small" onClick={() => setOpen(null)}>关闭</button>
+            </div>
+            {error && <div class="banner danger" role="alert">{error}</div>}
+            {open.status === "齐" ? (
+              <ConsentReader notice={notice} checked={false} onChange={() => {}} big={profile.age === "a65"} label="" hint="" readOnly />
+            ) : (
+              <>
+                <ConsentReader notice={notice} checked={checked} onChange={(v) => setCheckedVersion(v ? notice.version : "")} disabled={busy} big={profile.age === "a65"}
+                  label={open.by === "监护人" ? "我是监护人，看完了，同意" : open.needInPerson ? "本人在场，已经自己看完，同意" : "我看完了，同意"}
+                  hint={open.by === "监护人" ? "记成：监护人 · 网页" : open.needInPerson ? "由我代点。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
+                <button type="button" class="btn primary big" disabled={busy || !checked} onClick={() => void confirm()}>确认</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

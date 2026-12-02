@@ -4,7 +4,9 @@ import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import { qrSvgPath } from "../lib/qr.ts";
 import type { AuthMe, NextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
+import { ConsentPanel } from "./ConsentPanel.tsx";
 import { OnboardWizard } from "./OnboardWizard.tsx";
+import { WithdrawView } from "./WithdrawView.tsx";
 
 function todayIso(): string {
   const d = new Date();
@@ -37,6 +39,9 @@ const ACTIONS: Record<string, string> = {
   "pairing_code.create": "生成扫码绑定码",
   "auth.pair_redeem": "手机扫码绑定",
   "auth.device_revoke": "下线设备",
+  "consent.confirm": "确认告知",
+  "consent.withdraw_request": "本人撤回同意",
+  "profile.withdraw": "撤回并删除",
   update_conditions_and_choices: "改训练条件和器材（助手）",
   update_schedule_and_segment: "改排期（助手）",
   update_screening_and_doctor: "改筛查和医生同意（助手）",
@@ -52,14 +57,17 @@ export function FamilyProfilesPage({
   onSelectProfile,
   onRefreshProfiles,
   onNavigate,
+  sendsTo,
 }: {
   me: AuthMe;
   profiles: ProfileSummary[];
   selectedProfile: ProfileSummary | null;
   onSelectProfile: (id: string) => void;
-  onRefreshProfiles: () => void;
+  onRefreshProfiles: () => Promise<void>;
   /** 一段练完、能开下一段时，去"评估与复盘"开。 */
   onNavigate?: (tab: TabId) => void;
+  /** 健康信息会发给谁（没配置大模型是 null，没读到是 undefined）。 */
+  sendsTo: string | null | undefined;
 }) {
   // 阶段 9-0b：最后一段练完、做了段末 / 周期末评估，这里提示去开下一段（开在"评估与复盘"那张卡上）
   const [nextSeg, setNextSeg] = useState<NextSegmentResponse | null>(null);
@@ -74,6 +82,8 @@ export function FamilyProfilesPage({
   const [users, setUsers] = useState<any[]>([]);
 
   const [showCreate, setShowCreate] = useState(profiles.length === 0);
+  const [withdrawing, setWithdrawing] = useState<ProfileSummary | null>(null);
+  useEffect(() => setWithdrawing(null), [selectedProfile?.id]);
   const [pairModal, setPairModal] = useState<{ code: string; profileCode: string; expiresAt: string; payload: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -235,7 +245,16 @@ export function FamilyProfilesPage({
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
-      {!showCreate && (
+      {withdrawing && (
+        <WithdrawView profile={withdrawing} onCancel={() => { setWithdrawing(null); void onRefreshProfiles(); }} onDone={async (msg) => {
+          // 列表刷新完再收起：不让删掉的那份还露着
+          await onRefreshProfiles();
+          setWithdrawing(null);
+          setNotice(msg);
+          void loadCommon();
+        }} />
+      )}
+      {!showCreate && !withdrawing && (
         <div class="page-head">
           <div>
             <div class="crumb">家里每个人一份档案</div>
@@ -252,8 +271,8 @@ export function FamilyProfilesPage({
           {error}
         </div>
       )}
-      {notice && <div class="banner ok">{notice}</div>}
-      {!showCreate && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
+      {notice && !withdrawing && <div class="banner ok">{notice}</div>}
+      {!showCreate && !withdrawing && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
         <div class={`banner ${nextSeg.status === "ready" ? "ok" : nextSeg.status === "doctor" ? "danger" : "info"}`} role="status">
           <strong>第 {nextSeg.segment} 段练完了{nextSeg.basis ? `（${nextSeg.basis.kind}评估：${nextSeg.basis.result}）` : ""}</strong>
           <span>{nextSeg.status === "ready" ? `可以开第 ${nextSeg.segment + 1} 段了：到"评估与复盘"选开法。` : nextSeg.message}</span>
@@ -266,16 +285,17 @@ export function FamilyProfilesPage({
           isAdmin={me.user.role === "admin"}
           members={users.filter((u) => u.role === "member")}
           onCancel={profiles.length ? () => setShowCreate(false) : undefined}
-          onCreated={(id, code) => {
+          sendsTo={sendsTo}
+          onCreated={(id, code, todo) => {
             setShowCreate(false);
-            setNotice(`已建档「${code}」。下一步：到"排课中心"生成这一周的计划单、发布课程。`);
+            setNotice(`已建档「${code}」。${todo ?? "下一步：到\"排课中心\"生成这一周的计划单、发布课程。"}`);
             onRefreshProfiles();
             onSelectProfile(id);
           }}
         />
       )}
 
-      {!showCreate && (
+      {!showCreate && !withdrawing && (
         <>
           <div class="grid-3">
             {profiles.map((p) => (
@@ -296,6 +316,9 @@ export function FamilyProfilesPage({
                 </div>
                 <div class="muted">{p.product ?? "还没选成品"}</div>
                 <div class="muted">{p.currentSegment ? `第 ${p.currentSegment.n} 段 · 第 ${p.currentSegment.week} 周` : "还没开始"}</div>
+                {p.withdrawRequestedAt ? <span class="tag danger">本人撤回了，等删除</span>
+                  : p.consentBlocked ? <span class="tag warn">缺确认，不出课</span>
+                  : p.consentMissing > 0 ? <span class="tag info">有 {p.consentMissing} 条确认要重新看</span> : null}
                 <div class="row">
                   <button class="btn small primary" onClick={() => onSelectProfile(p.id)} disabled={selectedProfile?.id === p.id}>
                     {selectedProfile?.id === p.id ? "正在看这份" : "切到这份"}
@@ -309,6 +332,16 @@ export function FamilyProfilesPage({
               </div>
             ))}
           </div>
+
+          {selectedProfile?.withdrawRequestedAt && selectedProfile.canManage && (
+            <div class="banner danger" role="status">
+              <strong>{selectedProfile.code} {String(selectedProfile.withdrawRequestedAt).slice(0, 10)} 撤回了同意</strong>
+              <span>已经停课、停助手，也不再收练习记录。问过本人：确实不用了就删掉；点错了，请{selectedProfile.age === "a13" ? "监护人和本人都重新看完健康信息、各确认一次" : "本人重新看完健康信息、再确认一次"}就恢复（出课之前安全须知也要重新确认）。</span>
+              <div><button type="button" class="btn small danger-solid" onClick={() => { setNotice(null); setWithdrawing(selectedProfile); }}>删除这份档案</button></div>
+            </div>
+          )}
+
+          {selectedProfile && <ConsentPanel key={selectedProfile.id} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
 
           {selectedProfile && selectedProfile.canManage && profileDetail && (
             <div class="two-col">
@@ -407,6 +440,18 @@ export function FamilyProfilesPage({
                     </table>
                   </div>
                 </details>
+              </div>
+            </div>
+          )}
+
+          {selectedProfile?.canManage && (
+            <div class="section danger-zone">
+              <div class="row-between">
+                <div class="stack" style={{ gap: "4px", flex: "1 1 420px" }}>
+                  <h2 style={{ margin: 0, fontSize: "19px" }}>不想用了</h2>
+                  <span class="muted">撤回同意，删掉这份档案、练习记录、复盘、评估、助手对话，绑定的手机也会失效。{selectedProfile.isManaged ? "代管的档案，照本人或监护人的意思来；本人也可以自己在手机的设置里撤回。" : ""}</span>
+                </div>
+                <button type="button" class="btn danger" onClick={() => { setNotice(null); setWithdrawing(selectedProfile); }}>撤回并删除…</button>
               </div>
             </div>
           )}

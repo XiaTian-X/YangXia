@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { apiRequest, formatApiError, streamSsePost } from "../lib/api.ts";
+import { ConsentHint } from "../components/ConsentHint.tsx";
 import type { AuthMe, ProfileSummary, TabId } from "../types.ts";
 
 interface AgentInfo {
@@ -22,7 +23,7 @@ interface PendingCard {
 
 const SKILL_LABELS: Record<string, string> = {
   general: "综合助手",
-  onboard: "新档建档引导",
+  onboard: "建档讲解",
   "course-export": "排课发布",
   "weekly-review": "每周复盘",
   assess: "阶段评估",
@@ -230,6 +231,7 @@ export function AgentChatPage({
         </div>
       </div>
 
+      {profile && info?.configured && <ConsentHint profile={profile} agent onNavigate={onNavigate} />}
       {/* 必显隐私披露与最低模型提示 */}
       {info && (
         <div class="banner info">

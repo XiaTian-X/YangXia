@@ -21,7 +21,7 @@ services:
       # 可选：启用管理员本地目录 v1.0.0 迁移时的白名单目录
       YANGXIA_MIGRATE_DIR: "${YANGXIA_MIGRATE_DIR:-}"
       # 可选：自动加密备份口令（建议改用口令文件 YANGXIA_BACKUP_PASSPHRASE_FILE）。
-      # 只配口令不会定期备份：还要用管理员账号把系统设置 backup.autoEnabled 设成 "true"（见 README）
+      # 只配口令不会定期备份：还要用管理员账号在网页"系统管理"里打开"定期自动备份"（见 README）
       YANGXIA_BACKUP_PASSPHRASE: "${YANGXIA_BACKUP_PASSPHRASE:-}"
     volumes:
       - ../data:/data

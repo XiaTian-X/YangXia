@@ -76,7 +76,7 @@ describe("建档：先有健康信息的确认，才收筛查", () => {
     const no = await create(admin, { profile });
     expect(no.status).toBe(409);
     expect(no.body.code).toBe("CONSENT_REQUIRED");
-    expect(no.body.message).toMatch(/缺本人对「健康信息」的确认/);
+    expect(no.body.message).toMatch(/本人还没确认「健康信息」/);
     expect((srv.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM profiles").get() as { n: number }).n).toBe(0);
     // 光有风险告知不够
     expect((await create(admin, { profile, consents: [{ kind: "风险告知", by: "本人" }] })).status).toBe(409);
@@ -533,6 +533,32 @@ async function fullProfile(s: Awaited<ReturnType<typeof setup>>, mark: string, m
 
 const bytesOf = (dir: string) => readdirSync(dir).filter((f) => /\.sqlite/.test(f)).map((f) => readFileSync(join(dir, f)));
 const contains = (dir: string, mark: string) => bytesOf(dir).some((b) => b.includes(Buffer.from(mark, "utf8")));
+
+describe("撤回之前给人看的、列表、服务商名字", () => {
+  it("预览：能管的人才看得到；手机几台、成员账号删不删、备份多久清；列表写拦没拦；服务商名字和在哪", async () => {
+    const s = await setup();
+    const { srv, admin, call, user, login, create, manifest } = s;
+    const member = await user("laowang");
+    await user("bob");
+    const { p } = await fullProfile(s, "预览", member);
+    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ devices: 1, memberUsername: "laowang", memberDeleted: true, backupKeep: "最多 7 天" });
+    for (const who of ["laowang", "bob"]) expect((await call(await login(who, "web"), `/api/profiles/${p}/withdraw/preview`)).status, who).toBe(403);
+    const list = async () => (await (await call(admin, "/api/profiles")).json()).profiles.find((x: any) => x.id === p);
+    expect(await list()).toMatchObject({ consentBlocked: false, consentMissing: 0 });
+    // 换了服务商：有一条要重新看，不拦课
+    await call(admin, "/api/admin/settings", "PATCH", { items: [{ key: "agent.provider", value: "openai" }] });
+    expect(await list()).toMatchObject({ consentBlocked: false, consentMissing: 1 });
+    srv.ctx.getDb().prepare("UPDATE consents SET version = 'R1-old' WHERE kind = '风险告知'").run();
+    expect(await list()).toMatchObject({ consentBlocked: true, consentMissing: 2 });
+    expect(await (await call(await login("bob", "web"), "/api/agent/info")).json()).toMatchObject({ providerName: "OpenAI", providerRegion: "境外" });
+    const alice = await login("bob", "web");
+    await create(alice, { profile: makeA18HomeProfile(manifest, "别人"), consents: [{ kind: "健康信息", by: "本人" }] });
+    expect((await (await call(admin, "/api/admin/settings")).json()).profileTotal).toBe(2); // 管理员看不到的也算在全家里
+    // OpenAI 兼容没填地址：写实际用的那个
+    await call(admin, "/api/admin/settings", "PATCH", { items: [{ key: "agent.provider", value: "openai-compatible" }, { key: "agent.providerRegion", value: "本机" }] });
+    expect((await (await call(admin, "/api/agent/info")).json()).providerName).toBe("自定义服务 127.0.0.1:11434");
+  });
+});
 
 describe("撤回并删除", () => {
   it("要输代号、在网页上；级联删干净，绑定的设备失效；审计只留确认和撤回；库文件里找不到删掉的内容", async () => {

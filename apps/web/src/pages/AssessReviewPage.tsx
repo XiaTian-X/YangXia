@@ -1,5 +1,6 @@
 // 评估与复盘：两块——评估（AssessPanel）、周复盘与个人进度（ReviewPanel），都照核心库算好的表单渲染。
 import { useState } from "preact/hooks";
+import { ConsentHint } from "../components/ConsentHint.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary, TabId } from "../types.ts";
 import { AssessPanel } from "./AssessPanel.tsx";
@@ -83,6 +84,7 @@ export function AssessReviewPage({
           <button class="btn small" onClick={() => void archivePrev()} disabled={busy}>归档第 {prevN} 段</button>
         )}
       </div>
+      {onNavigate && <ConsentHint profile={profile} onNavigate={onNavigate} />}
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
       <NextSegmentCard profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); setShowDoneReview(false); }}

@@ -244,6 +244,8 @@ export function registerOpsRoutes(
     }[];
     return c.json({
       channel: consentChannel(db),
+      // 换服务商之前提醒用：全家一共几份（只给数）
+      profileTotal: (db.prepare("SELECT COUNT(*) AS n FROM profiles").get() as { n: number }).n,
       settings: rows.map((r) =>
         r.is_secret === 1
           ? { key: r.key, isSecret: true, configured: true, updatedAt: r.updated_at }

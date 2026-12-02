@@ -10,7 +10,7 @@ async function init(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServ
   await page.locator('input[name="password"]').fill("AdminPass123!");
   await page.locator('input[name="confirmPassword"]').fill("AdminPass123!");
   await page.getByRole("button", { name: "创建管理员并进入" }).click();
-  await page.getByRole("button", { name: "前往可视向导建档" }).click();
+  await page.getByRole("button", { name: "去建档" }).click();
 }
 
 const newProfile = (page: Page) => page.getByRole("button", { name: "新建档案", exact: true }).click();
@@ -54,9 +54,10 @@ test("分步建档：18–39 有基础直接进稳定期、40–64 健身房、1
 
     // 13–17 岁：器材按"家长在旁边"分两组，门框划船两组都能用；不问身体数据
     await newProfile(page);
-    await page.getByLabel("档案代号").fill("初中丙");
-    await page.getByLabel("我看过上面四条").check();
+    await page.getByRole("group", { name: "这份档案给谁" }).getByRole("button", { name: "未成年人" }).click();
+    await page.getByLabel(/档案代号/).fill("初中丙");
     await page.getByRole("button", { name: "下一步", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^18–39 岁/ })).toBeDisabled(); // 第 1 步选了未成年人
     await page.getByRole("button", { name: /^初中/ }).click();
     await expect(page.getByText("能用的场地", { exact: false })).toHaveCount(0);
     await page.getByRole("button", { name: "上一步" }).click();
@@ -94,7 +95,7 @@ test("分步建档：18–39 有基础直接进稳定期、40–64 健身房、1
     // 65 岁以上：筛查都答"否"也要先问医生；散步分钟自己填；入门评估以后（家人在场）做
     await newProfile(page);
     await createProfileByWizard(page, {
-      code: "夏老", stage: "65 岁以上", product: "65岁以上-椅子辅助版", doctorDate: "2026-11-02",
+      code: "夏老", stage: "65 岁以上", who: "managed", riskLater: true, product: "65岁以上-椅子辅助版", doctorDate: "2026-11-02",
       conditions: [["家里只有你一个人", "否"]], birth: "1950-05", walkBase: "20", startDate: "2026-11-02",
       entry: "later",
     });

@@ -17,6 +17,7 @@ import {
   listThreads,
 } from "../agent/store/threads.ts";
 import { AppError } from "../db/lock.ts";
+import { channelName } from "@yangxia/course-core";
 import { consentChannel } from "../db/settings.ts";
 
 const CreateThreadSchema = z.object({
@@ -72,6 +73,7 @@ export function registerAgentRoutes(
     const ch = consentChannel(db);
     return c.json({
       providerRegion: ch.region,
+      providerName: channelName(ch),
       configured: configured || !!ctx.agentRuntimeFactory,
       provider,
       model,

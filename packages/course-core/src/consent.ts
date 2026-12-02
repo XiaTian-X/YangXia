@@ -251,6 +251,11 @@ export function riskNoticeText(o: { audience: ConsentBy; age: string; section: s
 
 const PROVIDER_LABEL: Record<string, string> = { deepseek: "DeepSeek", openai: "OpenAI", anthropic: "Anthropic" };
 
+/** 健康信息会发给谁（给人看的名字）；没有配置的是 null。 */
+export function channelName(c: Extract<ConsentChannel, { channel: "服务端" }>): string | null {
+  return c.provider ? (c.label ?? PROVIDER_LABEL[c.provider] ?? c.provider) : null;
+}
+
 /** 记哪些：按年龄段，照 contracts 和 rules.json 里这个年龄段真会记的列（consent.test.ts 逐项核对，新加了健康项就要补进来）。 */
 export function recordedItems(age: string): string[] {
   if (!CONSENT_AGES.includes(age)) throw new RangeError(`不认识的年龄段「${age}」`);
@@ -326,7 +331,7 @@ export function healthNoticeText(o: { audience: ConsentBy; age: string; channel:
     );
   } else {
     const c = o.channel;
-    const name = c.provider ? (c.label ?? PROVIDER_LABEL[c.provider] ?? c.provider) : null;
+    const name = channelName(c);
     lines.push(
       "存在哪、谁能读到：部署养夏的那台服务器的数据目录里，也在自动备份、导出的备份和手机缓存里；部署的人和每一个管理员，技术上都能读到。",
       name
