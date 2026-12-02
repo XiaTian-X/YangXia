@@ -1,3 +1,7 @@
+# 养夏自托管：设计为个人和家庭自用，不面向公众开放注册，不用于对外提供健身指导、教练服务。
+# 部署之前先看 README.md 的"使用范围和部署的人要做的事"：别直接开到公网；保管好数据目录和备份（定期备份默认是关的）；
+# 让每个人自己看告知、自己确认；配置大模型之前告诉家人对话和档案摘要发给哪家服务商；
+# 如实告诉家里的成年人，部署的人和每一个管理员技术上都能读到所有档案。
 services:
   yangxia:
     build:
@@ -16,7 +20,8 @@ services:
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       # 可选：启用管理员本地目录 v1.0.0 迁移时的白名单目录
       YANGXIA_MIGRATE_DIR: "${YANGXIA_MIGRATE_DIR:-}"
-      # 可选：无交互定期自动加密备份口令（建议改用口令文件 YANGXIA_BACKUP_PASSPHRASE_FILE）
+      # 可选：自动加密备份口令（建议改用口令文件 YANGXIA_BACKUP_PASSPHRASE_FILE）。
+      # 只配口令不会定期备份：还要用管理员账号把系统设置 backup.autoEnabled 设成 "true"（见 README）
       YANGXIA_BACKUP_PASSPHRASE: "${YANGXIA_BACKUP_PASSPHRASE:-}"
     volumes:
       - ../data:/data
