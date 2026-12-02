@@ -13,8 +13,11 @@
 //   npm run course -- next-segment <档案目录> [<选项> <开始日期> --training 要|不要]  段末、周期末之后开下一段：列选项；给了选项和日期才写
 //   npm run profile -- check <档案目录>                            检查档案（和模板核对）、练习记录、课程，以及写给这个人的复盘和菜单
 //   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]   按格式校验练习记录，写进 打卡/（不让 agent 手抄）
+//   npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]
+//                                 有记录的确认：显示告知全文，本人打字确认才写 确认.json；只在本人自己开的终端里运行（agent 不能代跑，钩子会拦）
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { createInterface } from "node:readline/promises";
 import {
   ASSESS_FORMAT,
   type AssessFile,
@@ -24,6 +27,8 @@ import {
 } from "./assess.ts";
 import { assessmentForm } from "./assess-form.ts";
 import { checkCourse } from "./check.ts";
+import { CONSENT_PHRASE, isConsentPhrase } from "./consent.ts";
+import { appendConsent, CONSENTS_FILE, cliConsentBlock, cliConsentTodo, planConsent } from "./consent-file.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import {
   auditProfileBundle,
@@ -68,7 +73,8 @@ const USAGE = `用法：
   npm run course -- bedtime <阶段> <起床时间>
   npm run course -- moves <成品名>
   npm run profile -- check <档案目录>
-  npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]`;
+  npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]
+  npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]`;
 
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const safeCode = (code: string) => code.replace(/[:*?"<>|\\/]/g, "_");
@@ -172,7 +178,7 @@ function loadProfileBundle(dir: string, profile: Record<string, any>): { bundle:
 
   for (const f of walk(dir)) {
     const name = relative(dir, f);
-    if (name === "档案.json") continue;
+    if (name === "档案.json" || name === CONSENTS_FILE) continue;
     const norm = name.split(sep).join("/");
     const archived = norm.startsWith("历史/");
     const archMatch = archived ? /^历史\/第(\d+)段\//.exec(norm) : null;
@@ -275,10 +281,21 @@ function packageIssues(profile: Record<string, any>, courses: ProfileCourseItem[
   return out;
 }
 
+/** 出课类命令之前查确认（安全与适配 S1）：缺的列成"要本人去做"，返回退出码；不缺返回 null。 */
+function consentGate(dir: string, t: Templates, profile: Record<string, any>, what: string): number | null {
+  const lines = cliConsentBlock(dir, t, profile);
+  if (!lines.length) return null;
+  console.log(`还没有确认，不${what}（要本人或监护人自己去做，agent 不能代做）：`);
+  for (const l of lines) console.log(`  ${l}`);
+  return 1;
+}
+
 async function exportCmd(dir: string, weekArg: string, day: string, rest: string[]): Promise<number> {
   const t = await loadTemplates();
   requirePlans(t);
   const profile = readJson(join(dir, "档案.json")) as Record<string, any>;
+  const blocked = consentGate(dir, t, profile, "导出课程");
+  if (blocked !== null) return blocked;
   const { bundle } = loadProfileBundle(dir, profile);
   const picks: Record<string, string> = {};
   rest.forEach((a, i) => {
@@ -401,6 +418,10 @@ async function assessCmd(dir: string, kind: string, args: string[]): Promise<num
     console.log("周期末评估只在稳定期第 12 周之后做；起始期每段第 4 周之后做的是段末评估");
     return 2;
   }
+  if (kind === "段末" || kind === "周期末") {
+    const blocked = consentGate(dir, t, profile, `核对${kind}评估`);
+    if (blocked !== null) return blocked;
+  }
   const product = productArg ?? (readJson(file) as Record<string, any>).product ?? seg?.product ?? profile.product;
   const info = productInfo(t.manifest, product);
   if (!info) {
@@ -422,6 +443,8 @@ async function planCmd(dir: string): Promise<number> {
   const t = await loadTemplates();
   requirePlans(t);
   const profile = readJson(join(dir, "档案.json")) as Record<string, any>;
+  const blocked = consentGate(dir, t, profile, "生成计划单");
+  if (blocked !== null) return blocked;
   const { bundle } = loadProfileBundle(dir, profile);
   const r = generateProfileSheet(bundle, t);
   if (r.preGateFailed) {
@@ -481,6 +504,8 @@ async function nextSegmentCmd(dir: string, args: string[]): Promise<number> {
     return 0;
   }
   const [optionId, start] = pos;
+  const blocked = consentGate(dir, t, profile, "开下一段");
+  if (blocked !== null) return blocked;
   if (!start) {
     console.log("写进档案要给 <选项> <开始日期>（YYYY-MM-DD）");
     return 2;
@@ -502,10 +527,52 @@ async function profileCheck(dir: string): Promise<number> {
   const t = await loadTemplates();
   const profile = readJson(join(dir, "档案.json")) as Record<string, any>;
   const { bundle, packages } = loadProfileBundle(dir, profile);
+  // 缺确认单列成"要本人去做"，不算错误（不逼 agent 去写确认；出课类命令照样拦）。确认文件坏了也归这一类：agent 动不了它
+  const hasMenus = bundle.docs.some((d) => d.kind === "menu" && !d.archived);
+  const todo = cliConsentTodo(dir, t, profile, hasMenus);
+  if (todo.length) {
+    console.log("要本人或监护人自己去做（不算错误；补上之前不出课程、计划单）：");
+    for (const l of todo) console.log(`  ${l}`);
+    console.log("");
+  }
   return print([
     ...auditProfileBundle(bundle, t),
     ...packageIssues(profile, bundle.courses, packages),
   ]);
+}
+
+/**
+ * 有记录的确认（安全与适配 S1）：显示告知全文，本人打字确认才写确认记录。档案还没建也能先确认（健康信息要在问筛查之前）。
+ * 只在交互终端里运行；包一层 script 之类能绕过这一检查，所以另有钩子拦 agent 运行这条命令——约定加钩子，不是强制。
+ */
+async function consentCmd(dir: string, args: string[]): Promise<number> {
+  const t = await loadTemplates();
+  const profilePath = join(dir, "档案.json");
+  const profile = existsSync(profilePath) ? (readJson(profilePath) as Record<string, any>) : null;
+  const plan = planConsent(dir, args, t, profile);
+  if ("error" in plan) {
+    console.log(plan.error);
+    return 2;
+  }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.log("确认要本人在自己开的终端里运行这条命令（看完告知、自己打字确认），不能由 agent 或脚本代跑。");
+    return 2;
+  }
+  console.log(plan.text);
+  console.log("");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question(`看完了请打字「${CONSENT_PHRASE}」后回车（别的回答不记）：`);
+  rl.close();
+  if (!isConsentPhrase(answer)) {
+    console.log("没有记下确认。");
+    return 1;
+  }
+  const { record, added } = appendConsent(dir, {
+    kind: plan.kind, by: plan.by, version: plan.version, product: plan.product ?? undefined,
+    templateVersion: t.manifest.version, timeZone: resolveTimeZone(undefined, profile),
+  });
+  console.log(added ? `已记下：${record.by}确认「${record.kind}」（${record.version}，${record.date}），写在 ${join(dir, CONSENTS_FILE)}` : "这一版已经确认过了，不重复记。");
+  return 0;
 }
 
 async function importCmd(dir: string, args: string[]): Promise<number> {
@@ -607,6 +674,7 @@ async function main(argv: string[]): Promise<number> {
   const [cmd, file, ...rest] = argv;
   if (cmd === "profile") {
     if (file === "import" && rest[0] && rest.slice(1).some((a) => !a.startsWith("--"))) return importCmd(rest[0], rest.slice(1));
+    if (file === "consent" && rest[0]) return consentCmd(rest[0], rest.slice(1));
     if (file !== "check" || !rest[0]) {
       console.log(USAGE);
       return 2;
@@ -688,6 +756,7 @@ async function main(argv: string[]): Promise<number> {
     if (profile) {
       if (bundle) {
         issues.push(...[...collectProgressIssues(bundle, t), ...collectRecordIssues(bundle, t)].filter((i) => i.level === "error"));
+        for (const l of cliConsentBlock(dirname(rest[pi + 1]), t, profile)) issues.push({ level: "error", path: "确认", message: l });
         const doc = doctorNeed(buildAssessContext(bundle, t));
         if (doc.needed && !doc.ok) issues.push({ level: "error", path: "screening", message: `医生同意之前不出课程（${doc.reason}：医生同意的日期 doctorDate 要不早于 ${doc.after}）` });
       } else issues.push({ level: "error", path: "", message: "--profile 要给档案目录里的 档案.json（profiles/<代号>/档案.json）：周复盘和个人进度要连同目录一起核对" });

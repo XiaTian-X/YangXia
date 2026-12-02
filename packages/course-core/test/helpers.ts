@@ -1,6 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { appendConsent, cliConsentContext, currentProduct } from "../src/consent-file.ts";
+import { requiredConsents } from "../src/consent.ts";
 import type { Manifest } from "../src/manifest.ts";
+import type { Templates } from "../src/node.ts";
 import type { Course } from "../src/types.ts";
 
 export const FIX = new URL("../../../contracts/fixtures/", import.meta.url).pathname;
@@ -42,4 +45,16 @@ export function fitAge(p: Record<string, any>, age: string, stage?: string): Rec
   if (age === "a65") p.habitBase = { 散步: 20 };
   else delete p.habitBase;
   return p;
+}
+
+/**
+ * 测试用：照当前模板给命令行档案目录补齐确认（安全与适配 S1：出课类命令要有当前版本的风险告知、健康信息确认）。
+ * 只给测试用；实际的确认只能本人在自己的终端里运行 npm run profile -- consent。
+ */
+export function confirmAll(dir: string, t: Templates, profile?: Record<string, any>): void {
+  const p = profile ?? readJson<Record<string, any>>(join(dir, "档案.json"));
+  const ctx = cliConsentContext(t, p);
+  for (const n of requiredConsents(String(p.age), { managed: false })) {
+    appendConsent(dir, { kind: n.kind, by: n.by, version: n.kind === "风险告知" ? ctx.riskVersion ?? "R0-无" : ctx.healthVersion, product: currentProduct(p) ?? undefined });
+  }
 }

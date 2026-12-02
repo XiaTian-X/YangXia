@@ -772,7 +772,8 @@ export function coursePartOf(id: string, src: { product: string; segment: number
   return undefined;
 }
 
-function hash(s: string): string {
+/** 32 位 FNV-1a 哈希（base36）：课程 id、确认版本里的内容哈希都用它（纯 JS，网页也能用）。 */
+export function hash(s: string): string {
   let h = 2166136261;
   for (const ch of s) h = Math.imul(h ^ ch.codePointAt(0)!, 16777619) >>> 0;
   return h.toString(36).padStart(7, "0").slice(0, 12);

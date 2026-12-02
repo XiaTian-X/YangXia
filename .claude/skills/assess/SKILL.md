@@ -26,6 +26,7 @@ description: 养夏评估：入门评估（建档时）、段末评估（起始�
 3. 写记录 `profiles/<代号>/评估/<日期>-<种类>.json`（格式见 `docs/数据约定.md` 第六节、`contracts/assessment.schema.json`），先不写 `conclusion`。
 4. 重算结论：`npm run course -- assess profiles/<代号> <种类> profiles/<代号>/评估/<文件>.json`，把打出的"按规则重算的结论"原样写进 `conclusion`，再跑一遍到 0 个错误。
 5. 按结论办（下面），然后 `npm run profile -- check profiles/<代号>`，0 个错误。
+6. **有记录的确认**（安全与适配 S1）：段末、周期末评估的核对要先有确认（入门、触发、培训不要求）。缺的照 `profile check` 单列的命令请本人或监护人自己在终端里运行；你不能代跑、不能改 `确认.json`。
 
 ## 五种评估
 

@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 vi.setConfig({ testTimeout: 60_000 });
 import { ASSESS_FORMAT } from "../src/assess.ts";
 import { loadTemplates, sequencerStamp, templatesDir } from "../src/node.ts";
+import { confirmAll } from "./helpers.ts";
 import { PACKAGE_FORMAT, unpackCourse } from "../src/package.ts";
 import { courseIdFor } from "../src/plan.ts";
 import { PROFILE_FORMAT, SESSION_FORMAT } from "../src/profile.ts";
@@ -56,6 +57,7 @@ function dir(name: string, code = name, twoWeeks = false) {
   const d = join(root, name);
   mkdirSync(join(d, "评估"), { recursive: true });
   writeFileSync(join(d, "档案.json"), JSON.stringify(p));
+  confirmAll(d, t!, p);
   const entry = twoWeeks ? back(8) : today;
   writeFileSync(join(d, "评估", `${entry}-入门.json`), JSON.stringify({ schema: ASSESS_FORMAT, date: entry, kind: "入门",
     tests: [{ id: "pushup-test", level: 2, value: 12 }, { id: "wallsit-test", value: 30 }], conclusion: {} }));

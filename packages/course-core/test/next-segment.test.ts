@@ -23,6 +23,7 @@ import {
   type TemplateBundle,
 } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
+import { confirmAll } from "./helpers.ts";
 
 type Obj = Record<string, any>;
 const dayAt = (n: number) => new Date(Date.UTC(2026, 0, 5 + n)).toISOString().slice(0, 10);
@@ -382,6 +383,12 @@ describe("开下一段：命令行", () => {
       expect(list.stdout).toMatch(/本人选/);
       expect(readFileSync(join(d, "档案.json"), "utf8")).toBe(before);
       const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      // 列选项不要确认；写之前要（安全与适配 S1）
+      const noConsent = run("repeat-standard", tomorrow, "--training", "要");
+      expect(noConsent.status).toBe(1);
+      expect(noConsent.stdout).toMatch(/还没有确认，不开下一段/);
+      expect(readFileSync(join(d, "档案.json"), "utf8")).toBe(before);
+      confirmAll(d, t, bundle.profile);
       const noAnswer = run("repeat-standard", tomorrow);
       expect(noAnswer.status).toBe(1);
       expect(noAnswer.stdout).toMatch(/要本人答/);
