@@ -39,6 +39,7 @@ export interface ProfileSummary {
 
 /** 一条要有的确认（安全与适配 S1b）。 */
 export interface ConsentItem {
+  needsHealthUpdate?: boolean;
   kind: "风险告知" | "健康信息";
   by: "本人" | "监护人";
   scope: "训练" | "菜单";

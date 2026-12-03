@@ -86,7 +86,7 @@ describe("建档：先有健康信息的确认，才收筛查", () => {
     const ok = await create(admin, { profile, consents: [{ kind: "健康信息", by: "本人", version: "H9-假", via: "手机" }, { kind: "风险告知", by: "本人" }] });
     expect(ok.status).toBe(201);
     expect(rows(ok.body.id)).toMatchObject([
-      { kind: "健康信息", version: "H2-无", by_whom: "本人", via: "网页", session_kind: "web" },
+      { kind: "健康信息", version: "H3-无", by_whom: "本人", via: "网页", session_kind: "web" },
       { kind: "风险告知", by_whom: "本人", via: "网页" },
     ]);
     expect(rows(ok.body.id)[1].version).toMatch(/^R1-/);
@@ -405,7 +405,7 @@ describe("拦在哪", () => {
     await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }] });
     expect((await (await call(admin, "/api/profiles")).json()).profiles[0]).toMatchObject({ consentMissing: 1, withdrawRequestedAt: null });
     const n = await (await call(admin, `/api/consents/notice?kind=${encodeURIComponent("健康信息")}&audience=${encodeURIComponent("监护人")}&age=a13`)).json();
-    expect(n.notice).toMatchObject({ version: "H2-无", audience: "监护人" });
+    expect(n.notice).toMatchObject({ version: "H3-无", audience: "监护人" });
     expect(n.notice.text).toMatch(/不发给任何人/);
     expect((await call(admin, `/api/consents/notice?kind=${encodeURIComponent("风险告知")}&audience=${encodeURIComponent("本人")}&age=a18&product=${encodeURIComponent("没有这份")}`)).status).toBe(422);
   });
@@ -433,7 +433,7 @@ describe("大模型服务商：换了只停助手、不停课；在哪要说清�
     expect(today.consentRequired).toBeNull();
     expect(today.consentSuggested.items.find((i: any) => i.kind === "健康信息").status).toBe("过期");
     expect((await call(admin, `/api/profiles/${p}/courses/publish`, "POST", { week: 1, day: "A" })).status).toBe(201);
-    expect((await (await confirm(admin, p, { kind: "健康信息", by: "本人" })).json()).version).toBe("H2-openai-境外");
+    expect((await (await confirm(admin, p, { kind: "健康信息", by: "本人" })).json()).version).toBe("H3-openai-境外");
     expect((await say()).status).toBe(200);
     // 取消服务商（恢复备份也会没有 Key）：确认过的都算
     await patch(s, [{ key: "agent.provider", value: null }]);
@@ -467,7 +467,7 @@ describe("大模型服务商：换了只停助手、不停课；在哪要说清�
     // 官方服务商填了地址，实际发给那个地址：告知写地址，和官方不是同一版
     await patch(s, [{ key: "agent.providerRegion", value: "境内" }]);
     expect(consentChannel(db)).toMatchObject({ provider: "deepseek", region: "境内", label: "自定义服务 proxy.example.com" });
-    expect(healthVersion(consentChannel(db))).toMatch(/^H2-deepseek\.[0-9a-z]+-境内$/);
+    expect(healthVersion(consentChannel(db))).toMatch(/^H3-deepseek\.[0-9a-z]+-境内$/);
     expect((await s.confirm(admin, p, { kind: "健康信息", by: "本人" })).status).toBe(201);
     const au = db.prepare("SELECT fields_json AS f FROM audit_logs WHERE profile_id = ? AND action = 'consent.confirm' ORDER BY rowid DESC").get(p) as { f: string };
     expect(JSON.parse(au.f)).toContain(healthVersion(consentChannel(db))); // 审计里记得下这一版
