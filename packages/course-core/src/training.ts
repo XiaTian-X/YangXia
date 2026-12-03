@@ -1,6 +1,7 @@
 // v4 阶段 9（新手培训期）：培训期就是起始期某一段的第 1 周（含重复的），照第 1 周的处方练，加呼吸练习和讲解，
 // 周末做掌握评估，掌握了进第 2 周。规则全在模板（rules.json 的 training、breathCue、assess.mastery，plans.json 的 cues），
 // 这里只照它判定、核对，不新写规则。方案：docs/v4 阶段 9 主仓库细化方案（新手培训期·自托管版）.md（r2 定稿）。
+import { adverseDays } from "./day-profile.ts";
 import type { AssessContext, AssessFile } from "./assess.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import { productCode, type Manifest } from "./manifest.ts";
@@ -216,6 +217,7 @@ function masteryOf(ctx: AssessContext, seg: Seg, e: SegmentEntry): Mastery {
 }
 
 function weekSymptoms(ctx: AssessContext, e: SegmentEntry): boolean {
+  if (adverseDays(ctx.dayEvents).some(x => x.date >= e.start && x.date <= addDays(e.start, 6))) return true;
   const rv = ctx.reviewData[reviewDataName(e)];
   if (ctx.profile.segments?.at(-1)?.start === e.start) {
     const tz = resolveTimeZone(ctx.timeZone, ctx.profile);

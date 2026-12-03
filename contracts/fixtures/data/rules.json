@@ -7364,5 +7364,7484 @@
     "note": "设计值 TRAINING_CUE_UNTRAINED"
    }
   ]
- }
+ },
+ "readiness": {
+  "version": 1,
+  "outcomeOrder": [
+   "今天不练",
+   "生病停练",
+   "按非训练日过",
+   "最低可行",
+   "精简版",
+   "照常"
+  ],
+  "byProduct": {
+   "18-39岁-健身房版": {
+    "age": "a18",
+    "venue": "gym",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "非训练日的主动恢复"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天先休息或选放松。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "只做深蹲（史密斯机或高脚杯都行）"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "按非训练日过",
+      "notice": "最低可行训练见成品常见问题，原文没写组数，不自动出课。可按非训练日过。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够时砍训练量"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "按非训练日过",
+      "notice": "不砍热身。没有统一的精简处方，今天不自动出课。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     }
+    ],
+    "variants": [],
+    "relax": [
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：22:00 睡和晚上练是冲突的，别硬凑。 改成两条路——① 早晨练：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，有氧挪到午休那次散步；② 周末集中：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：**22:00 睡和晚上练是冲突的，别硬凑。** 改成两条路——① **早晨练**：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，**有氧挪到午休那次散步**；② **周末集中**：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "18-39岁-居家版": {
+    "age": "a18",
+    "venue": "home",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "ride",
+      "evidence": [
+       "慢骑 20 分钟"
+      ],
+      "label": "慢骑",
+      "text": "单车零到低阻力，只做低强度。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "18-39岁-纯徒手版": {
+    "age": "a18",
+    "venue": "bw",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     },
+     {
+      "id": "grip",
+      "evidence": [
+       "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+       "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+      ],
+      "label": "D 日握力累了换超人式",
+      "day": "D",
+      "order": 3,
+      "move": "superman",
+      "reps": 15,
+      "breathing": "呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "40-64岁-健身房版": {
+    "age": "a40",
+    "venue": "gym",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "非训练日的主动恢复"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天先休息或选放松。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "只做深蹲（史密斯机或高脚杯都行）"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "按非训练日过",
+      "notice": "最低可行训练见成品常见问题，原文没写组数，不自动出课。可按非训练日过。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够时砍训练量"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "按非训练日过",
+      "notice": "不砍热身。没有统一的精简处方，今天不自动出课。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     }
+    ],
+    "variants": [],
+    "relax": [
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：22:00 睡和晚上练是冲突的，别硬凑。 改成两条路——① 早晨练：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，有氧挪到午休那次散步；② 周末集中：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：**22:00 睡和晚上练是冲突的，别硬凑。** 改成两条路——① **早晨练**：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，**有氧挪到午休那次散步**；② **周末集中**：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "40-64岁-居家版": {
+    "age": "a40",
+    "venue": "home",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "ride",
+      "evidence": [
+       "慢骑 20 分钟"
+      ],
+      "label": "慢骑",
+      "text": "单车零到低阻力，只做低强度。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "40-64岁-纯徒手版": {
+    "age": "a40",
+    "venue": "bw",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     },
+     {
+      "id": "grip",
+      "evidence": [
+       "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+       "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+      ],
+      "label": "D 日握力累了换超人式",
+      "day": "D",
+      "order": 3,
+      "move": "superman",
+      "reps": 15,
+      "breathing": "呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "65岁以上-椅子辅助版": {
+    "age": "a65",
+    "venue": "chair",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "坐下休息几分钟仍不缓解",
+       "今天比平时头晕、心慌或胸闷"
+      ],
+      "text": "有胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "立即停下，坐好，告诉家人。胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "发烧、感冒浑身不舒服、拉肚子",
+       "先问医生能不能练"
+      ],
+      "text": "发烧、感冒浑身不舒服、拉肚子，或者病还没好利索吗？",
+      "outcome": "生病停练",
+      "notice": "今天不练。生病、住院回来先问医生。",
+      "recovery": "senior"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "昨晚几乎没睡"
+      ],
+      "text": "昨晚几乎没睡吗？",
+      "outcome": "今天不练",
+      "notice": "只在家慢慢走走或者休息。"
+     },
+     {
+      "id": "pressure",
+      "evidence": [
+       "今天量的血压比平时高很多或低很多"
+      ],
+      "text": "如果家里有血压计，今天血压比平时高或低很多，或超出医生说的范围吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练，不用填写数值。"
+     },
+     {
+      "id": "glucose",
+      "evidence": [
+       "吃降糖药的",
+       "心慌、手抖、出汗"
+      ],
+      "text": "如果吃降糖药，还没吃饭，或今天出现过心慌、手抖、出汗吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。心慌也要选胸部不适。出现症状照安全须知和医生教的办法处理。"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "哪天不舒服就不练"
+      ],
+      "text": "今天太累或不舒服吗？",
+      "outcome": "今天不练",
+      "notice": "只在家慢慢走走或者休息，不补练。",
+      "design": "DAY_REST"
+     }
+    ],
+    "variants": [],
+    "relax": [],
+    "moveDay": "不挪，不补练。",
+    "recovery": "生病或住院回来先问医生，能练也从起始期第 1 周重新开始。另有中断限制时一起核对。",
+    "evidence": [
+     "不补练",
+     "先问医生能不能练",
+     "从第 1 周重新开始",
+     "最近摔倒过，还没告诉医生",
+     "只在家慢慢走走或者休息"
+    ],
+    "moveRule": "none",
+    "recoveryRule": {
+     "kind": "senior",
+     "doctor": true,
+     "restartWeek": 1
+    },
+    "existingFallCheck": "最近摔倒过还没告诉医生的，今天不练。先看医生，同意后再练平衡动作。"
+   },
+   "13-17岁-纯徒手版": {
+    "age": "a13",
+    "venue": "bw",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷休息几分钟不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "马上停下，告诉家长，去医院检查。胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "病好后一运动就胸闷、心慌、特别累"
+      ],
+      "text": "病好后一活动就特别累吗？",
+      "outcome": "今天不练",
+      "notice": "马上停下，告诉家长，去医院检查。",
+      "design": "DAY_GATE",
+      "recovery": "teen"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "发烧**，或者全身酸痛",
+       "体育课按学校规定请假"
+      ],
+      "text": "发烧、全身酸痛、咳嗽得厉害、拉肚子、呕吐，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "不练，不剧烈跑跳，告诉家长。体育课按学校规定请假。",
+      "design": "DAY_GATE",
+      "recovery": "teen"
+     },
+     {
+      "id": "testSoon",
+      "evidence": [
+       "不做 A 日，不换新动作"
+      ],
+      "text": "体测或体育考试就在接下来一两天吗？",
+      "outcome": "按非训练日过",
+      "notice": "不做 A 日，不换新动作。只做热身和轻松活动，早点睡。",
+      "relax": [
+       "warmup"
+      ]
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "不补练、不加练",
+       "只做拉伸和放松练习"
+      ],
+      "text": "累了或不想练吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过这一练，不补练。可拉伸或做放松练习。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "breathe"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "降一级难度、少做一组；不舒服就只做热身和拉伸"
+      ],
+      "text": "只有鼻塞、流鼻涕或嗓子有点疼，不发烧吗？",
+      "outcome": "精简版",
+      "notice": "降一级难度、少做一组。不舒服就只做热身和拉伸。",
+      "variants": [
+       "lower"
+      ],
+      "relax": [
+       "warmup",
+       "stretch"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "pe",
+      "evidence": [
+       "体育课跑跳多的那天"
+      ],
+      "text": "今天体育课跑跳多吗？",
+      "outcome": "精简版",
+      "notice": "可挪到明天，不和下一次训练连着两天。挪不开做精简版，A 日省跳跃。动作变形就停。",
+      "variants": [
+       "pe"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "exam",
+      "evidence": [
+       "考试周练 2 次",
+       "就做第十二章第 1 问的精简版训练"
+      ],
+      "text": "本周是考试周，或按高中生时间表需要精简吗？",
+      "outcome": "精简版",
+      "notice": "按本周安排练精简版，先保上床时间。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "pe",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟",
+       "A 日省掉跳跃组，只做深蹲、分腿蹲"
+      ],
+      "label": "体育课跑跳多的 A 日",
+      "day": "A",
+      "moves": [
+       "squat",
+       "split-squat"
+      ],
+      "sets": 2
+     },
+     {
+      "id": "lower",
+      "evidence": [
+       "降一级难度、少做一组；不舒服就只做热身和拉伸"
+      ],
+      "label": "降一级、少一组",
+      "levelsDown": 1,
+      "setsLess": 1
+     }
+    ],
+    "relax": [
+     {
+      "id": "warmup",
+      "evidence": [
+       "热身 6 分钟（每次都做）"
+      ],
+      "label": "热身",
+      "text": "照第六章热身，累到动作变形就停。",
+      "design": "DAY_REST",
+      "seconds": 360
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "拉伸 4 分钟（练完当天的部位）"
+      ],
+      "label": "拉伸",
+      "text": "照第六章拉伸，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 240
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "数呼吸 3 分钟",
+       "数呼吸或身体扫描 5 分钟",
+       "心里数 1、2、3、4",
+       "心里数 1 到 6"
+      ],
+      "label": "数呼吸",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 180,
+      "week3Seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     }
+    ],
+    "moveDay": "只在体育课跑跳多时可挪到明天，不能和下一练连着两天。其余跳过，不补练。",
+    "recovery": "病好再练。退烧后等精神和胃口都恢复，再等 2 天，第一次只做一半的量。病后活动不适要停，告诉家长，去医院检查。",
+    "evidence": [
+     "不补练、不加练",
+     "训练可以挪到第二天",
+     "精神、胃口都恢复了，再等 2 天",
+     "第一次只做一半的量",
+     "**先保上床时间，再保动够 60 分钟，训练可以少一次。** 考试周练 2 次（刚好是周达标线），每次做约 20 分钟的精简版：热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟。",
+     "- **训练怎么凑够 3 次**：周末挑一个没补课的日子做 1 次完整训练，工作日再挑 1–2 天做精简版，几次之间**不要连着两天**；实在排不开，每周 2 次也算当周达标。",
+     "- **体测、体育考试前 1–2 天**（这份计划建议）：不做 A 日，不换新动作，只做热身和轻松活动，早点睡。",
+     "体育课跑跳多的那天，训练可以挪到第二天，但**不要和下一次训练连着两天**；挪不开就做精简版，A 日省掉跳跃组，只做深蹲、分腿蹲。**累到动作变形就停。** 也不要把深蹲、蛙跳当成\"惩罚\"一口气做很多。"
+    ],
+    "moveRule": "peNextDay",
+    "recoveryRule": {
+     "kind": "teen",
+     "waitDaysAfterEnergyAndAppetiteReturn": 2,
+     "firstHalf": true
+    },
+    "school": {
+     "exam": "先保上床时间，再保动够 60 分钟，训练可以少一次。 考试周练 2 次（刚好是周达标线），每次做约 20 分钟的精简版：热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟。",
+     "highSchool": "训练怎么凑够 3 次：周末挑一个没补课的日子做 1 次完整训练，工作日再挑 1–2 天做精简版，几次之间不要连着两天；实在排不开，每周 2 次也算当周达标。",
+     "beforeTest": "体测、体育考试前 1–2 天（这份计划建议）：不做 A 日，不换新动作，只做热身和轻松活动，早点睡。",
+     "movePE": "体育课跑跳多的那天，训练可以挪到第二天，但不要和下一次训练连着两天；挪不开就做精简版，A 日省掉跳跃组，只做深蹲、分腿蹲。累到动作变形就停。 也不要把深蹲、蛙跳当成\"惩罚\"一口气做很多。"
+    }
+   },
+   "18-39岁-健身房版（稳定期）": {
+    "age": "a18",
+    "venue": "gym",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "非训练日的主动恢复"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天先休息或选放松。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "只做深蹲（史密斯机或高脚杯都行）"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "按非训练日过",
+      "notice": "最低可行训练见成品常见问题，原文没写组数，不自动出课。可按非训练日过。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够时砍训练量"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "按非训练日过",
+      "notice": "不砍热身。没有统一的精简处方，今天不自动出课。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     }
+    ],
+    "variants": [],
+    "relax": [
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：22:00 睡和晚上练是冲突的，别硬凑。 改成两条路——① 早晨练：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，有氧挪到午休那次散步；② 周末集中：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：**22:00 睡和晚上练是冲突的，别硬凑。** 改成两条路——① **早晨练**：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，**有氧挪到午休那次散步**；② **周末集中**：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "18-39岁-居家版（稳定期）": {
+    "age": "a18",
+    "venue": "home",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "ride",
+      "evidence": [
+       "慢骑 20 分钟"
+      ],
+      "label": "慢骑",
+      "text": "单车零到低阻力，只做低强度。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "18-39岁-纯徒手版（稳定期）": {
+    "age": "a18",
+    "venue": "bw",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     },
+     {
+      "id": "grip",
+      "evidence": [
+       "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+       "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+      ],
+      "label": "D 日握力累了换超人式",
+      "day": "D",
+      "order": 3,
+      "move": "superman",
+      "reps": 15,
+      "breathing": "呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "40-64岁-健身房版（稳定期）": {
+    "age": "a40",
+    "venue": "gym",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "非训练日的主动恢复"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天先休息或选放松。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "只做深蹲（史密斯机或高脚杯都行）"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "按非训练日过",
+      "notice": "最低可行训练见成品常见问题，原文没写组数，不自动出课。可按非训练日过。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够时砍训练量"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "按非训练日过",
+      "notice": "不砍热身。没有统一的精简处方，今天不自动出课。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ]
+     }
+    ],
+    "variants": [],
+    "relax": [
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：22:00 睡和晚上练是冲突的，别硬凑。 改成两条路——① 早晨练：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，有氧挪到午休那次散步；② 周末集中：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：**22:00 睡和晚上练是冲突的，别硬凑。** 改成两条路——① **早晨练**：06:00–07:00（这几天 05:40 起床，比平时早 40 分钟），练前吃根香蕉，热身延长到 12 分钟，**有氧挪到午休那次散步**；② **周末集中**：周六练 A、周日练 B（不同部位，可以连着两天），工作日两次 30 分钟短训练分别做 C 日和 D 日的前 3 个动作；周日的备餐和复盘挪到周日晚上。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "40-64岁-居家版（稳定期）": {
+    "age": "a40",
+    "venue": "home",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "ride"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "ride",
+      "evidence": [
+       "慢骑 20 分钟"
+      ],
+      "label": "慢骑",
+      "text": "单车零到低阻力，只做低强度。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "40-64岁-纯徒手版（稳定期）": {
+    "age": "a40",
+    "venue": "bw",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "比生病前明显更容易累"
+      ],
+      "text": "病后比生病前明显更容易累吗？",
+      "outcome": "今天不练",
+      "notice": "停练，去看医生。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "退烧后 48 小时再恢复，第一次只做一半的量"
+      ],
+      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "design": "DAY_GATE",
+      "recovery": "adult"
+     },
+     {
+      "id": "overtime",
+      "evidence": [
+       "加班到 21:00 之后"
+      ],
+      "text": "加班到 21:00 之后吗？",
+      "outcome": "今天不练",
+      "notice": "优先保睡眠。"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "前一晚睡不到 5 小时"
+      ],
+      "text": "前一晚睡不到 5 小时吗？",
+      "outcome": "按非训练日过",
+      "notice": "今天改为散步。",
+      "relax": [
+       "walk30"
+      ]
+     },
+     {
+      "id": "alcohol",
+      "evidence": [
+       "前一晚喝了酒"
+      ],
+      "text": "前一晚喝了酒吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过力量训练，改散步。",
+      "relax": [
+       "stroll"
+      ]
+     },
+     {
+      "id": "late",
+      "evidence": [
+       "晚归（19:30 后才到家）",
+       "餐后散步 + 20:00 的 12 分钟拉伸"
+      ],
+      "text": "晚归，19:30 后才到家吗？",
+      "outcome": "按非训练日过",
+      "notice": "先吃晚餐，餐后散步，再拉伸。照本周安排挪或跳过。",
+      "relax": [
+       "walk",
+       "stretch"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "强度减半**，跳过有氧"
+      ],
+      "text": "只是鼻塞、流涕或轻微喉咙痛，不发烧吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过有氧。原文的强度减半没有统一换算，今天不自动出课。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "身体累或脑子累吗？",
+      "outcome": "精简版",
+      "notice": "可以选精简版或按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "short"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "reluctant",
+      "evidence": [
+       "最低可行训练"
+      ],
+      "text": "完全不想练吗？",
+      "outcome": "最低可行",
+      "notice": "先考虑最低可行训练，也可按非训练日过。",
+      "design": "DAY_REST",
+      "variants": [
+       "minimum-push",
+       "minimum-squat"
+      ],
+      "relax": [
+       "stretch",
+       "mindful",
+       "breathe",
+       "slow"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "time",
+      "evidence": [
+       "时间不够就练精简版"
+      ],
+      "text": "时间不够吗？",
+      "outcome": "精简版",
+      "notice": "先保留热身，照精简版练。没有适用版本就跳过。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个主力动作各 2 组（约 13 分钟）+ 拉伸 6 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "minimum-push",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（俯卧撑）",
+      "move": "pushup",
+      "sets": 1
+     },
+     {
+      "id": "minimum-squat",
+      "evidence": [
+       "做完热身 + 一个动作",
+       "只做俯卧撑，或只做深蹲——用你当前的难度级，做一组"
+      ],
+      "label": "最低可行（深蹲）",
+      "move": "squat",
+      "sets": 1
+     },
+     {
+      "id": "grip",
+      "evidence": [
+       "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+       "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+      ],
+      "label": "D 日握力累了换超人式",
+      "day": "D",
+      "order": 3,
+      "move": "superman",
+      "reps": 15,
+      "breathing": "呼气，抬起约 1 秒 → 吸气，放下约 1 秒。"
+     }
+    ],
+    "relax": [
+     {
+      "id": "walk",
+      "evidence": [
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "餐后散步",
+      "text": "饭后轻松走，不边走边看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "walk30",
+      "evidence": [
+       "散步 30 分钟"
+      ],
+      "label": "散步",
+      "text": "睡不够，改散步 30 分钟。",
+      "design": "DAY_REST",
+      "seconds": 1800
+     },
+     {
+      "id": "stroll",
+      "evidence": [
+       "改散步"
+      ],
+      "label": "散步",
+      "text": "只散步，今天跳过力量训练。",
+      "design": "DAY_REST"
+     },
+     {
+      "id": "mindful",
+      "evidence": [
+       "不听播客、不看手机",
+       "餐后散步 20–30 分钟"
+      ],
+      "label": "正念散步",
+      "text": "餐后走，注意脚掌触地和呼吸，不看手机。",
+      "design": "DAY_REST",
+      "seconds": 1200
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "非训练日的主动恢复（12 分钟）",
+       "再加 4 分钟的猫牛式和婴儿式"
+      ],
+      "label": "全身拉伸",
+      "text": "照第六章非训练日安排，每个 30 秒，两侧分开，再做 4 分钟猫牛式和婴儿式。不弹震、不憋气，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 720
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "呼吸锚定（晨间 5 分钟）",
+       "吸 4 秒、呼 6 秒，不屏息"
+      ],
+      "label": "呼吸放松",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     },
+     {
+      "id": "slow",
+      "evidence": [
+       "正念散步 / 慢走"
+      ],
+      "label": "慢走",
+      "text": "放慢脚步，照非训练日安排。",
+      "design": "DAY_REST"
+     }
+    ],
+    "moveDay": "按第一章挪到本周空着的那天，挪不开跳过。不要一天练两次，尽量别连着缺两次。晚归（19:30 后才到家）：到家先吃晚餐，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；这一练挪到周日（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。",
+    "recovery": "病好再练。发烧要退烧满 48 小时，第一次只做一半的量。病后有胸闷、心慌、异常气短或明显更容易累，停练就医。",
+    "evidence": [
+     "不一天练两次",
+     "尽量别连着缺两次",
+     "退烧后 48 小时再恢复，第一次只做一半的量",
+     "- **晚归（19:30 后才到家）**：到家**先吃晚餐**，这天按非训练日过——餐后散步 + 20:00 的 12 分钟拉伸，照样算第 7 项「动了」；**这一练挪到周日**（本来空着的那天；挪的如果是周一的 A 日，改在周三补，免得周日、周一连着练腿）。别吃完饭马上练，也别为了练把晚餐推到 19:30 以后。"
+    ],
+    "moveRule": "sameWeekFreeDay",
+    "recoveryRule": {
+     "kind": "adult",
+     "waitHoursAfterFever": 48,
+     "firstHalf": true
+    }
+   },
+   "65岁以上-椅子辅助版（稳定期）": {
+    "age": "a65",
+    "venue": "chair",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "坐下休息几分钟仍不缓解",
+       "今天比平时头晕、心慌或胸闷"
+      ],
+      "text": "有胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "立即停下，坐好，告诉家人。胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "发烧、感冒浑身不舒服、拉肚子",
+       "先问医生能不能练"
+      ],
+      "text": "发烧、感冒浑身不舒服、拉肚子，或者病还没好利索吗？",
+      "outcome": "生病停练",
+      "notice": "今天不练。生病、住院回来先问医生。",
+      "recovery": "senior"
+     },
+     {
+      "id": "sleep",
+      "evidence": [
+       "昨晚几乎没睡"
+      ],
+      "text": "昨晚几乎没睡吗？",
+      "outcome": "今天不练",
+      "notice": "只在家慢慢走走或者休息。"
+     },
+     {
+      "id": "pressure",
+      "evidence": [
+       "今天量的血压比平时高很多或低很多"
+      ],
+      "text": "如果家里有血压计，今天血压比平时高或低很多，或超出医生说的范围吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练，不用填写数值。"
+     },
+     {
+      "id": "glucose",
+      "evidence": [
+       "吃降糖药的",
+       "心慌、手抖、出汗"
+      ],
+      "text": "如果吃降糖药，还没吃饭，或今天出现过心慌、手抖、出汗吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。心慌也要选胸部不适。出现症状照安全须知和医生教的办法处理。"
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "哪天不舒服就不练"
+      ],
+      "text": "今天太累或不舒服吗？",
+      "outcome": "今天不练",
+      "notice": "只在家慢慢走走或者休息，不补练。",
+      "design": "DAY_REST"
+     }
+    ],
+    "variants": [],
+    "relax": [],
+    "moveDay": "不挪，不补练。",
+    "recovery": "生病或住院回来先问医生，能练也从起始期第 1 周重新开始。另有中断限制时一起核对。",
+    "evidence": [
+     "不补练",
+     "先问医生能不能练",
+     "从第 1 周重新开始",
+     "最近摔倒过，还没告诉医生",
+     "只在家慢慢走走或者休息"
+    ],
+    "moveRule": "none",
+    "recoveryRule": {
+     "kind": "senior",
+     "doctor": true,
+     "restartWeek": 1
+    },
+    "existingFallCheck": "最近摔倒过还没告诉医生的，今天不练。先看医生，同意后再练平衡动作。"
+   },
+   "13-17岁-纯徒手版（稳定期）": {
+    "age": "a13",
+    "venue": "bw",
+    "questions": [
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "calf",
+      "evidence": [
+       "一侧小腿突然又肿又疼"
+      ],
+      "text": "一侧小腿突然又肿又疼吗？",
+      "outcome": "今天不练",
+      "notice": "停练，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "pain"
+     },
+     {
+      "id": "dizzy",
+      "evidence": [
+       "眼前发黑"
+      ],
+      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "outcome": "今天不练",
+      "notice": "停下来，坐稳，照安全须知处理。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy"
+     },
+     {
+      "id": "chest",
+      "evidence": [
+       "胸痛、胸闷休息几分钟不缓解"
+      ],
+      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "马上停下，告诉家长，去医院检查。胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest"
+     },
+     {
+      "id": "postIll",
+      "evidence": [
+       "病好后一运动就胸闷、心慌、特别累"
+      ],
+      "text": "病好后一活动就特别累吗？",
+      "outcome": "今天不练",
+      "notice": "马上停下，告诉家长，去医院检查。",
+      "design": "DAY_GATE",
+      "recovery": "teen"
+     },
+     {
+      "id": "ill",
+      "evidence": [
+       "发烧**，或者全身酸痛",
+       "体育课按学校规定请假"
+      ],
+      "text": "发烧、全身酸痛、咳嗽得厉害、拉肚子、呕吐，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "outcome": "生病停练",
+      "notice": "不练，不剧烈跑跳，告诉家长。体育课按学校规定请假。",
+      "design": "DAY_GATE",
+      "recovery": "teen"
+     },
+     {
+      "id": "testSoon",
+      "evidence": [
+       "不做 A 日，不换新动作"
+      ],
+      "text": "体测或体育考试就在接下来一两天吗？",
+      "outcome": "按非训练日过",
+      "notice": "不做 A 日，不换新动作。只做热身和轻松活动，早点睡。",
+      "relax": [
+       "warmup"
+      ]
+     },
+     {
+      "id": "tired",
+      "evidence": [
+       "不补练、不加练",
+       "只做拉伸和放松练习"
+      ],
+      "text": "累了或不想练吗？",
+      "outcome": "按非训练日过",
+      "notice": "跳过这一练，不补练。可拉伸或做放松练习。",
+      "design": "DAY_REST",
+      "relax": [
+       "stretch",
+       "breathe"
+      ]
+     },
+     {
+      "id": "cold",
+      "evidence": [
+       "降一级难度、少做一组；不舒服就只做热身和拉伸"
+      ],
+      "text": "只有鼻塞、流鼻涕或嗓子有点疼，不发烧吗？",
+      "outcome": "精简版",
+      "notice": "降一级难度、少做一组。不舒服就只做热身和拉伸。",
+      "variants": [
+       "lower"
+      ],
+      "relax": [
+       "warmup",
+       "stretch"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "pe",
+      "evidence": [
+       "体育课跑跳多的那天"
+      ],
+      "text": "今天体育课跑跳多吗？",
+      "outcome": "精简版",
+      "notice": "可挪到明天，不和下一次训练连着两天。挪不开做精简版，A 日省跳跃。动作变形就停。",
+      "variants": [
+       "pe"
+      ],
+      "optionalRest": true
+     },
+     {
+      "id": "exam",
+      "evidence": [
+       "考试周练 2 次",
+       "就做第十二章第 1 问的精简版训练"
+      ],
+      "text": "本周是考试周，或按高中生时间表需要精简吗？",
+      "outcome": "精简版",
+      "notice": "按本周安排练精简版，先保上床时间。",
+      "variants": [
+       "short"
+      ]
+     }
+    ],
+    "variants": [
+     {
+      "id": "short",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟"
+      ],
+      "label": "精简版",
+      "take": 3,
+      "sets": 2
+     },
+     {
+      "id": "pe",
+      "evidence": [
+       "热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟",
+       "A 日省掉跳跃组，只做深蹲、分腿蹲"
+      ],
+      "label": "体育课跑跳多的 A 日",
+      "day": "A",
+      "moves": [
+       "squat",
+       "split-squat"
+      ],
+      "sets": 2
+     },
+     {
+      "id": "lower",
+      "evidence": [
+       "降一级难度、少做一组；不舒服就只做热身和拉伸"
+      ],
+      "label": "降一级、少一组",
+      "levelsDown": 1,
+      "setsLess": 1
+     }
+    ],
+    "relax": [
+     {
+      "id": "warmup",
+      "evidence": [
+       "热身 6 分钟（每次都做）"
+      ],
+      "label": "热身",
+      "text": "照第六章热身，累到动作变形就停。",
+      "design": "DAY_REST",
+      "seconds": 360
+     },
+     {
+      "id": "stretch",
+      "evidence": [
+       "拉伸 4 分钟（练完当天的部位）"
+      ],
+      "label": "拉伸",
+      "text": "照第六章拉伸，不拉到疼。",
+      "design": "DAY_REST",
+      "seconds": 240
+     },
+     {
+      "id": "breathe",
+      "evidence": [
+       "数呼吸 3 分钟",
+       "数呼吸或身体扫描 5 分钟",
+       "心里数 1、2、3、4",
+       "心里数 1 到 6"
+      ],
+      "label": "数呼吸",
+      "text": "吸 4 秒，呼 6 秒，不屏息。不舒服就停。",
+      "design": "DAY_REST",
+      "seconds": 180,
+      "week3Seconds": 300,
+      "inhaleSeconds": 4,
+      "exhaleSeconds": 6
+     }
+    ],
+    "moveDay": "只在体育课跑跳多时可挪到明天，不能和下一练连着两天。其余跳过，不补练。",
+    "recovery": "病好再练。退烧后等精神和胃口都恢复，再等 2 天，第一次只做一半的量。病后活动不适要停，告诉家长，去医院检查。",
+    "evidence": [
+     "不补练、不加练",
+     "训练可以挪到第二天",
+     "精神、胃口都恢复了，再等 2 天",
+     "第一次只做一半的量",
+     "**先保上床时间，再保动够 60 分钟，训练可以少一次。** 考试周练 2 次（刚好是周达标线），每次做约 20 分钟的精简版：热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟。",
+     "- **训练怎么凑够 3 次**：周末挑一个没补课的日子做 1 次完整训练，工作日再挑 1–2 天做精简版，几次之间**不要连着两天**；实在排不开，每周 2 次也算当周达标。",
+     "- **体测、体育考试前 1–2 天**（这份计划建议）：不做 A 日，不换新动作，只做热身和轻松活动，早点睡。",
+     "体育课跑跳多的那天，训练可以挪到第二天，但**不要和下一次训练连着两天**；挪不开就做精简版，A 日省掉跳跃组，只做深蹲、分腿蹲。**累到动作变形就停。** 也不要把深蹲、蛙跳当成\"惩罚\"一口气做很多。"
+    ],
+    "moveRule": "peNextDay",
+    "recoveryRule": {
+     "kind": "teen",
+     "waitDaysAfterEnergyAndAppetiteReturn": 2,
+     "firstHalf": true
+    },
+    "school": {
+     "exam": "先保上床时间，再保动够 60 分钟，训练可以少一次。 考试周练 2 次（刚好是周达标线），每次做约 20 分钟的精简版：热身 6 分钟 + 当天前 3 个动作各 2 组 + 拉伸 4 分钟。",
+     "highSchool": "训练怎么凑够 3 次：周末挑一个没补课的日子做 1 次完整训练，工作日再挑 1–2 天做精简版，几次之间不要连着两天；实在排不开，每周 2 次也算当周达标。",
+     "beforeTest": "体测、体育考试前 1–2 天（这份计划建议）：不做 A 日，不换新动作，只做热身和轻松活动，早点睡。",
+     "movePE": "体育课跑跳多的那天，训练可以挪到第二天，但不要和下一次训练连着两天；挪不开就做精简版，A 日省掉跳跃组，只做深蹲、分腿蹲。累到动作变形就停。 也不要把深蹲、蛙跳当成\"惩罚\"一口气做很多。"
+    }
+   }
+  },
+  "counts": {
+   "short": {
+    "training": true,
+    "advance": true,
+    "increase": false,
+    "breaksGap": true,
+    "rotation": true,
+    "mastery": false
+   },
+   "pe": {
+    "training": true,
+    "advance": true,
+    "increase": false,
+    "breaksGap": true,
+    "rotation": true,
+    "mastery": false
+   },
+   "lower": {
+    "training": true,
+    "advance": true,
+    "increase": false,
+    "breaksGap": true,
+    "rotation": true,
+    "mastery": false
+   },
+   "minimum-push": {
+    "training": true,
+    "advance": false,
+    "increase": false,
+    "breaksGap": true,
+    "rotation": true,
+    "mastery": false
+   },
+   "minimum-squat": {
+    "training": true,
+    "advance": false,
+    "increase": false,
+    "breaksGap": true,
+    "rotation": true,
+    "mastery": false
+   },
+   "grip": {
+    "training": true,
+    "advance": true,
+    "increase": false,
+    "breaksGap": true,
+    "rotation": true,
+    "mastery": false
+   },
+   "rest": {
+    "training": false,
+    "advance": false,
+    "increase": false,
+    "breaksGap": false,
+    "rotation": false,
+    "mastery": false
+   },
+   "activity": {
+    "training": false,
+    "advance": false,
+    "increase": false,
+    "breaksGap": false,
+    "rotation": false,
+    "mastery": false
+   }
+  },
+  "countDesign": "DAY_COUNT",
+  "limits": {
+   "oneWorkoutPerLocalDay": true,
+   "mergeSymptoms": true,
+   "mergeRecovery": true,
+   "chooseBeforeFirstPart": true,
+   "combineVariants": false,
+   "variantsDuringTrainingWeek": false
+  }
+ },
+ "externalMoves": [
+  {
+   "name": "深蹲",
+   "aliases": [
+    "史密斯深蹲"
+   ],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-smith-squat",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "罗马尼亚硬拉",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-rdl",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "腿举机",
+   "aliases": [
+    "腿举"
+   ],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-leg-press",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "腿弯举",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-leg-curl",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "站姿提踵",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-calf-raise",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "平板支撑",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-健身房版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-健身房版（稳定期）",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-健身房版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "plank",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "B+C",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B+C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 6
+    }
+   ]
+  },
+  {
+   "name": "死虫式",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-健身房版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-健身房版（稳定期）",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-健身房版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "dead-bug",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 7
+    }
+   ]
+  },
+  {
+   "name": "器械推胸",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-chest-press",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "上斜哑铃卧推",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-incline-press",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "坐姿哑铃肩推",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-seated-press",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "侧平举",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "18-39岁-居家版",
+    "40-64岁-健身房版",
+    "40-64岁-居家版",
+    "18-39岁-健身房版（稳定期）",
+    "18-39岁-居家版（稳定期）",
+    "40-64岁-健身房版（稳定期）",
+    "40-64岁-居家版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "lateral-raise",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "B",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "绳索下压",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-pushdown",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "B",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "高位下拉",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-lat-pulldown",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "坐姿划船",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-seated-row",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "单臂哑铃划船",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "18-39岁-居家版",
+    "40-64岁-健身房版",
+    "40-64岁-居家版",
+    "18-39岁-健身房版（稳定期）",
+    "18-39岁-居家版（稳定期）",
+    "40-64岁-健身房版（稳定期）",
+    "40-64岁-居家版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "sa-db-row",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "D",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "面拉",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-face-pull",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "哑铃弯举",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "18-39岁-居家版",
+    "40-64岁-健身房版",
+    "40-64岁-居家版",
+    "18-39岁-健身房版（稳定期）",
+    "18-39岁-居家版（稳定期）",
+    "40-64岁-健身房版（稳定期）",
+    "40-64岁-居家版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "db-curl",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "C",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "C",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "C",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "C",
+     "order": 6
+    }
+   ]
+  },
+  {
+   "name": "高脚杯深蹲",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-goblet-squat",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "支撑划船",
+   "aliases": [
+    "胸靠斜凳划船"
+   ],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-cs-row",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "哑铃推举",
+   "aliases": [
+    "站姿哑铃推举"
+   ],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-standing-press",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "农夫行走",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "gym-farmer-walk",
+   "locations": [
+    {
+     "product": "18-39岁-健身房版",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-健身房版",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-健身房版（稳定期）",
+     "day": "D",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "徒手深蹲",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "squat",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 1
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "原地分腿蹲",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "split-squat",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "后脚搭矮凳",
+   "aliases": [
+    "后脚搭凳分腿蹲"
+   ],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "split-squat-stool",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "保加利亚分腿蹲",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "bss",
+   "locations": []
+  },
+  {
+   "name": "臀桥",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "glute-bridge",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "单腿罗马尼亚硬拉",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "sl-rdl",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "靠墙静蹲",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "wall-sit",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "提踵",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "calf-raise",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 6
+    }
+   ]
+  },
+  {
+   "name": "俯卧撑",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "pushup",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "B+C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B+C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 2
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "哑铃肩推",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "40-64岁-居家版",
+    "18-39岁-居家版（稳定期）",
+    "40-64岁-居家版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "db-shoulder-press",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "B",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "椅上臂屈伸",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "chair-dip",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "侧撑",
+   "aliases": [
+    "平板支撑侧撑"
+   ],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "side-plank",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 6
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 6
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 6
+    }
+   ]
+  },
+  {
+   "name": "桌下反向划船",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "table-row",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "俯身反向飞鸟",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "40-64岁-居家版",
+    "18-39岁-居家版（稳定期）",
+    "40-64岁-居家版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "rear-fly",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "C",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "俯卧 YTW",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "ytw",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "B+C",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-居家版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "B+C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "超人式",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "superman",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "派克俯卧撑",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "pike-pushup",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "墙面天使",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "wall-angel",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "平板肩点",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "shoulder-tap",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "门框划船",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "door-row",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "D",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "毛巾自阻划船",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "towel-row",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 2
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "反向雪天使",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "13-17岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "reverse-snow-angel",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 3
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 4
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "毛巾自阻弯举",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "towel-curl",
+   "locations": [
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "C",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "C",
+     "order": 6
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 6
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 6
+    }
+   ]
+  },
+  {
+   "name": "跳跃组",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "13-17岁-纯徒手版",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a13-jump",
+   "locations": [
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "扶墙单腿硬拉",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "13-17岁-纯徒手版",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a13-sl-rdl-wall",
+   "locations": [
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "高位派克俯卧撑",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "13-17岁-纯徒手版",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a13-pike-high",
+   "locations": [
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 2
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 2
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "操场低单杠斜身引体",
+   "aliases": [
+    "低单杠斜身引体"
+   ],
+   "status": "已入库",
+   "products": [
+    "13-17岁-纯徒手版",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a13-bar-row",
+   "locations": [
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "B+C",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 1
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "B",
+     "order": 3
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "毛巾划船",
+   "aliases": [
+    "坐姿毛巾划船"
+   ],
+   "status": "已入库",
+   "products": [
+    "13-17岁-纯徒手版",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a13-towel-row-seated",
+   "locations": [
+    {
+     "product": "13-17岁-纯徒手版",
+     "day": "C",
+     "order": 5
+    },
+    {
+     "product": "13-17岁-纯徒手版（稳定期）",
+     "day": "C",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "坐站起",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-01-sit-to-stand",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 1
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 1
+    }
+   ]
+  },
+  {
+   "name": "扶椅踮脚",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-02-heel-raise",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 2
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 2
+    }
+   ]
+  },
+  {
+   "name": "扶椅侧抬腿",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-03-side-leg-raise",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 3
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 3
+    }
+   ]
+  },
+  {
+   "name": "扶墙俯卧撑",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-04-wall-pushup",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 4
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 4
+    }
+   ]
+  },
+  {
+   "name": "坐姿夹背划船",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-05-seated-row",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 5
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 5
+    }
+   ]
+  },
+  {
+   "name": "扶椅前后脚站",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-06-tandem-stand",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 6
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 6
+    }
+   ]
+  },
+  {
+   "name": "扶椅单腿站",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-07-single-leg",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 7
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 7
+    }
+   ]
+  },
+  {
+   "name": "扶台面侧向走",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-08-side-step",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 8
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 8
+    }
+   ]
+  },
+  {
+   "name": "扶台面脚跟脚尖走",
+   "aliases": [
+    "脚跟脚尖走"
+   ],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-09-heel-toe-walk",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 9
+    },
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 9
+    }
+   ]
+  },
+  {
+   "name": "扶扶手上下一级台阶",
+   "aliases": [
+    "上下一级台阶"
+   ],
+   "status": "已入库",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "moveId": "a65-10-step",
+   "locations": []
+  },
+  {
+   "name": "鸟狗式",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "18-39岁-居家版",
+    "18-39岁-纯徒手版",
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 阶梯 · 常见错误）",
+   "reason": "只查阅。见 C 日超人式的替代说明。"
+  },
+  {
+   "name": "鸟狗式",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "13-17岁-纯徒手版",
+    "13-17岁-纯徒手版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 阶梯 · 常见错误 · 疼了怎么办）",
+   "reason": "只查阅。照该版原文处理。"
+  },
+  {
+   "name": "哑铃平板卧推",
+   "aliases": [
+    "平板哑铃卧推"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "哑铃臀桥",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法，尤其注意骨量条件。"
+  },
+  {
+   "name": "哑铃颈后臂屈伸",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "辅助引体机",
+   "aliases": [
+    "辅助引体"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "龙门架低位划船",
+   "aliases": [
+    "低位绳索划船"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "俯身哑铃反式飞鸟",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "哈克深蹲机",
+   "aliases": [
+    "哈克深蹲"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "保加利亚分腿蹲",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "此场地只查阅替代做法。"
+  },
+  {
+   "name": "龙门架单侧绳索侧平举",
+   "aliases": [],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅替代做法。"
+  },
+  {
+   "name": "锤式弯举",
+   "aliases": [
+    "锤举"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-健身房版",
+    "40-64岁-健身房版",
+    "18-39岁-健身房版（稳定期）",
+    "40-64岁-健身房版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 器械 · 常见错误）",
+   "reason": "只查阅手肘或手腕不舒服时的说明。"
+  },
+  {
+   "name": "锤式弯举",
+   "aliases": [
+    "锤举"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-居家版",
+    "40-64岁-居家版",
+    "18-39岁-居家版（稳定期）",
+    "40-64岁-居家版（稳定期）"
+   ],
+   "source": "七、动作库（做法 · 阶梯 · 常见错误）",
+   "reason": "只查阅手肘或手腕不舒服时的说明。"
+  },
+  {
+   "name": "单杠",
+   "aliases": [
+    "门上单杠",
+    "引体向上"
+   ],
+   "status": "候选",
+   "products": [
+    "18-39岁-纯徒手版",
+    "40-64岁-纯徒手版",
+    "18-39岁-纯徒手版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "〇之二、先说清楚：纯徒手能练到什么，练不到什么",
+   "reason": "成品仅提到器材。没有完整的动作准入条件和训练单，不排课。"
+  },
+  {
+   "name": "跳跃",
+   "aliases": [
+    "跳跃训练"
+   ],
+   "status": "不收",
+   "products": [
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "安全须知（开始前先读这一页）",
+   "reason": "本版按原文改为低冲击。"
+  },
+  {
+   "name": "力竭训练",
+   "aliases": [
+    "力竭"
+   ],
+   "status": "不收",
+   "products": [
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "安全须知（开始前先读这一页）",
+   "reason": "本版保留余力。"
+  },
+  {
+   "name": "双脚离地起跳",
+   "aliases": [
+    "跳起"
+   ],
+   "status": "不收",
+   "products": [
+    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版（稳定期）"
+   ],
+   "source": "安全须知（开始前先读这一页）",
+   "reason": "本版要保留支撑，按安全须知执行。"
+  }
+ ]
 }

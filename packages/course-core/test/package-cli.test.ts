@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 // 这些用例起子进程跑命令行：全量并发时 5 秒不够（单跑都过），放宽到 60 秒
 vi.setConfig({ testTimeout: 60_000 });
+import { ACTIVITY_FORMAT, DAY_FORMAT } from "../src/day.ts";
 import { ASSESS_FORMAT } from "../src/assess.ts";
 import { loadTemplates, sequencerStamp, templatesDir } from "../src/node.ts";
 import { confirmAll } from "./helpers.ts";
@@ -384,5 +385,31 @@ describe.skipIf(!hasMotions)("profile import", () => {
     expect(r.stdout).toMatch(/有 1 份记录没导入/);
     expect(r.status).toBe(1);
     expect(s.checkins().length).toBe(1);
+  });
+});
+
+describe.skipIf(!hasTemplates)("当天状态和其他运动单独导入", () => {
+  it("预览不落盘，同号幂等，不能借覆盖消除不适，拒绝逐题答案", () => {
+    const d = dir("day-import"), file = join(root, "event.json");
+    const put = (value: unknown) => writeFileSync(file, JSON.stringify(value));
+    const imp = (...args: string[]) => run({}, "profile", "import", d, file, ...args);
+    const day = { schema: DAY_FORMAT, date: today, id: "a", decision: "今天不练", symptoms: { pain: true, dizzy: false, chest: false } };
+    put({ ...day, answers: ["pain"] });
+    expect(imp().status).toBe(1);
+    put(day);
+    expect(imp("--dry-run").status).toBe(0);
+    expect(existsSync(join(d, "当天状态"))).toBe(false);
+    expect(imp().status).toBe(0);
+    expect(imp().stdout).toMatch(/已导入过/);
+    put({ ...day, symptoms: { ...day.symptoms, pain: false } });
+    expect(imp("--replace").status).toBe(1);
+    expect(JSON.parse(readFileSync(join(d, "当天状态", today + "-a.json"), "utf8"))).toEqual(day);
+    const activity = { schema: ACTIVITY_FORMAT, date: today, id: "b", category: "跑步", minutes: 18, symptoms: { ...day.symptoms, pain: false } };
+    put(activity);
+    expect(imp().status).toBe(1);
+    put({ ...activity, category: "散步" });
+    expect(imp().status).toBe(0);
+    expect(existsSync(join(d, "其他运动", today + "-b.json"))).toBe(true);
+    expect(existsSync(join(d, "打卡"))).toBe(false);
   });
 });

@@ -266,6 +266,10 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     err("source.product", `读不到成品正文「${product.file}」`);
     return issues;
   }
+  if (course.source.variant) {
+    const rule = ctx.rules?.readiness?.byProduct[product.name]?.variants.find(v => v.id === course.source.variant);
+    if (!rule?.evidence.length || !rule.evidence.every(q => text.includes(q))) err("source.variant", "找不到当天调整版的成品原文依据");
+  }
   const week = course.source.week;
   // 由 course export 从训练单导出的课程：按训练单和档案进度逐项核对；原文核对只给起点课程
   // （标准段、不带条件变体、起始级、次数取下限）再跑一遍作第二层，它报的问题记成警告（训练单和正文的一致由模板仓库保证）

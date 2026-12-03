@@ -118,3 +118,5 @@ export {
   validateCourse,
   voiceTokens,
 };
+
+export * from "./day.ts";

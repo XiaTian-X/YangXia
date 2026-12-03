@@ -1,5 +1,6 @@
 // 课程格式的结构校验，和 contracts/course.schema.json 一一对应（报中文错误，不悄悄改值）。
 // 两边是否一致由 test/conformance.test.ts 用 contracts/fixtures/ 里的样例核对。
+import { COURSE_VARIANTS } from "./day.ts";
 import { SAFETY_SETTINGS, SETTING_CHECKS } from "./settings.ts";
 import type { Course, Issue } from "./types.ts";
 
@@ -27,7 +28,7 @@ const LOOKS: Record<string, (v: unknown) => boolean> = Object.fromEntries(
 );
 
 /** 课程出处 source 认得的项（课程格式和练习记录都用；加字段时 course.schema.json、两个校验函数一起改）。 */
-export const SOURCE_KEYS = ["product", "templates", "week", "day", "plan", "segment", "type", "phase", "picks", "half"] as const;
+export const SOURCE_KEYS = ["product", "templates", "week", "day", "plan", "segment", "type", "phase", "picks", "half", "variant"] as const;
 
 /** 课程出处 source 的写法（validateCourse 和 validateSession 共用，和 course.schema.json 的 source 一一对应）。 */
 export function sourceIssues(src: unknown, path: string): Issue[] {
@@ -46,6 +47,7 @@ export function sourceIssues(src: unknown, path: string): Issue[] {
   if (src.type !== undefined && !["标准", "减量"].includes(src.type as string)) err("type", "type 只能是 标准 / 减量");
   if (src.phase !== undefined && src.phase !== "起始" && src.phase !== "稳定") err("phase", "phase 只能是 起始 / 稳定");
   if (src.half !== undefined && src.half !== true) err("half", "half 只能是 true（半量课：中断、生病回来的第一次）");
+  if (src.variant !== undefined && (!COURSE_VARIANTS.some(v => v === src.variant) || src.half === true)) err("variant", "课程版本不认识或和半量同时使用");
   if (src.picks !== undefined && !(isObj(src.picks) && Object.values(src.picks).every((v) => typeof v === "string"))) err("picks", "picks 是 {轮换组: 动作 ID}");
   for (const k of Object.keys(src)) {
     if (!(SOURCE_KEYS as readonly string[]).includes(k)) {

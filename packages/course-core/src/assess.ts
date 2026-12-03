@@ -285,6 +285,8 @@ export function bmiClass(bmi: number, cuts: { low: number; over: number; obese: 
 
 export interface SegmentNumbers {
   trainings: number;
+  /** 仅最低可行影响达标时列出，保留旧结论格式。 */
+  eligibleTrainings?: number;
   weeks: number[];
   falls: number;
   sick: number;
@@ -319,7 +321,9 @@ export function segmentNumbers(profile: Obj, n: number, reviewData: Record<strin
     const lack = [...need.filter((k) => !Number.isInteger(rv[k])), ...habitNames.filter((h) => h.weeks.includes(w) && !Number.isInteger(rv.habits?.[h.habit])).map((h) => `habits.${h.habit}`)];
     if (lack.length) out.missing.push(`第 ${w} 周复盘数据的 ${lack.join("、")}`);
     out.weeks.push(w);
+    const eligible = (out.eligibleTrainings ?? out.trainings) + Math.min(Math.max(0, (rv.trainings ?? 0) - (rv.minimumTrainings ?? 0)), cap);
     out.trainings += Math.min(rv.trainings ?? 0, cap);
+    if (eligible !== out.trainings) out.eligibleTrainings = eligible;
     out.sickInWeeks += rv.sickDays ?? 0;
     for (const [h, d] of Object.entries((rv.habits ?? {}) as Record<string, number>)) (out.habits[h] ??= []).push({ week: w, days: d });
   }
@@ -381,7 +385,8 @@ export function segmentEnd(profile: Obj, n: number, reviewData: Record<string, O
   let hit = ordered.find((r) => r.when.every(test));
   if (!hit) return { error: `第 ${n} 段的数字（训练 ${nums.trainings}）对不上下一轮.md 的任何一条` };
   let downgraded = false;
-  if (hit.upward && (nums.symptoms || extra?.afterDoctor)) {
+  const below = hit.when.some((c: any) => c.kind === "trainings" && (nums.eligibleTrainings ?? nums.trainings) < c.min);
+  if (hit.upward && (below || nums.symptoms || extra?.afterDoctor)) {
     // 标准段降为"原样"；减量段再来一段减量段（"回标准段"也算往上，第十三节第 4 条）
     const down = type === "减量" ? "减量" : "原样";
     const same = ordered.find((r) => r.result === down && !r.upward);
@@ -435,6 +440,7 @@ function extrasStep(next: NextRule[], code: string, habit: string): number | und
 
 export interface AssessFile { name: string; raw: Obj; archived?: boolean; archivedSegment?: number }
 export interface AssessContext {
+  dayEvents?: import('./day.ts').DayEvent[];
   profile: Obj;
   manifest: Manifest;
   plans: PlansData | null;
@@ -1079,7 +1085,7 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       }
       // 进稳定期：段末结论要是进阶线那一条（往上是"是"），而且没被不适降级；登记了"进稳定期要习惯达标"的，下一段习惯目标还要是空的
       if (curStable && prevInfo && !(enterResults(prevInfo.code).includes(c.result) && c.upward && !c.downgraded)) {
-        err(`segments[${i}]`, `第 ${prev.n} 段段末的结论是"${c.result}"${c.downgraded ? "（有不适，降级了）" : !c.upward ? "（不是往上那一条）" : ""}：到了进阶线（${enterResults(prevInfo.code).join("、") || "这份成品没有登记"}，往上那一条）而且这一段没有不适，才能进稳定期；否则照结论再跑一段起始期`);
+        err(`segments[${i}]`, `第 ${prev.n} 段段末的结论是"${c.result}"${c.downgraded ? (c.numbers.symptoms ? "（有不适，降级了）" : "（未满足进阶条件）") : !c.upward ? "（不是往上那一条）" : ""}：到了进阶线（${enterResults(prevInfo.code).join("、") || "这份成品没有登记"}，往上那一条）而且这一段没有不适，才能进稳定期；否则照结论再跑一段起始期`);
       } else if (curStable && prevInfo && stableParam(ctx.rules, prevInfo.code, "进稳定期要习惯达标")?.value === "是" && Object.keys(c.habitTargets).length) {
         err(`segments[${i}]`, `第 ${prev.n} 段段末重算出的下一段习惯目标是 ${JSON.stringify(c.habitTargets)}：降过的习惯目标都改回来（下一段习惯目标是空的）才能进稳定期，先带着这个目标再跑一段起始期（STABLE_ENTRY_HABITS）`);
       }

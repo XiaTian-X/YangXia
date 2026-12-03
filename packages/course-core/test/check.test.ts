@@ -160,12 +160,12 @@ describe("档案", () => {
   it("筛查只答了一部分：拒绝", () => {
     const p = profile("否", false);
     p.screening.answers = p.screening.answers.slice(0, 2);
-    expect(run(A(), p).join()).toMatch(/少答了 6 项/);
+    expect(run(A(), p).join()).toMatch(/少答了 10 项/);
   });
   it("筛查一项没答（空数组）：拒绝", () => {
     const p = profile("否", false);
     p.screening.answers = [];
-    expect(run(A(), p).join()).toMatch(/少答了 8 项/);
+    expect(run(A(), p).join()).toMatch(/少答了 12 项/);
   });
   it("课程不是档案选的成品：拒绝", () => {
     const p = profile("否", false, "a18", "18-39岁-纯徒手版");

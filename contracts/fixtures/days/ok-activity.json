@@ -1,0 +1,12 @@
+{
+  "schema": "yangxia.activity/1",
+  "id": "sample-activity",
+  "date": "2026-11-02",
+  "symptoms": {
+    "pain": false,
+    "dizzy": false,
+    "chest": false
+  },
+  "category": "散步",
+  "minutes": 20
+}

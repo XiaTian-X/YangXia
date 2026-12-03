@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yangxia.day/1",
+  "title": "养夏当天状态",
+  "description": "仅保存结论、必要关联和不适，不保存逐题回答。日期、事件关联和放行由核心库进一步核对。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "date",
+    "symptoms",
+    "decision"
+  ],
+  "properties": {
+    "schema": {
+      "const": "yangxia.day/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "date": {
+      "type": "string",
+      "format": "date"
+    },
+    "symptoms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pain",
+        "dizzy",
+        "chest"
+      ],
+      "properties": {
+        "pain": {
+          "type": "boolean"
+        },
+        "dizzy": {
+          "type": "boolean"
+        },
+        "chest": {
+          "type": "boolean"
+        }
+      }
+    },
+    "decision": {
+      "enum": [
+        "今天不练",
+        "生病停练",
+        "按非训练日过",
+        "最低可行",
+        "精简版",
+        "照常"
+      ]
+    },
+    "relax": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "walk",
+          "stretch",
+          "breathe",
+          "ride",
+          "warmup"
+        ]
+      }
+    },
+    "recovery": {
+      "enum": [
+        "adult",
+        "teen",
+        "senior"
+      ]
+    },
+    "fall": {
+      "enum": [
+        "fall",
+        "near"
+      ]
+    },
+    "medical": {
+      "type": "boolean"
+    },
+    "pending": {
+      "type": "boolean"
+    },
+    "checkedIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    },
+    "recoveredIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    },
+    "allowedVariants": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "short",
+          "pe",
+          "lower",
+          "minimum-push",
+          "minimum-squat",
+          "grip"
+        ]
+      }
+    },
+    "courseRecordId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "batchId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "variant": {
+      "enum": [
+        "",
+        "short",
+        "pe",
+        "lower",
+        "minimum-push",
+        "minimum-squat",
+        "grip"
+      ]
+    },
+    "half": {
+      "type": "boolean"
+    },
+    "part": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "parts": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "dependentRequired": {
+    "courseRecordId": [
+      "batchId",
+      "variant",
+      "half",
+      "part",
+      "parts"
+    ],
+    "batchId": [
+      "courseRecordId",
+      "variant",
+      "half",
+      "part",
+      "parts"
+    ],
+    "variant": [
+      "courseRecordId",
+      "batchId",
+      "half",
+      "part",
+      "parts"
+    ],
+    "half": [
+      "courseRecordId",
+      "batchId",
+      "variant",
+      "part",
+      "parts"
+    ],
+    "part": [
+      "courseRecordId",
+      "batchId",
+      "variant",
+      "half",
+      "parts"
+    ],
+    "parts": [
+      "courseRecordId",
+      "batchId",
+      "variant",
+      "half",
+      "part"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "生病停练"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "recovery"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "half"
+        ],
+        "properties": {
+          "half": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "variant": {
+            "const": ""
+          }
+        }
+      }
+    }
+  ]
+}

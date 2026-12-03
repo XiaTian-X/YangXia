@@ -84,11 +84,11 @@ function todoLines(dir: string, records: readonly ConsentRecord[], ctx: ConsentC
 }
 
 /** 出课类的命令（导出课程、计划单、段末和周期末评估、开下一段、课程检查）之前查确认；缺的返回给人看的几行，没缺返回空。 */
-export function cliConsentBlock(dir: string, t: Templates, profile: Obj): string[] {
+export function cliConsentBlock(dir: string, t: Templates, profile: Obj, gate: ConsentGate = "出课"): string[] {
   if (!CONSENT_AGES.includes(String(profile.age))) return [`档案的年龄段「${profile.age}」不认识：先把档案改对（npm run profile -- check）`];
   const { records, problem } = readConsents(dir);
   if (problem) return [badFile(dir, problem)];
-  return todoLines(dir, records, cliConsentContext(t, profile), "出课");
+  return todoLines(dir, records, cliConsentContext(t, profile), gate);
 }
 
 /** profile check 单列的"要本人去做"（不算错误）：训练的确认；菜单目录里有菜单的，再加菜单的风险告知。 */

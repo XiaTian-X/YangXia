@@ -169,7 +169,7 @@ export function conclusionLines(c: Record<string, any> | null | undefined): stri
     out.push(MASTERY_NEXT[c.next]);
     return out;
   }
-  if (typeof c.result === "string") out.push(`结论：${c.result}${c.downgraded ? "（这一段有过不适，往上的结论降为原样）" : ""}`);
+  if (typeof c.result === "string") out.push(`结论：${c.result}${c.downgraded ? "（未满足进阶条件，保持原阶段）" : ""}`);
   if (typeof c.next === "string") out.push(`下一段：${c.next}`);
   else if (c.next && typeof c.next === "object") {
     const n = c.next;

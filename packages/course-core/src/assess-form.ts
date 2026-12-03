@@ -356,7 +356,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   if (kind === "段末" && seg) {
     const n = seg.week === 4 || seg.n === 1 ? seg.n : seg.n - 1;
     if (n !== seg.n) summary.push(`（第 ${seg.n} 段已经开了，这里算的是第 ${n} 段的段末）`);
-    const end = segmentEnd(profile, n, bundle.reviewData, ar, info.code);
+    const end = segmentEnd(profile, n, ctx.reviewData, ar, info.code);
     if ("error" in end) summary.push(`段末结论：${end.error}`);
     else {
       const capW = param(ar.assess, seg.type === "减量" ? "减量段每周排的训练" : "每周排的训练", info.code)?.value;
@@ -364,10 +364,11 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       summary.push([capW ? `四周训练 ${end.numbers.trainings}（每周最多算 ${capW} 次）` : "", hab ? `打卡：${hab}` : "",
         end.numbers.sick ? `生病 ${end.numbers.sick} 天` : "", end.numbers.falls ? `摔倒、差点摔倒、头晕 ${end.numbers.falls} 次` : "",
         end.numbers.symptoms ? "这一段有过不适" : ""].filter(Boolean).join("；"));
-      summary.push(`结论：${end.result}${end.downgraded ? "（有不适，往上的结论降为原样）" : ""}；下一段：${end.next}${end.extras.length ? `；附加：${end.extras.join("、")}` : ""}${Object.keys(end.habitTargets).length ? `；习惯目标 ${JSON.stringify(end.habitTargets)}` : ""}`);
+      if (end.numbers.eligibleTrainings !== undefined) summary.push(`其中可用于进阶的训练 ${end.numbers.eligibleTrainings} 次，最低可行只算下限`);
+      summary.push(`结论：${end.result}${end.downgraded ? "（未满足进阶条件，保持原阶段）" : ""}；下一段：${end.next}${end.extras.length ? `；附加：${end.extras.join("、")}` : ""}${Object.keys(end.habitTargets).length ? `；习惯目标 ${JSON.stringify(end.habitTargets)}` : ""}`);
       for (const q of end.quotes) summary.push(`  原文：${q}`);
       if (end.next === "不开") {
-        const after = segmentEnd(profile, n, bundle.reviewData, ar, info.code, { afterDoctor: true });
+        const after = segmentEnd(profile, n, ctx.reviewData, ar, info.code, { afterDoctor: true });
         if (!("error" in after)) summary.push(`医生同意、做了"看完医生回来"的触发评估以后：照后面几条走——${after.result}${after.downgraded ? "（往上的降级）" : ""}；下一段：${after.next}${Object.keys(after.habitTargets).length ? `；习惯目标 ${JSON.stringify(after.habitTargets)}` : ""}`);
       }
     }

@@ -48,7 +48,7 @@ for (const { name, phase } of m.products as (typeof m.products[number] & { phase
   const lines = text.split("\n");
   // 原文所在的行；表格行再带上它的表头和分隔行（课程检查要靠表头判断那一格是第几周）
   const idx = new Set<number>();
-  const qs = [...quotes, ...planQuotes(name)];
+  const qs = [...quotes, ...planQuotes(name), ...(rules.readiness?.byProduct[name]?.variants.flatMap(v => v.evidence.map(plain)) ?? [])];
   lines.forEach((line, i) => {
     const normalized = plain(line);
     if (!qs.some((q) => normalized.includes(q))) return;

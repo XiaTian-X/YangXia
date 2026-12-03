@@ -36,6 +36,7 @@ export interface ManifestExercise {
 }
 
 export interface IntakeScreening {
+  legacyCount?: number;
   age: string;
   product: string;
   heading: string;
@@ -52,7 +53,7 @@ export interface Manifest {
   redlines: RedlineRules;
   intake: {
     screening: IntakeScreening[];
-    stages: { stage: string; age: string | null; sleep_hours?: number }[];
+    stages: { stage: string; age: string | null; sleep_hours?: number; bedtimeNote?: string; official_bedtime?: { text: string } }[];
     bedtime: { buffer_minutes: number };
   };
 }

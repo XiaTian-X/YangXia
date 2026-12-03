@@ -1,6 +1,8 @@
 // 周复盘要填什么（weekly-review skill 的网页版）：训练次数、不适从这一周的练习记录带入，
 // 习惯项、按年龄段要记的数、稳态自查、减脂的每周项、每个动作的表现都从规则层和训练单推出来；
 // 下一周怎么走（推到下一周 / 这一周重来 / 段末、周期末评估）也由这里算，网页只选。
+import { weekDaySummary } from "./day-profile.ts";
+import { hasSymptoms } from "./day.ts";
 import type { FormField, FormSection } from "./assess-form.ts";
 import { type AssessContext, assessRules, cardioMode, cardioText, param, productInfo } from "./assess.ts";
 import { addDays } from "./date.ts";
@@ -126,7 +128,8 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     .filter((r) => typeof r?.startedAt === "string")
     .map((r) => ({ raw: r, date: localDate(new Date(r.startedAt), tz) }))
     .filter(({ date }) => date >= e.start && date <= end));
-  const symptomsLocked = sessions.some((s) => s.symptoms.length > 0);
+  const daySummary = weekDaySummary(bundle, e.start);
+  const symptomsLocked = hasSymptoms(daySummary.symptoms) || sessions.some((s) => s.symptoms.length > 0);
   const half = sessions.some((s) => s.half);
   const symptoms = symptomsLocked || opts.symptoms === true;
   const sections: FormSection[] = [];
@@ -143,6 +146,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
       : { key: "symptoms", label: "这一周有没有疼痛、头晕、胸闷", required: true, input: { type: "yesno" },
         note: "有的话下周不加量，按成品\"疼了怎么办\"处理；胸痛胸闷、头晕站不稳要建议就医" },
   ];
+  if (info.age === "a18" || info.age === "a40") week.push({ key: "minimumTrainings", label: "其中最低可行几次（只计训练下限）", required: false, input: { type: "int", min: daySummary.minimumTrainings, max: 14 }, value: daySummary.minimumTrainings });
   sections.push({ id: "week", title: `第 ${e.n} 段第 ${e.week} 周（${e.start}–${end}）`, notes: half ? ["这一周练过半量课"] : [], fields: week });
 
   // 习惯：段末要考核的那几项（rules.habits 按成品、段型、周筛），不是每天打卡的全部
@@ -160,9 +164,9 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   // 按年龄段
   if (info.age === "a65") {
     sections.push({ id: "a65", title: "这一周的摔倒、头晕", notes: ["有摔倒、差点摔倒、头晕的，这一轮后面不加量；摔倒的另做触发评估"], fields: [
-      { key: "falls", label: "摔倒了几次", required: true, input: { type: "int", min: 0, max: 20 } },
-      { key: "nearFalls", label: "差点摔倒几次", required: true, input: { type: "int", min: 0, max: 20 } },
-      { key: "dizzy", label: "头晕几次", required: true, input: { type: "int", min: 0, max: 20 } },
+      { key: "falls", label: "摔倒了几次", required: true, input: { type: "int", min: daySummary.falls, max: 20 }, ...(daySummary.falls ? { value: daySummary.falls } : {}) },
+      { key: "nearFalls", label: "差点摔倒几次", required: true, input: { type: "int", min: daySummary.nearFalls, max: 20 }, ...(daySummary.nearFalls ? { value: daySummary.nearFalls } : {}) },
+      { key: "dizzy", label: "头晕几次", required: true, input: { type: "int", min: daySummary.dizzy, max: 20 }, ...(daySummary.dizzy ? { value: daySummary.dizzy } : {}) },
       { key: "weightDrop", label: "体重有没有明显下降（不记数字）", required: false, input: { type: "yesno" } },
     ] });
   }
@@ -217,7 +221,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
       );
       if (info.age === "a65") fields.push({ key: `moves.${m}.easyTwice`, label: `${name}：连着两次训练都轻松吗`, required: false, input: { type: "yesno" } });
     }
-    sections.push({ id: "moves", title: "每个动作的表现（升级、加次数照它核对）", notes: ["不确定的可以不填：不填的动作下周不加量"], fields });
+    sections.push({ id: "moves", title: "每个动作的表现（升级、加次数照它核对）", notes: ["只按普通课填写，当天调整版不能作加量依据。不确定的可以不填，不填的动作下周不加量"], fields });
   }
 
   // 阶段 9 培训期：第 1 周照放行表（掌握了才进第 2 周，没掌握最多再练 maxRepeats 遍，用完次数照 afterMax）
@@ -332,6 +336,7 @@ export function buildReviewRecord(form: ReviewForm, values: Record<string, unkno
     } else rec[f.key] = v;
   }
   if (form.symptomsLocked) rec.symptoms = true;
+  if (rec.minimumTrainings === 0) delete rec.minimumTrainings;
   if (Object.keys(habits).length) rec.habits = habits;
   rec.moves = [...moves.values()].filter((m) => typeof m.allAtTop === "boolean" && Number.isInteger(m.spare));
   if (form.half) rec.half = true;
