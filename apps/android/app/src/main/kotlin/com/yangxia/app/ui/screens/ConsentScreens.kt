@@ -214,7 +214,7 @@ fun ConsentGateCard(gate: TodayGate, status: ConsentStatusDto, profileCode: Stri
         }
         TodayGate.WITHDRAWN -> Panel(bg = YangXiaColors.DangerSoft, line = Color(0xFFF0C9C1)) {
             Text("已经撤回同意", fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Black, color = Color(0xFF7A2416))
-            Text("已经停课、停助手，不再收练习记录。删除档案要去网页。手机刷新发现档案消失时会清理缓存。绑定或登录失效时会锁课，没传的记录可能仍留在本机，请按手机提示处理。${if (status.age == "a13") "点错了的，监护人也要在网页上重新确认，才恢复。" else ""}", fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF7A2416))
+            Text("已经停课、停助手，不再收记录。删除档案要去网页。手机刷新发现档案消失时会清理缓存。绑定或登录失效时会锁课，没传的记录可能仍留在本机，请按手机提示处理。${if (status.age == "a13") "点错了的，监护人也要在网页上重新确认，才恢复。" else ""}", fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF7A2416))
             if (status.items.isEmpty()) OutlinedButton(onClick = onRefresh, enabled = !busy) { Text("联网刷新，查看确认状态") }
             val left = ConsentLogic.steps(status).isNotEmpty()
             if (self && !left) Text("你的看完了，等监护人在网页上确认。", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A2416))
@@ -264,7 +264,7 @@ fun UpgradeScreen(versionName: String, versionCode: Int, minVersionCode: Int?, p
                 Text("这台手机：$versionName（$versionCode）${minVersionCode?.let { " · 要 $it 以上" } ?: ""}", fontSize = 13.sp, color = YangXiaColors.Ink2)
             }
             Panel {
-                Text(if (pendingCount > 0) "还有 $pendingCount 条练习记录没传" else "练过的记录都传好了", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+                Text(if (pendingCount > 0) "还有 $pendingCount 条记录没传" else "练过的记录都传好了", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
                 Text(if (pendingCount > 0) "旧版也能传，不受影响。先传完再装新版。" else "可以放心装新版。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.Ink2)
                 if (pendingCount > 0 && loggedIn) OutlinedButton(onClick = onUpload, enabled = !busy, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("现在传", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink) }
                 if (!message.isNullOrBlank()) Text(message, fontSize = 14.sp, color = YangXiaColors.AccentStrong)
@@ -303,10 +303,10 @@ fun LostScreen(kind: String, goneCodes: List<String>, pendingCount: Int, busy: B
                 )
             }
             if (pendingCount > 0) Panel(bg = YangXiaColors.WarnSoft, line = YangXiaColors.WarnLine) {
-                Text("还有 $pendingCount 条练习记录没传", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
+                Text("还有 $pendingCount 条记录没传", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
                 if (gone) Text("先替你留着，不会传到别的档案里；确认不要了，再清掉。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.WarnInk)
                 else Text("先替你留着。重新${if (kind == "account") "登录同一个账号" else "绑定同一份档案"}就会传上去；确认不要了，再清掉。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.WarnInk)
-                ClearButton("这 $pendingCount 条练习记录没传上去，清掉就回不来了。", enabled = !busy) { cleared = true; onClearPending() }
+                ClearButton("这 $pendingCount 条记录没传上去，清掉就回不来了。", enabled = !busy) { cleared = true; onClearPending() }
             }
             if (pendingCount == 0 && cleared) Panel { Text("已经清掉。", fontSize = 15.sp, color = YangXiaColors.Ink) }
         }
@@ -336,7 +336,7 @@ private fun ClearButton(warning: String, enabled: Boolean, onClear: () -> Unit) 
 @Composable
 fun OrphanCard(count: Int, busy: Boolean, onClear: () -> Unit, onKeep: (() -> Unit)?) {
     Panel(bg = YangXiaColors.WarnSoft, line = YangXiaColors.WarnLine) {
-        Text("还有 $count 条别的档案没传的练习记录", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
+        Text("还有 $count 条别的档案没传的记录", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
         Text("这台手机以前绑过、登录过的。不会传到现在的档案里；重新绑定、登录回去就能传。", fontSize = 14.sp, lineHeight = 22.sp, color = YangXiaColors.WarnInk)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ClearButton("这 $count 条是别的档案的，清掉就回不来了。", enabled = !busy, onClear = onClear)
@@ -393,7 +393,7 @@ fun ConsentSettingsSection(status: ConsentStatusDto, pendingCount: Int, busy: Bo
     if (status.withdrawRequestedAt != null) {
         Panel(bg = YangXiaColors.DangerSoft, line = Color(0xFFF0C9C1)) {
             Text("已经撤回", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A2416))
-            Text("已经停课、停助手，不再收练习记录。", fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF7A2416))
+            Text("已经停课、停助手，不再收记录。", fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF7A2416))
             if (ConsentLogic.steps(status).isEmpty()) Text("你的看完了，等监护人在网页上确认。", fontSize = 15.sp, color = Color(0xFF7A2416))
             else OutlinedButton(onClick = onReconfirm, enabled = !busy, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFE8B9B0)), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) { Text("点错了：重新看完、确认", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A2416)) }
         }
@@ -413,7 +413,7 @@ fun ConsentSettingsSection(status: ConsentStatusDto, pendingCount: Int, busy: Bo
                     Text("· 马上停课、停助手", fontSize = 16.sp)
                     Text("· 档案、练习记录等${ConsentLogic.deleter(status)}在网页上删，删了回不来", fontSize = 16.sp)
                     Text("· 已经发给大模型服务商的、别人手里的备份删不到", fontSize = 16.sp)
-                    if (pendingCount > 0) Text("还有 $pendingCount 条练习记录没传：会先传上去再撤回。", fontSize = 15.sp, color = YangXiaColors.WarnInk)
+                    if (pendingCount > 0) Text("还有 $pendingCount 条记录没传：会先传上去再撤回。", fontSize = 15.sp, color = YangXiaColors.WarnInk)
                     Text("只想歇一阵的，不用撤回。", fontSize = 15.sp, color = YangXiaColors.Ink2)
                 }
             },

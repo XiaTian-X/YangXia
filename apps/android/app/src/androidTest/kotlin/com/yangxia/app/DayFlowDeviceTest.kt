@@ -1,0 +1,222 @@
+package com.yangxia.app
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.ConsentFlowDeviceTest.FakeServer
+import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.day.*
+import com.yangxia.app.player.*
+import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.storage.*
+import com.yangxia.app.service.RelaxTimerService
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
+import java.time.Instant
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
+import org.junit.*
+import org.junit.runner.RunWith
+
+/** 空隔离包、合成状态、回环服务。无真实账号，不请求任何告知写入。 */
+@RunWith(AndroidJUnit4::class)
+class DayFlowDeviceTest {
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext
+    private val id = "sample"
+    private lateinit var repo: YangXiaRepository
+    private lateinit var owner: String
+    private var server: FakeServer? = null
+    private var ownsData = false
+    private val course by lazy {
+        val env = DeliveryEnvelopeDto(profileId=id, course=CourseDto(id="c",name="样例"),
+            checks=listOf(PreSessionCheckDto(kind="readiness")))
+        CachedCourseEntity("row",id,"c","样例",1,1,"A",false,"hash",dayJson.encodeToString(env),null,"active",null,"t",batchId="batch")
+    }
+
+    private suspend fun setup(handler: (ConsentFlowDeviceTest.Req) -> Pair<Int,String>) {
+        Assume.assumeTrue(app.packageName != "com.yangxia.app")
+        repo = YangXiaRepository(app)
+        Assume.assumeTrue(repo.tokenStore.loadCredentials() == null && repo.db.profileDao().listAll().isEmpty() &&
+            repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first() == 0)
+        ownsData = true
+        val srv = FakeServer(handler).also { server=it }
+        val c = AuthCredentials(srv.url,"sample-token","mobile_bound",id,"样例",null)
+        owner = c.owner()
+        repo.tokenStore.saveCredentials(c)
+        repo.db.profileDao().upsert(CachedProfileEntity(id,"样例","a18","样例",true,false,null,null,"t"))
+        repo.db.courseDao().upsertAll(listOf(course))
+        repo.prefsStore.setLookOk(id,true)
+        repo.db.dayDao().store(dayFixture(id,"a18",owner).cache)
+    }
+
+    @After fun clean() {
+        server?.close()
+        if (ownsData) RelaxTimerService.stop(app)
+        if (ownsData) runBlocking { repo.tokenStore.clearToken(); repo.logout() }
+        if (::repo.isInitialized) repo.quickJsProvider.close()
+    }
+
+    private suspend fun start(): String {
+        var actual = ""
+        repo.startChecked(course, DayAnswers(repo.requireDay(id).identity,safetyChecked=true)) { actual=it }
+        check(actual.isNotEmpty())
+        return actual
+    }
+
+    @Test fun explicitRefusalNeverFallsBackOffline() = runBlocking {
+        setup { 409 to """{"code":"DAY_BLOCKED","message":"今天已停练"}""" }
+        Assert.assertTrue(runCatching { start() }.isFailure)
+        server!!.close()
+        Assert.assertTrue(runCatching { start() }.isFailure)
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        Assert.assertNull(repo.db.dayDao().ticket(id))
+    }
+
+    @Test fun offlineStartSurvivesRestartAndReissueCannotResetIt() = runBlocking {
+        setup { error("不应访问服务") }
+        server!!.close()
+        val first = start()
+        Assert.assertTrue(repo.stillPlayable(id,"row","hash",first))
+        Assert.assertTrue(repo.db.dayDao().list(owner).single().offline)
+        repo.quickJsProvider.close()
+        repo = YangXiaRepository(app)
+        Assert.assertTrue(runCatching { start() }.isFailure)
+        val reissued = course.copy(courseRecordId="other",batchId="new")
+        repo.db.courseDao().upsertAll(listOf(reissued))
+        val v = repo.requireDay(id)
+        Assert.assertTrue(runCatching { repo.startChecked(reissued,DayAnswers(v.identity,safetyChecked=true)) {} }.isFailure)
+        repo.recordDay(v,DayEvent(v.date, Symptoms(dizzy=true),decision="今天不练",pending=true,recovery="adult"))
+        Assert.assertFalse(repo.stillPlayable(id,"row","hash",first))
+        val stopped = repo.requireDay(id).state
+        Assert.assertTrue(stopped.symptoms.dizzy && stopped.blocked && stopped.pendingIds.size==1 && stopped.recoveries.size==1)
+    }
+
+    @Test fun duplicateReplyKeepsNewRestrictionAndNoRawAnswers() = runBlocking {
+        setup { req ->
+            val body = dayJson.parseToJsonElement(req.body).jsonObject
+            check(body.keys == setOf("profileId","event"))
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(),body.getValue("event"))
+            check(event.wire().keys == setOf("schema","id","date","symptoms","decision","courseRecordId","batchId","variant","half","part","parts"))
+            val state = blankDay().copy(blocked=true,decision="今天不练",starts=listOf(Start(event.id,"row","batch","",false,1,1)))
+            200 to """{"ok":true,"status":"duplicate","activeCourseRecordIds":["row"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        Assert.assertTrue(runCatching { start() }.isFailure)
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        Assert.assertTrue(repo.requireDay(id).state.blocked)
+    }
+
+    @Test fun missingH3RemovesOfflinePermissionEvenAfterRestart() = runBlocking {
+        setup { 200 to """{"profile":{"id":"sample","age":"a18","version":2},"supported":true,"canCollectDayEvents":false,"consentRequired":{"profileId":"sample","items":[{"kind":"健康信息","by":"本人","status":"过期","needsHealthUpdate":true}]}}""" }
+        val old = repo.requireDay(id)
+        repo.refreshTodayForProfile(id)
+        server!!.close()
+        repo.quickJsProvider.close()
+        repo = YangXiaRepository(app)
+        Assert.assertTrue(runCatching { repo.recordDay(old,DayEvent(old.date,decision="照常")) }.isFailure)
+        Assert.assertTrue(runCatching { start() }.isFailure)
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+    }
+
+    @Test fun sameProfileIdOnAnotherServerNeverReceivesQueue() = runBlocking {
+        setup { error("不应传到另一台服务器") }
+        val v = repo.requireDay(id)
+        repo.recordDay(v,DayEvent(v.date,decision="按非训练日过"))
+        repo.tokenStore.saveCredentials(AuthCredentials(server!!.url,"other","mobile_account",null,null,"another"))
+        Assert.assertEquals(0,repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+        Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        Assert.assertTrue(server!!.log.isEmpty())
+    }
+
+    @Test fun lostStartReplyRetriesSameIdAndCannotReviveOldCourse() = runBlocking {
+        var seen = ""
+        var retry = false
+        setup { req ->
+            val body = dayJson.parseToJsonElement(req.body).jsonObject
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(),body.getValue("event"))
+            if (!retry) {
+                seen = event.id
+                error("模拟已收件但回应丢失")
+            }
+            check(event.id == seen && body["offline"].toString() == "true")
+            val state = blankDay().copy(starts=listOf(Start(seen,"row","batch","",false,1,1)))
+            200 to """{"ok":true,"status":"duplicate","activeCourseRecordIds":["new"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        val id1 = start()
+        Assert.assertEquals(seen,id1)
+        repo.db.courseDao().upsertAll(listOf(course.copy(courseRecordId="new",batchId="reissued")))
+        retry = true
+        Assert.assertEquals(1,repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        Assert.assertNull(repo.db.courseDao().getByRecordId("row"))
+        Assert.assertFalse(repo.stillPlayable(id,"row","hash",id1))
+        val newer = repo.db.courseDao().getByRecordId("new")!!
+        val v = repo.requireDay(id)
+        Assert.assertTrue(runCatching { repo.startChecked(newer,DayAnswers(v.identity,safetyChecked=true)) {} }.isFailure)
+    }
+
+    @Test fun timerDoesNotLogActivityAndStopsWhenRestricted() = runBlocking {
+        setup { error("计时不应发请求") }
+        val v = repo.requireDay(id)
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            host.onActivity { RelaxTimerService.start(it,id,v.date,3,0,0) }
+            withTimeout(10_000) { RelaxTimerService.timer.first { it?.left == 0 } }
+            withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
+            Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+            Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+            host.onActivity { RelaxTimerService.start(it,id,v.date,60,4,6) }
+            withTimeout(10_000) { RelaxTimerService.timer.first { it?.phase == "吸气" } }
+            repo.recordDay(v,DayEvent(v.date,Symptoms(pain=true),decision="今天不练"))
+            withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
+            Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        }
+    }
+
+    @Test fun lowerVersionReceiptKeepsQueueUntilFreshTodayAndPreservesEarlierLimits() = runBlocking {
+        setup {
+            200 to """{"ok":true,"status":"duplicate","activeCourseRecordIds":[],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(blankDay())}}"""
+        }
+        val old = blankDay().copy(medicalIds=listOf("known"))
+        val cache = dayFixture(id,"a18",owner,old).cache.copy(version=20)
+        repo.db.dayDao().store(cache)
+        repo.recordDay(repo.requireDay(id),DayEvent(old.date,decision="照常"))
+        Assert.assertEquals(0,repo.flushPendingSessions().syncedCount)
+        Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+        val ledger = DayLedger(repo.db,repo.dayRules)
+        val fresh = com.yangxia.app.network.MobileTodayResponse(
+            profile=com.yangxia.app.network.MobileTodayProfileDto(id=id,age="a18",timezone=cache.timezone,version=3),
+            canCollectDayEvents=true,serverNow=Instant.now().toString(),
+            readiness=dayJson.parseToJsonElement(cache.spec).jsonObject,
+            dayState=dayJson.parseToJsonElement(dayJson.encodeToString(blankDay())).jsonObject)
+        Assert.assertFalse(ledger.today(id,owner,fresh,false))
+        Assert.assertEquals(20,repo.db.dayDao().cache(id)!!.version)
+        Assert.assertTrue(ledger.today(id,owner,fresh,true))
+        Assert.assertEquals(3,repo.db.dayDao().cache(id)!!.version)
+        Assert.assertTrue(repo.requireDay(id).restoreReview)
+        Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+        ledger.today(id,owner,fresh.copy(serverNow=Instant.now().toString(),
+            dayState=dayJson.parseToJsonElement(dayJson.encodeToString(old)).jsonObject),true)
+        Assert.assertFalse(repo.requireDay(id).restoreReview)
+        Assert.assertEquals(listOf("known"),repo.requireDay(id).state.medicalIds)
+    }
+
+    @Test fun switchingIdentityOnSameProfileCannotHideOfflineStop() = runBlocking {
+        setup { error("不应交给新身份") }
+        val v = repo.requireDay(id)
+        repo.recordDay(v,DayEvent(v.date,Symptoms(chest=true),decision="今天不练"))
+        val other = AuthCredentials(server!!.url,"other","mobile_account",null,null,"other")
+        repo.tokenStore.saveCredentials(other)
+        repo.db.dayDao().store(dayFixture(id,"a18",other.owner()).cache)
+        val why = runCatching { repo.requireDay(id) }.exceptionOrNull()?.message.orEmpty()
+        Assert.assertTrue(why.contains("原账号"))
+        Assert.assertFalse(why.contains("胸"))
+        Assert.assertTrue(runCatching { repo.clearOrphans() }.isFailure)
+        Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        Assert.assertEquals(0,repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(server!!.log.isEmpty())
+    }
+}

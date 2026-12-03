@@ -1,5 +1,7 @@
 package com.yangxia.app
 
+import androidx.compose.ui.test.performScrollTo
+
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.hasScrollAction
@@ -309,7 +311,7 @@ class Mi6UiLayoutTest {
            {"exercise":"a65-row","name":"坐姿夹背划船","sets":1,"reps":10,"rest":60,"tempo":{"start":"up","up":1,"top":2,"down":2}}]}]},
          "follow":[{"name":"扶椅前后脚站","reason":"平衡动作照计划单上的原文做"}],
          "notes":["本周不做：脚跟脚尖走"],
-         "checks":[{"kind":"fall","ask":"上次练完以后，有没有摔倒、差点摔倒、头晕","stop":"今天先不跟练：告诉家人，先问医生。"},
+         "checks":[{"kind":"readiness"},{"kind":"fall","ask":"上次练完以后，有没有摔倒、差点摔倒、头晕","stop":"今天先不跟练：告诉家人，先问医生。"},
                    {"kind":"condition","condition":"家里没有别人","ask":"训练的时候，是不是家里只有你一个人","recorded":false,"conservative":true,
                     "hint":"和档案记的不一样时，照成品原文换做法（扶台面侧向走那一项）","stop":"今天和档案记的不一样，这节课是照档案排的：先在网页上改训练条件、重新发课，再来练"}],
          "minutes":8}
@@ -319,38 +321,33 @@ class Mi6UiLayoutTest {
     fun todayChecksAndStartBarOnMi6() {
         setOrientation(landscape = false)
         val profile = CachedProfileEntity("p65", "夏老", "a65", "65岁以上-椅子辅助版", true, false, null, null, "2026-11-02T00:00:00Z")
-        val course = CachedCourseEntity("c65", "p65", "a65-w1-A", "第 1 周 · A 日", 1, 1, "A", false, "h", seniorEnvelope, null, "active", null, "2026-11-02T00:00:00Z")
+        val course = CachedCourseEntity("c65", "p65", "a65-w1-A", "第 1 周 · A 日", 1, 1, "A", false, "h", seniorEnvelope, null, "active", null, "2026-11-02T00:00:00Z", batchId="batch")
         var started = 0
         safe {
             TodayScreen(
                 profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(course),
                 pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
-                onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onStartCourse = { started++ }, onOpenSettings = {},
+                onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, dayActions = fixtureActions("p65","a65") { started++ }, onOpenSettings = {},
             )
         }
         rule.waitForIdle()
-        assertLayout("今天（首屏）", listOf("today-checks", "today-startbar"))
-        val start = rule.onNodeWithText("先回答上面的练前确认")
+        rule.onNodeWithTag("day-fall").assertExists()
+        rule.onNodeWithTag("day-near").assertExists()
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        rule.answerSafety()
+        val start = rule.onNodeWithTag("day-start")
         start.assertIsNotEnabled()
-        // 摔倒答"有"：不开练
-        rule.onNodeWithText("有", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("今天先不跟练：告诉家人，先问医生。").assertExists()
-        rule.onNodeWithText("今天先不跟练").assertIsNotEnabled()
-        // 改成"没有"；家里只有自己（档案记的是有人在）：不开练
-        rule.onNodeWithText("没有", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("是", useUnmergedTree = true).performClick()
+        rule.onNodeWithText("是", useUnmergedTree = true).performScrollTo().performClick()
         rule.onNodeWithText("这节课是照档案排的", substring = true).assertExists()
-        rule.onNodeWithText("今天先不跟练").assertIsNotEnabled()
-        // 和档案一样（有人在）：可以开练
-        rule.onNodeWithText("不是", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("开始跟练", substring = true).assertIsEnabled().performClick()
+        start.assertIsNotEnabled()
+        rule.onNodeWithText("不是", useUnmergedTree = true).performScrollTo().performClick()
+        start.assertIsEnabled().performScrollTo().performClick()
         assertEquals(1, started)
-        // 滚到最底下：声明在开始按钮上面，不被压住
         scrollToEnd()
         val disclaimer = bounds("today-disclaimer")
-        val bar = bounds("today-startbar")
-        Log.i("Mi6Ui", "今天（滚到底）" + describe("today-disclaimer", disclaimer) + "；" + describe("today-startbar", bar))
-        assertTrue("今天：滚到底以后声明被底部按钮压住", disclaimer.bottom <= bar.top + 1f)
+        val bar = bounds("day-start")
+        assertTrue("声明和开练按钮不能重叠", disclaimer.top >= bar.bottom - 1f)
+
     }
 
     // ---------- 练完：最后一项能滚到底部按钮上面 ----------

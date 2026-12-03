@@ -214,8 +214,8 @@ class ConsentFlowDeviceTest {
             release.countDown()
         }
         late.await()
-        assertFalse(repo.startIfCurrent(old) { error("旧课不能再练") })
-        assertTrue(repo.startIfCurrent(fresh) {})
+        assertNull(repo.db.courseDao().getByRecordId(old.courseRecordId))
+        assertEquals(fresh,repo.db.courseDao().getByRecordId(fresh.courseRecordId))
         assertEquals("active", repo.db.courseDao().getByRecordId("c-$idB")?.status)
         assertTrue(pendingIds().isEmpty())
     }
@@ -240,7 +240,8 @@ class ConsentFlowDeviceTest {
 
     @Test
     fun 登录失效以后换个人登录_前一个人的课清掉_没传的不清也不送() = runBlocking {
-        val srv = start { normal(it, idB) }
+        var current = idB
+        val srv = start { normal(it, current) }
         seed(idA)
         repo.tokenStore.saveCredentials(creds(srv.url, user = "a"))
         repo.markLost()
@@ -260,9 +261,8 @@ class ConsentFlowDeviceTest {
         assertEquals(1, repo.db.pendingSessionDao().observeOrphans("").first())
         assertEquals("", repo.prefsStore.lostFlow.first())
         // 又登回 A：补传
-        srv.close()
-        server = null
-        val back = start { normal(it, idA) }
+        current = idA
+        val back = srv
         repo.tokenStore.saveCredentials(creds(srv.url, user = "b"))
         repo.markLost()
         repo.loginWithPassword(back.url, "a", "x")
@@ -385,7 +385,7 @@ class ConsentFlowDeviceTest {
         assertEquals(AppScreen.CONNECT, v.screen.value)
         assertFalse(com.yangxia.app.service.WorkoutPlaybackBus.isActiveWorkout())
         assertEquals(YangXiaRepository.StartBlock.SIGNED_OUT, repo.startBlock(idA))
-        assertTrue("每个请求都带版本头", srv.log.all { it.client == "android/2" })
+        assertTrue("每个请求都带版本头", srv.log.all { it.client == "android/3" })
         assertTrue(srv.log.map { it.method }.toSet().containsAll(setOf("GET", "POST", "PATCH")))
     }
 
@@ -502,7 +502,7 @@ class ConsentFlowDeviceTest {
         lateConsent.await()
         for (id in listOf(idA, idB)) {
             assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[id]?.required))
-            assertFalse(repo.canStart(id))
+            assertFalse(repo.consentAllows(id))
         }
     }
 
@@ -534,7 +534,7 @@ class ConsentFlowDeviceTest {
         assertTrue(srv.log.single().body.contains("\"scope\":\"菜单\""))
         assertTrue(repo.prefsStore.seenNoticesFlow.first().isEmpty())
         assertFalse(idA in repo.prefsStore.lookOkFlow.first())
-        assertFalse(repo.canStart(idA))
+        assertFalse(repo.consentAllows(idA))
     }
 
     @Test
@@ -584,7 +584,7 @@ class ConsentFlowDeviceTest {
             code = "CONSENT_WITHDRAWN"
             seed(idA, pending = 0)
             repo.refreshTodayForProfile(idA)
-            assertFalse(repo.canStart(idA))
+            assertFalse(repo.consentAllows(idA))
             assertTrue(repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
         } finally {
             repo.prefsStore.update { it.copy(useServerPrecomputed = old) }
@@ -622,18 +622,18 @@ class ConsentFlowDeviceTest {
         assertNull(late.await())
         assertEquals(1, srv.log.count { it.path == "/api/mobile/sessions" })
         assertEquals(listOf(idA, idA), pendingIds())
-        assertFalse(repo.canStart(idA))
-        assertFalse(repo.startIfCurrent(old) { error("不应启动下一部分") })
-        assertTrue(repo.canStart(idB))
+        assertFalse(repo.consentAllows(idA))
+        assertFalse(repo.stillPlayable(idA,old.courseRecordId,old.snapshotHash,"已撤回"))
+        assertTrue(repo.consentAllows(idB))
         assertTrue(repo.db.courseDao().listByProfile(idA).isEmpty())
         assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[idA]?.required))
         val reopened = YangXiaRepository(app)
         try {
-            assertFalse(reopened.canStart(idA))
+            assertFalse(reopened.consentAllows(idA))
             restored = true
             reopened.fetchConsents(idA)
-            assertTrue(reopened.canStart(idA))
-            assertFalse(reopened.startIfCurrent(old) { error("恢复后旧课仍然不可用") })
+            assertTrue(reopened.consentAllows(idA))
+            assertFalse(reopened.stillPlayable(idA,old.courseRecordId,old.snapshotHash,"恢复后旧课仍然不可用"))
             assertFalse(reopened.db.pendingSessionDao().hadWithdrawal(idA))
             assertEquals(2, reopened.flushPendingSessions().syncedCount)
             assertTrue(pendingIds().isEmpty())
@@ -649,7 +649,7 @@ class ConsentFlowDeviceTest {
         repo.tokenStore.saveCredentials(creds(srv.url))
         repo.prefsStore.setLookOk(idA, true)
         repo.db.pendingSessionDao().recordError("k0-$idA", "CONSENT_WITHDRAWN", "已撤回")
-        assertFalse(repo.canStart(idA))
+        assertFalse(repo.consentAllows(idA))
         assertTrue(repo.db.courseDao().listByProfile(idA).isEmpty())
         repo.flushPendingSessions()
         assertTrue(srv.log.none { it.path == "/api/mobile/sessions" })
@@ -679,7 +679,7 @@ class ConsentFlowDeviceTest {
         assertTrue(pendingIds().isEmpty())
         assertTrue("课停了", repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
         assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[idA]?.required))
-        assertFalse(repo.canStart(idA))
+        assertFalse(repo.consentAllows(idA))
         assertTrue("代管的：写家里的管理员删", ConsentLogic.deleter(repo.consents.value[idA]!!.required!!) == "家里的管理员")
     }
 
@@ -712,10 +712,10 @@ class ConsentFlowDeviceTest {
         onMain { v.startCourse(course) }
         until("点开练又打开安全须知") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
         onMain { v.closeConsent() }
-        assertFalse(repo.canStart(idA))
+        assertFalse(repo.consentAllows(idA))
         repo.markSeen(idA, "v-风险告知")
         down = true
-        assertTrue("看过了，断网照样能练", YangXiaRepository(app).also { it.quickJsProvider.close() }.canStart(idA))
+        assertTrue("看过了，断网照样能练", YangXiaRepository(app).also { it.quickJsProvider.close() }.consentAllows(idA))
     }
 
     @Test
@@ -735,7 +735,7 @@ class ConsentFlowDeviceTest {
         until("打开安全须知") { v.screen.value == AppScreen.CONSENT }
         assertEquals(listOf("安全须知"), v.consentView.value!!.steps.map { it.title })
         repo.markSeen(idA, "v-风险告知")
-        assertTrue(repo.canStart(idA))
+        assertTrue(repo.consentAllows(idA))
         until("不忙") { !v.busy.value }
         onMain { v.closeConsent() }
         until("回今天页") { v.screen.value == AppScreen.TODAY }
@@ -763,7 +763,7 @@ class ConsentFlowDeviceTest {
         net = false
         repo.confirmConsent(idA, "健康信息", "v-健康信息")
         assertNotNull("安全须知还要看", repo.consents.value[idA]?.firstLook)
-        assertFalse(repo.canStart(idA))
+        assertFalse(repo.consentAllows(idA))
         assertTrue("重开以后离线也不放行", YangXiaRepository(app).also { it.quickJsProvider.close() }.startBlock(idA) == YangXiaRepository.StartBlock.OFFLINE)
     }
 

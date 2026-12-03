@@ -51,6 +51,7 @@ class Mi6LiveServerE2eTest {
         )
 
         try {
+            check(context.packageName != "com.yangxia.app")
             repo.logout()
 
             // 1. 真实账密登录（走 PrivateNetworkGuard 127.0.0.1 回环放行 + Keystore 加密落盘）
@@ -70,7 +71,7 @@ class Mi6LiveServerE2eTest {
             // 3. 验证活跃课程拉取、原始信封保留与增量动图缓存
             repo.refreshTodayForProfile(adult.profileId)
             val courses = repo.db.courseDao().listByProfile(adult.profileId)
-            val active = courses.firstOrNull { it.status == "active" }
+            val active = courses.firstOrNull { it.status == "active" && it.variant.isEmpty() && it.part == 1 && it.day == "A" }
             assertNotNull("应同步到第 1 周 A 日活跃课程", active)
             assertTrue("原始信封应保留 schema", active!!.envelopeJson.contains("yangxia.delivery/1"))
 
@@ -78,7 +79,7 @@ class Mi6LiveServerE2eTest {
             val (env, rawCourseJson, plan) = repo.buildPlanForCachedCourse(active, prefs, adult.playbackJson)
             // 阶段 9：服务端的"今天"带培训期第几遍、课带第几部分；课是培训期的，手机缓存的档案要记着同一周、第几遍
             val refreshed = repo.db.profileDao().listAll().first { it.profileId == adult.profileId }
-            val sameDay = courses.filter { it.status == "active" && it.week == active.week && it.day == active.day && !it.half }
+            val sameDay = courses.filter { it.status == "active" && it.week == active.week && it.day == active.day && !it.half && it.batchId == active.batchId && it.variant == active.variant }
             Log.i("Mi6LiveE2E", "培训期=${env.course.coaching?.training} 第 ${refreshed.trainingWeek} 周第 ${refreshed.trainingAttempt} 遍；这一天 ${sameDay.map { "${it.part}/${it.parts}" }}")
             assertEquals("这一天的几部分从 1 编到 parts", (1..active.parts).toList(), sameDay.map { it.part }.sorted())
             if (env.course.coaching?.training == true) {
@@ -99,12 +100,19 @@ class Mi6LiveServerE2eTest {
             }
 
             // 4. 启动真实 Android 15 mediaPlayback 前台服务跟练 + 验证推进与 M8 跟练中拦截
-            val startedAt = Instant.now().minusSeconds(65).toString()
+            // 真实联调仅使用自托管的独立合成档案。首次阅读由测试样例预置，绝不代交告知。
+            check(context.packageName != "com.yangxia.app")
+            val view = repo.requireDay(adult.profileId)
+            var startId = ""
+            repo.startChecked(active, com.yangxia.app.day.DayAnswers(view.identity, safetyChecked = true)) { startId = it }
+            assertTrue(startId.isNotBlank())
+            val startedAt = Instant.now().toString()
             WorkoutPlaybackBus.startWorkout(
                 context,
                 WorkoutPlaybackBus.StartPayload(
                     profileId = adult.profileId,
                     profileCode = adult.code,
+                    startEventId = startId,
                     courseRecordId = active.courseRecordId,
                     courseSnapshotHash = active.snapshotHash,
                     course = env.course,
@@ -117,7 +125,9 @@ class Mi6LiveServerE2eTest {
                     vibrate = false,
                 ),
             )
-            delay(800L)
+            kotlinx.coroutines.withTimeout(10_000L) {
+                while (WorkoutPlaybackBus.state.value.elapsedSec <= 0.2) delay(50)
+            }
             val playingState = WorkoutPlaybackBus.state.value
             assertEquals("前台服务应进入 PLAYING 状态", WorkoutPhaseStatus.PLAYING, playingState.status)
             assertTrue("单调时钟应推进", playingState.elapsedSec > 0.2)
@@ -158,6 +168,7 @@ class Mi6LiveServerE2eTest {
             // 5. 完课生成 yangxia.session/1 并同步回真实服务端（验证服务端校验通过且队列清空）
             val tlJson = repo.json.encodeToString(com.yangxia.app.player.TimelineDto.serializer(), plan.timeline)
             val syncReport = repo.enqueueAndSyncSession(
+                startEventId = startId, completed = false,
                 profileId = adult.profileId,
                 courseRecordId = active.courseRecordId,
                 courseSnapshotHash = active.snapshotHash,
@@ -181,6 +192,7 @@ class Mi6LiveServerE2eTest {
             assertTrue("同步成功后本地待传队列应清空", repo.db.pendingSessionDao().listAll().isEmpty())
 
             // 6. 登出应吊销服务端会话并彻底清空本地缓存（含 pending_sessions、profiles、courses、Keystore token）
+            check(context.packageName != "com.yangxia.app")
             repo.logout()
             assertNull("登出后本地 Keystore 凭据应清空", repo.tokenStore.loadCredentials())
             assertTrue("登出后本地档案缓存应清空", repo.db.profileDao().listAll().isEmpty())

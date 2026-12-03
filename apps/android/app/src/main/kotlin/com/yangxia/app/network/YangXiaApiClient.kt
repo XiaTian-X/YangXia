@@ -97,6 +97,8 @@ data class MobileActiveCourseDto(
     val updatedAt: String = "",
     /** 保留服务端原始 JSON 信封，避免 DTO 往返重序列化剥离 coaching.floor 等安全字段。 */
     val envelope: JsonObject,
+    val batchId: String = "",
+    val variant: String = "",
 )
 
 @Serializable
@@ -122,6 +124,7 @@ data class MobileTodayProfileDto(
     val stage: String = "",
     val product: String = "",
     val timezone: String = "",
+    val week: Int? = null,
     val version: Int = 1,
     val hasConflict: Boolean = false,
     val conflict: JsonObject? = null,
@@ -150,6 +153,11 @@ data class MobileTodayResponse(
     val consentRequired: ConsentStatusDto? = null,
     /** 不拦课、但可以顺便重新确认的（换了大模型服务商）。 */
     val consentSuggested: ConsentStatusDto? = null,
+    val canCollectDayEvents: Boolean = false,
+    val serverNow: String? = null,
+    val readiness: JsonObject? = null,
+    val screeningRequired: Boolean = false,
+    val dayState: JsonObject? = null,
 )
 
 @Serializable
@@ -184,9 +192,16 @@ data class SessionSyncResponse(
     val status: String = "",
     val id: String? = null,
     val hasConflict: Boolean = false,
+    val timezone: String? = null,
     val profileVersion: Int? = null,
     val activeCourseRecordIds: List<String>? = null,
+    val canCollectDayEvents: Boolean = false,
+    val screeningRequired: Boolean = false,
+    val readiness: JsonObject? = null,
+    val serverNow: String? = null,
+    val dayState: JsonObject? = null,
     // 旧服务端没有当前有效行清单。收到限制信号或幂等回应后，需要重新取今天的课。
+    val safetyOnly: Boolean = false,
     val staleCourse: Boolean = false,
     val invalidatedCourses: List<JsonElement> = emptyList(),
 )
@@ -263,7 +278,9 @@ class YangXiaApiClient(
             "DELETE" -> reqBuilder.delete(bodyJson?.toRequestBody(jsonMedia))
         }
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
+            // 已拿到拒绝状态码时，即使错误正文中途断流，也不能把它降为“网络不可达”。
+            val raw = if (resp.isSuccessful) resp.body?.string().orEmpty()
+                else runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
             if (!resp.isSuccessful) {
                 var code = "HTTP_${resp.code}"
                 var message = "服务端返回错误 (${resp.code})"
@@ -388,6 +405,16 @@ class YangXiaApiClient(
         return json.decodeFromString(MotionsBatchResponse.serializer(), raw)
     }
 
+    suspend fun syncDay(serverUrl: String, token: String, profileId: String, event: JsonObject, offline: Boolean): SessionSyncResponse {
+        val body = buildJsonObject {
+            put("profileId", profileId)
+            put("event", event)
+            if (offline) put("offline", true)
+        }.toString()
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "day-events"), method = "POST", token = token, bodyJson = body)
+        return json.decodeFromString(SessionSyncResponse.serializer(), raw)
+    }
+
     suspend fun syncSession(
         serverUrl: String,
         token: String,
@@ -396,6 +423,8 @@ class YangXiaApiClient(
         courseRecordId: String?,
         courseSnapshotHash: String?,
         sessionJson: String,
+        startEventId: String? = null,
+        completed: Boolean? = null,
     ): SessionSyncResponse {
         val sessionEl = json.parseToJsonElement(sessionJson)
         val body = buildJsonObject {
@@ -403,6 +432,10 @@ class YangXiaApiClient(
             put("idempotencyKey", idempotencyKey)
             if (!courseRecordId.isNullOrBlank()) put("courseRecordId", courseRecordId)
             if (!courseSnapshotHash.isNullOrBlank()) put("courseSnapshotHash", courseSnapshotHash)
+            if (startEventId != null) {
+                put("startEventId", startEventId)
+                put("completed", completed == true)
+            }
             put("session", sessionEl)
         }.toString()
         val raw = executeJson(serverUrl, listOf("api", "mobile", "sessions"), method = "POST", token = token, bodyJson = body)

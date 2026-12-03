@@ -201,7 +201,7 @@ class ConsentUiDeviceTest {
         safe {
             TodayScreen(
                 profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(CachedCourseEntity("c1", "p1", "c", "课", 1, 1, "A", false, "h", "{}", null, "active", null, "t")), pendingSessions = emptyList(), clockSkewAlert = null,
-                busy = false, error = null, message = null, onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onStartCourse = {}, onOpenSettings = {},
+                busy = false, error = null, message = null, onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, dayActions = fixtureActions(profile.profileId, profile.age), onOpenSettings = {},
                 consentRequired = required, suggestConsent = suggest, onOpenConsent = { opened++ }, onSuggestLater = { suggest = false },
             )
         }
@@ -210,7 +210,7 @@ class ConsentUiDeviceTest {
         rule.onNodeWithText("去看、确认").performClick()
         assertEquals(1, opened)
         rule.onNodeWithText("第 1 周 · A 日", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("这节课读不出来", substring = true).assertDoesNotExist() // 底下的开始按钮（样例课是空的，按钮会写这句）
+        rule.onNodeWithText("今天适合练吗？").assertDoesNotExist() // 底下的开始按钮（样例课是空的，按钮会写这句）
         shot("今天页-缺确认")
         required = status("a65", true, item("健康信息", "本人", "齐", false), item("风险告知", "本人", "缺", false))
         rule.waitForIdle()
@@ -221,11 +221,11 @@ class ConsentUiDeviceTest {
         rule.waitForIdle()
         inside("点错了：重新看完、确认")
         shot("今天页-撤回了")
-        rule.onNodeWithText("这节课读不出来", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("今天适合练吗？").assertDoesNotExist()
         required = null
         suggest = true
         rule.waitForIdle()
-        rule.onNodeWithText("这节课读不出来", substring = true).assertExists() // 没拦：课和按钮都在
+        rule.onNodeWithText("今天适合练吗？").assertExists()
         inside("看一遍、确认")
         rule.onNodeWithText("健康信息的说明或接收方有更新", substring = true).assertExists()
         shot("今天页-健康信息更新")
@@ -246,7 +246,7 @@ class ConsentUiDeviceTest {
             }
         }
         rule.waitForIdle()
-        listOf("不要先卸载", "还有 2 条练习记录没传", "装好了，再试一次").forEach { inside(it) }
+        listOf("不要先卸载", "还有 2 条记录没传", "装好了，再试一次").forEach { inside(it) }
         shot("请升级")
         rule.onNodeWithText("现在传").performClick()
         rule.waitForIdle()
@@ -282,7 +282,7 @@ class ConsentUiDeviceTest {
         shot("设置-撤回")
         rule.onNodeWithText("撤回同意…").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("还有 1 条练习记录没传", substring = true).assertExists()
+        rule.onNodeWithText("还有 1 条记录没传", substring = true).assertExists()
         assertEquals(0, withdrawn)
         rule.onNodeWithText("还要用").performClick()
         rule.waitForIdle()

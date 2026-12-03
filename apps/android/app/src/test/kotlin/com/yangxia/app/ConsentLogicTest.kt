@@ -164,7 +164,7 @@ class ConsentLogicTest {
         server.createContext("/") { ex ->
             seen += ex.requestHeaders.getFirst("X-YangXia-Client")
             val (code, body) = when (ex.requestURI.path) {
-                "/api/mobile/today" -> 426 to """{"ok":false,"code":"UPGRADE_REQUIRED","message":"请先装新版","details":{"minAndroidVersionCode":3}}"""
+                "/api/mobile/today" -> 426 to """{"ok":false,"code":"UPGRADE_REQUIRED","message":"请先装新版","details":{"minAndroidVersionCode":4}}"""
                 "/api/mobile/consents" -> 401 to """{"ok":false,"code":"SESSION_EXPIRED","message":"登录已过期"}"""
                 else -> 200 to """{"ok":true}"""
             }
@@ -179,12 +179,12 @@ class ConsentLogicTest {
             api.health(url)
             val up = runCatching { api.fetchToday(url, "t", null) }.exceptionOrNull() as ApiHttpException
             assertTrue(up.isUpgradeRequired)
-            assertEquals(3, up.minVersionCode)
+            assertEquals(4, up.minVersionCode)
             val lost = runCatching { api.fetchConsents(url, "t", "p") }.exceptionOrNull() as ApiHttpException
             assertTrue(lost.isAuthLost)
             assertNull(lost.minVersionCode)
-            assertEquals(listOf("android/2", "android/2", "android/2"), seen)
-            assertEquals(2, BuildConfig.VERSION_CODE)
+            assertEquals(listOf("android/3", "android/3", "android/3"), seen)
+            assertEquals(3, BuildConfig.VERSION_CODE)
         } finally {
             server.stop(0)
         }

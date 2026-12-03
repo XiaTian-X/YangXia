@@ -33,6 +33,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.day.*
 import com.yangxia.app.audio.AndroidAudioEngine
 import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.QuickJsTimelineProvider
@@ -65,7 +66,7 @@ import org.junit.runner.RunWith
 /**
  * 阶段 9（9e、9f）真机核对（K60）：培训期的呼吸练习、讲解两屏（竖屏、横屏）都在屏幕里、互不重叠；
  * 讲解照进度一项项走、能点别的项先看再回来；只显示时时间照留；今天页一天拆成几部分按顺序解锁；
- * Room 1 → 2 迁移不丢没传上的练习记录；本机的中文语音真能念讲解。位置打到 logcat（标签 TrainingUi）。
+ * Room 1 → 2 → 3 迁移不丢没传上的练习记录；本机的中文语音真能念讲解。位置打到 logcat（标签 TrainingUi）。
  */
 @RunWith(AndroidJUnit4::class)
 class TrainingUiDeviceTest {
@@ -260,6 +261,7 @@ class TrainingUiDeviceTest {
     private fun envelope(f: Fixture, part: Int, fall: Boolean = false): String {
         val course = buildJsonObject {
             for ((k, v) in f.courseJson) if (k != "coaching") put(k, v)
+            put("id", "c$part")
             put("coaching", buildJsonObject {
                 for ((k, v) in f.courseJson["coaching"]!!.jsonObject) if (k != "part") put(k, v)
                 put("part", buildJsonObject { put("n", part); put("of", 2) })
@@ -272,10 +274,63 @@ class TrainingUiDeviceTest {
             put("notes", kotlinx.serialization.json.JsonArray(emptyList()))
             put("minutes", if (part == 1) 18 else 21)
             // 练前确认（65 岁以上的摔倒一问）：每一部分开练前都问
-            if (fall) put("checks", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject {
+            if (fall) put("checks", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject { put("kind","readiness") },buildJsonObject {
                 put("kind", "fall"); put("ask", "上次练完以后，有没有摔倒、差点摔倒、头晕"); put("stop", "今天先不跟练：告诉家人，先问医生。")
             })))
         }.toString()
+    }
+
+    @Test
+    fun recoveryOffersOnlyConfirmedHalfAndMedicalReviewStillBlocks() {
+        val profile = CachedProfileEntity("p","样例","a18","居家版",true,false,null,null,"t")
+        val envelope = """{"course":{"id":"half","age":"a18","source":{"half":true}},"checks":[{"kind":"readiness"}]}"""
+        val half = CachedCourseEntity("half","p","half","半量课",1,1,"A",true,"h",envelope,null,"active",null,"t",batchId="return")
+        val yesterday = java.time.LocalDate.parse(blankDay().date).minusDays(1).toString()
+        var state by mutableStateOf(blankDay().copy(recoveries=listOf(Recovery("ill",yesterday,"adult"))))
+        var started = ""
+        safe {
+            TodayScreen(
+                profiles=listOf(profile),activeProfile=profile,isMobileBound=true,courses=listOf(half),
+                pendingSessions=emptyList(),clockSkewAlert=null,busy=false,error=null,message=null,
+                onSelectProfile={},onRefresh={},onSyncPending={},onOpenSettings={},
+                dayActions=fixtureActions("p","a18",state) { started=it.courseRecordId },
+            )
+        }
+        rule.answerSafety()
+        rule.onNodeWithTag("day-start").assertIsNotEnabled()
+        rule.onNodeWithTag("day-recover-adult").performScrollTo().performClick()
+        rule.onNodeWithTag("day-start").assertIsEnabled().performScrollTo().performClick()
+        assertEquals("half", started)
+        state = state.copy(medicalIds=listOf("medical"))
+        rule.waitForIdle()
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        rule.onNodeWithText("核对本次医生同意",substring=true).assertExists()
+        rule.onNodeWithTag("day-recover-adult").assertDoesNotExist()
+    }
+
+    @Test
+    fun olderPendingQuestionsRequireSeparateAnswersBeforeTodaysCheck() {
+        val profile = CachedProfileEntity("p","样例","a18","居家版",true,false,null,null,"t")
+        val state = blankDay().copy(pendingIds=listOf("old"))
+        val events = mutableListOf<DayEvent>()
+        safe {
+            val base = fixtureActions("p","a18",state)
+            val actions = com.yangxia.app.ui.screens.DayActions(base.screen,base.rules,{ _,e -> events += e },{ _,_,_,_ -> },{ _,_ -> },{})
+            TodayScreen(
+                profiles=listOf(profile),activeProfile=profile,isMobileBound=true,courses=emptyList(),
+                pendingSessions=emptyList(),clockSkewAlert=null,busy=false,error=null,message=null,
+                onSelectProfile={},onRefresh={},onSyncPending={},onOpenSettings={},dayActions=actions,
+            )
+        }
+        rule.onNodeWithTag("day-safe").assertDoesNotExist()
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        rule.onNodeWithTag("prior-yes-ill").performScrollTo().performClick()
+        assertEquals("adult",events.single().recovery)
+        assertEquals(null,events.single().checkedIds)
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        for (q in listOf("pain","calf","dizzy","chest")) rule.onNodeWithTag("prior-no-$q").performScrollTo().performClick()
+        rule.onNodeWithTag("prior-done").assertIsEnabled().performScrollTo().performClick()
+        assertEquals(listOf("old"),events.last().checkedIds)
     }
 
     @Test
@@ -285,55 +340,52 @@ class TrainingUiDeviceTest {
         val week = f.plan.course.source.week
         val profile = CachedProfileEntity("p1", "小夏", "a18", "18-39岁-居家版", true, false, null, null, "2026-11-02T00:00:00Z",
             trainingSegment = 1, trainingWeek = week, trainingAttempt = 2, trainingAfterMax = false)
-        val p1 = CachedCourseEntity("r1", "p1", "c1", "第 1 部分", 1, week, "A", false, "h", envelope(f, 1, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 1, parts = 2)
-        val p2 = CachedCourseEntity("r2", "p1", "c2", "第 2 部分", 1, week, "A", false, "h", envelope(f, 2, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 2, parts = 2)
-        var parts by mutableStateOf(com.yangxia.app.ui.screens.PartsToday())
+        val p1 = CachedCourseEntity("r1", "p1", "c1", "第 1 部分", 1, week, "A", false, "h", envelope(f, 1, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 1, parts = 2, batchId = "batch")
+        val p2 = CachedCourseEntity("r2", "p1", "c2", "第 2 部分", 1, week, "A", false, "h", envelope(f, 2, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 2, parts = 2, batchId = "batch")
+        var state by mutableStateOf(blankDay())
         var list by mutableStateOf(listOf(p2, p1))
         var started = ""
         safe {
             TodayScreen(
                 profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = list,
                 pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
-                onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onStartCourse = { started = it.courseRecordId }, onOpenSettings = {},
-                partsToday = parts,
+                onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onOpenSettings = {},
+                dayActions = fixtureActions("p1","a18",state) { started = it.courseRecordId },
             )
         }
-        rule.waitForIdle()
+        rule.answerSafety()
         if (week == 1) rule.onNodeWithText("培训期 · 第 2 遍").assertExists()
         rule.onNodeWithTag("today-parts").assertExists()
         rule.onNodeWithText("一共约 39 分钟").assertExists()
         rule.onNodeWithText("练完第 1 部分再开").assertExists()
         shot("今天页按部分")
-        // 第 1 部分：先答练前确认才能开始
-        rule.onNodeWithTag("today-checks").assertExists()
-        rule.onNodeWithText("没有").performClick()
-        rule.onNodeWithText("开始第 1 部分", substring = true).assertIsEnabled().performClick()
-        assertEquals("先练第 1 部分", "r1", started)
-        // 第 1 部分今天练完了：第 2 部分解锁，练前确认照样要答（用户 2026-12-01 定：每一部分都问）
-        parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1"))
+        rule.onNodeWithTag("day-start").assertIsEnabled().performScrollTo().performClick()
+        assertEquals("r1",started)
+        val first = Start("one","r1","batch","",false,1,2)
+        state = state.copy(starts=listOf(first),completedStartIds=listOf("one"),closedStartIds=listOf("one"))
         rule.waitForIdle()
-        rule.onNodeWithTag("today-checks").assertExists()
-        rule.onNodeWithText("先回答上面的练前确认", substring = true).assertExists()
-        rule.onNodeWithText("没有").performClick()
-        rule.onNodeWithText("接着练第 2 部分", substring = true).assertIsEnabled().performClick()
-        assertEquals("接着练第 2 部分", "r2", started)
-        // 第 1 部分练的时候不舒服：剩下的部分今天不练
-        parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1"), stopped = setOf("r1"))
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        rule.answerSafety()
+        rule.onNodeWithText("接着练第 2 部分").assertIsEnabled().performScrollTo().performClick()
+        assertEquals("r2",started)
+        state = state.copy(blocked=true,decision="今天不练",symptoms=Symptoms(pain=true))
         rule.waitForIdle()
-        rule.onNodeWithTag("today-parts-stopped").assertExists()
-        rule.onNodeWithText("今天先停下，剩下的部分不练").assertIsNotEnabled()
-        assertTrue("停了以后不再显示练前确认", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("today-checks")).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        rule.onNodeWithText("已记下不适",substring=true).assertExists()
         shot("今天页停下")
-        // 只剩一部分（另一部分作废了）：不能开练，先刷新
-        parts = com.yangxia.app.ui.screens.PartsToday()
+        state = blankDay()
         list = listOf(p2)
         rule.waitForIdle()
+        rule.answerSafety()
         rule.onNodeWithTag("today-parts-incomplete").assertExists()
-        rule.onNodeWithText("这一天的几部分不全：先点「刷新」").assertIsNotEnabled()
-        list = listOf(p2, p1)
-        parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1", "r2"))
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        list = listOf(p1,p2)
+        state = state.copy(starts=listOf(first,first.copy(id="two",courseRecordId="r2",part=2)),
+            completedStartIds=listOf("one","two"),closedStartIds=listOf("one","two"))
         rule.waitForIdle()
-        rule.onNodeWithText("今天这几部分都练完了").assertExists()
+        rule.answerSafety()
+        rule.onNodeWithText("今天已练完",substring=true).assertExists()
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
     }
 
     @Test
@@ -343,15 +395,15 @@ class TrainingUiDeviceTest {
         val other = "另一项练前条件是否满足"
         // 陪同照核心库发来的格式。另放一项按档案排的条件，检验两种“不是”不会混用。
         val envelope = """{
-            "course":{"age":"a65","source":{"phase":"稳定期"}},
+            "course":{"id":"c","age":"a65","source":{"phase":"稳定期"}},
             "follow":[{"name":"上下台阶","reason":"没有家人在旁边就不做上下台阶。"}],
-            "checks":[
+            "checks":[{"kind":"readiness"},
                 {"kind":"condition","condition":"本次上下台阶陪同","ask":"$family","recorded":null,"conservative":false,"hint":"$hint"},
                 {"kind":"condition","condition":"另一项","ask":"$other","recorded":true,"conservative":false,"stop":"条件变了，要重新发课。"}
             ]
         }"""
         val profile = CachedProfileEntity("p", "夏老", "a65", "椅子辅助版", true, false, null, null, "t")
-        val course = CachedCourseEntity("r", "p", "c", "课", 2, 1, "A", false, "h", envelope, null, "active", null, "t")
+        val course = CachedCourseEntity("r", "p", "c", "课", 2, 1, "A", false, "h", envelope, null, "active", null, "t", batchId="batch")
         var today by mutableStateOf(true)
         var starts = 0
         safe {
@@ -359,19 +411,16 @@ class TrainingUiDeviceTest {
                 profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(course),
                 pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
                 onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onOpenSettings = {},
-                onStartCourse = { starts++; today = false },
+                dayActions = fixtureActions("p","a65") { starts++; today = false },
             )
         }
         fun answer(question: String, label: String) =
             rule.onNode(hasText(label) and hasAnyAncestor(hasContentDescription(question)))
-        val wait = rule.onNodeWithText("先回答上面的练前确认")
-        val start = rule.onNodeWithText("开始跟练", substring = true)
-        val stop = rule.onNodeWithText("今天先不跟练")
-
-        // 旧信封没有摔倒一问，65 岁以上仍会补问。只剩陪同没答时不能开始。
-        rule.onNodeWithText("没有").performScrollTo().performClick()
+        val start = rule.onNodeWithTag("day-start")
+        rule.onNodeWithTag("day-fall").assertExists()
+        rule.answerSafety()
         answer(other, "是").performScrollTo().performClick()
-        wait.assertIsNotEnabled()
+        start.assertIsNotEnabled()
         answer(family, "不是").performScrollTo().performClick()
         rule.onNodeWithText(hint).performScrollTo().assertExists()
         rule.onNodeWithText("档案记的是：没确认", substring = true).assertDoesNotExist()
@@ -379,30 +428,26 @@ class TrainingUiDeviceTest {
         start.assertIsEnabled()
         shot("上下台阶-这次没有陪同")
 
-        rule.onNodeWithText("有").performScrollTo().performClick()
-        stop.assertIsNotEnabled()
-        rule.onNodeWithText("告诉家人，先问医生", substring = true).assertExists()
-        rule.onNodeWithText("没有").performScrollTo().performClick()
         answer(other, "不是").performScrollTo().performClick()
-        stop.assertIsNotEnabled()
+        start.assertIsNotEnabled()
         rule.onNodeWithText("条件变了，要重新发课。").assertExists()
-        answer(other, "是").performClick()
-        start.assertIsEnabled().performClick()
+        answer(other, "是").performScrollTo().performClick()
+        start.assertIsEnabled().performScrollTo().performClick()
         rule.onNodeWithTag("today-checks").assertDoesNotExist()
         assertEquals(1, starts)
 
         // 离开再进同一节课，既不能沿用“没有陪同”，也不能沿用“有陪同”。
         fun reopen() {
             rule.runOnIdle { today = true }
-            rule.onNodeWithText("没有").performClick()
-            answer(other, "是").performClick()
+            rule.answerSafety()
+            answer(other, "是").performScrollTo().performClick()
             answer(family, "不是").assertIsNotSelected()
             answer(family, "是").assertIsNotSelected()
-            wait.assertIsNotEnabled()
+            start.assertIsNotEnabled()
         }
         reopen()
-        answer(family, "是").performClick()
-        start.assertIsEnabled().performClick()
+        answer(family, "是").performScrollTo().performClick()
+        start.assertIsEnabled().performScrollTo().performClick()
         rule.onNodeWithTag("today-checks").assertDoesNotExist()
         assertEquals(2, starts)
         reopen()
@@ -447,7 +492,7 @@ class TrainingUiDeviceTest {
         assertTrue("有不适不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())
     }
 
-    // ---------- Room 1 → 2：不丢没传上的练习记录 ----------
+    // ---------- Room 1 → 2 → 3：不丢没传上的练习记录 ----------
 
     @Test
     fun roomMigrationKeepsPendingSessions() {
@@ -473,15 +518,15 @@ class TrainingUiDeviceTest {
                 val pending = room.pendingSessionDao().listAll()
                 assertEquals("没传上的练习记录一条不少", listOf("k1"), pending.map { it.idempotencyKey })
                 val c = room.courseDao().getByRecordId("r1")
-                assertNotNull("缓存的课还在", c)
-                assertEquals(1, c!!.part)
-                assertEquals(1, c.parts)
+                assertEquals("旧课不能绕过新版自查", null, c)
+                assertEquals(null, room.dayDao().cache("p1"))
+                assertEquals(null, pending.single().startEventId)
                 val p = room.profileDao().getById("p1")
                 assertNotNull(p)
                 assertEquals(null, p!!.trainingAttempt)
                 assertFalse(p.trainingAfterMax)
             }
-            assertEquals(2, room.openHelper.readableDatabase.version)
+            assertEquals(3, room.openHelper.readableDatabase.version)
         } finally {
             room.close()
             appContext.deleteDatabase(name)

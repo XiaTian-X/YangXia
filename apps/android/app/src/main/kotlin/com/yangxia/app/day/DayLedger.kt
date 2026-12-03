@@ -1,0 +1,161 @@
+package com.yangxia.app.day
+
+import android.os.SystemClock
+import com.yangxia.app.network.MobileTodayResponse
+import com.yangxia.app.network.SessionSyncResponse
+import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.storage.*
+import java.time.Instant
+import java.time.ZoneId
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
+
+internal class DayUnavailable(message: String) : IllegalStateException(message)
+
+internal const val REFRESH_DAY = "请先联网刷新，核对新版告知和当天规则"
+internal const val OFFLINE_DAY = "暂时离线，只能按本机已知限制练。今天只用这一台，联网同步后再换设备。"
+
+/** 与登录过期后重新绑定用的身份一致。凭据和原始逐答都不进 Room。 */
+internal fun AuthCredentials.owner() =
+    if (sessionKind == "mobile_bound") "bound|$serverUrl|$boundProfileId" else "account|$serverUrl|$username"
+
+internal fun DayCache.today() = profileDate(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+
+/** 每次网络返回先在仓库的互斥区处理限制，只有取今天接口可以恢复因授权或版本变化暂停的档案。 */
+internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
+    private val dao get() = db.dayDao()
+
+    private fun server(owner: String) = owner.substringAfter('|').substringBefore('|')
+
+    suspend fun holdBeforeSwitch() {
+        for (cache in dao.caches()) {
+            val guards = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).toMutableList()
+            if (cache.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(cache.state)
+            if (guards.isNotEmpty()) dao.hold(DayHold(cache.owner,cache.profileId,dayJson.encodeToString(guards.distinct())))
+        }
+    }
+
+    suspend fun otherPending(id: String, owner: String) =
+        dao.pendingOwners(id).any { it != owner && server(it) == server(owner) }
+
+    suspend fun current(id: String, owner: String): DayView {
+        val c = dao.cache(id)?.takeIf { it.owner == owner } ?: error(REFRESH_DAY)
+        if (c.blocked != null) throw DayUnavailable(c.blocked)
+        val foreign = dao.holds(id).any { it.owner != owner && server(it.owner) == server(owner) }
+        if (foreign || otherPending(id,owner)) throw DayUnavailable("这份档案还有原登录身份需要核对的记录。请回原账号或绑定方式联网同步，核对后再换。")
+        return rules.view(c, c.today(), dao.list(owner), db.pendingSessionDao().listAll())
+    }
+
+    suspend fun today(id: String, owner: String, r: MobileTodayResponse, canRebase: Boolean): Boolean {
+        val old = dao.cache(id)?.takeIf { it.owner == owner }
+        if (r.screeningRequired) {
+            val message = "请先到网页的家庭与档案补完筛查，再联网刷新"
+            if (old != null) dao.block(id, message)
+            else dao.store(DayCache(id, owner, r.profile.timezone, System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+                r.profile.version, "", "", message))
+            return false
+        }
+        if (r.consentRequired != null || r.consentSuggested?.items?.any { it.needsHealthUpdate } == true || !r.canCollectDayEvents || !r.supported || r.readiness == null || r.dayState == null) {
+            dao.block(id, REFRESH_DAY)
+            return false
+        }
+        val rollback = old != null && old.version > r.profile.version
+        if (rollback && !canRebase) {
+            dao.block(id, REFRESH_DAY)
+            return false
+        }
+        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString(), r.dayState, true)
+        return saved && rollback
+    }
+
+    suspend fun ack(id: String, owner: String, r: SessionSyncResponse): Boolean {
+        val old = dao.cache(id)?.takeIf { it.owner == owner } ?: return false
+        if ((r.timezone != null && r.timezone != old.timezone) || r.screeningRequired || !r.canCollectDayEvents || r.dayState == null || r.profileVersion == null) {
+            dao.block(id, REFRESH_DAY)
+            return false
+        }
+        val previous = runCatching { dayJson.parseToJsonElement(old.spec).jsonObject }.getOrNull().orEmpty()
+        if (r.readiness != null && JsonObject(previous - "week") != r.readiness) {
+            dao.block(id, REFRESH_DAY)
+            return false
+        }
+        return save(id, owner, r.profileVersion, r.serverNow, old.timezone, old.spec, r.dayState, false)
+    }
+
+    private suspend fun save(id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject, fresh: Boolean): Boolean {
+        val old = dao.cache(id)?.takeIf { it.owner == owner }
+        val next = runCatching {
+            val time = Instant.parse(now)
+            val date = time.atZone(ZoneId.of(zone)).toLocalDate().toString()
+            require(raw.keys.containsAll(listOf("medicalIds","fallIds","closedStartIds","completedStartIds")))
+            val state = dayJson.decodeFromJsonElement<DayState>(raw)
+            require(state.date == date && state.decision in decisions)
+            dayJson.decodeFromString<Readiness>(spec).checkSupported()
+            DayCache(id, owner, zone, time.toEpochMilli(), SystemClock.elapsedRealtime(), version, spec, dayJson.encodeToString(state),
+                if (fresh) null else old?.blocked)
+        }.getOrElse {
+            dao.block(id, REFRESH_DAY)
+            return false
+        }
+        val rollback = old != null && version < old.version
+        if ((!fresh && rollback) || (old != null && version == old.version && next.syncedAt < old.syncedAt)) return false
+        val state = dayJson.decodeFromString<DayState>(next.state)
+        val guards = dayJson.decodeFromString<List<DayState>>(old?.restoreGuard ?: "[]").toMutableList()
+        if (old != null && (rollback || old.timezone != zone) && old.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(old.state)
+        val release = mutableListOf<String>()
+        if (fresh) for (hold in dao.holds(id)) {
+            if (server(hold.owner) != server(owner)) continue
+            val prior = dayJson.decodeFromString<List<DayState>>(hold.guard)
+            if (hold.owner == owner) guards += prior
+            if (hold.owner == owner || prior.all { coversAfterRestore(state,it) }) release += hold.owner
+        }
+        val missing = guards.distinct().filterNot { coversAfterRestore(state,it) }
+        dao.store(next.copy(restoreGuard = dayJson.encodeToString(missing)))
+        // 先写后删，进程退出也不会丢失原身份的限制。待传仍按原身份单独拦截。
+        for (key in release) dao.release(key,id)
+        return true
+    }
+}
+
+/** 只在当前界面内使用，切档、跨日、换课都作废。 */
+data class DayAnswers(
+    val identity: List<String>,
+    val yes: Set<String> = emptySet(),
+    val safetyChecked: Boolean = false,
+    val conditions: Map<Int, Boolean> = emptyMap(),
+    val fall: String? = null,
+    val recovered: Set<String> = emptySet(),
+)
+
+internal suspend fun DayRules.openEvent(
+    view: DayView, course: CachedCourseEntity, rows: List<CachedCourseEntity>, a: DayAnswers,
+): DayEvent {
+    check(view.identity == a.identity && view.profileId == course.profileId && a.safetyChecked) { "请重新核对当天情况" }
+    val env = checkEnvelope(course, rows)
+    val conditions = env.checks.filter { it.kind == "condition" }
+    check(conditions.withIndex().all { (i,q) -> a.conditions[i] != null && !q.blocks(a.conditions[i]) }) { "先核对每项练前条件" }
+    check(a.fall == null) { "今天先不练" }
+    val result = decide(view.cache.spec, a.yes, course.day)
+    val ok = if (course.part == 1) course.variant in result.variants
+        else a.yes.isEmpty() && view.state.starts.any { it.batchId == course.batchId && it.variant == course.variant }
+    check(ok && !result.symptoms.any && !result.medical && result.recovery == null) { "当前状态不能练这个版本" }
+    val state = view.state
+    check(!state.cannotStart) { "当前不能开练，请核对档案里的限制" }
+    check(state.pendingIds.isEmpty()) { "还有安全问题待补完" }
+    check(state.recoveries.map { it.id }.toSet() == a.recovered) { "请重新核对病后恢复要求" }
+    return DayEvent(view.date, decision = decisionOf(course.variant), recoveredIds = a.recovered.toList().ifEmpty { null },
+        courseRecordId = course.courseRecordId, batchId = course.batchId, variant = course.variant, half = course.half,
+        part = course.part, parts = course.parts).also { check(state, it) }
+}
+
+internal fun DayView.canPlay(course: CachedCourseEntity, startId: String): Boolean {
+    val s = state.starts.firstOrNull { it.id == startId } ?: return false
+    return state.active(startId, course.courseRecordId) && s.batchId == course.batchId && s.variant == course.variant &&
+        s.half == course.half && s.part == course.part && s.parts == course.parts
+}
+
+internal fun Throwable.unreachable() = this is java.net.ConnectException || this is java.net.SocketTimeoutException ||
+    this is java.net.NoRouteToHostException || this is java.net.UnknownHostException ||
+    this is java.net.SocketException || this is java.io.EOFException || (this is java.io.IOException && cause is java.io.EOFException)
+
+data class DayScreen(val view: DayView? = null, val problem: String = REFRESH_DAY)

@@ -1,6 +1,10 @@
 package com.yangxia.app.ui
 
 import android.app.Application
+import com.yangxia.app.day.*
+import com.yangxia.app.service.RelaxTimerService
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yangxia.app.audio.AndroidAudioEngine
@@ -126,11 +130,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val pendingSessions: StateFlow<List<PendingSessionEntity>> = devicePrefs.flatMapLatest { p ->
         val pid = p.activeProfileId.ifBlank { _creds.value?.boundProfileId.orEmpty() }
         if (pid.isBlank()) flowOf(emptyList()) else repo.db.pendingSessionDao().observeByProfile(pid)
+            .map { rows -> rows.filter { it.owner == _creds.value?.owner() } }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val clockSkewAlert: StateFlow<PendingSessionEntity?> = devicePrefs.flatMapLatest { p ->
         val pid = p.activeProfileId.ifBlank { _creds.value?.boundProfileId.orEmpty() }
-        if (pid.isBlank()) flowOf(null) else repo.db.pendingSessionDao().observeClockSkewAlert(pid)
+        if (pid.isBlank()) flowOf(null) else repo.db.pendingSessionDao().observeClockSkewAlert(pid).map { it?.takeIf { row -> row.owner == _creds.value?.owner() } }
     }.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
@@ -138,7 +143,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /** 没传上的练习记录一共几条（请升级、绑定失效那两屏用）。 */
-    val pendingTotal: StateFlow<Int> = repo.db.pendingSessionDao().observeCount().stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    val pendingTotal: StateFlow<Int> = combine(repo.db.pendingSessionDao().observeCount(), repo.db.dayDao().count()) { a,b -> a+b }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     private val _consentView = MutableStateFlow<ConsentView?>(null)
     val consentView: StateFlow<ConsentView?> = _consentView.asStateFlow()
@@ -176,18 +181,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val workoutState = WorkoutPlaybackBus.state
 
-    /** 本机日期：每 30 秒看一次，过了零点"今天"跟着变（应用一直开着也一样）。 */
-    private val localDateFlow = flow {
-        while (true) {
-            emit(java.time.LocalDate.now().toString())
-            delay(30_000L)
-        }
-    }.distinctUntilChanged()
+    val dayScreen = combine(devicePrefs, _creds) { p,c -> p.activeProfileId.ifBlank { c?.boundProfileId.orEmpty() } to c?.token }
+        .distinctUntilChanged().flatMapLatest { (id,token) ->
+            if (id.isBlank() || token == null) flowOf(DayScreen()) else repo.dayScreen(id)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, DayScreen())
 
-    /** 阶段 9：拆成几部分的课，本机日期今天练完了哪几部分、哪一部分练的时候不舒服（今天剩下的不练）。 */
-    val partsToday: StateFlow<com.yangxia.app.ui.screens.PartsToday> =
-        combine(repo.prefsStore.donePartsFlow, localDateFlow) { set, today -> com.yangxia.app.ui.screens.partsToday(set, today) }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, com.yangxia.app.ui.screens.PartsToday())
+    private val dayWrite = Mutex()
+
+    private fun record(v: DayView, saved: () -> Unit = {}, make: suspend () -> DayEvent) {
+        if (activePid != v.profileId) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                dayWrite.withLock { repo.recordDay(v, make()) }
+                saved()
+                if (activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
+            } catch (e: Exception) {
+                if (activePid == v.profileId) _error.value = readable(e) ?: "没有记好，请核对后重试"
+                return@launch
+            } finally {
+                _busy.value = false
+            }
+            runCatching { repo.flushPendingSessions() }.onSuccess { report ->
+                if (activePid != v.profileId) return@onSuccess
+                if (report.authLost) lost()
+                else if (report.lastError != null) _error.value = report.lastError
+                else _message.value = "已保存并同步"
+            }
+        }
+    }
+
+    fun recordSymptom(label: String) {
+        val v = dayScreen.value.view?.takeIf { it.profileId == workoutState.value.profileId } ?: return
+        val symptom = Symptoms(label == "疼痛", label == "头晕", label == "胸闷")
+        saveDay(v, DayEvent(v.date, symptom, decision = "今天不练"))
+    }
+
+    fun appendSafety(v: DayView, event: DayEvent, saved: () -> Unit) = record(v, saved) { event }
+
+    fun saveDay(v: DayView, event: DayEvent) = record(v) { event }
+
+    fun answerDay(v: DayView, yes: Set<String>, fall: String?, day: String) = record(v) {
+        val result = repo.dayRules.decide(v.cache.spec, yes, day)
+        val decision = if (fall != null) "今天不练" else result.decision
+        val stop = decision == "今天不练" || decision == "生病停练"
+        if (stop) RelaxTimerService.stop(getApplication())
+        DayEvent(v.date, result.symptoms, decision = decision, fall = fall, recovery = result.recovery, medical = true.takeIf { result.medical },
+            pending = true.takeIf { stop },
+            allowedVariants = result.variants.takeIf { decision == "精简版" || decision == "最低可行" })
+    }
 
     /** 试听专用纯离线音频引擎（复用单实例、不绑定 TTS，onCleared 统一释放，避免反复点击泄漏线程/服务）。 */
     private val sampleAudioEngine by lazy { AndroidAudioEngine(getApplication(), enableTts = false) }
@@ -206,7 +248,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        // 哪个请求碰上登录失效都在这里锁；正在练、在练完页的先不动，存好回到今天页再锁
+        // 登录失效时先停播，保留练完页保存机会。
         viewModelScope.launch {
             repo.authLost.collect { token -> if (token == _creds.value?.token) lost() }
         }
@@ -260,6 +302,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun lost() {
         val c = _creds.value ?: return
         if (inWorkout()) {
+            // 新的拒绝先让播放服务停下，练完页仍可保存已经实际练过的部分。
+            repo.db.dayDao().block(workoutState.value.profileId, REFRESH_DAY)
             pendingLost = true
             return
         }
@@ -289,7 +333,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 别的档案没传的记录（以前绑的、以前登录的账号的）：问过才清。 */
-    val orphanPending: StateFlow<Int> = _creds.flatMapLatest { repo.db.pendingSessionDao().observeOrphans(it?.boundProfileId.orEmpty()) }
+    val orphanPending: StateFlow<Int> = _creds.flatMapLatest { repo.orphanCount(it) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     /** 没传的，除了别的档案的（请升级、绑定失效那两屏写的几条）。 */
@@ -303,7 +347,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearOrphans() {
-        viewModelScope.launch { repo.clearOrphans() }
+        viewModelScope.launch { runCatching { repo.clearOrphans() }.onFailure { _error.value = readable(it) ?: "没有清理记录" } }
     }
 
     /** 刷新、登录以后：拦着、这台手机能确认的，或者第一次练之前要先看的，直接打开确认页。 */
@@ -534,6 +578,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        RelaxTimerService.stop(getApplication())
         viewModelScope.launch {
             WorkoutPlaybackBus.abortAndStop(getApplication())
             _deferredDeepLink.value = null
@@ -557,9 +602,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchProfile(profileId: String) {
+        RelaxTimerService.stop(getApplication())
         viewModelScope.launch {
             repo.prefsStore.setActiveProfileId(profileId)
             refreshAll()
+        }
+    }
+
+    /** 返回前台或网络切换后，重试未传记录。播放中也收取新的限制，不能切回今天页打断保存。 */
+    fun reconnect() {
+        val id = activePid
+        if (id.isBlank() || _creds.value == null || _busy.value) return
+        if (id !in repo.offline.value && pendingTotal.value == 0 && !inWorkout()) return
+        viewModelScope.launch {
+            runCatching {
+                val report = repo.flushPendingSessions()
+                if (!report.authLost && id == activePid) repo.refreshTodayForProfile(id)
+            }.onFailure { if (it is ApiHttpException) onFailure(it, "请联网刷新") }
         }
     }
 
@@ -570,8 +629,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 // 先传没传的，再刷新（档案从账号里消失的，刷新时会清掉它没传的记录）
                 val report = repo.flushPendingSessions()
+                if (report.lastError != null) _error.value = report.lastError
                 if (report.syncedCount > 0) {
-                    _message.value = "已自动补传 ${report.syncedCount} 条离线练习记录"
+                    _message.value = "已自动补传 ${report.syncedCount} 条离线记录"
                 }
                 if (report.authLost) {
                     lost()
@@ -583,7 +643,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _goneCodes.value = gone
                     _lostKind.value = "gone"
                     // 一份都不剩的：没传的没清，写几条、可清可留
-                    _goneKept.value = if (repo.db.profileDao().listAll().isEmpty()) repo.db.pendingSessionDao().listAll().size else 0
+                    _goneKept.value = if (repo.db.profileDao().listAll().isEmpty()) pendingTotal.value else 0
                     if (_screen.value == AppScreen.TODAY || _screen.value == AppScreen.SETTINGS) _screen.value = AppScreen.LOST
                 } else openConsentIfNeeded()
             }.onFailure { e -> onFailure(e, "刷新失败（离线状态下仍可练已缓存课程）") }
@@ -605,7 +665,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (report.syncedCount > 0) _message.value = "已同步 ${report.syncedCount} 条，另有记录留在本机"
                     _error.value = readable(report.lastError) ?: "没传上去：检查网络再试一次"
                 } else if (report.syncedCount > 0) {
-                    _message.value = "已成功同步 ${report.syncedCount} 条练习记录"
+                    _message.value = "已成功同步 ${report.syncedCount} 条记录"
                 } else {
                     _message.value = "没有待同步的离线记录"
                 }
@@ -642,7 +702,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startCourse(courseEntity: CachedCourseEntity, previousSave: String? = null) {
+    fun startCourse(courseEntity: CachedCourseEntity, answers: DayAnswers? = null) {
         if (courseEntity.status != "active") {
             _error.value = "该课程已作废（${courseEntity.invalidatedReason ?: "规则变更"}），禁止开练，请刷新获取新课"
             _busy.value = false
@@ -652,7 +712,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             clearBanner()
             // 缺确认、本人撤回了、这台手机第一次练之前没看过安全须知：先看（没定的联网取一次）
-            _message.value = previousSave
+
             val block = repo.startBlock(courseEntity.profileId)
             if (block != null || _creds.value == null || pendingLost || courseEntity.profileId != activePid) {
                 _busy.value = false
@@ -668,6 +728,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             runCatching {
+                checkNotNull(answers) { "请先核对今天的安全情况" }
                 val prof = repo.db.profileDao().getById(courseEntity.profileId)
                 val prefs = devicePrefs.value
                 val key = PlanKey(courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), prefs, prof?.playbackJson)
@@ -700,14 +761,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     deviceSoundStyle = prefs.soundStyle,
                     forceOfflineVoice = prefs.forceOfflineVoice,
                     vibrate = prefs.vibrate,
+                    startEventId = "",
                 )
-                val started = repo.startIfCurrent(courseEntity) {
-                    WorkoutPlaybackBus.startWorkout(getApplication(), payload)
+                val grip = dayScreen.value.view?.takeIf { it.profileId == activePid }?.spec?.variants
+                    ?.firstOrNull { it.id == "grip" }?.evidence?.joinToString("\n")
+                    ?.takeIf { courseEntity.day == "D" && courseEntity.variant.isEmpty() && !courseEntity.half }
+                repo.startChecked(courseEntity, answers) { id ->
+                    check(activePid == courseEntity.profileId && _screen.value == AppScreen.TODAY && !inWorkout()) { "档案已切换，请重新选课" }
+                    RelaxTimerService.stop(getApplication())
+                    WorkoutPlaybackBus.startWorkout(getApplication(), payload.copy(startEventId = id, gripText = grip))
                     _screen.value = AppScreen.WORKOUT
-                    // 自动续练不会停留在今天页。让上一部分的结果在播放器上也能看到。
-                    if (previousSave != null) android.widget.Toast.makeText(getApplication<Application>(), previousSave, android.widget.Toast.LENGTH_LONG).show()
                 }
-                if (!started) _error.value = "这节课现在不能练，请刷新今天的课"
             }.onFailure { e ->
                 _error.value = readable(e) ?: "无法启动跟练引擎"
             }
@@ -715,29 +779,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 这一节课开练前有没有要问的练前确认（信封里带的，65 岁以上一律问摔倒）。 */
-    private fun partAsks(c: CachedCourseEntity): Boolean {
-        val env = runCatching { repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull() ?: return true
-        val a65 = env.course.age == "a65" || profiles.value.firstOrNull { it.profileId == c.profileId }?.age == "a65"
-        return env.checks.isNotEmpty() || a65
-    }
+    fun nextPartAsks(courseRecordId: String): Boolean = nextPartMinutes(courseRecordId) != null
 
-    /** 拆成几部分的课：下一部分开练前要不要先答练前确认（练完页"接着练"那个按钮下面写一句）。 */
-    fun nextPartAsks(courseRecordId: String): Boolean {
-        val list = courses.value
-        val cur = list.firstOrNull { it.courseRecordId == courseRecordId } ?: return false
-        val next = list.firstOrNull {
-            it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == cur.part + 1
-        } ?: return false
-        return partAsks(next)
-    }
-
-    /** 拆成几部分的课：下一部分约几分钟（服务端照本人播放偏好算的；没有就不写）。 */
     fun nextPartMinutes(courseRecordId: String): Int? {
         val list = courses.value
         val cur = list.firstOrNull { it.courseRecordId == courseRecordId } ?: return null
         val next = list.firstOrNull {
-            it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == cur.part + 1
+            it.status == "active" && it.sameGroup(cur) && it.part == cur.part + 1
         } ?: return null
         return runCatching { repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), next.envelopeJson).minutes }.getOrNull()
     }
@@ -767,7 +815,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val st = workoutState.value
             val course = st.course
             val tl = st.plan?.timeline
-            var continuing = false
             if (course == null || tl == null) {
                 _screen.value = AppScreen.TODAY
                 _busy.value = false
@@ -776,7 +823,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val cJson = st.courseJson.ifBlank { repo.json.encodeToString(CourseDto.serializer(), course) }
                 val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
+                val completed = !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && symptoms.isEmpty() &&
+                    _summarySetsDone.value == course.plannedPerItem().map { it.first }
                 val report = repo.enqueueAndSyncSession(
+                    startEventId = st.startEventId.takeIf { it.isNotBlank() },
+                    completed = completed,
                     profileId = st.profileId,
                     courseRecordId = st.courseRecordId,
                     courseSnapshotHash = st.courseSnapshotHash,
@@ -790,19 +841,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     note = note,
                     perItemJson = com.yangxia.app.ui.screens.perItemToJson(perItem),
                 )
-                // 拆成几部分的课：
-                // - 有疼痛、头晕、胸闷：记成"今天停了"，这一天剩下的部分锁住；
-                // - 播完了：记下这一部分今天练完了；点了"结束"没播完的不算练完，今天要练从这一部分重新开始；
-                // - 没有不适、播完了、选了接着练的，直接开下一部分
                 val part = course.coaching?.part?.takeIf { it.of > 1 }
                 val cur = repo.db.courseDao().getByRecordId(st.courseRecordId)
-                val endedEarly = st.elapsedSec < tl.totalDuration - 0.5
-                val today = java.time.LocalDate.now().toString()
-                if (part != null && symptoms.isNotEmpty()) repo.prefsStore.markPartDone(st.courseRecordId, today, stopped = true)
-                else if (part != null && !endedEarly) repo.prefsStore.markPartDone(st.courseRecordId, today)
-                val nextPart = if (part != null && cur?.status == "active" && continueNextPart && symptoms.isEmpty() && !endedEarly && part.n < part.of) {
+                val nextPart = if (part != null && cur?.status == "active" && continueNextPart && completed && part.n < part.of) {
                     repo.db.courseDao().listByProfile(st.profileId).firstOrNull {
-                        it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == part.n + 1
+                        it.status == "active" && it.sameGroup(cur) && it.part == part.n + 1
                     }
                 } else null
                 WorkoutPlaybackBus.resetToIdle()
@@ -812,23 +855,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lost()
                     return@runCatching
                 }
-                // 下一部分有练前确认要问（65 岁以上的摔倒一问、条件确认）：回到今天页答完再开始；没有要问的直接接着练
-                val asks = nextPart != null && partAsks(nextPart)
-                val saved = report.current.message(part?.n)
-                if (nextPart != null && !asks) {
-                    // 忙的状态交给 startCourse（它算完时间轴才复位），这里不再复位，免得连点开两次
-                    continuing = true
-                    startCourse(nextPart, previousSave = saved)
-                    return@runCatching
-                }
-                // 回今天页时选中下一部分那一天（同时发了几天课的，不跳到别的一天上）
-                if (asks) _focusCourseId.value = nextPart.courseRecordId
-                _message.value = saved + if (asks) "。答完下面的练前确认，就开始第 ${part!!.n + 1} 部分" else ""
+                // 每一部分重新核对，不能自动跳过续练自查。
+                if (nextPart != null) _focusCourseId.value = nextPart.courseRecordId
+                _message.value = report.current.message(part?.n) + if (nextPart != null) "。继续前请重新核对安全情况。" else ""
                 runCatching { repo.refreshTodayForProfile(st.profileId) }
             }.onFailure { e ->
                 _error.value = readable(e) ?: "保存练习记录失败"
             }
-            if (!continuing) _busy.value = false
+            _busy.value = false
         }
     }
 

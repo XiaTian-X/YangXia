@@ -52,6 +52,8 @@ data class CachedCourseEntity(
     /** 阶段 9：一天拆成几部分时第几部分、一共几部分（不拆的 1 / 1）。数据库版本 2 加的列。 */
     @ColumnInfo(defaultValue = "1") val part: Int = 1,
     @ColumnInfo(defaultValue = "1") val parts: Int = 1,
+    @ColumnInfo(defaultValue = "''") val batchId: String = "",
+    @ColumnInfo(defaultValue = "''") val variant: String = "",
 )
 
 @Entity(tableName = "cached_motions")
@@ -75,6 +77,9 @@ data class PendingSessionEntity(
     val lastErrorMessage: String?,
     val retryCount: Int,
     val createdAt: Long,
+    @ColumnInfo(defaultValue = "''") val owner: String = "",
+    val startEventId: String? = null,
+    val completed: Boolean? = null,
 )
 
 @Dao
@@ -156,6 +161,25 @@ data class MotionHashTuple(val clipId: String, val hash: String)
 
 @Dao
 interface PendingSessionDao {
+    @Query("UPDATE pending_sessions SET owner=:owner WHERE owner='' AND profileId IN (:ids)")
+    suspend fun claimLegacy(owner: String, ids: List<String>)
+
+    // 旧库里原本就是孤儿且无来源的行不得日后误认领。
+    @Query("UPDATE pending_sessions SET owner='unassigned' WHERE owner=''")
+    suspend fun quarantineLegacy()
+
+    @Query("DELETE FROM pending_sessions WHERE profileId=:id AND owner=:owner")
+    suspend fun deleteOwned(id: String, owner: String)
+
+    @Query("DELETE FROM pending_sessions WHERE owner=:owner")
+    suspend fun clearMine(owner: String)
+
+    @Query("SELECT COUNT(*) FROM pending_sessions WHERE owner<>:owner OR (profileId<>:bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles))")
+    fun ownedOrphans(owner: String, bound: String): Flow<Int>
+
+    @Query("DELETE FROM pending_sessions WHERE owner<>:owner OR (profileId<>:bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles))")
+    suspend fun clearOwnedOrphans(owner: String, bound: String)
+
     @Query("SELECT * FROM pending_sessions WHERE profileId = :profileId ORDER BY createdAt ASC")
     fun observeByProfile(profileId: String): Flow<List<PendingSessionEntity>>
 
@@ -212,12 +236,13 @@ interface PendingSessionDao {
         CachedProfileEntity::class,
         CachedCourseEntity::class,
         CachedMotionEntity::class,
-        PendingSessionEntity::class,
+        PendingSessionEntity::class, DayCache::class, DayHold::class, StartTicket::class, PendingDay::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class YangXiaDatabase : RoomDatabase() {
+    abstract fun dayDao(): DayDao
     abstract fun profileDao(): ProfileDao
     abstract fun courseDao(): CourseDao
     abstract fun motionDao(): MotionDao
@@ -247,7 +272,7 @@ abstract class YangXiaDatabase : RoomDatabase() {
         /** 打开（测试用别的文件名）。清表重建只留给降级和没有迁移的版本，往上走的版本都要有迁移。 */
         fun build(context: Context, name: String = NAME): YangXiaDatabase =
             Room.databaseBuilder(context.applicationContext, YangXiaDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
 

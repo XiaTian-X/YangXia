@@ -467,7 +467,7 @@ class QuickJsTimelineProvider(
         }
     }
 
-    /** 仅限测试使用的受控 JS 评估入口。 */
+    /** 内部固定表达式入口。业务参数须用 lit 按数据编码。 */
     internal suspend fun evalRawJson(jsExpression: String): String = mutex.withLock {
         withContext(dispatcher) {
             val rt = ensureRuntime()
