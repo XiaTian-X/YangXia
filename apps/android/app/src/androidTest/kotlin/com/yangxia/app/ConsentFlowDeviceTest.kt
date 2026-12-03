@@ -1,0 +1,551 @@
+package com.yangxia.app
+
+import android.app.Application
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.consent.ConsentLogic
+import com.yangxia.app.consent.TodayGate
+import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.storage.CachedProfileEntity
+import com.yangxia.app.storage.PendingSessionEntity
+import com.yangxia.app.ui.AppScreen
+import com.yangxia.app.ui.AppViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.BufferedInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+
+/**
+ * 安全与适配 S1d 流程核对（K60，接一个本机假服务端）：没传上的练习记录什么情况都不悄悄丢、不送给别人；
+ * 登录失效不管哪个请求碰上都锁，别的服务回的 401 不锁；撤回以后刷新不成也不能练；第一次练之前没看安全须知不能练；
+ * 换了服务商只停助手。手机上的应用登录着、或有没传的记录时不跑。
+ */
+@RunWith(AndroidJUnit4::class)
+class ConsentFlowDeviceTest {
+
+    private class Req(val method: String, val path: String, val body: String, val client: String?)
+
+    /** 只够测试用的 HTTP 服务端。 */
+    private class FakeServer(val handle: (Req) -> Pair<Int, String>) {
+        val log = CopyOnWriteArrayList<Req>()
+        private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val url = "http://127.0.0.1:${socket.localPort}"
+
+        init {
+            thread(isDaemon = true) {
+                while (!socket.isClosed) {
+                    val s = runCatching { socket.accept() }.getOrNull() ?: break
+                    thread(isDaemon = true) { runCatching { s.use { serve(it) } } }
+                }
+            }
+        }
+
+        private fun serve(s: java.net.Socket) {
+            val input = BufferedInputStream(s.getInputStream())
+            fun line(): String {
+                val sb = StringBuilder()
+                while (true) {
+                    val c = input.read()
+                    if (c < 0 || c == '\n'.code) break
+                    if (c != '\r'.code) sb.append(c.toChar())
+                }
+                return sb.toString()
+            }
+            val first = line().split(" ")
+            if (first.size < 2) return
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val h = line()
+                if (h.isEmpty()) break
+                headers[h.substringBefore(":").trim().lowercase()] = h.substringAfter(":").trim()
+            }
+            val n = headers["content-length"]?.toInt() ?: 0
+            val buf = ByteArray(n)
+            var at = 0
+            while (at < n) {
+                val r = input.read(buf, at, n - at)
+                if (r < 0) break
+                at += r
+            }
+            val req = Req(first[0], first[1].substringBefore("?"), String(buf), headers["x-yangxia-client"])
+            log += req
+            val (code, body) = handle(req)
+            val bytes = body.toByteArray()
+            s.getOutputStream().apply {
+                write("HTTP/1.1 $code X\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                write(bytes)
+                flush()
+            }
+        }
+
+        fun close() = socket.close()
+    }
+
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val app = inst.targetContext.applicationContext as Application
+    private lateinit var repo: YangXiaRepository
+    private var server: FakeServer? = null
+    private var vm: AppViewModel? = null
+    /** 手机上没在用才动本机数据：@Before 假设不过，@After 照样会跑。 */
+    private var ready = false
+
+    private val idA = "00000000-0000-4000-8000-00000000000a"
+    private val idB = "00000000-0000-4000-8000-00000000000b"
+
+    @Before
+    fun setUp() = runBlocking {
+        repo = YangXiaRepository(app)
+        assumeTrue("手机上的应用登录着或有没传的记录，先退出再跑", repo.tokenStore.loadCredentials() == null && repo.db.pendingSessionDao().listAll().isEmpty())
+        ready = true
+        repo.logout()
+    }
+
+    @After
+    fun tearDown() {
+        runBlocking {
+            if (ready) runCatching {
+                repo.tokenStore.clearToken()
+                repo.logout()
+            }
+            repo.quickJsProvider.close()
+        }
+        server?.close()
+    }
+
+    // ---------- 样例 ----------
+
+    private fun ok(body: String = """{"ok":true}""") = 200 to body
+    private fun err(code: Int, c: String) = code to """{"ok":false,"code":"$c","message":"出错了"}"""
+    private val item = { kind: String, st: String, can: Boolean -> """{"kind":"$kind","by":"本人","scope":"训练","status":"$st","version":"v-$kind","canConfirm":$can,"needInPerson":false}""" }
+    private fun status(id: String, vararg items: String, withdrawn: String? = null) =
+        """{"profileId":"$id","age":"a65","managed":true,"withdrawRequestedAt":${withdrawn?.let { "\"$it\"" }},"items":[${items.joinToString(",")}],"notices":[{"kind":"健康信息","audience":"本人","scope":"训练","version":"v-健康信息","text":"健康"},{"kind":"风险告知","audience":"本人","scope":"训练","version":"v-风险告知","text":"须知"}]}"""
+
+    private fun consents(id: String, blocked: Boolean, vararg items: String) = ok("""{"blocked":$blocked,"status":${status(id, *items)}}""")
+    private fun today(id: String, required: String? = null, suggested: String? = null) =
+        ok("""{"profile":{"id":"$id","code":"夏老","age":"a65","product":"65岁以上-椅子辅助版"},"supported":true,"activeCourses":[],"invalidatedCourses":[],"consentRequired":$required,"consentSuggested":$suggested}""")
+    private fun list(vararg ids: String) = ok("""{"profiles":[${ids.joinToString(",") { """{"id":"$it","code":"档案","age":"a65","product":"65岁以上-椅子辅助版"}""" }}]}""")
+    private val done = item("健康信息", "齐", true) to item("风险告知", "齐", true)
+
+    private fun start(handle: (Req) -> Pair<Int, String>): FakeServer = FakeServer(handle).also { server = it }
+
+    /** 正常的服务端：账号看得到 ids；确认都齐；交记录照收。 */
+    private fun normal(r: Req, vararg ids: String): Pair<Int, String> = when {
+        r.path.startsWith("/api/auth/login") -> ok("""{"ok":true,"token":"t-${System.nanoTime()}"}""")
+        r.path.startsWith("/api/auth/pair") -> ok("""{"ok":true,"token":"t-${System.nanoTime()}","profileId":"${ids.first()}","profileCode":"夏老"}""")
+        r.path == "/api/mobile/profiles" -> list(*ids)
+        r.path == "/api/mobile/today" -> today(ids.firstOrNull() ?: idA)
+        r.path == "/api/mobile/consents" -> consents(ids.firstOrNull() ?: idA, false, done.first, done.second)
+        r.path == "/api/mobile/sessions" -> 201 to """{"ok":true,"status":"created"}"""
+        else -> ok()
+    }
+
+    private suspend fun seed(id: String, pending: Int = 1) {
+        repo.db.profileDao().upsert(CachedProfileEntity(id, "夏老", "a65", "65岁以上-椅子辅助版", true, false, null, null, "t"))
+        repo.db.courseDao().upsertAll(listOf(CachedCourseEntity("c-$id", id, "c", "课", 1, 1, "A", false, "h", "{}", null, "active", null, "t")))
+        repeat(pending) { repo.db.pendingSessionDao().insertIgnore(PendingSessionEntity("k$it-$id", id, "c-$id", "c", null, "t", "{}", null, null, 0, it.toLong())) }
+    }
+
+    private fun creds(url: String, kind: String = "mobile_account", bound: String? = null, user: String? = "a") = AuthCredentials(url, "tok", kind, bound, bound?.let { "夏老" }, user)
+    private suspend fun pendingIds() = repo.db.pendingSessionDao().listAll().map { it.profileId }
+
+    private fun openVm(): AppViewModel {
+        inst.runOnMainSync { vm = AppViewModel(app) }
+        return vm!!
+    }
+
+    private fun onMain(f: () -> Unit) = inst.runOnMainSync(f)
+
+    private fun until(what: String, ms: Long = 8000, cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (cond()) return
+            Thread.sleep(50)
+        }
+        assertTrue("等不到：$what（屏=${vm?.screen?.value} 错=${vm?.error?.value} 忙=${vm?.busy?.value}）", cond())
+    }
+
+    // ---------- 没传的练习记录 ----------
+
+    @Test
+    fun 登录失效以后换个人登录_前一个人的课清掉_没传的不清也不送() = runBlocking {
+        val srv = start { normal(it, idB) }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url, user = "a"))
+        repo.markLost()
+        assertEquals("account", repo.prefsStore.lostFlow.first())
+        assertNull(repo.tokenStore.loadCredentials())
+        repo.loginWithPassword(srv.url, "b", "x")
+        assertEquals(listOf(idB), repo.db.profileDao().listAll().map { it.profileId })
+        assertTrue(repo.db.courseDao().listByProfile(idA).isEmpty())
+        assertEquals("没传的留着", listOf(idA), pendingIds())
+        assertTrue("别的档案的不送", srv.log.none { it.path == "/api/mobile/sessions" })
+        repo.flushPendingSessions()
+        // 再刷新、再切换：先留着的不会悄悄没了
+        repo.refreshAllProfilesAndToday()
+        repo.refreshAllProfilesAndToday()
+        assertEquals(listOf(idA), pendingIds())
+        assertTrue(srv.log.none { it.path == "/api/mobile/sessions" })
+        assertEquals(1, repo.db.pendingSessionDao().observeOrphans("").first())
+        assertEquals("", repo.prefsStore.lostFlow.first())
+        // 又登回 A：补传
+        srv.close()
+        server = null
+        val back = start { normal(it, idA) }
+        repo.tokenStore.saveCredentials(creds(srv.url, user = "b"))
+        repo.markLost()
+        repo.loginWithPassword(back.url, "a", "x")
+        assertTrue("登回来补传", pendingIds().isEmpty())
+        assertEquals(1, back.log.count { it.path == "/api/mobile/sessions" })
+        seed(idB)
+        assertEquals(listOf(idB), pendingIds())
+        repo.forgetProfilesExcept(listOf(idA), dropPending = false)
+        repo.clearOrphans()
+        assertTrue(pendingIds().isEmpty())
+    }
+
+    @Test
+    fun 登录失效以后同一个账号登录_马上补传() = runBlocking {
+        val srv = start { normal(it, idA) }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url, user = "a"))
+        repo.markLost()
+        repo.loginWithPassword(srv.url, "a", "x")
+        assertTrue(pendingIds().isEmpty())
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/sessions" })
+    }
+
+    @Test
+    fun 换个人登录_列表没取到_不解锁也不进今天页() = runBlocking {
+        val srv = start { if (it.path == "/api/mobile/profiles") err(503, "BUSY") else normal(it, idB) }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url, user = "a"))
+        repo.markLost()
+        val v = openVm()
+        until("锁着") { v.screen.value == AppScreen.LOST }
+        onMain { v.leaveLost() }
+        onMain { v.loginWithPassword(srv.url, "b", "x") }
+        until("登录报错") { v.error.value != null && !v.busy.value }
+        assertEquals(AppScreen.CONNECT, v.screen.value)
+        assertNull(repo.tokenStore.loadCredentials())
+        assertEquals("account", repo.prefsStore.lostFlow.first())
+        assertEquals(listOf(idA), pendingIds())
+    }
+
+    @Test
+    fun 绑了别的档案_没传的留着_问过才清() = runBlocking {
+        val srv = start { normal(it, idB) }
+        seed(idA, pending = 2)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.markLost()
+        repo.loginWithPairCode(srv.url, "code")
+        assertEquals(listOf(idA, idA), pendingIds())
+        assertEquals(2, repo.db.pendingSessionDao().observeOrphans(idB).first())
+        assertTrue(repo.db.profileDao().listAll().none { it.profileId == idA })
+        // 本机一份档案都没有（还没取回来）、或者就是现在绑的：不算别人的，清不到
+        repo.db.profileDao().clearAll()
+        assertEquals(0, repo.db.pendingSessionDao().observeOrphans(idB).first())
+        repo.clearOrphans()
+        assertEquals(2, pendingIds().size)
+        seed(idB, pending = 0)
+        assertEquals(0, repo.db.pendingSessionDao().observeOrphans(idA).first())
+    }
+
+    @Test
+    fun 登录着_档案从列表里消失_照方案清掉_列表不对或一份都没有的不动没传的() = runBlocking {
+        var profiles: Pair<Int, String> = list(idA, idB)
+        val srv = start { if (it.path == "/api/mobile/profiles") profiles else if (it.path == "/api/mobile/sessions") err(500, "BUSY") else normal(it, idA) }
+        seed(idA)
+        seed(idB)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        // 地址被别的服务接走了：回一个没有 profiles 的 JSON、或者 id 不像的，都报错、什么都不动
+        for (bad in listOf(ok("{}"), ok("""{"profiles":[{"id":"1","code":"x","age":"a18","product":"p"}]}"""))) {
+            profiles = bad
+            assertTrue(runCatching { repo.refreshAllProfilesAndToday() }.isFailure)
+            assertEquals(2, repo.db.profileDao().listAll().size)
+            assertEquals(2, pendingIds().size)
+        }
+        profiles = list()
+        repo.refreshAllProfilesAndToday()
+        assertEquals("一份都没有：没传的不动", 2, pendingIds().size)
+        repo.db.pendingSessionDao().clearAll()
+        seed(idA)
+        seed(idB)
+        profiles = list(idA)
+        assertEquals(listOf("夏老"), repo.refreshAllProfilesAndToday())
+        assertEquals(listOf(idA), pendingIds())
+    }
+
+    // ---------- 登录失效 ----------
+
+    @Test
+    fun 别的服务回的401不锁_养夏的登录失效不管哪个请求碰上都锁() = runBlocking {
+        var todayResp: Pair<Int, String>? = null
+        var patch: Pair<Int, String> = ok()
+        val srv = start {
+            when {
+                it.path == "/api/mobile/today" && todayResp != null -> todayResp!!
+                it.path == "/api/mobile/playback" -> patch
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        todayResp = err(401, "BASIC_AUTH")
+        val v = openVm()
+        until("刷新报错") { v.error.value != null && !v.busy.value }
+        assertEquals(AppScreen.TODAY, v.screen.value)
+        assertNotNull(repo.tokenStore.loadCredentials())
+        // 改播放偏好碰上登录失效：也锁
+        todayResp = null
+        patch = err(401, "SESSION_REVOKED")
+        onMain { v.updateProfilePlayback(null, "pluck", null) }
+        until("锁住") { v.screen.value == AppScreen.LOST }
+        assertNull(repo.tokenStore.loadCredentials())
+        onMain { v.backToToday() }
+        assertEquals("回不了今天页", AppScreen.CONNECT, v.screen.value)
+        // 锁住以后拿着课直接开：不给练
+        seed(idA, pending = 0)
+        repo.prefsStore.setLookOk(idA, true)
+        val course = repo.db.courseDao().getByRecordId("c-$idA")!!
+        onMain { v.startCourse(course) }
+        Thread.sleep(800)
+        assertEquals(AppScreen.CONNECT, v.screen.value)
+        assertFalse(com.yangxia.app.service.WorkoutPlaybackBus.isActiveWorkout())
+        assertEquals(YangXiaRepository.StartBlock.SIGNED_OUT, repo.startBlock(idA))
+        assertTrue("每个请求都带版本头", srv.log.all { it.client == "android/2" })
+        assertTrue(srv.log.map { it.method }.toSet().containsAll(setOf("GET", "POST", "PATCH")))
+    }
+
+    @Test
+    fun 深链切换档案碰上登录失效_锁着回不到今天页() = runBlocking {
+        var revoked = false
+        val srv = start { if (revoked && it.path == "/api/mobile/today") err(401, "SESSION_REVOKED") else normal(it, idA, idB) }
+        seed(idA, pending = 0)
+        seed(idB, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        for (id in listOf(idA, idB)) repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(id, "v-风险告知"))
+        val v = openVm()
+        until("刷新好") { v.screen.value == AppScreen.TODAY && !v.busy.value && srv.log.any { it.path == "/api/mobile/today" } }
+        revoked = true
+        onMain { v.handleDeepLink("yangxia://profile/$idB") }
+        until("要确认切换") { v.deepLinkDialog.value?.confirmTarget != null }
+        onMain { v.confirmDeepLinkSwitch() }
+        until("锁住") { v.creds.value == null && v.screen.value == AppScreen.LOST }
+        Thread.sleep(800)
+        assertEquals("没有别的步骤又切回今天页", AppScreen.LOST, v.screen.value)
+    }
+
+    @Test
+    fun 在练完页碰上登录失效_先不动_回今天页再锁() = runBlocking {
+        var revoked = false
+        val srv = start { if (revoked && it.path != "/api/mobile/sessions") err(401, "SESSION_EXPIRED") else normal(it, idA) }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("刷新好") { v.screen.value == AppScreen.TODAY && !v.busy.value && srv.log.any { it.path == "/api/mobile/today" } }
+        // 练完页：用反射把屏切过去（不真跑一节课）
+        val f = AppViewModel::class.java.getDeclaredField("_screen").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = f.get(v) as kotlinx.coroutines.flow.MutableStateFlow<AppScreen>
+        onMain { flow.value = AppScreen.SUMMARY }
+        revoked = true
+        onMain { v.updateProfilePlayback(null, "pluck", null) }
+        until("请求回来") { !v.busy.value && srv.log.any { it.path == "/api/mobile/playback" } }
+        Thread.sleep(500)
+        assertEquals("练完页没被切走", AppScreen.SUMMARY, v.screen.value)
+        assertNotNull(v.creds.value)
+        onMain { v.backToToday() } // 丢弃
+        until("回到今天页就锁") { v.screen.value == AppScreen.LOST && v.creds.value == null }
+    }
+
+    // ---------- 撤回 ----------
+
+    @Test
+    fun 撤回_先传没传的_传不上去先问_撤回以后刷新不成也不能练() = runBlocking {
+        var withdrawn = false
+        val srv = start {
+            when {
+                it.path == "/api/mobile/sessions" -> err(500, "BUSY")
+                it.path == "/api/mobile/withdraw" -> ok().also { withdrawn = true }
+                withdrawn && it.path == "/api/mobile/today" -> err(503, "BUSY")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.prefsStore.setLookOk(idA, true)
+        assertEquals(1, repo.withdraw(idA, force = false))
+        assertFalse(withdrawn)
+        assertEquals(1, pendingIds().size)
+        assertEquals(0, repo.withdraw(idA, force = true))
+        assertTrue(withdrawn)
+        assertTrue(pendingIds().isEmpty())
+        assertTrue("课停了", repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
+        assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[idA]?.required))
+        assertFalse(repo.canStart(idA))
+        assertTrue("代管的：写家里的管理员删", ConsentLogic.deleter(repo.consents.value[idA]!!.required!!) == "家里的管理员")
+    }
+
+    // ---------- 第一次练之前 ----------
+
+    @Test
+    fun 没看过安全须知_离线也不能练_看过了断网照样能练() = runBlocking {
+        var down = true
+        val srv = start { if (down) err(503, "BUSY") else normal(it, idA) }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("刷新报错") { v.error.value != null && !v.busy.value }
+        val course = repo.db.courseDao().getByRecordId("c-$idA")!!
+        onMain { v.startCourse(course) }
+        until("不给练") { v.error.value?.contains("要联网看一遍安全须知") == true && !v.busy.value }
+        assertEquals(AppScreen.TODAY, v.screen.value)
+        down = false
+        onMain { v.refreshAll() }
+        until("打开安全须知") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
+        assertEquals(listOf("安全须知"), v.consentView.value!!.steps.map { it.title })
+        assertTrue("65 岁以上字大一号", v.consentView.value!!.big)
+        assertEquals("夏老", v.consentView.value!!.profileCode)
+        // 以后再看：还是不能练；再刷新一次、这次取不到，也不放行
+        onMain { v.closeConsent() }
+        down = true
+        onMain { v.refreshAll() }
+        until("这次没取到") { v.error.value != null && !v.busy.value }
+        onMain { v.startCourse(course) }
+        until("点开练又打开安全须知") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
+        onMain { v.closeConsent() }
+        assertFalse(repo.canStart(idA))
+        repo.markSeen(idA, "v-风险告知")
+        down = true
+        assertTrue("看过了，断网照样能练", YangXiaRepository(app).also { it.quickJsProvider.close() }.canStart(idA))
+    }
+
+    @Test
+    fun 换了服务商又没看过安全须知_先看的是安全须知_不看健康信息也能练() = runBlocking {
+        val old = item("健康信息", "过期", true)
+        val srv = start {
+            when (it.path) {
+                "/api/mobile/today" -> today(idA, suggested = status(idA, old, done.second))
+                "/api/mobile/consents" -> consents(idA, false, old, done.second)
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("打开安全须知") { v.screen.value == AppScreen.CONSENT }
+        assertEquals(listOf("安全须知"), v.consentView.value!!.steps.map { it.title })
+        repo.markSeen(idA, "v-风险告知")
+        assertTrue(repo.canStart(idA))
+        until("不忙") { !v.busy.value }
+        onMain { v.closeConsent() }
+        until("回今天页") { v.screen.value == AppScreen.TODAY }
+        until("提示卡") { v.activeConsent.value.second }
+        onMain { v.openSuggested() }
+        assertEquals(listOf("记哪些健康信息"), v.consentView.value!!.steps.map { it.title })
+    }
+
+    @Test
+    fun 确认健康信息的回应不带安全须知文字_也不当成不用看() = runBlocking {
+        val bare = { st: String -> """{"profileId":"$idA","age":"a65","managed":true,"withdrawRequestedAt":null,"items":[${item("健康信息", st, true)},${done.second}],"notices":[]}""" }
+        var net = true
+        val srv = start {
+            when {
+                it.path == "/api/mobile/consents" && it.method == "POST" -> ok("""{"blocked":false,"status":${bare("齐")}}""")
+                !net -> err(503, "BUSY")
+                it.path == "/api/mobile/consents" -> consents(idA, false, item("健康信息", "过期", true), done.second)
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.refreshTodayForProfile(idA)
+        assertEquals(YangXiaRepository.StartBlock.READ_FIRST, repo.startBlock(idA))
+        net = false
+        repo.confirmConsent(idA, "健康信息", "v-健康信息")
+        assertNotNull("安全须知还要看", repo.consents.value[idA]?.firstLook)
+        assertFalse(repo.canStart(idA))
+        assertTrue("重开以后离线也不放行", YangXiaRepository(app).also { it.quickJsProvider.close() }.startBlock(idA) == YangXiaRepository.StartBlock.OFFLINE)
+    }
+
+    @Test
+    fun 服务器还是旧版_说清楚() = runBlocking {
+        val srv = start { if (it.path == "/api/mobile/consents") err(404, "NOT_FOUND") else normal(it, idA) }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        assertEquals(YangXiaRepository.StartBlock.OLD_SERVER, repo.startBlock(idA))
+    }
+
+    @Test
+    fun 看完一条就退出_再进来从下一条看() = runBlocking {
+        var health = "缺"
+        val srv = start {
+            when {
+                it.path == "/api/mobile/consents" && it.method == "POST" -> {
+                    health = "齐"
+                    consents(idA, true, item("健康信息", "齐", true), item("风险告知", "缺", true))
+                }
+                it.path == "/api/mobile/consents" -> consents(idA, true, item("健康信息", health, true), item("风险告知", "缺", true))
+                it.path == "/api/mobile/today" -> today(idA, required = status(idA, item("健康信息", health, true), item("风险告知", "缺", true)))
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("打开确认页") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
+        assertEquals(2, v.consentView.value!!.steps.size)
+        onMain { v.confirmConsentStep() }
+        onMain { v.confirmConsentStep() } // 连点：只记一次
+        until("第二条") { v.consentView.value?.index == 1 && !v.busy.value }
+        assertEquals(1, srv.log.count { it.method == "POST" && it.path == "/api/mobile/consents" })
+        assertTrue(srv.log.last { it.method == "POST" && it.path == "/api/mobile/consents" }.body.contains("\"seenVersion\":\"v-健康信息\""))
+        onMain { v.closeConsent() }
+        onMain { v.openConsent(idA) }
+        assertEquals(listOf("安全须知"), v.consentView.value!!.steps.map { it.title })
+    }
+
+    // ---------- 请升级 ----------
+
+    @Test
+    fun 太旧_去请升级那一屏_传得了没传的_能取了就回来() = runBlocking {
+        var old = true
+        val srv = start { if (old && it.path == "/api/mobile/today") 426 to """{"ok":false,"code":"UPGRADE_REQUIRED","message":"请先装新版","details":{"minAndroidVersionCode":3}}""" else normal(it, idA) }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("请升级") { v.screen.value == AppScreen.UPGRADE && !v.busy.value }
+        assertEquals(3, v.upgradeMin.value)
+        seed(idA)
+        onMain { v.syncPendingNow() }
+        until("传上去了") { srv.log.any { it.path == "/api/mobile/sessions" } && !v.busy.value }
+        assertTrue(pendingIds().isEmpty())
+        old = false
+        onMain { v.retryAfterUpgrade() }
+        until("回今天页") { v.screen.value == AppScreen.TODAY && !v.busy.value }
+    }
+}

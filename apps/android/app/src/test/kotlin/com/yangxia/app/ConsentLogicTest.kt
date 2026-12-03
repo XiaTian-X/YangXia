@@ -1,0 +1,148 @@
+package com.yangxia.app
+
+import com.sun.net.httpserver.HttpServer
+import com.yangxia.app.consent.ConsentHaveDto
+import com.yangxia.app.consent.ConsentItemDto
+import com.yangxia.app.consent.ConsentLogic
+import com.yangxia.app.consent.ConsentNoticeDto
+import com.yangxia.app.consent.ConsentStatusDto
+import com.yangxia.app.consent.TodayGate
+import com.yangxia.app.network.ApiHttpException
+import com.yangxia.app.network.MobileTodayResponse
+import com.yangxia.app.network.YangXiaApiClient
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetSocketAddress
+
+/** 安全与适配 S1d：这台手机要看哪几条、今天页开不开、第一次练之前要不要先看；版本头、升级、登录失效。 */
+class ConsentLogicTest {
+    private fun item(kind: String, by: String, status: String, can: Boolean, inPerson: Boolean = false, version: String? = "v-$kind") =
+        ConsentItemDto(kind = kind, by = by, status = status, version = version, canConfirm = can, needInPerson = inPerson, have = ConsentHaveDto())
+
+    private fun notice(kind: String, audience: String = "本人", version: String = "v-$kind") = ConsentNoticeDto(kind = kind, audience = audience, version = version, text = "$kind 全文")
+
+    private fun status(age: String, managed: Boolean, vararg items: ConsentItemDto, withdrawn: String? = null) =
+        ConsentStatusDto("p1", age, managed, withdrawn, items.toList(), listOf(notice("健康信息"), notice("风险告知"), notice("风险告知", "监护人")))
+
+    @Test
+    fun 没拦的照常开_拦着的看这台手机能不能确认() {
+        assertEquals(TodayGate.OPEN, ConsentLogic.gate(null))
+        val bound = status("a65", true, item("健康信息", "本人", "齐", true), item("风险告知", "本人", "缺", true))
+        assertEquals(TodayGate.CONFIRM, ConsentLogic.gate(bound))
+        assertEquals(listOf("安全须知"), ConsentLogic.steps(bound).map { it.title })
+        // 管理员自己的手机：替不了本人
+        val admin = status("a65", true, item("健康信息", "本人", "齐", false), item("风险告知", "本人", "缺", false))
+        assertEquals(TodayGate.WAIT, ConsentLogic.gate(admin))
+        assertFalse(ConsentLogic.isSelf(admin))
+        assertTrue(ConsentLogic.waiting(admin).single().startsWith("本人的安全须知：这是你的手机，替不了本人"))
+        // 孩子自己确认完了，还缺监护人的：等
+        val teen = status("a13", true, item("健康信息", "监护人", "缺", false), item("健康信息", "本人", "齐", true), item("风险告知", "本人", "齐", true))
+        assertEquals(TodayGate.WAIT, ConsentLogic.gate(teen))
+        assertTrue(ConsentLogic.isSelf(teen))
+        assertEquals(listOf("监护人的健康信息：请监护人在网页「家庭与档案」里看完、确认。"), ConsentLogic.waiting(teen))
+        // 监护人的手机看独立 13–17 岁档案：只能用孩子的手机；没有"本人在场"这条路
+        val parent = status("a13", false, item("健康信息", "监护人", "缺", false), item("健康信息", "本人", "缺", false))
+        assertEquals(2, ConsentLogic.waiting(parent).size)
+        assertTrue(ConsentLogic.waiting(parent)[1].contains("用孩子自己的手机扫码绑定") && !ConsentLogic.waiting(parent)[1].contains("本人在旁边"))
+        assertTrue(ConsentLogic.waiting(status("a18", false, item("风险告知", "本人", "缺", true, version = null))).single().contains("模板更新"))
+        assertEquals(listOf("家里的管理员", "你的监护人", "你自己"), listOf(status("a65", true), status("a13", false), status("a18", false)).map { ConsentLogic.deleter(it) })
+        // 本人撤回了
+        assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(status("a65", true, item("健康信息", "本人", "缺", true), withdrawn = "2026-12-02T00:00:00Z")))
+    }
+
+    @Test
+    fun 要看的几条_健康信息在前_要当面的和没有告知的不算() {
+        val s = status("a13", true, item("风险告知", "本人", "缺", true), item("健康信息", "本人", "过期", true), item("风险告知", "监护人", "缺", false))
+        assertEquals(listOf("健康信息", "风险告知"), ConsentLogic.steps(s).map { it.kind })
+        assertEquals("健康信息 全文", ConsentLogic.steps(s).first().text)
+        assertTrue(ConsentLogic.steps(status("a65", true, item("风险告知", "本人", "缺", true, inPerson = true))).isEmpty())
+        // 告知不是现在这一版的（刚刚变了）：不拿旧的给人看
+        assertTrue(ConsentLogic.steps(status("a65", true, item("风险告知", "本人", "缺", true, version = "v-新"))).isEmpty())
+        assertTrue(ConsentLogic.steps(status("a65", true, item("风险告知", "本人", "缺", true, version = null))).isEmpty())
+    }
+
+    @Test
+    fun 第一次练之前看一遍_独立成年人只记在本机_代管的和少年写进记录() {
+        val adult = status("a18", false, item("健康信息", "本人", "齐", true), item("风险告知", "本人", "齐", true))
+        assertFalse(ConsentLogic.firstLook(adult, emptySet())!!.record)
+        assertNull(ConsentLogic.firstLook(adult, setOf(ConsentLogic.seenKey("p1", "v-风险告知"))))
+        assertTrue(ConsentLogic.firstLook(adult, setOf(ConsentLogic.seenKey("p1", "旧版")))!!.step.version == "v-风险告知")
+        assertTrue(ConsentLogic.firstLook(status("a65", true, item("风险告知", "本人", "齐", true)), emptySet())!!.record)
+        assertTrue(ConsentLogic.firstLook(status("a13", false, item("风险告知", "本人", "齐", true)), emptySet())!!.record)
+        // 没带告知文字的：照样要看（按条目和版本判）
+        val bare = adult.copy(notices = emptyList())
+        assertNull(ConsentLogic.firstLook(bare, emptySet()))
+        assertTrue(ConsentLogic.needsLook(bare, emptySet()))
+        assertFalse(ConsentLogic.needsLook(bare, setOf(ConsentLogic.seenKey("p1", "v-风险告知"))))
+        assertFalse(ConsentLogic.needsLook(status("a65", true, item("风险告知", "本人", "齐", false)), emptySet()))
+        // 管理员自己的手机看代管档案：不是本人，不用看
+        assertNull(ConsentLogic.firstLook(status("a65", true, item("风险告知", "本人", "齐", false)), emptySet()))
+    }
+
+    @Test
+    fun 告知分段_标题清单引用正文加粗() {
+        val b = ConsentLogic.blocks("## 安全须知\n\n- **胸痛**：马上停\n  - 二级\n1. 第一条\n> 引用\n>\n---\n存在哪：服务器\n")
+        assertEquals(
+            listOf(
+                ConsentLogic.Block.Heading("安全须知"),
+                ConsentLogic.Block.Item("**胸痛**：马上停", "·"),
+                ConsentLogic.Block.Item("二级", "·"),
+                ConsentLogic.Block.Item("第一条", "1."),
+                ConsentLogic.Block.Quote("引用"),
+                ConsentLogic.Block.Para("存在哪：服务器"),
+            ),
+            b,
+        )
+        assertEquals(listOf("坐下，" to false, "马上打 120" to true, "，别走" to false), ConsentLogic.spans("坐下，**马上打 120**，别走"))
+    }
+
+    @Test
+    fun 今天接口的确认字段_旧服务端没有也读得出() {
+        val json = Json { ignoreUnknownKeys = true }
+        assertNull(json.decodeFromString(MobileTodayResponse.serializer(), "{}").consentRequired)
+        val r = json.decodeFromString(
+            MobileTodayResponse.serializer(),
+            """{"consentRequired":{"profileId":"p","age":"a65","managed":true,"withdrawRequestedAt":null,"items":[{"kind":"风险告知","by":"本人","scope":"训练","status":"缺","version":"R1-x","message":"缺","have":null,"canConfirm":true,"needInPerson":false,"why":null}],"notices":[{"kind":"风险告知","audience":"本人","scope":"训练","version":"R1-x","text":"全文"}]},"consentSuggested":null}""",
+        )
+        assertEquals(TodayGate.CONFIRM, ConsentLogic.gate(r.consentRequired))
+    }
+
+    /** 版本头每个请求都带；426 带最低版本，401 是登录失效。 */
+    @Test
+    fun 版本头_要升级_登录失效() = runBlocking {
+        val seen = mutableListOf<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            seen += ex.requestHeaders.getFirst("X-YangXia-Client")
+            val (code, body) = when (ex.requestURI.path) {
+                "/api/mobile/today" -> 426 to """{"ok":false,"code":"UPGRADE_REQUIRED","message":"请先装新版","details":{"minAndroidVersionCode":3}}"""
+                "/api/mobile/consents" -> 401 to """{"ok":false,"code":"SESSION_EXPIRED","message":"登录已过期"}"""
+                else -> 200 to """{"ok":true}"""
+            }
+            val bytes = body.toByteArray()
+            ex.sendResponseHeaders(code, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val api = YangXiaApiClient(allowTailscale = { false })
+            api.health(url)
+            val up = runCatching { api.fetchToday(url, "t", null) }.exceptionOrNull() as ApiHttpException
+            assertTrue(up.isUpgradeRequired)
+            assertEquals(3, up.minVersionCode)
+            val lost = runCatching { api.fetchConsents(url, "t", "p") }.exceptionOrNull() as ApiHttpException
+            assertTrue(lost.isAuthLost)
+            assertNull(lost.minVersionCode)
+            assertEquals(listOf("android/2", "android/2", "android/2"), seen)
+            assertEquals(2, BuildConfig.VERSION_CODE)
+        } finally {
+            server.stop(0)
+        }
+    }
+}

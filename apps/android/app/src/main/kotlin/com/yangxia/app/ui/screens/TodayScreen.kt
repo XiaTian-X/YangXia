@@ -95,7 +95,18 @@ fun TodayScreen(
     onCourseShown: (CachedCourseEntity) -> Unit = {},
     /** 阶段 9：拆成几部分的课，本机日期今天练完了哪几部分、哪一部分练的时候不舒服。 */
     partsToday: PartsToday = PartsToday(),
+    /** 安全与适配 S1d：缺确认、本人撤回了的状态（null 是没拦），换了服务商要不要提示重新看。 */
+    consentRequired: com.yangxia.app.consent.ConsentStatusDto? = null,
+    suggestConsent: Boolean = false,
+    onOpenConsent: () -> Unit = {},
+    onSuggestLater: () -> Unit = {},
+    onOpenSuggested: () -> Unit = {},
+    /** 别的档案没传的练习记录几条（0 不显示）。 */
+    orphanPending: Int = 0,
+    onClearOrphans: () -> Unit = {},
+    onKeepOrphans: () -> Unit = {},
 ) {
+    val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
     val donePartsToday = partsToday.done
     val activeCourses = courses.filter { it.status == "active" }
     val invalidatedCourses = courses.filter { it.status != "active" }
@@ -129,7 +140,7 @@ fun TodayScreen(
     val stopCheck = checks.withIndex().firstOrNull { (i, c) -> c.blocks(answers[i]) }?.value
     val unanswered = checks.indices.any { answers[it] == null }
     val unreadable = selected != null && env == null
-    val canWorkout = activeProfile?.supportedForWorkout != false
+    val canWorkout = activeProfile?.supportedForWorkout != false && gate == com.yangxia.app.consent.TodayGate.OPEN
 
     Box(modifier = Modifier.fillMaxSize().background(YangXiaColors.Ground)) {
         Column(
@@ -184,10 +195,16 @@ fun TodayScreen(
                 }
             }
 
+            if (suggestConsent && gate == com.yangxia.app.consent.TodayGate.OPEN) ConsentSuggestCard(busy = busy, onOpen = onOpenSuggested, onLater = onSuggestLater)
+            if (orphanPending > 0) OrphanCard(count = orphanPending, busy = busy, onClear = onClearOrphans, onKeep = onKeepOrphans)
+
             when {
                 activeProfile != null && !activeProfile.supportedForWorkout -> InfoCard(
                     title = "6–12 岁家长版没有手机跟练",
                     body = "在网页上的「饮食与模板」看《${activeProfile.product}》，陪孩子做户外游戏。",
+                )
+                gate != com.yangxia.app.consent.TodayGate.OPEN && consentRequired != null -> ConsentGateCard(
+                    gate = gate, status = consentRequired, profileCode = activeProfile?.code.orEmpty(), busy = busy, onOpen = onOpenConsent, onRefresh = onRefresh,
                 )
                 selected == null -> InfoCard(
                     title = "还没有发布的课",

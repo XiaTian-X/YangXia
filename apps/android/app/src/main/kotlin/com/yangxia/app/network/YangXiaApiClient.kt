@@ -1,16 +1,21 @@
 package com.yangxia.app.network
 
+import com.yangxia.app.BuildConfig
+import com.yangxia.app.consent.ConsentStatusDto
+import com.yangxia.app.consent.MobileConsentResponse
 import com.yangxia.app.player.PlayerPlanResultDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -31,7 +36,21 @@ class ApiHttpException(
     val status: Int,
     val code: String,
     override val message: String,
-) : IOException(message)
+    /** 服务端给的 details（比如要升到哪一版）。 */
+    val details: JsonObject? = null,
+) : IOException(message) {
+    /** 登录失效、档案删了、设备被下线：只认养夏服务端的这几个码（反代、别的服务回的 401 不算）。 */
+    val isAuthLost: Boolean get() = status == 401 && code in AUTH_LOST_CODES
+
+    /** 这一版太旧，要先装新版（取课、配对、登录会收到；交练习记录不会）。 */
+    val isUpgradeRequired: Boolean get() = status == 426 && code == "UPGRADE_REQUIRED"
+
+    val minVersionCode: Int? get() = runCatching { details?.get("minAndroidVersionCode")?.jsonPrimitive?.int }.getOrNull()
+
+    private companion object {
+        val AUTH_LOST_CODES = setOf("SESSION_INVALID", "SESSION_EXPIRED", "SESSION_REVOKED", "UNAUTHENTICATED")
+    }
+}
 
 /** 健康检查只回 ok（不透露有没有初始化、模板版本）。 */
 @Serializable
@@ -127,6 +146,10 @@ data class MobileTodayResponse(
     val playback: JsonObject? = null,
     val activeCourses: List<MobileActiveCourseDto> = emptyList(),
     val invalidatedCourses: List<MobileInvalidatedCourseDto> = emptyList(),
+    /** 安全与适配 S1：缺确认、本人撤回了，不给课，写缺哪几条和告知全文；没拦是 null。 */
+    val consentRequired: ConsentStatusDto? = null,
+    /** 不拦课、但可以顺便重新确认的（换了大模型服务商）。 */
+    val consentSuggested: ConsentStatusDto? = null,
 )
 
 @Serializable
@@ -166,6 +189,9 @@ data class SessionSyncResponse(
 @OptIn(ExperimentalSerializationApi::class)
 class YangXiaApiClient(
     private val allowTailscale: () -> Boolean,
+    private val versionCode: Int = BuildConfig.VERSION_CODE,
+    /** 带着令牌的请求收到登录失效（哪个接口都一样）：不靠每个调用的地方记得处理。 */
+    private val onAuthLost: (token: String) -> Unit = {},
     private val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -200,6 +226,7 @@ class YangXiaApiClient(
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private val UUID_RE = Regex("^[0-9a-fA-F-]{36}$")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private fun buildUrl(serverUrl: String, pathSegments: List<String>, query: Map<String, String> = emptyMap()): String {
@@ -219,7 +246,8 @@ class YangXiaApiClient(
         bodyJson: String? = null,
     ): String = withContext(Dispatchers.IO) {
         val url = buildUrl(serverUrl, pathSegments, query)
-        val reqBuilder = Request.Builder().url(url)
+        // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
+        val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode")
         if (!token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
         }
@@ -234,12 +262,16 @@ class YangXiaApiClient(
             if (!resp.isSuccessful) {
                 var code = "HTTP_${resp.code}"
                 var message = "服务端返回错误 (${resp.code})"
+                var details: JsonObject? = null
                 runCatching {
                     val obj = json.parseToJsonElement(raw).jsonObject
                     obj["code"]?.jsonPrimitive?.content?.let { code = it }
                     obj["message"]?.jsonPrimitive?.content?.let { message = it }
+                    details = obj["details"] as? JsonObject
                 }
-                throw ApiHttpException(resp.code, code, message)
+                val err = ApiHttpException(resp.code, code, message, details)
+                if (err.isAuthLost && !token.isNullOrBlank()) onAuthLost(token)
+                throw err
             }
             raw
         }
@@ -286,14 +318,41 @@ class YangXiaApiClient(
     suspend fun listProfiles(serverUrl: String, token: String): List<MobileProfileListItem> {
         val raw = executeJson(serverUrl, listOf("api", "mobile", "profiles"), token = token)
         val obj = json.parseToJsonElement(raw).jsonObject
-        val arr = obj["profiles"]?.jsonArray ?: return emptyList()
+        // 不像养夏服务端的回应（地址被别的服务接走了）：报错，不当成"一份档案都没有"
+        val arr = obj["profiles"] as? JsonArray ?: throw IOException("服务器的回应不对：检查服务端地址")
         return arr.map { json.decodeFromJsonElement(MobileProfileListItem.serializer(), it) }
+            .also { list -> if (list.any { !UUID_RE.matches(it.id) }) throw IOException("服务器的回应不对：检查服务端地址") }
     }
 
     suspend fun fetchToday(serverUrl: String, token: String, profileId: String?): MobileTodayResponse {
         val query = if (!profileId.isNullOrBlank()) mapOf("profileId" to profileId) else emptyMap()
         val raw = executeJson(serverUrl, listOf("api", "mobile", "today"), query = query, token = token)
         return json.decodeFromString(MobileTodayResponse.serializer(), raw)
+    }
+
+    private fun profileQuery(profileId: String?) = if (!profileId.isNullOrBlank()) mapOf("profileId" to profileId) else emptyMap()
+
+    /** 要哪几条确认、这台手机能不能确认、告知全文。 */
+    suspend fun fetchConsents(serverUrl: String, token: String, profileId: String?): MobileConsentResponse {
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), query = profileQuery(profileId), token = token)
+        return json.decodeFromString(MobileConsentResponse.serializer(), raw)
+    }
+
+    /** 在手机上确认本人那一份；seenVersion 是看的那一版（看过以后变了，服务端不收）。 */
+    suspend fun confirmConsent(serverUrl: String, token: String, profileId: String?, kind: String, seenVersion: String): MobileConsentResponse {
+        val body = buildJsonObject {
+            if (!profileId.isNullOrBlank()) put("profileId", profileId)
+            put("kind", kind)
+            put("seenVersion", seenVersion)
+        }.toString()
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), method = "POST", token = token, bodyJson = body)
+        return json.decodeFromString(MobileConsentResponse.serializer(), raw)
+    }
+
+    /** 本人撤回同意：立即停课、停助手；删档案在网页上做。 */
+    suspend fun withdraw(serverUrl: String, token: String, profileId: String?) {
+        val body = buildJsonObject { if (!profileId.isNullOrBlank()) put("profileId", profileId) }.toString()
+        executeJson(serverUrl, listOf("api", "mobile", "withdraw"), method = "POST", token = token, bodyJson = body)
     }
 
     suspend fun fetchCoursePrecomputedPlan(serverUrl: String, token: String, courseRecordId: String): PlayerPlanResultDto? {

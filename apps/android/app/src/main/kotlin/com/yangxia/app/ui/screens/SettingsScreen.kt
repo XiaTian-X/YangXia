@@ -57,6 +57,19 @@ fun SettingsScreen(
     onTestOfflineVoice: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onLogout: () -> Unit,
+    /** 安全与适配 S1d：这份档案的确认（取不到是 null，不显示）。 */
+    consent: com.yangxia.app.consent.ConsentStatusDto? = null,
+    onReadConsent: () -> Unit = {},
+    onWithdraw: () -> Unit = {},
+    onReconfirm: () -> Unit = {},
+    /** 撤回之前还有几条传不上去（null 是没在问）。 */
+    withdrawLeft: Int? = null,
+    onWithdrawForce: () -> Unit = {},
+    onWithdrawCancel: () -> Unit = {},
+    /** 这台手机上没传的一共几条（退出会全清）；别的档案的几条。 */
+    totalPending: Int = pendingSessionCount,
+    orphanPending: Int = 0,
+    onClearOrphans: () -> Unit = {},
 ) {
     val parsedPb = remember(profilePlaybackJson) {
         profilePlaybackJson?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
@@ -197,6 +210,10 @@ fun SettingsScreen(
             }
         }
 
+        if (consent != null) ConsentSettingsSection(status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent, onWithdraw = onWithdraw, onReconfirm = onReconfirm)
+
+        if (orphanPending > 0) OrphanCard(count = orphanPending, busy = busy, onClear = onClearOrphans, onKeep = null)
+
         // 网络与后台保活设置
         Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,7 +228,7 @@ fun SettingsScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        if (pendingSessionCount > 0) confirmLogoutOpen = true else onLogout()
+                        if (totalPending > 0) confirmLogoutOpen = true else onLogout()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -221,11 +238,21 @@ fun SettingsScreen(
         }
     }
 
+    if (withdrawLeft != null) {
+        AlertDialog(
+            onDismissRequest = onWithdrawCancel,
+            title = { Text("还有 $withdrawLeft 条练习记录传不上去") },
+            text = { Text("撤回以后服务器不再收，这台手机上的也会清掉。可以先不撤回，等传上去再说。") },
+            confirmButton = { TextButton(onClick = onWithdrawForce) { Text("不要了，照样撤回", color = YangXiaColors.Danger) } },
+            dismissButton = { TextButton(onClick = onWithdrawCancel) { Text("先不撤回") } },
+        )
+    }
+
     if (confirmLogoutOpen) {
         AlertDialog(
             onDismissRequest = { confirmLogoutOpen = false },
             title = { Text("存在未同步的离线练习记录") },
-            text = { Text("当前本机还有 $pendingSessionCount 条未上传的练习记录。退出登录将清空本机缓存与待传队列，建议先联网补传后再退出。") },
+            text = { Text("当前本机还有 $totalPending 条未上传的练习记录。退出登录将清空本机缓存与待传队列，建议先联网补传后再退出。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogoutOpen = false
