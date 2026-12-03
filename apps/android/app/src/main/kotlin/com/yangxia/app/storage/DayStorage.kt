@@ -38,14 +38,17 @@ data class StartTicket(@PrimaryKey val profileId: String, val owner: String, val
 
 /** 换身份时只为原身份留存尚待对账的限制。另一身份只能看到需要回原身份同步的提示。 */
 @Entity(tableName = "day_holds", primaryKeys = ["owner","profileId"])
-data class DayHold(val owner: String, val profileId: String, val guard: String)
+data class DayHold(
+    val owner: String, val profileId: String, val version: Int, val timezone: String,
+    val state: String, val guard: String,
+)
 
 @Dao
 interface DayDao {
     @Query("SELECT * FROM day_cache")
     suspend fun caches(): List<DayCache>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun hold(value: DayHold)
 
     @Query("SELECT * FROM day_holds WHERE profileId=:id")
@@ -135,7 +138,7 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         db.execSQL("ALTER TABLE pending_sessions ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE pending_sessions ADD COLUMN startEventId TEXT")
         db.execSQL("ALTER TABLE pending_sessions ADD COLUMN completed INTEGER")
-        db.execSQL("CREATE TABLE day_holds (owner TEXT NOT NULL, profileId TEXT NOT NULL, guard TEXT NOT NULL, PRIMARY KEY(owner, profileId))")
+        db.execSQL("CREATE TABLE day_holds (owner TEXT NOT NULL, profileId TEXT NOT NULL, version INTEGER NOT NULL, timezone TEXT NOT NULL, state TEXT NOT NULL, guard TEXT NOT NULL, PRIMARY KEY(owner, profileId))")
         db.execSQL("CREATE TABLE start_ticket (profileId TEXT NOT NULL PRIMARY KEY, owner TEXT NOT NULL, event TEXT NOT NULL)")
         db.execSQL("CREATE TABLE day_cache (profileId TEXT NOT NULL PRIMARY KEY, owner TEXT NOT NULL, timezone TEXT NOT NULL, syncedAt INTEGER NOT NULL, elapsedAtSync INTEGER NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, state TEXT NOT NULL, blocked TEXT, deviceZone TEXT NOT NULL, restoreGuard TEXT NOT NULL)")
         db.execSQL("CREATE TABLE pending_day (id TEXT NOT NULL PRIMARY KEY, profileId TEXT NOT NULL, owner TEXT NOT NULL, event TEXT NOT NULL, createdAt INTEGER NOT NULL, offline INTEGER NOT NULL)")

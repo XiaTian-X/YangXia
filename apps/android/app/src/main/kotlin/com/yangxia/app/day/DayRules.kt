@@ -75,6 +75,7 @@ data class DayState(
     val completedStartIds: List<String> = emptyList(), val closedStartIds: List<String> = emptyList(),
     val fallIds: List<String> = emptyList(), val medicalIds: List<String> = emptyList(), val conflict: Boolean = false,
     val allowedVariants: List<String>? = null,
+    val proofIds: List<String> = emptyList(),
 ) {
     val requiresReview get() = medicalIds.isNotEmpty() || fallIds.isNotEmpty() || recoveries.any { it.kind == "senior" }
     val cannotStart get() = blocked || conflict || symptoms.any || requiresReview || recoveries.any { it.date >= date }
@@ -192,7 +193,8 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         check(s.date == date && s.decision in decisions && s.recoveries.all { it.kind in setOf("adult","teen","senior") })
         val starts = s.starts.map { it.id }.toSet()
         val otherStart = mine.any { localDate(it) == date && it.startEventId !in starts }
-        val review = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { !coversAfterRestore(s, it) }
+        // 只有服务器能证明回退前的义务已核对。不能拿待传的新事件抵销旧编号。
+        val review = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { !coversAfterRestore(base.copy(date = date), it) }
         val state = s.copy(
             blocked = s.blocked || s.symptoms.any || otherStart,
             conflict = s.conflict || base.conflict || review,
@@ -203,15 +205,16 @@ class DayRules(private val js: QuickJsTimelineProvider) {
     }
 }
 
-/** 只用于确认备份回退后限制仍有依据。补记可生成新编号，核对同类限制是否仍在。
- * 尚未覆盖的日内限制到次日失效；医疗、恢复、待核等继续保留。 */
+/** 只对实际回退保留的旧快照使用。相同编号仍在执行，或服务端已明确核对，才算找到依据。 */
 internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
     if (now.date < before.date) return false
-    if (before.conflict && !now.conflict) return false
-    if (before.medicalIds.isNotEmpty() && now.medicalIds.isEmpty()) return false
-    if (before.fallIds.isNotEmpty() && now.fallIds.isEmpty()) return false
-    if (before.pendingIds.isNotEmpty() && now.pendingIds.isEmpty()) return false
-    if (before.recoveries.any { old -> now.recoveries.none { it.kind == old.kind && it.date >= old.date } }) return false
+    val active = now.medicalIds + now.fallIds + now.pendingIds + now.recoveries.map { it.id }
+    val required = before.medicalIds + before.fallIds + before.pendingIds + before.recoveries.map { it.id }
+    if (!(active + now.proofIds).containsAll(required)) return false
+    if (before.conflict) {
+        val starts = before.starts.map { it.id }
+        if (starts.isEmpty() || starts.any { id -> id !in now.proofIds && !(now.conflict && now.starts.any { it.id == id }) }) return false
+    }
     if (now.date > before.date) return true
     if (before.blocked && !now.blocked || before.symptoms + now.symptoms != now.symptoms) return false
     if (before.starts.any { it !in now.starts } || !now.closedStartIds.containsAll(before.closedStartIds)) return false

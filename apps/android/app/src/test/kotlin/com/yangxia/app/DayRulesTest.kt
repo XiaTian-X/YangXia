@@ -129,6 +129,13 @@ class DayRulesTest {
         assertFalse(coversAfterRestore(tomorrow,stopped.copy(medicalIds=listOf("old"))))
         assertFalse(coversAfterRestore(tomorrow,stopped.copy(fallIds=listOf("old"))))
         assertFalse(coversAfterRestore(tomorrow,stopped.copy(recoveries=listOf(Recovery("old",date,"teen")))))
-        assertTrue(coversAfterRestore(tomorrow.copy(medicalIds=listOf("rechecked")),stopped.copy(medicalIds=listOf("old"))))
+        val missing = stopped.copy(medicalIds=listOf("old"))
+        assertFalse(coversAfterRestore(tomorrow.copy(medicalIds=listOf("different")),missing))
+        assertFalse(coversAfterRestore(tomorrow.copy(proofIds=listOf("different")),missing))
+        assertTrue(coversAfterRestore(tomorrow.copy(proofIds=listOf("old")),missing))
+        assertTrue(coversAfterRestore(tomorrow.copy(medicalIds=listOf("old")),missing))
+        val recovery = stopped.copy(recoveries=listOf(Recovery("ill",date,"adult")))
+        assertFalse(coversAfterRestore(tomorrow.copy(recoveries=listOf(Recovery("new",date,"adult"))),recovery))
+        assertTrue(coversAfterRestore(tomorrow.copy(proofIds=listOf("ill")),recovery))
     }
 }

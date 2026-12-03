@@ -219,4 +219,35 @@ class DayFlowDeviceTest {
         Assert.assertEquals(0,repo.flushPendingSessions().syncedCount)
         Assert.assertTrue(server!!.log.isEmpty())
     }
+
+    @Test fun forwardRefreshAfterIdentitySwitchAcceptsVerifiedReleaseButRollbackRequiresOriginalId() = runBlocking {
+        setup { error("只使用本地合成回应") }
+        val ledger = DayLedger(repo.db,repo.dayRules)
+        val other = AuthCredentials(server!!.url,"other","mobile_account",null,null,"other")
+        val old = blankDay().copy(medicalIds=listOf("original"))
+        val cache = dayFixture(id,"a18",owner,old).cache.copy(version=20)
+        suspend fun switch() {
+            repo.db.dayDao().store(cache)
+            ledger.holdBeforeSwitch()
+            repo.db.dayDao().clearCache()
+            repo.tokenStore.saveCredentials(other)
+        }
+        suspend fun fresh(version:Int, state:DayState) {
+            ledger.today(id,other.owner(),com.yangxia.app.network.MobileTodayResponse(
+                profile=com.yangxia.app.network.MobileTodayProfileDto(id=id,age="a18",timezone=cache.timezone,version=version),
+                canCollectDayEvents=true,serverNow=Instant.now().toString(),
+                readiness=dayJson.parseToJsonElement(cache.spec).jsonObject,
+                dayState=dayJson.parseToJsonElement(dayJson.encodeToString(state)).jsonObject),true)
+        }
+        switch()
+        fresh(21,blankDay())
+        Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+        switch()
+        fresh(3,blankDay().copy(medicalIds=listOf("unrelated")))
+        Assert.assertTrue(repo.requireDay(id).restoreReview)
+        fresh(22,blankDay().copy(proofIds=listOf("unrelated")))
+        Assert.assertTrue(repo.requireDay(id).restoreReview)
+        fresh(23,blankDay().copy(proofIds=listOf("original")))
+        Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+    }
 }

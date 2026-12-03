@@ -122,7 +122,7 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
         s.fallIds.isNotEmpty() -> "摔倒后先告诉家人，问医生并完成触发评估"
         else -> if (s.blocked) s.decision else "请先完成病后复核"
     }, true) {
-        if (v.restoreReview) Text("请核对备份后的记录，照实补记遗漏的安全情况，再联网刷新。在核对完成前保留本机已有的限制。")
+        if (v.restoreReview) Text("请恢复匹配的备份，或从保留原记录的设备补传，再联网刷新。不要另填新报告代替原记录。核对完成前仍保留限制。")
         Text("不能换一节课继续。若有其他情况，请一并核对。")
         if (s.medicalIds.isNotEmpty()) Text("先问医生，并在网页排课或复盘里核对本次医生同意。不能只换成半量课。")
         if (s.symptoms.any) Text("已记下不适。停止训练，按《安全须知》处理，必要时就医。")
