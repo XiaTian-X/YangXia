@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 3,
-    "identityHash": "b94692a7704a9994947f678128dfde2c",
+    "identityHash": "55a8871a4b705bc5889f5b53123359b7",
     "entities": [
       {
         "tableName": "cached_profiles",
@@ -418,7 +418,7 @@
       },
       {
         "tableName": "day_holds",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`owner` TEXT NOT NULL, `profileId` TEXT NOT NULL, `guard` TEXT NOT NULL, PRIMARY KEY(`owner`, `profileId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`owner` TEXT NOT NULL, `profileId` TEXT NOT NULL, `version` INTEGER NOT NULL, `timezone` TEXT NOT NULL, `state` TEXT NOT NULL, `guard` TEXT NOT NULL, PRIMARY KEY(`owner`, `profileId`))",
         "fields": [
           {
             "fieldPath": "owner",
@@ -429,6 +429,24 @@
           {
             "fieldPath": "profileId",
             "columnName": "profileId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timezone",
+            "columnName": "timezone",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -528,7 +546,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b94692a7704a9994947f678128dfde2c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '55a8871a4b705bc5889f5b53123359b7')"
     ]
   }
 }

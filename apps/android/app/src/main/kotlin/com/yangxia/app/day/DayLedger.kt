@@ -29,9 +29,8 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
 
     suspend fun holdBeforeSwitch() {
         for (cache in dao.caches()) {
-            val guards = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).toMutableList()
-            if (cache.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(cache.state)
-            if (guards.isNotEmpty()) dao.hold(DayHold(cache.owner,cache.profileId,dayJson.encodeToString(guards.distinct())))
+            if (cache.state.isNotEmpty()) dao.hold(DayHold(cache.owner, cache.profileId,
+                cache.version, cache.timezone, cache.state, cache.restoreGuard))
         }
     }
 
@@ -59,12 +58,13 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        val rollback = old != null && old.version > r.profile.version
+        val held = dao.holds(id).filter { server(it.owner) == server(owner) }
+        val rollback = (old != null && old.version > r.profile.version) || held.any { it.version > r.profile.version }
         if (rollback && !canRebase) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString(), r.dayState, true)
+        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString(), r.dayState, true, canRebase)
         return saved && rollback
     }
 
@@ -82,7 +82,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         return save(id, owner, r.profileVersion, r.serverNow, old.timezone, old.spec, r.dayState, false)
     }
 
-    private suspend fun save(id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject, fresh: Boolean): Boolean {
+    private suspend fun save(id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject, fresh: Boolean, authoritative: Boolean = false): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         val next = runCatching {
             val time = Instant.parse(now)
@@ -103,11 +103,14 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         val guards = dayJson.decodeFromString<List<DayState>>(old?.restoreGuard ?: "[]").toMutableList()
         if (old != null && (rollback || old.timezone != zone) && old.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(old.state)
         val release = mutableListOf<String>()
-        if (fresh) for (hold in dao.holds(id)) {
+        if (authoritative) for (hold in dao.holds(id)) {
             if (server(hold.owner) != server(owner)) continue
-            val prior = dayJson.decodeFromString<List<DayState>>(hold.guard)
-            if (hold.owner == owner) guards += prior
-            if (hold.owner == owner || prior.all { coversAfterRestore(state,it) }) release += hold.owner
+            // 未传事实只能由原身份提交。普通换人前的服务端快照可被更高版本替代；
+            // 已发现的回退缺口独立保留，后续版本号重新增长也不能抹去。
+            if (hold.owner != owner && hold.owner in dao.pendingOwners(id)) continue
+            guards += dayJson.decodeFromString<List<DayState>>(hold.guard)
+            if (version <= hold.version || zone != hold.timezone) guards += dayJson.decodeFromString<DayState>(hold.state)
+            release += hold.owner
         }
         val missing = guards.distinct().filterNot { coversAfterRestore(state,it) }
         dao.store(next.copy(restoreGuard = dayJson.encodeToString(missing)))
