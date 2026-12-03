@@ -396,6 +396,7 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     const lateBody = await lateHurt.json();
     expect(lateBody.staleCourse).toBe(true);
     expect(lateBody.hasConflict).toBe(true);
+    expect(lateBody.activeCourseRecordIds).toEqual([]);
     // 迟到不适记录必须强制作废已发布的第 2 周活跃课，移动端立刻看不到旧活跃课
     expect(lateBody.invalidatedCourses.length).toBeGreaterThanOrEqual(1);
     const afterLateToday = await (await srv.req(`/api/mobile/today?profileId=${pid}`, { cookie })).json();

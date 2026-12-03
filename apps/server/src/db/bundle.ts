@@ -248,7 +248,10 @@ export function loadProfileState(
       // 只有前缀仍逐条吻合，才能确认这些调整在发布时已纳入。重写旧项后按原规则再查。
       const publishedProgressCount = r.progress_count != null && r.progress_count <= log.length
         && sha256Hex(JSON.stringify(log.slice(0, r.progress_count))) === r.progress_hash ? r.progress_count : 0;
-      activeCourseItems.push({ ...item, rowId: r.id, checks: JSON.parse(r.checks_json), publishedProgressCount });
+      activeCourseItems.push({
+        ...item, rowId: r.id, publishedProgressCount,
+        checks: JSON.parse(r.checks_json), notes: JSON.parse(r.notes_json), follow: JSON.parse(r.follow_json),
+      });
     }
   }
 

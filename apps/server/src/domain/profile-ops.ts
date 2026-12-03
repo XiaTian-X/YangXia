@@ -6,6 +6,7 @@ import {
   advanceBlockedBy,
   activeAddOns,
   addOnIssues,
+  ageAt,
   assessRules,
   param,
   productInfo,
@@ -84,9 +85,18 @@ export function retainConditionHistory(bundle: Bundle, before: Obj, t: Templates
   const old = before.conditions ?? {}, next = after.conditions ?? {};
   const today = dateInZone(now, after.timezone ?? before.timezone);
   delete after.boneKnownSince;
-  if (after.age === "a40" && next.骨质疏松 === true) {
-    if (old.骨质疏松 !== true) after.boneKnownSince = today;
-    else if (before.boneKnownSince) after.boneKnownSince = before.boneKnownSince;
+  if (next.骨质疏松 === true) {
+    if (old.骨质疏松 === true && before.boneKnownSince) after.boneKnownSince = before.boneKnownSince;
+    else if (after.age === "a40" && old.骨质疏松 !== true) after.boneKnownSince = today;
+    else if (after.age === "a18" && old.骨质疏松 !== true && after.screening?.doctorCleared === true) {
+      // 满 40 岁还没换版时，原告知没有这次变更的日期。保留旧医生日期，但不自动沿用旧同意。
+      const rules = assessRules(t.rules);
+      const date = after.screening.doctorDate;
+      if (rules && ageAt(after, today, rules.assess).age === "a40" &&
+          (date < today || (before.screening?.doctorCleared === true && date === before.screening.doctorDate))) {
+        after.screening = { ...after.screening, doctorCleared: false };
+      }
+    }
   }
 
   if (old.高血压 === false && next.高血压 !== false) {
@@ -129,8 +139,7 @@ export function retainConditionHistory(bundle: Bundle, before: Obj, t: Templates
   }
 }
 
-function updateConditionHistory(db: DatabaseSync, id: string, before: Obj, after: Obj, t: TemplatesSnapshot, now: Date) {
-  const bundle = loadProfileState(db, id, { profile: after }).bundle;
+function updateConditionHistory(db: DatabaseSync, id: string, before: Obj, bundle: Bundle, t: TemplatesSnapshot, now: Date) {
   retainConditionHistory(bundle, before, t, now, (path, raw) => {
     db.prepare("UPDATE assessments SET assessment_json = ? WHERE profile_id = ? AND logical_path = ?").run(JSON.stringify(raw), id, path);
   });
@@ -508,10 +517,10 @@ export function updateProfileOp(
       nextMemberUserId = input.memberUserId;
     }
 
-    updateConditionHistory(db, profileId, before, candidate, templates, now);
     checkBeforeAdvance(db, profileId, before, candidate, templates, now);
     const state = loadProfileState(db, profileId, { profile: candidate });
     state.bundle.timeZone = nextTz;
+    updateConditionHistory(db, profileId, before, state.bundle, templates, now);
     // 在改档案本身的门禁中，旧活跃课程（如刚刚降级或改筛查导致的过重旧课）将由下方 detectInvalidatedCourses 自动作废，
     // 建档后、做入门评估前的初始周允许更新筛查/医生同意/条件，避免 65+ 等需先获医生同意再测入门的死锁；
     // 其余全部规则（格式、条件、医生同意日期结构、进度、文档红线等）仍 100% 强制执行。
@@ -740,7 +749,6 @@ export function submitReviewOp(
       candidateProfile.segments = [...baseSegs, nextEntry];
     }
 
-    updateConditionHistory(db, profileId, beforeProfile, candidateProfile, templates, now);
     checkBeforeAdvance(db, profileId, beforeProfile, candidateProfile, templates, now);
     const segMatch = (Array.isArray(beforeProfile.segments) ? beforeProfile.segments : []).find(
       (s: Obj) => s.start === input.startDate && s.week === input.week,
@@ -789,6 +797,8 @@ export function submitReviewOp(
       ],
     });
     let state = loadCandidate();
+    // 同一次复盘里新记的不适也限制加项，不能只用提交前的旧复盘。
+    updateConditionHistory(db, profileId, beforeProfile, state.bundle, templates, now);
     // 下一周由服务端排的：目标照规则该退回保持的（减脂停记、掉太快、BMI 太低、医生同意失效，增肌到线），
     // 直接写成保持并告诉使用者，不让整份复盘存不了
     let goalReverted: string | null = null;
@@ -1621,9 +1631,9 @@ export function submitMobileSessionOp(
       if (courseRecord.status !== "active") staleCourse = 1;
       const activeSame = db
         .prepare(
-          "SELECT snapshot_hash FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'",
+          "SELECT snapshot_hash FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND part = ? AND status = 'active'",
         )
-        .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0) as
+        .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0, courseRecord.part) as
         | { snapshot_hash: string }
         | undefined;
       if (input.courseSnapshotHash) {

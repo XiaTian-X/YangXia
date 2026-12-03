@@ -115,8 +115,8 @@ interface CourseDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(courses: List<CachedCourseEntity>)
 
-    @Query("UPDATE cached_courses SET status = 'invalidated', invalidatedReason = :reason, updatedAt = :updatedAt WHERE courseRecordId = :courseRecordId")
-    suspend fun markInvalidated(courseRecordId: String, reason: String, updatedAt: String)
+    @Query("UPDATE cached_courses SET status = 'invalidated', invalidatedReason = :reason, updatedAt = :updatedAt WHERE courseRecordId IN (:ids)")
+    suspend fun markInvalidated(ids: List<String>, reason: String, updatedAt: String)
 
     @Query("DELETE FROM cached_courses WHERE profileId = :profileId AND status = 'active' AND courseRecordId NOT IN (:keepIds)")
     suspend fun pruneMissingActive(profileId: String, keepIds: List<String>)

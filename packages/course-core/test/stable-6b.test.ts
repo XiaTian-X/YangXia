@@ -315,6 +315,20 @@ describe("按当天和完整轮次核对加减项", () => {
     expect(detectInvalidatedCourses(bundle, t, active, { now: after })).toHaveLength(1);
   });
 
+  it("稳定期第 1 周重练，仍按进入本段前的四周核对，同次复盘新记的不适也要拦住新加项", () => {
+    const { p, rv, A } = path(2, undefined, { addClear: consent(START) });
+    p.segments[5].week = 1;
+    const date = plus(p.segments[5].start, 6);
+    const add = { date, item: "sit3sets", action: "加", why: "上一轮 12 练" };
+    p.addOnLog = [add];
+    const c = ctx(p, rv.slice(0, 5), A, date);
+    expect(addOnIssues(c, { newEntries: [add] })).toEqual([]);
+    const [key, data] = review(p, 5, { symptoms: true });
+    c.reviewData[key] = data;
+    expect(addOnIssues(c, { newEntries: [add] }).map(i => i.message).join()).toContain("重练也不再加项");
+    expect(addOnIssues(c)).toEqual([]); // 同日较早就已保存的加项不倒查
+  });
+
   it.each(["symptoms", "nearFalls", "dizzy", "falls"])("本轮重练首周保留 %s，能减不能再加", field => {
     const { p, c, start, current } = setup();
     p.segments[9].week = 5;
@@ -338,6 +352,20 @@ describe("按当天和完整轮次核对加减项", () => {
     expect(addOnIssues(c).map(i => i.message).join()).toContain("重练也不再加项");
     Object.assign(fall.raw, { eventDate: plus(start, 3) });
     expect(addOnIssues(c)).toEqual([]);
+  });
+
+  it("上一轮已加，这轮首日先减后加按记录顺序执行，再减也立即生效", () => {
+    const { p, c, start, current } = setup();
+    p.addOnLog[0].date = p.segments[4].start;
+    const drop = { date: start, action: "减", item: "sit3sets", why: "先去掉" };
+    p.addOnLog.push(drop, { ...p.addOnLog[0], date: start });
+    expect(addOnIssues(c)).toEqual([]);
+    expect(currentAddOns(c, current)).toEqual(["sit3sets"]);
+    p.addOnLog.push(drop);
+    expect(addOnIssues(c)).toEqual([]);
+    expect(currentAddOns(c, current)).toEqual([]);
+    p.addOnLog.push(drop);
+    expect(addOnIssues(c)).toHaveLength(1);
   });
 
   it("当天加又减，改为独处也允许。不能重复减", () => {

@@ -486,6 +486,15 @@ function fallDates(ctx: AssessContext): string[] {
 }
 
 export interface DoctorEvent { date: string; reason: string }
+
+// 成品可能等段末或轮末才换。已知的骨量条件从满 40 岁当月起生效。
+export function boneDoctorEvent(p: Obj, productAge: string, rules: RulesData | null, today: string): DoctorEvent | null {
+  if (p.conditions?.["骨质疏松"] !== true) return null;
+  const ar = assessRules(rules);
+  if (productAge !== "a40" && (!ar || ageAt(p, today, ar.assess).age !== "a40")) return null;
+  const sd = typeof p.screening?.date === "string" ? p.screening.date : "";
+  return { date: p.boneKnownSince > sd ? p.boneKnownSince : sd, reason: BONE_REASON };
+}
 /**
  * 要医生同意的事（带日期）：65 岁以上（筛查那天）、筛查有"是"（筛查那天）、40–64 岁开工前提没过（那次评估）、
  * 65 岁以上摔倒、生病住院（那天）、段末"先看医生"（那次评估）、换到 65 岁以上版（换段的触发评估）。
@@ -500,9 +509,8 @@ export function doctorEvents(ctx: AssessContext): DoctorEvent[] {
   const age = personAge(ctx, today) === "a65" ? "a65" : cur?.age ?? p.age;
   const ev: DoctorEvent[] = [];
   const sd = typeof sc.date === "string" ? sc.date : "";
-  if (age === "a40" && p.conditions?.["骨质疏松"] === true) {
-    ev.push({ date: p.boneKnownSince > sd ? p.boneKnownSince : sd, reason: BONE_REASON });
-  }
+  const bone = boneDoctorEvent(p, age, ctx.rules, today);
+  if (bone) ev.push(bone);
   if (age === "a65") ev.push({ date: sd, reason: "65 岁以上开始前都要先问医生" });
   if ((sc.answers ?? []).some((a: Obj) => a?.answer === "是")) ev.push({ date: sd, reason: "安全筛查有\"是\"" });
   for (const a of ctx.assessments) {

@@ -47,6 +47,7 @@ class PlaybackRecoveryDeviceTest {
     private val bus = WorkoutPlaybackBus
 
     @Test fun syncedPartContinues() = runBlocking { exercise(201) }
+    @Test fun invalidatedDayStopsNextPartAfterSuccessfulRetry() = runBlocking { exercise(200) }
     @Test fun queuedPartContinues() = runBlocking { exercise(503) }
     @Test fun withdrawalStopsNextPart() = runBlocking {
         exercise(409, InstrumentationRegistry.getArguments().getString("coldStart"))
@@ -96,7 +97,8 @@ class PlaybackRecoveryDeviceTest {
                 server = FakeServer {
                     if (it.path != "/api/mobile/sessions") 503 to """{"code":"BUSY","message":"测试端暂时不能刷新"}"""
                     else when (code) {
-                        201 -> 201 to """{"ok":true,"status":"created"}"""
+                        201 -> 201 to """{"ok":true,"status":"accepted","profileVersion":2,"activeCourseRecordIds":["$a-1","$a-2"]}"""
+                        200 -> 200 to """{"ok":true,"status":"duplicate","staleCourse":false,"invalidatedCourses":[],"profileVersion":3,"activeCourseRecordIds":[]}"""
                         409 -> 409 to """{"ok":false,"code":"CONSENT_WITHDRAWN","message":"已撤回"}"""
                         else -> 503 to """{"ok":false,"code":"BUSY","message":"稍后重试"}"""
                     }
@@ -162,7 +164,15 @@ class PlaybackRecoveryDeviceTest {
         await(v, "第一部分自然播完") { v.screen.value == AppScreen.SUMMARY && bus.state.value.status == WorkoutPhaseStatus.COMPLETED }
         assertEquals(listOf(0), bus.state.value.playedEventIndices)
         inst.runOnMainSync { v.submitSummary(emptyList(), "正好", "", emptyMap(), continueNextPart = true) }
-        if (code == 409) {
+        if (code == 200) {
+            await(v, "同步成功但整天已作废") { !v.busy.value && v.screen.value == AppScreen.TODAY && !foreground() }
+            assertEquals("第 1 部分记录已保存并同步至服务端", v.message.value)
+            assertTrue(v.repo.db.pendingSessionDao().listAll().isEmpty())
+            assertTrue(v.repo.db.courseDao().listByProfile(a).none { it.status == "active" })
+            assertEquals(2, v.repo.db.courseDao().listByProfile(b).count { it.status == "active" })
+            assertEquals(WorkoutPhaseStatus.IDLE, bus.state.value.status)
+            assertNull(bus.pendingStartPayload)
+        } else if (code == 409) {
             await(v, "撤回停课") { !v.busy.value && v.screen.value == AppScreen.TODAY && !foreground() }
             assertEquals("已经撤回同意，第 1 部分记录留在本机", v.message.value)
             assertLocked(v)

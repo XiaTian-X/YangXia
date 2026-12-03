@@ -317,7 +317,15 @@ export function registerMobileRoutes(
       );
     }
 
-    return c.json({ ok: true, ...res }, res.status === "accepted" ? 201 : 200);
+    // 补传和幂等重试都要带回此刻可保留的课程行。原记录的 staleCourse 只代表首次入库时的状态。
+    // 正常写入已在事务内复核。重复请求也要按今天的规则检查一次。
+    if (res.status === "duplicate") ctx.templates.recheckProfile(db, profileId, ctx.now());
+    const meta = assertProfileAccess(db, actor, profileId, "read_basic");
+    const blocked = mobileConsent(db, ctx.templates.current(), actor, meta).blocked;
+    const activeCourseRecordIds = blocked ? [] : db
+      .prepare("SELECT id FROM courses WHERE profile_id = ? AND status = 'active' ORDER BY id")
+      .all(profileId).map(row => String(row.id));
+    return c.json({ ok: true, ...res, profileVersion: meta.version, activeCourseRecordIds }, res.status === "accepted" ? 201 : 200);
   });
 
   app.patch("/api/mobile/playback", async (c) => {

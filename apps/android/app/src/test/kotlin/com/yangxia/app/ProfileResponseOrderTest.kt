@@ -3,10 +3,57 @@ package com.yangxia.app
 import com.yangxia.app.data.ProfileResponseOrder
 import com.yangxia.app.data.SaveResult
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileResponseOrderTest {
+    @Test
+    fun 同步和今天交叠按档案版本核对_晚到的旧清单不能删新课或恢复旧课() {
+        val order = ProfileResponseOrder()
+        val sync = order.begin()
+        val old = order.begin(today = true)
+        val today = order.begin(today = true)
+        val current = setOf("新版")
+        assertEquals(current, today.acceptCourses(12, current))
+        assertNull(sync.acceptCourses(11, emptySet()))
+        assertNull(old.acceptCourses(10, setOf("旧版")))
+        assertTrue(today.stillActive("新版"))
+        assertFalse(today.stillActive("旧版"))
+        // 已经开始算时间轴的今天页，也得服从随后到达的限制。
+        order.begin().acceptCourses(13, emptySet())
+        assertFalse(today.stillActive("新版"))
+        // 已经没有交叠。恢复到较早的备份之后也可以重新取课。
+        assertEquals(current, order.begin(today = true).acceptCourses(2, current))
+    }
+
+    @Test
+    fun 同版交叠只能收紧_旧服务作废后等新刷新() {
+        val order = ProfileResponseOrder()
+        val late = order.begin(today = true)
+        order.begin().acceptCourses(2, setOf("B"))
+        assertEquals(setOf("B"), late.acceptCourses(2, setOf("A", "B")))
+        val inFlight = order.begin(today = true)
+        order.begin().acceptCourses(null, emptySet())
+        assertNull(inFlight.acceptCourses(3, setOf("A")))
+        assertFalse(late.stillActive("B"))
+        assertEquals(setOf("C"), order.begin(today = true).acceptCourses(4, setOf("C")))
+    }
+
+    @Test
+    fun 预计算明确作废优先于当时在途的清单_不影响同日新行() {
+        val order = ProfileResponseOrder()
+        val computing = order.begin(today = true)
+        computing.acceptCourses(2, setOf("旧课"))
+        val sync = order.begin()
+        val today = order.begin(today = true)
+        computing.invalidateCourses(setOf("旧课"))
+        assertEquals(emptySet<String>(), sync.acceptCourses(3, setOf("旧课")))
+        assertEquals(setOf("重发"), today.acceptCourses(4, setOf("旧课", "重发")))
+        assertFalse(computing.stillActive("旧课"))
+    }
+
     @Test
     fun 今天页先返回作废清单_迟到的有效清单不能覆盖_其他成员不受影响() {
         val order = ProfileResponseOrder()
