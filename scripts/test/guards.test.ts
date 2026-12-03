@@ -1,5 +1,5 @@
 // 仓库级的守门：Claude Code 的 git 命令拦截（.claude/hooks/guard-git.mjs）、提交前检查（.githooks/pre-commit）。
-// 两个仓库各有一份同样的脚本，这里也核对两份一致（模板仓库不在时跳过）。
+// 模板仓库在时核对共用的基础检查。主仓另有自托管和安卓检查。
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -119,8 +119,9 @@ describe("git 命令拦截", () => {
   for (const c of allowed) it(`放行：${JSON.stringify(c)}`, () => expect(check(c)).toBeNull());
 });
 
-const tpl = join(ROOT, "templates");
-describe.skipIf(!existsSync(join(tpl, ".git")))("两个仓库的守门脚本一致（主仓库保留模板全部基线并扩展自托管拦截）", () => {
+const { templatesDir } = await import(join(ROOT, "scripts/templates-path.mjs"));
+const tpl = templatesDir();
+describe.skipIf(!tpl || !existsSync(join(tpl, ".git")))("两仓共用的提交检查（主仓另有自托管规则）", () => {
   it(".claude/hooks/guard-git.mjs", () => {
     expect(readFileSync(join(tpl, ".claude/hooks/guard-git.mjs"), "utf8")).toBe(
       readFileSync(join(ROOT, ".claude/hooks/guard-git.mjs"), "utf8"),
@@ -138,6 +139,45 @@ describe.skipIf(!existsSync(join(tpl, ".git")))("两个仓库的守门脚本一�
     ]) {
       expect(tplHook).toContain(marker);
       expect(rootHook).toContain(marker);
+    }
+  });
+});
+
+describe("Git 忽略规则", () => {
+  it("新克隆能排除本地数据和构建产物，同时保留交付所需的样例和安卓资源", () => {
+    // 单独建库，只复制随仓库发布的规则，避免本机 .git/info/exclude 掩盖遗漏。
+    const dir = mkdtempSync(join(tmpdir(), "yangxia-ignore-"));
+    try {
+      expect(spawnSync("git", ["init", "-q"], { cwd: dir }).status).toBe(0);
+      for (const path of [".gitignore", "apps/android/.gitignore", "apps/android/app/.gitignore"]) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), readFileSync(join(ROOT, path)));
+      }
+      const ignored = [
+        "profiles/甲/档案.json", "templates/dist/manifest.json", ".claude/worktrees/临时/README.md",
+        "data/.env.example", "deploy/.env", "tmp/调试.json", "养夏_练习记录_2026-12-03_1800.json",
+        "甲-第1段-第1周-A日-第2部分.html", "第1段-第1周-A日.json", "baseline.json.gz",
+        "local/setup-code.txt", "local/withdrawals.jsonl", "local/master.key", "local/yangxia_backup_passphrase",
+        "local/backup.yxbackup", "local/custom.pre-restore-abc.bak", "local/custom.restore-abc.tmp",
+        "local/a.sqlite-journal", "local/a.db-wal", "local/a.sqlite3-shm",
+        "apps/android/.kotlin/cache", "apps/android/app/key.properties", "apps/android/local.properties",
+        "apps/android/app/build/tmp/a", "app.apk", "app.apk.idsig", "apps/web/dist/index.html",
+        "apps/sequencer/dist-e2e/index.html", "packages/course-core/dist/player-runtime.js",
+      ];
+      const keep = [
+        "deploy/.env.example", "package-lock.json", ".claude/settings.json", "apps/web/index.html",
+        "contracts/fixtures/data/plans.json", "contracts/fixtures/profiles/ok-a18-home.json",
+        "apps/android/gradle/wrapper/gradle-wrapper.jar", "apps/android/gradle.properties",
+        "apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/2.json",
+        "apps/android/app/src/main/assets/audio/audio_pcm.gz", "apps/android/app/src/main/assets/player-runtime.js",
+      ];
+      const result = spawnSync("git", ["-c", `core.excludesFile=${join(dir, "empty-excludes")}`, "check-ignore", "--stdin", "-z"], {
+        cwd: dir, encoding: "utf8", input: [...ignored, ...keep].join("\0") + "\0",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.split("\0").filter(Boolean)).toEqual(ignored);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -179,7 +219,18 @@ describe("提交前检查", () => {
       ".env",
       "id_ed25519",
       "训练.ics",
+      "甲-第1段-第1周-A日-第2部分.html",
       "data/yangxia.sqlite",
+      "data/.env.example",
+      "profiles/甲/.env.example",
+      "local/setup-code.txt",
+      "local/withdrawals.jsonl",
+      "local/yangxia_backup_passphrase",
+      "local/custom.pre-restore-abc.bak",
+      "local/custom.restore-abc.tmp",
+      "local/a.sqlite3-shm",
+      "local/a.db-journal",
+      "apps/android/key.properties",
       "yangxia.sqlite-wal",
       "backup.yxbackup",
       "master.key",
@@ -190,6 +241,6 @@ describe("提交前检查", () => {
     }
   });
   it("放行样例目录里的档案样例和普通文件", () => {
-    expect(run({ "contracts/fixtures/profiles/ok.json": JSON.stringify({ schema: PROFILE }), "README.md": "# x\n" }).code).toBe(0);
+    expect(run({ "contracts/fixtures/profiles/ok.json": JSON.stringify({ schema: PROFILE }), "README.md": "# x\n", "deploy/.env.example": "PORT=3000\n" }).code).toBe(0);
   });
 });
