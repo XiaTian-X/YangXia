@@ -1,8 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { unlinkSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
+import { fixtureTemplateDir } from "./fixture-templates.ts";
+import { MENU_PRODUCT, safetySection, ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
 import { RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
+import { TemplatesManager } from "../src/templates/manager.ts";
 import { createZipBuffer } from "../src/migrate/zip.ts";
 import { confirmAll,
   createTestServer,
@@ -30,6 +32,45 @@ async function initAdmin(s: TestServerHandle) {
 }
 
 describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）与换机可用加密备份", () => {
+  it("即使有真实模板也单独核对离线训练和菜单的告知、稳定期正文及重新加载", async () => {
+    const srv = await createTestServer();
+    servers.push(srv);
+    await initAdmin(srv);
+    const manager = await TemplatesManager.create(fixtureTemplateDir(join(srv.tempDir, "离线")));
+    const { id } = srv.ctx.getDb().prepare("SELECT id FROM users LIMIT 1").get() as { id: string };
+    await manager.reload(srv.ctx.getDb, { userId: id, sessionId: "fixture" });
+    const snap = manager.current();
+    const stable = "18-39岁-居家版（稳定期）";
+    expect(snap.plans?.products[stable]).toBeTruthy();
+    for (const name of [stable, "6-12岁-户外与游戏版（家长版）", MENU_PRODUCT]) {
+      expect(snap.listDocs()).toContain(name);
+      const md = snap.readDoc(name + ".md");
+      expect(snap.readProduct(name)).toEqual(md);
+      expect(safetySection(md!)).toEqual(safetySection(srv.ctx.templates.current().readProduct(name)!));
+      expect(safetySection(md!)).not.toBeNull();
+    }
+  });
+
+  it("重载候选缺正文时保留原快照，旧告知和训练单不会混读", async () => {
+    const srv = await createTestServer();
+    servers.push(srv);
+    const root = join(srv.tempDir, "候选");
+    const dir = join(root, "dist");
+    mkdirSync(join(dir, "data"), { recursive: true });
+    const src = srv.ctx.templates.current();
+    const product = src.manifest.products[0];
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...src.manifest, products: [product] }));
+    writeFileSync(join(dir, "data", "plans.json"), JSON.stringify(src.plans));
+    writeFileSync(join(dir, "data", "rules.json"), JSON.stringify(src.rules));
+    const file = join(dir, product.name + ".md");
+    writeFileSync(file, "当前正文");
+    const manager = await TemplatesManager.create(root);
+    unlinkSync(file);
+    await expect(manager.reload(srv.ctx.getDb, { userId: "test", sessionId: "test" })).rejects.toThrow(/缺少成品正文/);
+    expect(manager.current().readProduct(product.name)).toBe("当前正文");
+    expect(manager.current().readDoc(product.name + ".md")).toBe("当前正文");
+  });
+
   it("模板 SVG 返回 CSP sandbox + nosniff，拦截路径穿越", async () => {
     const srv = await createTestServer();
     servers.push(srv);

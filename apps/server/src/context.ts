@@ -46,13 +46,15 @@ export interface CreateServerContextOptions {
 export function createServerContext(opts: CreateServerContextOptions): ServerContext {
   let currentDb = opts.db;
   let restoring = false;
+  const now = opts.now ?? (() => new Date());
+  opts.templates.recheckAll(currentDb, now());
 
   return {
     config: opts.config,
     templates: opts.templates,
     masterKey: opts.masterKey,
     scrypt: opts.scrypt ?? DEFAULT_SCRYPT,
-    now: opts.now ?? (() => new Date()),
+    now,
     authLimiter: new RateLimiter(AUTH_LIMIT_POLICY),
     pairLimiter: new RateLimiter(PAIR_LIMIT_POLICY),
     setupLimiter: new RateLimiter(AUTH_LIMIT_POLICY),
@@ -68,8 +70,10 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
       restoring = true;
       try {
         if (opts.onRestoreDb) {
-          currentDb = opts.onRestoreDb(sqliteBytes, currentDb);
-          applyWithdrawals(currentDb, withdrawalsPath(opts.config.dataDir));
+          const candidate = opts.onRestoreDb(sqliteBytes, currentDb);
+          applyWithdrawals(candidate, withdrawalsPath(opts.config.dataDir));
+          opts.templates.recheckAll(candidate, now());
+          currentDb = candidate;
           return;
         }
         if (opts.config.dbPath === ":memory:") {
@@ -77,14 +81,18 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
         }
         // 1. 先关闭原连接，原子 rename 暂存原库为 .bak 并切入新库
         currentDb.close();
-        const staged = atomicStageRestoreSqliteFile(opts.config.dbPath, sqliteBytes);
+        let staged: ReturnType<typeof atomicStageRestoreSqliteFile> | undefined;
+        let candidate: DatabaseSync | undefined;
         try {
-          // 2. 打开并校验新库成功后再删除 .bak
-          currentDb = openServerDatabase(opts.config);
+          staged = atomicStageRestoreSqliteFile(opts.config.dbPath, sqliteBytes);
+          // 先重放撤回，再按当前规则复核，全部成功才开放取课。
+          candidate = openServerDatabase(opts.config);
+          opts.templates.recheckAll(candidate, now());
           staged.commit();
+          currentDb = candidate;
         } catch (err) {
-          // 3. 若打开新库失败，立刻回滚 .bak 并重开原库，确保服务永不处于悬空已关闭状态
-          staged.rollback();
+          candidate?.close();
+          staged?.rollback();
           currentDb = openServerDatabase(opts.config);
           throw err;
         }

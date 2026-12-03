@@ -1,9 +1,8 @@
 // 从真实模板生成测试样例（模板更新后重新运行）：
 //   node packages/course-core/test/make-fixtures.ts
-// 输出 contracts/fixtures/manifest.json（只留样例课程用到的成品和动作，红线规则全留）
-// 和 contracts/fixtures/products/<成品名>.md（只留样例课程原文、训练单出处原文所在的行），
-// 以及 contracts/fixtures/data/plans.json、rules.json（训练单只留 PLAN_PRODUCTS 这几份成品）、
-// motions.json（动图只留 MOTION_CLIPS 这几段，模板不在时测试和 e2e 用）。
+// 保留各份训练单和规则，正文只摘风险告知章节及课程核对所需的原文。
+// 动图只留 MOTION_CLIPS 这几段，模板不在时测试和 e2e 使用。
+import { safetySection } from "../src/consent.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadTemplates, requirePlans } from "../src/node.ts";
@@ -17,12 +16,9 @@ const courses = readdirSync(join(FIX, "courses"))
   .filter((f) => f.startsWith("ok-"))
   .map((f) => JSON.parse(readFileSync(join(FIX, "courses", f), "utf8")) as Course);
 
-// 训练单的离线样例只留这几份（导出、进度规则的测试用）；成品正文同时摘出训练单的出处原文
-const PLAN_PRODUCTS = ["18-39岁-居家版", "18-39岁-纯徒手版", "18-39岁-纯徒手版（稳定期）", "40-64岁-纯徒手版", "40-64岁-纯徒手版（稳定期）", "18-39岁-健身房版", "18-39岁-健身房版（稳定期）", "13-17岁-纯徒手版", "13-17岁-纯徒手版（稳定期）", "65岁以上-椅子辅助版", "65岁以上-椅子辅助版（稳定期）"];
+// 离线也要能建各年龄的档案、从起始期转稳定期、核对菜单与训练两种告知。
 const { plans, rules } = requirePlans(t);
-// 评估的测试还要 6–12 岁版（没有训练单，只用 manifest 里的成品信息）
-const EXTRA_PRODUCTS = ["6-12岁-户外与游戏版（家长版）", "18-39岁-超重与肥胖（附册）", "40-64岁-超重与肥胖（附册）"];
-const products = new Set([...courses.map((c) => c.source.product), ...PLAN_PRODUCTS, ...EXTRA_PRODUCTS]);
+const PLAN_PRODUCTS = Object.keys(plans.products);
 const exerciseIds = new Set(courses.flatMap((c) => c.blocks.flatMap((b) => b.items.map((i) => i.exercise))));
 for (const name of PLAN_PRODUCTS) {
   const p = plans.products[name];
@@ -36,10 +32,7 @@ const quotes = courses.flatMap((c) => c.blocks.flatMap((b) => b.items.flatMap((i
 const m = t.manifest;
 const manifest = {
   ...m,
-  products: m.products.filter((p) => products.has(p.name)),
-  exercises: m.exercises
-    .filter((e) => exerciseIds.has(e.id))
-    .map((e) => ({ ...e, used_in: e.used_in.filter((u) => products.has(u.product)) })),
+  exercises: m.exercises.filter(e => exerciseIds.has(e.id)),
 };
 delete (manifest as Record<string, unknown>).figures;
 // 官方参数只留评估要用的 BMI 切点（低体重、超重、肥胖）
@@ -47,14 +40,18 @@ delete (manifest as Record<string, unknown>).figures;
 writeFileSync(join(FIX, "manifest.json"), JSON.stringify(manifest, null, 1) + "\n");
 
 mkdirSync(join(FIX, "products"), { recursive: true });
-for (const name of products) {
-  if (EXTRA_PRODUCTS.includes(name)) continue;
-  const lines = (t.readProduct(name) ?? "").split("\n");
+for (const { name, phase } of m.products as (typeof m.products[number] & { phase?: string })[]) {
+  const text = t.readProduct(name);
+  if (!text) throw new Error("样例缺少成品正文：" + name);
+  const safety = safetySection(text);
+  if (!safety && phase !== "附册") throw new Error("样例缺少安全须知：" + name);
+  const lines = text.split("\n");
   // 原文所在的行；表格行再带上它的表头和分隔行（课程检查要靠表头判断那一格是第几周）
   const idx = new Set<number>();
   const qs = [...quotes, ...planQuotes(name)];
   lines.forEach((line, i) => {
-    if (!qs.some((q) => plain(line).includes(q))) return;
+    const normalized = plain(line);
+    if (!qs.some((q) => normalized.includes(q))) return;
     idx.add(i);
     if (!line.trim().startsWith("|")) return;
     let j = i - 1;
@@ -65,13 +62,19 @@ for (const name of products) {
     }
   });
   const keep = [...idx].sort((a, b) => a - b).map((i) => lines[i]);
-  writeFileSync(join(FIX, "products", `${name}.md`),
-    `<!-- 测试样例：从模板成品「${name}」摘出的原文行，由 packages/course-core/test/make-fixtures.ts 生成，不要手改 -->\n${keep.join("\n")}\n`);
+  // 注释和节选行放在告知章节外。测试与真实成品的告知版本必须相同。
+  const excerpt = [
+    "# 养夏测试样例 · " + name,
+    "仅供自动测试，由 make-fixtures.ts 生成，缺少完整正文，请勿照此训练。未经专业审核，不是医学建议，不能替代医生的判断。",
+    ...(safety ? [safety] : []),
+    ...(keep.length ? ["## 课程核对用的原文节选", keep.join("\n")] : []),
+  ].join("\n\n") + "\n";
+  if (safetySection(excerpt) !== safety) throw new Error("节选改变了安全须知：" + name);
+  writeFileSync(join(FIX, "products", name + ".md"), excerpt);
   console.log(`${name}：摘了 ${keep.length} 行`);
 }
 mkdirSync(join(FIX, "data"), { recursive: true });
-const planFix = { ...plans, products: Object.fromEntries(PLAN_PRODUCTS.map((n) => [n, plans.products[n]])) };
-writeFileSync(join(FIX, "data", "plans.json"), JSON.stringify(planFix) + "\n");
+writeFileSync(join(FIX, "data", "plans.json"), JSON.stringify(plans) + "\n");
 writeFileSync(join(FIX, "data", "rules.json"), JSON.stringify(rules, null, 1) + "\n");
 const MOTION_CLIPS = ["squat", "plank", "gym-farmer-walk"];
 if (!t.motions) {

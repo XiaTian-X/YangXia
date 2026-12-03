@@ -333,16 +333,18 @@ class YangXiaApiClient(
     private fun profileQuery(profileId: String?) = if (!profileId.isNullOrBlank()) mapOf("profileId" to profileId) else emptyMap()
 
     /** 要哪几条确认、这台手机能不能确认、告知全文。 */
-    suspend fun fetchConsents(serverUrl: String, token: String, profileId: String?): MobileConsentResponse {
-        val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), query = profileQuery(profileId), token = token)
+    suspend fun fetchConsents(serverUrl: String, token: String, profileId: String?, includeMenu: Boolean = false): MobileConsentResponse {
+        val query = if (includeMenu) profileQuery(profileId) + ("includeMenu" to "1") else profileQuery(profileId)
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), query = query, token = token)
         return json.decodeFromString(MobileConsentResponse.serializer(), raw)
     }
 
     /** 在手机上确认本人那一份；seenVersion 是看的那一版（看过以后变了，服务端不收）。 */
-    suspend fun confirmConsent(serverUrl: String, token: String, profileId: String?, kind: String, seenVersion: String): MobileConsentResponse {
+    suspend fun confirmConsent(serverUrl: String, token: String, profileId: String?, kind: String, seenVersion: String, scope: String = "训练"): MobileConsentResponse {
         val body = buildJsonObject {
             if (!profileId.isNullOrBlank()) put("profileId", profileId)
             put("kind", kind)
+            put("scope", scope)
             put("seenVersion", seenVersion)
         }.toString()
         val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), method = "POST", token = token, bodyJson = body)

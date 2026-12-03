@@ -1,5 +1,6 @@
 // 按训练单导出课程、按训练单和档案进度核对课程。只用 contracts/fixtures/（训练单是离线样例节选），模板仓库不在也会跑。
 import { describe, expect, it } from "vitest";
+import { buildSheet } from "../src/sheet.ts";
 import { checkCourse } from "../src/check.ts";
 import { baseTempo, checkPlanCourse, exportCourse, isStartCourse } from "../src/plan.ts";
 import type { Course } from "../src/types.ts";
@@ -121,6 +122,30 @@ describe("条件、器材、轮换、减量段", () => {
     const two = ex("18-39岁-健身房版", 2, "A", {}, { sessionsDone: 1 });
     expect(one.course!.source.picks).toEqual({ A6A7: "plank" });
     expect(two.course!.source.picks).toEqual({ A6A7: "dead-bug" });
+  });
+  it.each(["18-39岁-纯徒手版", "40-64岁-纯徒手版"])("%s 减量 B+C 仅文字也要按条件替换并写清数量", product => {
+    for (const value of [true, false, undefined]) {
+      const p = profile(product, 1, { conditions: value === undefined ? {} : { 高血压: value } });
+      p.segments[0].type = "减量";
+      const r = exportCourse({ plans, rules, manifest, profile: p, week: 1, day: "B+C" });
+      expect(r.course).toBeNull();
+      expect(r.issues.filter(i => i.level === "error")).toEqual([]);
+      expect(r.follow.some(f => f.name === "pike-pushup")).toBe(value === false);
+      expect(r.follow.some(f => /多做 1 组俯卧撑/.test(f.reason))).toBe(value !== false);
+      const sheet = buildSheet({ plans, rules, manifest, profile: p, assessments: [], sessions: [], reviewData: {} });
+      expect(sheet.text?.includes("多做 1 组俯卧撑")).toBe(value !== false);
+    }
+  });
+  it("旧版减量行缺高血压条件时停止给出派克提示", () => {
+    const product = "18-39岁-纯徒手版";
+    const p = profile(product, 1, { conditions: {} });
+    p.segments[0].type = "减量";
+    const old = clone(plans);
+    const row = old.products[product].rows.find(r => r.day === "B+C" && r.moves.includes("pike-pushup"))!;
+    row.condition = null;
+    const r = exportCourse({ plans: old, rules, manifest, profile: p, week: 1, day: "B+C" });
+    expect(r.issues.some(i => i.level === "error" && /更新模板/.test(i.message))).toBe(true);
+    expect(r.follow.some(f => f.name === "pike-pushup")).toBe(false);
   });
   it("减量段原文有歧义的那天：不出课程，整天照成品做", () => {
     const p = profile("18-39岁-纯徒手版", 1);

@@ -4,8 +4,18 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   ASSESS_FORMAT,
   advanceBlockedBy,
+  activeAddOns,
+  addOnIssues,
+  assessRules,
+  param,
+  productInfo,
   auditProfileBundle,
   buildAssessContext,
+  checkRecord,
+  checkSheet,
+  courseTimeIssues,
+  sheetMark,
+  doctorNeed,
   cleanText,
   collectProgressIssues,
   currentSegment,
@@ -22,7 +32,7 @@ import {
   exportCourse,
   followOfPart,
   nextSegmentOptions,
-  trainingExportFor,
+  dayContext,
   trainingWeekOf,
   nextWeekEntry,
   nextWeekGoalRevert,
@@ -68,6 +78,104 @@ function currentWeekStart(profile: Obj): string | null {
   return typeof last?.start === "string" ? last.start : null;
 }
 
+// 只从事务开始时已保存的事实保留历史依据。整档替换和复盘附带的修改也走这里。
+export function retainConditionHistory(bundle: Bundle, before: Obj, t: TemplatesSnapshot, now: Date, save?: (path: string, raw: Obj) => void) {
+  const after = bundle.profile;
+  const old = before.conditions ?? {}, next = after.conditions ?? {};
+  const today = dateInZone(now, after.timezone ?? before.timezone);
+  delete after.boneKnownSince;
+  if (after.age === "a40" && next.骨质疏松 === true) {
+    if (old.骨质疏松 !== true) after.boneKnownSince = today;
+    else if (before.boneKnownSince) after.boneKnownSince = before.boneKnownSince;
+  }
+
+  if (old.高血压 === false && next.高血压 !== false) {
+    // 只给确实需要原上限的旧测量保留依据。低于上限的旧测量可能来自更早的其他条件。
+    const rules = assessRules(t.rules);
+    const segments: Obj[] = before.segments ?? [];
+    for (const file of bundle.assessments) {
+      const seg = file.raw.segment ? segments.find(s => s.n === file.raw.segment) : segments[0];
+      const code = productInfo(t.manifest, file.raw.product ?? seg?.product ?? before.product)?.code;
+      const cap = rules && code ? param(rules.assess, "高血压静蹲上限", code)?.number : undefined;
+      if (cap !== undefined && Array.isArray(file.raw.tests) && file.raw.tests.some((x: Obj) => x?.id === "wallsit-test" && x.value > cap)) {
+        file.raw.wallSitWithoutHypertension = true;
+        save?.(file.name, file.raw);
+      }
+    }
+  }
+
+  if (!Array.isArray(after.addOnLog)) return;
+  const prior: Obj[] = Array.isArray(before.addOnLog) ? before.addOnLog : [];
+  const lostCompany = old.家里没有别人 === false && next.家里没有别人 !== false;
+  const fresh: Obj[] = [];
+  after.addOnLog = after.addOnLog.map((entry: Obj) => {
+    if (!entry || typeof entry !== "object") return entry;
+    const e = { ...entry };
+    delete e.hadCompany;
+    const prev = prior.find(x => x.date === e.date && x.item === e.item && x.action === e.action);
+    if (!prev) fresh.push(e);
+    if (prev && e.action === "加" && e.item === "step" && (prev.hadCompany || lostCompany)) e.hadCompany = true;
+    return e;
+  });
+  const ctx = buildAssessContext(bundle, t, { now });
+  if (lostCompany && activeAddOns(ctx, today).includes("step")) {
+    after.addOnLog.push({ date: today, action: "减", item: "step", why: "家里有人这一项不再满足，去掉上下台阶" });
+    after.addOnLog.sort((a: Obj, b: Obj) => String(a?.date).localeCompare(String(b?.date)));
+  }
+  // 同日只能在已知不适之前加。后来才练出不适不能倒查当天较早的合法操作。
+  if (fresh.length) {
+    const issues = addOnIssues(ctx, { newEntries: fresh });
+    if (issues.length) throw new AppError(422, "PROFILE_VALIDATION_FAILED", "加项未通过规则校验", { issues });
+  }
+}
+
+function updateConditionHistory(db: DatabaseSync, id: string, before: Obj, after: Obj, t: TemplatesSnapshot, now: Date) {
+  const bundle = loadProfileState(db, id, { profile: after }).bundle;
+  retainConditionHistory(bundle, before, t, now, (path, raw) => {
+    db.prepare("UPDATE assessments SET assessment_json = ? WHERE profile_id = ? AND logical_path = ?").run(JSON.stringify(raw), id, path);
+  });
+}
+
+// 推进前用已保存的周次检查最新记录。候选档案里这一周已变成历史，会误把新证据当成推进后补传。
+export function checkBeforeAdvance(db: DatabaseSync, id: string, before: Obj, after: Obj, t: TemplatesSnapshot, now: Date) {
+  const last = Array.isArray(before.segments) ? before.segments.at(-1) : null;
+  if (!last || last.week !== 1 || (currentWeekStart(after) === last.start && after.segments.at(-1)?.week === 1)) return;
+  const ctx = buildAssessContext(loadProfileState(db, id).bundle, t, { now });
+  const issues = onlyErrors(ctx.assessments
+    .filter(a => a.raw.kind === "培训" && a.raw.start === last.start && a.raw.segment === last.n)
+    .flatMap(a => checkRecord(ctx, a, last.product, false)));
+  if (issues.length) throw new AppError(422, "MASTERY_CHANGED", "本周掌握评估与最新记录不符，请先重新评估", { issues });
+}
+
+// 服务端生成的计划失效时只转历史。声明、红线和非计划文档仍由整档检查，CLI 的逐字核对不变。
+type Bundle = Parameters<typeof auditProfileBundle>[0];
+function expiredSheets(bundle: Bundle, t: TemplatesSnapshot, now: Date) {
+  const plans = bundle.docs.filter(d => d.kind === "plan" && !d.archived && !d.legacyReadonly && sheetMark(d.text));
+  if (!plans.length) return [];
+  const ctx = buildAssessContext(bundle, t, { now });
+  const paused = !doctorNeed(ctx).ok;
+  return plans.filter(d => paused || checkSheet(ctx, d.name, d.text).length > 0);
+}
+
+export function forMutation(bundle: Bundle, t: TemplatesSnapshot, now: Date): Bundle {
+  const expired = new Set(expiredSheets(bundle, t, now));
+  return {
+    ...bundle,
+    courses: bundle.courses.filter(c => c.archived),
+    docs: bundle.docs.map(d => expired.has(d) ? { ...d, legacyReadonly: true } : d),
+  };
+}
+
+function retireExpiredSheets(db: DatabaseSync, id: string, bundle: Bundle, t: TemplatesSnapshot, now: Date) {
+  const expired = expiredSheets(bundle, t, now);
+  for (const d of expired) {
+    const oldPath = d.name.replace(/\.md$/, "") + "-历史-" + newId() + ".md";
+    db.prepare("UPDATE documents SET legacy_path = ?, readonly_legacy = 1, updated_at = ? WHERE profile_id = ? AND doc_type = 'plan' AND legacy_path = ?")
+      .run(oldPath, now.toISOString(), id, d.name);
+  }
+  return expired.length;
+}
+
 function diffTopKeys(before: Obj, after: Obj): string[] {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   const changed: string[] = [];
@@ -101,25 +209,22 @@ export function invalidateAffectedCoursesInTx(
   profileId: string,
   templates: TemplatesSnapshot,
   now: Date,
+  stats?: { retiredSheets: number },
 ): InvalidatedCourse[] {
   const state = loadProfileState(db, profileId);
+  const retired = retireExpiredSheets(db, profileId, state.bundle, templates, now);
+  if (stats) stats.retiredSheets = retired;
   if (!state.activeCourseItems.length) return [];
-  const invalid = detectInvalidatedCourses(state.bundle, templates, state.activeCourseItems, { now });
-  if (!invalid.length) return [];
-
-  const byName = new Map(state.activeCourseItems.map((c) => [c.name, c.rowId]));
-  const byRow = new Map(state.activeCourseItems.map((c) => [c.rowId, c]));
-  const nowIso = now.toISOString();
-  const out: InvalidatedCourse[] = [...invalid];
+  // 旧库或拆课的展示文件名可能相同。只用行 ID 定位，把数据库实际改过的每一行各报告一次。
+  const candidates = state.activeCourseItems.map(c => ({ ...c, name: c.rowId }));
+  const invalid = detectInvalidatedCourses(state.bundle, templates, candidates, { now });
+  const byRow = new Map(state.activeCourseItems.map(c => [c.rowId, c]));
+  const out: InvalidatedCourse[] = [];
   for (const inv of invalid) {
-    const rowId = byName.get(inv.name);
-    if (!rowId) continue;
-    // 拆成几部分的只有一部分核对不过（比如模板改动只碰到第 2 部分）：整天一起作废，跟着作废的几部分也列进清单
-    for (const id of invalidateCourseDayInTx(db, profileId, rowId, inv.reason, nowIso)) {
-      const item = byRow.get(id);
-      if (item && !out.some((x) => x.name === item.name)) {
-        out.push({ name: item.name, courseId: String((item.raw as Obj)?.id ?? ""), reason: `同一天拆成几部分的另一部分作废了：${inv.reason}` });
-      }
+    for (const id of invalidateCourseDayInTx(db, profileId, inv.name, inv.reason, now.toISOString())) {
+      const item = byRow.get(id)!;
+      const reason = id === inv.name ? inv.reason : "同一天拆成几部分的另一部分作废了：" + inv.reason;
+      out.push({ name: item.name, courseId: String(item.raw.id ?? ""), reason });
     }
   }
   return out;
@@ -137,7 +242,7 @@ function uniqueSessionPath(db: DatabaseSync, profileId: string, suggested: strin
   return `${stem}_${newId().slice(0, 8)}.json`;
 }
 
-function uniqueAssessmentPath(db: DatabaseSync, profileId: string, date: string, kind: string, preferred?: string): string {
+export function uniqueAssessmentPath(db: DatabaseSync, profileId: string, date: string, kind: string, preferred?: string): string {
   const base = preferred && /^评估\/[0-9]{4}-[0-9]{2}-[0-9]{2}-[\u4e00-\u9fa5a-zA-Z0-9_-]+\.json$/.test(preferred)
     ? preferred
     : `评估/${date}-${kind}.json`;
@@ -189,6 +294,10 @@ export function createProfileOp(
     throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${tz}`);
   }
   profile.timezone = tz;
+  delete profile.boneKnownSince;
+  if (Array.isArray(profile.addOnLog) && profile.addOnLog.some((e: Obj) => e?.hadCompany !== undefined)) {
+    throw new AppError(422, "PROFILE_VALIDATION_FAILED", "新建档案不能带历史加项条件");
+  }
   // 阶段 9：新建的档案都写培训期截止点（一律是建档那天，客户端、助手带的值不算：挪到以后就跳过了培训期），
   // 第一段照规则判定（没写的；v1.0.0 导入的旧档案不走这里，整份按没有培训期）
   if (!trainingRules(templates.rules, templates.plans)) delete profile.trainingSince;
@@ -342,7 +451,7 @@ export function auditProfileForMutation(
   now: Date,
 ): Issue[] {
   const issues = auditProfileBundle(
-    { ...bundle, courses: bundle.courses.filter((c) => c.archived) },
+    forMutation(bundle, templates, now),
     templates,
     { now },
   );
@@ -399,6 +508,8 @@ export function updateProfileOp(
       nextMemberUserId = input.memberUserId;
     }
 
+    updateConditionHistory(db, profileId, before, candidate, templates, now);
+    checkBeforeAdvance(db, profileId, before, candidate, templates, now);
     const state = loadProfileState(db, profileId, { profile: candidate });
     state.bundle.timeZone = nextTz;
     // 在改档案本身的门禁中，旧活跃课程（如刚刚降级或改筛查导致的过重旧课）将由下方 detectInvalidatedCourses 自动作废，
@@ -533,7 +644,7 @@ export function submitAssessmentOp(
       extraAssessments: [{ name: logicalPath, raw: finalRecord }],
     });
     const fullAudit = auditProfileBundle(
-      { ...nextState.bundle, courses: nextState.bundle.courses.filter((c) => c.archived) },
+      forMutation(nextState.bundle, templates, now),
       templates,
       { now },
     );
@@ -629,6 +740,8 @@ export function submitReviewOp(
       candidateProfile.segments = [...baseSegs, nextEntry];
     }
 
+    updateConditionHistory(db, profileId, beforeProfile, candidateProfile, templates, now);
+    checkBeforeAdvance(db, profileId, beforeProfile, candidateProfile, templates, now);
     const segMatch = (Array.isArray(beforeProfile.segments) ? beforeProfile.segments : []).find(
       (s: Obj) => s.start === input.startDate && s.week === input.week,
     );
@@ -688,7 +801,7 @@ export function submitReviewOp(
       }
     }
     const auditIssues = auditProfileBundle(
-      { ...state.bundle, courses: state.bundle.courses.filter((c) => c.archived) },
+      forMutation(state.bundle, templates, now),
       templates,
       { now },
     );
@@ -817,6 +930,7 @@ export function generatePlanSheetOp(
     const seg = currentSegment(state.bundle.profile);
     const weekStart = currentWeekStart(state.bundle.profile);
     const nowIso = now.toISOString();
+    retireExpiredSheets(db, profileId, state.bundle, templates, now);
     const existing = db
       .prepare("SELECT id, week_start FROM documents WHERE profile_id = ? AND legacy_path = ?")
       .get(profileId, res.file) as { id: string; week_start: string | null } | undefined;
@@ -1042,6 +1156,8 @@ export function publishCourseOp(
        WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'`,
     ).run(nowIso, profileId, segN, input.week, input.day, halfInt);
 
+    const publishedLog = state.bundle.profile.progressLog ?? [];
+    const progressHash = sha256Hex(JSON.stringify(publishedLog));
     const rows = envelopes.map((env, i) => {
       const part = i + 1;
       const recordId = newId();
@@ -1050,8 +1166,8 @@ export function publishCourseOp(
       db.prepare(
         `INSERT INTO courses
           (id, profile_id, course_id, segment, week, day, half, part, parts, status, legacy_path, course_json, follow_json, notes_json, checks_json,
-           template_version, template_hash, motion_hashes_json, snapshot_hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           template_version, template_hash, motion_hashes_json, snapshot_hash, progress_count, progress_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         recordId,
         profileId,
@@ -1072,6 +1188,8 @@ export function publishCourseOp(
         env.templateHash,
         JSON.stringify(env.motionHashes),
         snapshotHash,
+        publishedLog.length,
+        progressHash,
         nowIso,
         nowIso,
       );
@@ -1589,7 +1707,7 @@ export function submitMobileSessionOp(
     const postState = loadProfileState(db, profileId);
     const conflictIssues = onlyErrors(collectProgressIssues(postState.bundle, templates, { now }));
 
-    const invalidatedMap = new Map<string, InvalidatedCourse>();
+    const invalidatedCourses: InvalidatedCourse[] = [];
     if (hasSymptoms === 1 || conflictIssues.length > 0) {
       const reason =
         hasSymptoms === 1
@@ -1600,16 +1718,12 @@ export function submitMobileSessionOp(
           db.prepare(
             "UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'",
           ).run(reason, nowIso, ac.id);
-          invalidatedMap.set(ac.id, { name: ac.legacy_path ?? ac.id, courseId: ac.course_id, reason });
+          invalidatedCourses.push({ name: ac.legacy_path ?? ac.id, courseId: ac.course_id, reason });
         }
       }
     }
-    for (const inv of invalidateAffectedCoursesInTx(db, profileId, templates, now)) {
-      if (![...invalidatedMap.values()].some((x) => x.name === inv.name)) {
-        invalidatedMap.set(inv.name, inv);
-      }
-    }
-    const invalidatedCourses = [...invalidatedMap.values()];
+    // 第二次只取仍活跃的行，两个结果不会重复。不同的课可能共用一个旧展示文件名。
+    invalidatedCourses.push(...invalidateAffectedCoursesInTx(db, profileId, templates, now));
 
     const hasConflict = conflictIssues.length > 0 ? 1 : meta.has_conflict;
     const conflictJson =
@@ -1666,7 +1780,7 @@ export function trainingWeekNow(db: DatabaseSync, templates: TemplatesSnapshot, 
 }
 
 /** 排课页每天的预览（阶段 9，设计稿"排课：一天拆成几部分"）：按现在这一周、默认轮换、整量估算多长，要不要拆、拆成几部分各有哪些动作。 */
-export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date()): Record<string, DayPreview> {
+export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), choice?: { day: string; half?: boolean; picks?: Record<string, string> }): Record<string, DayPreview> {
   const out: Record<string, DayPreview> = {};
   if (!templates.plans || !templates.rules) return out;
   const state = loadProfileState(db, profileId);
@@ -1675,15 +1789,15 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
   const plan = templates.plans.products[String(seg?.product ?? p.product ?? "")];
   if (!seg || !plan) return out;
   const ctx = buildAssessContext(state.bundle, templates, { now });
-  const training = trainingExportFor(ctx, seg.week);
+  if (!doctorNeed(ctx).ok || courseTimeIssues(ctx).some(i => i.level === "error")) return out;
   // 动作编号换成中文名（和交给手机的信封同一种说法）
   const ids = templates.manifest.exercises.map((e) => e.id).sort((a, b) => b.length - a.length);
   const named = (x: string) => ids.reduce((acc, id) => (acc.includes(id) ? acc.split(id).join(templates.manifest.exercises.find((e) => e.id === id)!.short || templates.manifest.exercises.find((e) => e.id === id)!.name) : acc), x);
   const minutesOf = (c: Course) => Math.ceil(estimateCourseSeconds(c) / 60);
   const movesOf = (c: Course) => c.blocks.flatMap((b) => b.items.map((it) => it.name));
-  for (const day of [...new Set(plan.rows.map((r) => r.day))]) {
+  for (const day of choice ? [choice.day] : [...new Set(plan.rows.map((r) => r.day))]) {
     try {
-      const r = exportCourse({ plans: templates.plans, rules: templates.rules, manifest: templates.manifest, profile: p, week: seg.week, day, training });
+      const r = exportCourse({ plans: templates.plans, rules: templates.rules, manifest: templates.manifest, profile: p, week: seg.week, day, half: choice?.half, picks: choice?.picks, ...dayContext(ctx, seg.week, day) });
       if (!r.course) continue;
       const parts = r.parts ?? null;
       out[day] = {

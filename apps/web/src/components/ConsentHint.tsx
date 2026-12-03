@@ -15,7 +15,7 @@ export function ConsentHint({ profile, agent, onNavigate }: {
     return <div class="banner warn" role="status"><strong>还有告知没确认：不出课、不出计划单</strong><span>请{profile.age === "a06" ? "监护人" : profile.age === "a13" ? "监护人和本人" : "本人"}看完、自己确认（缺健康信息的，助手也先停用）。周复盘、触发评估、练习记录照常。</span>{go}</div>;
   }
   if (agent && profile.consentMissing > 0) {
-    return <div class="banner info" role="status"><strong>健康信息要重新确认：这份档案的助手先停用</strong><span>大模型服务商换了，发给谁变了。课照常出、照常练。</span>{go}</div>;
+    return <div class="banner info" role="status"><strong>健康信息要重新确认：这份档案的助手先停用</strong><span>健康信息告知有更新，请核对记录哪些信息、发给谁。单独这项更新不影响训练。</span>{go}</div>;
   }
   return null;
 }

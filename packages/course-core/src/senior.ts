@@ -2,7 +2,7 @@
 // 医生同意（addClear）以后，一轮的第 1 周最多加一项（addOnLog），训练单不动、导出时按 rules.stable.addOns 改坐站起的上限或组数。
 // 设计值 A65_ADD_ONE、A65_ADD_REPS、A65_ADD_CLEAR；摔倒、头晕的轮末处理在 assess.ts（A65_STABLE_FALL）。
 import { type AssessContext, assessRules, cycleHold, param, productInfo } from "./assess.ts";
-import { addDays } from "./date.ts";
+import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
 import { clearValid } from "./goals.ts";
 import { type AddOnDef, addOnDefs, addOnsFromLog, roundWeek } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
@@ -23,7 +23,7 @@ export function validateAddFields(p: Obj): Issue[] {
     err("addClear", "addClear 是 [{ date, items }]：医生说可以照这份计划一轮加一项的那天、同意的那几项（加项 ID），按日期从早到晚，续了就加一项");
   }
   if (p.addOnLog !== undefined && !(Array.isArray(p.addOnLog) && p.addOnLog.every((e: Obj) => isObj(e) && typeof e.date === "string" && DATE.test(e.date)
-    && typeof e.item === "string" && ACTIONS.includes(e.action) && typeof e.why === "string" && e.why.trim() !== "" && Object.keys(e).every((k) => ["date", "item", "action", "why"].includes(k))) && sorted(p.addOnLog))) {
+    && typeof e.item === "string" && ACTIONS.includes(e.action) && typeof e.why === "string" && e.why.trim() !== "" && (e.hadCompany === undefined || (e.hadCompany === true && e.action === "加" && e.item === "step")) && Object.keys(e).every((k) => ["date", "item", "action", "why", "hadCompany"].includes(k))) && sorted(p.addOnLog))) {
     err("addOnLog", "addOnLog 是 [{ date, item, action: 加 / 减, why }]：哪天加了 / 减了哪一项、规则上的理由（如\"上一轮 11 练、没有不适\"），按日期从早到晚；清零、失效由命令算，不用写");
   }
   return out;
@@ -68,6 +68,45 @@ export function activeAddOns(ctx: AssessContext, date: string): string[] {
   return on;
 }
 
+/** 导出供现在练的课。旧周仅保留到今天仍连续有效的项，周中减量当天生效。 */
+export function currentAddOns(ctx: AssessContext, start: string): string[] {
+  const today = dateInZone(ctx.now ?? new Date(), resolveTimeZone(ctx.timeZone, ctx.profile));
+  const list = ss(ctx);
+  const entry = list.find(s => s.start === start);
+  if (!inAddStable(ctx, entry)) return [];
+  const defs = addOnDefs(ctx.rules, famOf(ctx, entry!)!);
+  const end = addDays(start, 6);
+  const day = today < start ? start : today > end ? end : today;
+  const was = activeAddOns(ctx, day);
+  const [from, to] = day < today ? [day, today] : [today, day];
+  return activeAddOns(ctx, today).filter(item => {
+    const cond = defs.find(d => d.id === item)?.requires;
+    if (cond && ctx.profile.conditions?.[cond.name] !== cond.value) return false;
+    return was.includes(item) && !(ctx.profile.addOnLog ?? []).some((e: Obj) =>
+      e.item === item && e.date > from && e.date <= to);
+  });
+}
+
+// 一轮内的重练仍属于同一轮。只有周汇总时，不能用这周后来出现的不适倒查周初的合法加项。
+function troubleThisRound(ctx: AssessContext, entry: SegmentEntry, day: string, includeToday = false): boolean {
+  const weeks = ss(ctx).filter(s => s.n === entry.n && s.week - roundWeek(s.week) === entry.week - roundWeek(entry.week));
+  const start = weeks[0]?.start;
+  if (!start) return false;
+  const between = (d: string) => d >= start && (includeToday ? d <= day : d < day);
+  if (weeks.some(s => {
+    const rv = ctx.reviewData[reviewDataName(s)];
+    return between(addDays(s.start, 6)) && !!rv && (rv.symptoms === true || rv.falls > 0 || rv.nearFalls > 0 || rv.dizzy > 0);
+  })) return true;
+  const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
+  if (ctx.sessions.some(({ raw: r }) => (r?.symptoms?.pain || r?.symptoms?.dizzy || r?.symptoms?.chest)
+    && Number.isFinite(Date.parse(r.startedAt)) && between(dateInZone(new Date(r.startedAt), tz)))) return true;
+  return ctx.assessments.some(a => hasReason(a, "摔倒") &&
+    (Array.isArray(a.raw.eventDates) ? a.raw.eventDates : [a.raw.eventDate ?? a.raw.date]).some(between));
+}
+
+export const STEP_CONDITION = "本次上下台阶陪同";
+export const STEP_HINT = "10 号上下台阶照成品做。每次都要家人在旁边，没有或没确认就不做这一项。";
+
 /**
  * 某一轮（稳定期里第 1 周那一项的下标 k）前面那一轮的 4 周：这一段的前 4 个周次，第 1 周的是上一段最后 4 个周次。
  * 训练数每个周次只算最后一份复盘（每周不超过排的次数）；摔倒头晕不适每一份都算（重复的周）。
@@ -98,7 +137,7 @@ function prevRound(ctx: AssessContext, k: number): { trainings: number; trouble:
 }
 
 /** 档案目录里加项的核对（profile check、导出之前都跑）：每一条"加""减"按 3.3 的条件重放。 */
-export function addOnIssues(ctx: AssessContext): Issue[] {
+export function addOnIssues(ctx: AssessContext, opts?: { newEntries: Obj[] }): Issue[] {
   const out: Issue[] = [];
   const p = ctx.profile;
   const list = ss(ctx);
@@ -114,13 +153,17 @@ export function addOnIssues(ctx: AssessContext): Issue[] {
     const defs = addOnDefs(ctx.rules, code);
     const def = defs.find((d) => d.id === e.item);
     if (!def) { err(i, `加项「${e.item}」不认识（有：${defs.map((d) => d.id).join("、")}）`); return; }
-    const before = activeAddOns(ctx, prevDay(e.date));
+    // 同日可以先加再减。只回放这条之前的日志，不能把本次减项也算进去。
+    const prior = { ...ctx, profile: { ...p, addOnLog: log.slice(0, i) } };
+    const before = activeAddOns(prior, e.date);
     if (e.action === "减") {
-      if (!activeAddOns(ctx, e.date).includes(e.item) && !before.includes(e.item)) err(i, `「${e.item}」${e.date} 没有加着，不用减`);
+      if (!before.includes(e.item) && !activeAddOns(prior, prevDay(e.date)).includes(e.item)) err(i, '「' + e.item + '」' + e.date + ' 没有加着，不用减');
+      else if (log.slice(0, i).some(x => x.item === e.item && x.action === "减" && x.date === e.date)) err(i, "同一天同一项只减一次");
       return;
     }
     // 加：只在一轮的第 1 周；上一轮 ≥ 10 练、没有摔倒头晕不适；有效的医生同意（这一项）；一轮一项；二选一；要条件
     if (roundWeek(s.week) !== 1) { err(i, `只在一轮的第 1 周加（${e.date} 是这一段第 ${s.week} 周、这一轮第 ${roundWeek(s.week)} 周）`); return; }
+    if (troubleThisRound(ctx, s, e.date, opts?.newEntries.includes(e))) err(i, "这一轮已经有不适、摔倒、差点摔倒或头晕，重练也不再加项，可以减");
     const pr = prevRound(ctx, k);
     if (pr.missing) err(i, "上一轮 4 周的复盘数据不全：先补上，才知道能不能加");
     else if (pr.trainings < 10) err(i, `上一轮只练了 ${pr.trainings} 次：上一轮完成 ≥ 10 次才能加一项`);
@@ -140,7 +183,10 @@ export function addOnIssues(ctx: AssessContext): Issue[] {
     if (before.includes(e.item)) err(i, `「${e.item}」已经加着了`);
     const rival = def.group ? defs.find((d) => d.group === def.group && d.id !== def.id && before.includes(d.id)) : undefined;
     if (rival) err(i, `「${e.item}」和「${rival.id}」只能选一种（${def.group}）`);
-    if (def.requires && p.conditions?.[def.requires.name] !== def.requires.value) {
+    // 换段、看医生或同意失效也能清零。历史记录只在当时的条件有依据且该次加项已经结束时保留。
+    const today = dateInZone(ctx.now ?? new Date(), resolveTimeZone(ctx.timeZone, p));
+    const ended = e.date <= today && !activeAddOns(ctx, today).includes(e.item);
+    if (def.requires && p.conditions?.[def.requires.name] !== def.requires.value && !(ended && e.hadCompany === true)) {
       err(i, `「${e.item}」要条件「${def.requires.name}」记了"${def.requires.value ? "是" : "否"}"（没确认的不能加）`);
     }
   });
@@ -160,13 +206,15 @@ export function addOnSheetLines(ctx: AssessContext, index: number): string[] {
   if (!inAddStable(ctx, s)) return [];
   const code = famOf(ctx, s)!;
   const defs = addOnDefs(ctx.rules, code);
-  const on = activeAddOns(ctx, s.start);
-  const name = (d: AddOnDef) => d.quotes.find((q) => !q.section.startsWith("下一轮的方向"))?.text ?? d.id;
+  const on = currentAddOns(ctx, s.start);
+  const name = (d: AddOnDef) => d.id === "step" ? "10 号上下台阶（" + (d.requiresEachTime ?? "每次都有家人在旁边") + "）" : d.quotes.find((q) => !q.section.startsWith("下一轮的方向"))?.text ?? d.id;
   const lines = ["## 加一项", ""];
   lines.push(on.length ? `- 现在加着的：${defs.filter((d) => on.includes(d.id)).map(name).join("；")}。` : "- 现在没有加项：照第五章训练单第 4 周那一列练。");
-  for (const d of defs.filter((x) => on.includes(x.id) && x.kind === "follow")) lines.push(`- ${name(d)}：照成品做（课程里不出这一项），做之前照第七章确认。`);
+  for (const d of defs.filter((x) => on.includes(x.id) && x.kind === "follow")) lines.push(d.id === "step" ? "- " + STEP_HINT : `- ${name(d)}：照成品做（课程里不出这一项），做之前照第七章确认。`);
   lines.push("- 哪一周觉得吃力：退回第 3 周的扶法、站法，或者去掉最近加的那一项（周复盘时记一条\"减\"）。");
-  if (roundWeek(s.week) === 1) lines.push("- 这一周是一轮的第 1 周：上一轮完成 ≥ 10 次、没有摔倒头晕不适、医生同意过的，可以加一项（一轮最多一项）。");
+  const today = dateInZone(ctx.now ?? new Date(), resolveTimeZone(ctx.timeZone, ctx.profile));
+  if (troubleThisRound(ctx, s, today, true)) lines.push("- 这一轮已有不适、摔倒、差点摔倒或头晕，剩下时间不再加项，可以减。");
+  else if (roundWeek(s.week) === 1) lines.push("- 这一周是一轮的第 1 周：上一轮完成 ≥ 10 次、没有摔倒头晕不适、医生同意过的，可以加一项（一轮最多一项）。");
   lines.push("");
   return lines;
 }

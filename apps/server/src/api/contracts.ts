@@ -78,6 +78,7 @@ export interface ConsentStatus {
 
 /** 撤回并删除之前给人看的：会连带什么。 */
 export interface WithdrawPreview {
+  scopeHash: string;
   /** 绑定这份档案的手机几台。 */
   devices: number;
   memberUsername: string | null;

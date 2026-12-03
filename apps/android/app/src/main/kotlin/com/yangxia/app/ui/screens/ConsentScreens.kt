@@ -107,10 +107,11 @@ fun ConsentScreen(
     error: String?,
     onConfirm: () -> Unit,
     onBack: () -> Unit,
+    profileId: String = profileCode,
 ) {
     BackHandler(onBack = onBack)
     // 每一条从头来：滚动位置、看没看到底、勾没勾都跟着这一条
-    androidx.compose.runtime.key(step) {
+    androidx.compose.runtime.key(profileId, step, mode) {
     val scroll = rememberScrollState()
     var end by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf(false) }
@@ -126,7 +127,7 @@ fun ConsentScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    listOf(profileCode, if (mode == ConsentMode.READ) "再看一遍" else "练之前先看完", if (total > 1) "第 ${index + 1} 条，共 $total 条" else null).filterNotNull().joinToString(" · "),
+                    listOf(profileCode, if (mode == ConsentMode.READ) "再看一遍" else if (step.scope == "菜单") "排菜单时用" else "练之前先看完", if (total > 1) "第 ${index + 1} 条，共 $total 条" else null).filterNotNull().joinToString(" · "),
                     fontSize = 13.sp, color = YangXiaColors.Ink2, modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 44.dp)) { Text(if (mode != ConsentMode.READ) "以后再看" else if (index + 1 < total) "看下一条" else "返回", fontSize = 14.sp, color = YangXiaColors.Ink2) }
@@ -173,7 +174,7 @@ fun ConsentScreen(
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("consent-ok"),
-                ) { Text(if (busy) "正在记…" else if (index + 1 < total) "确认，看下一条" else "确认，去看今天的课", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                ) { Text(if (busy) "正在记…" else if (step.scope == "菜单") "确认菜单须知，返回设置" else if (index + 1 < total) "确认，看下一条" else "确认，去看今天的课", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             }
         }
     }
@@ -213,7 +214,8 @@ fun ConsentGateCard(gate: TodayGate, status: ConsentStatusDto, profileCode: Stri
         }
         TodayGate.WITHDRAWN -> Panel(bg = YangXiaColors.DangerSoft, line = Color(0xFFF0C9C1)) {
             Text("已经撤回同意", fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Black, color = Color(0xFF7A2416))
-            Text("已经停课、停助手，不再收练习记录。档案等${ConsentLogic.deleter(status)}在网页上删，删了以后这台手机会清空。${if (status.age == "a13") "点错了的，监护人也要在网页上重新确认，才恢复。" else ""}", fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF7A2416))
+            Text("已经停课、停助手，不再收练习记录。删除档案要去网页。手机刷新发现档案消失时会清理缓存。绑定或登录失效时会锁课，没传的记录可能仍留在本机，请按手机提示处理。${if (status.age == "a13") "点错了的，监护人也要在网页上重新确认，才恢复。" else ""}", fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF7A2416))
+            if (status.items.isEmpty()) OutlinedButton(onClick = onRefresh, enabled = !busy) { Text("联网刷新，查看确认状态") }
             val left = ConsentLogic.steps(status).isNotEmpty()
             if (self && !left) Text("你的看完了，等监护人在网页上确认。", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A2416))
             if (self && left) OutlinedButton(onClick = onOpen, enabled = !busy, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFE8B9B0)), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
@@ -231,11 +233,11 @@ private fun GateTip(no: String, body: String) {
     }
 }
 
-/** 今天页：换了大模型服务商，课照常练，可以顺便看一遍。 */
+/** 今天页的健康信息更新提示。 */
 @Composable
 fun ConsentSuggestCard(busy: Boolean, onOpen: () -> Unit, onLater: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(YangXiaColors.InhaleSoft, RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("家里的大模型服务商换了，健康信息发给谁变了。课照常练；助手要你重新看一遍健康信息才能用。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.InhaleInk)
+        Text("健康信息的说明或接收方有更新。课照常练。要用助手，请重新看完并确认健康信息。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.InhaleInk)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onOpen, enabled = !busy, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.InhaleInk), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("看一遍、确认", fontSize = 15.sp) }
             OutlinedButton(onClick = onLater, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("以后再说", fontSize = 15.sp, color = YangXiaColors.InhaleInk) }
@@ -345,8 +347,8 @@ fun OrphanCard(count: Int, busy: Boolean, onClear: () -> Unit, onKeep: (() -> Un
 
 /** 设置里的"确认过的"和"不想用了"（这台手机就是本人的才有撤回）。 */
 @Composable
-fun ConsentSettingsSection(status: ConsentStatusDto, pendingCount: Int, busy: Boolean, onRead: () -> Unit, onWithdraw: () -> Unit, onReconfirm: () -> Unit) {
-    var ask by remember { mutableStateOf(false) }
+fun ConsentSettingsSection(status: ConsentStatusDto, pendingCount: Int, busy: Boolean, onRead: () -> Unit, onWithdraw: () -> Unit, onReconfirm: () -> Unit, onMenu: () -> Unit = {}) {
+    var ask by remember(status.profileId) { mutableStateOf(false) }
     val mine = status.items.filter { it.scope == "训练" }
     Panel {
         Text("确认过的", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
@@ -363,7 +365,29 @@ fun ConsentSettingsSection(status: ConsentStatusDto, pendingCount: Int, busy: Bo
                 )
             }
         }
-        if (status.notices.any { it.audience == "本人" }) TextButton(onClick = onRead, modifier = Modifier.heightIn(min = 44.dp)) { Text("再看一遍全文", fontSize = 15.sp, color = YangXiaColors.AccentStrong) }
+        if (status.notices.any { it.audience == "本人" && it.scope == "训练" }) TextButton(onClick = onRead, modifier = Modifier.heightIn(min = 44.dp)) { Text("再看一遍全文", fontSize = 15.sp, color = YangXiaColors.AccentStrong) }
+    }
+    val menu = status.items.filter { it.scope == "菜单" }
+    if (menu.isNotEmpty() && status.withdrawRequestedAt == null) Panel {
+        Text("菜单的安全须知", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+        Text("需要排菜单时再看。有没有确认这一项都不影响取课。", fontSize = 14.sp, color = YangXiaColors.Ink2)
+        menu.forEach { item ->
+            val note = when {
+                item.version == null -> "请先更新模板"
+                item.status == "齐" -> "已确认"
+                item.by == "监护人" -> "请在网页上确认"
+                !item.canConfirm -> "请本人用自己的账号或绑定的手机确认"
+                item.status == "过期" -> "须知已变，请重新确认"
+                else -> "还没确认"
+            }
+            Text("${item.by} · $note", fontSize = 15.sp, color = YangXiaColors.Ink)
+        }
+        if (ConsentLogic.menuStep(status) != null) {
+            val read = menu.any { it.by == "本人" && it.status == "齐" }
+            TextButton(onClick = onMenu, enabled = !busy, modifier = Modifier.heightIn(min = 44.dp)) {
+                Text(if (read) "再看一遍菜单须知" else "看菜单须知", fontSize = 15.sp, color = YangXiaColors.AccentStrong)
+            }
+        }
     }
     if (!ConsentLogic.isSelf(status)) return
     if (status.withdrawRequestedAt != null) {

@@ -60,6 +60,7 @@ fun SettingsScreen(
     /** 安全与适配 S1d：这份档案的确认（取不到是 null，不显示）。 */
     consent: com.yangxia.app.consent.ConsentStatusDto? = null,
     onReadConsent: () -> Unit = {},
+    onMenuConsent: () -> Unit = {},
     onWithdraw: () -> Unit = {},
     onReconfirm: () -> Unit = {},
     /** 撤回之前还有几条传不上去（null 是没在问）。 */
@@ -210,7 +211,7 @@ fun SettingsScreen(
             }
         }
 
-        if (consent != null) ConsentSettingsSection(status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent, onWithdraw = onWithdraw, onReconfirm = onReconfirm)
+        if (consent != null) ConsentSettingsSection(status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent, onWithdraw = onWithdraw, onReconfirm = onReconfirm, onMenu = onMenuConsent)
 
         if (orphanPending > 0) OrphanCard(count = orphanPending, busy = busy, onClear = onClearOrphans, onKeep = null)
 

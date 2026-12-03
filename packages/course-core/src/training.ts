@@ -202,15 +202,29 @@ export function sortRecords(list: AssessFile[]): AssessFile[] {
     .map((x) => x.a);
 }
 
-function masteryOf(ctx: AssessContext, seg: Seg, e: SegmentEntry): Mastery {
+export function latestMastery(ctx: AssessContext, n: number, start: string): AssessFile | undefined {
   // 同一周做了几份的，按日期、同一天按文件名的序号（"-2"、"-3"）取最后一份，不按读进来的先后
-  const a = sortRecords(ctx.assessments.filter((x) => x.raw?.kind === "培训" && x.raw.segment === seg.n && x.raw.start === e.start)).pop();
+  return sortRecords(ctx.assessments.filter((x) => x.raw?.kind === "培训" && x.raw.segment === n && x.raw.start === start)).pop();
+}
+
+function masteryOf(ctx: AssessContext, seg: Seg, e: SegmentEntry): Mastery {
+  const a = latestMastery(ctx, seg.n, e.start);
+  // 未推周的最后一遍以刚补传的练习为准。历史只按当时的结论。
+  if (a && ctx.profile.segments?.at(-1)?.start === e.start && seg.code && masteryLocked(ctx, seg.code, e.start)) return "没掌握";
   const r = a?.raw?.conclusion?.result;
   return r === "掌握" ? "掌握" : a ? "没掌握" : "没做";
 }
 
 function weekSymptoms(ctx: AssessContext, e: SegmentEntry): boolean {
   const rv = ctx.reviewData[reviewDataName(e)];
+  if (ctx.profile.segments?.at(-1)?.start === e.start) {
+    const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
+    if (ctx.sessions.some(({ raw }) => {
+      if (!(raw.symptoms?.pain || raw.symptoms?.dizzy || raw.symptoms?.chest) || !Number.isFinite(Date.parse(raw.startedAt))) return false;
+      const day = dateInZone(new Date(raw.startedAt), tz);
+      return day >= e.start && day <= addDays(e.start, 6);
+    })) return true;
+  }
   if (!rv) return false;
   const n = (k: string) => (typeof rv[k] === "number" ? rv[k] : 0);
   return rv.symptoms === true || n("falls") > 0 || n("nearFalls") > 0 || n("dizzy") > 0;
@@ -339,7 +353,7 @@ function lastFeels(ctx: AssessContext, start: string, end: string): Record<strin
   const recs = ctx.sessions
     .map((s) => s.raw as Obj)
     .filter((r) => typeof r?.startedAt === "string")
-    .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   // 按档案时区算是哪一天（早上 8 点前的课按 UTC 会算到前一天，漏掉这一周第一天早上练的）
   const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
   for (const r of recs) {

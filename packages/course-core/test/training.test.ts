@@ -13,6 +13,7 @@ import {
   REVIEW_FORMAT,
   trainingIssues,
   trainingRule,
+  trainingExportFor,
   week1Decision,
   week1Passes,
   type TemplateBundle,
@@ -81,6 +82,28 @@ describe("培训期判定（模板 training.order 五条）", () => {
   });
 });
 
+describe("快照之外的互斥档案反例", () => {
+  it("健身房减量首周无课不能开培训，青少年和长者首周不能凭空使用培训后的提示", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    for (const age of ["18-39", "40-64"]) {
+      const product = age + "岁-健身房版";
+      const segs = [1, 2, 3, 4].map((week) => ({ n: 1, type: "标准", week, start: day(7 * (week - 1)), product, training: false }));
+      segs.push({ n: 2, type: "减量", week: 1, start: day(28), product, training: true });
+      const ctx = ctxOf(t, profile(segs, { venue: "gym", age: age === "18-39" ? "a18" : "a40" }), { assessments: [entry(2)] });
+      expect(trainingRule(ctx, 1).result).toBe("none");
+      expect(trainingIssues(ctx).some((i) => i.path.includes("segments[4]") && i.message.includes("没有培训期"))).toBe(true);
+    }
+    for (const product of [CHAIR, "13-17岁-纯徒手版"]) {
+      const p = profile([{ n: 1, type: "标准", week: 1, start: day(0), product, training: true }]);
+      expect(trainingExportFor(ctxOf(t, p), 1).group).toBe("training");
+      delete p.trainingSince;
+      delete p.segments[0].training;
+      expect(trainingExportFor(ctxOf(t, p), 1).group).toBe("untrained");
+    }
+  });
+});
+
 describe("第 1 周放行表（方案 4.2）", () => {
   it("真实模板：掌握进第 2 周；没掌握 / 没做重来；第 3 遍没掌握照 afterMax；有不适一律重来", async () => {
     if (!(await templatesDir())) return;
@@ -96,6 +119,9 @@ describe("第 1 周放行表（方案 4.2）", () => {
     // 第 3 遍还没掌握：照 afterMax 进第 2 周，写建议找谁
     const p3 = profile([w1(0), w1(1), w1(2)]);
     expect(week1Decision(ctxOf(t, p3, { assessments: [entry(0)] }), 2)).toMatchObject({ attempt: 3, next: "afterMax", refer: expect.any(String) });
+    // 档案当地周一凌晨，复盘还没写，第三遍也不能提示推进。
+    const hurt = { name: "打卡/不适.json", raw: { startedAt: day(13) + "T17:00:00Z", symptoms: { chest: true } } };
+    expect(week1Decision(ctxOf(t, p3, { assessments: [entry(0)], sessions: [hurt] }), 2)).toMatchObject({ symptoms: true, next: "repeat" });
     // 用完次数：不能再练第 4 遍（profile check 拦下）；复盘侧栏列出每一遍
     const p4 = profile([w1(0), w1(1), w1(2), w1(3)]);
     expect(trainingIssues(ctxOf(t, p4, { assessments: [entry(0)] })).map((i) => i.message).join("\n")).toMatch(/已经练了 3 遍（最多 3 遍）：照规则进第 2 周/);

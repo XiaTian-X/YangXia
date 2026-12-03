@@ -106,6 +106,20 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
     const yes = (p.screeningYes ?? []).some((x) => label.includes(x));
     await g.getByRole("button", { name: yes ? "是" : "否", exact: true }).click();
   }
+  if (p.stage === "40–64 岁") {
+    const bone = page.getByRole("group", { name: "骨量低或骨质疏松" });
+    await expect(bone.getByRole("button", { name: "没确认" })).toHaveAttribute("aria-pressed", "true");
+    const answer = p.conditions?.find(([ask]) => ask.includes("骨质疏松"))?.[1];
+    if (answer === "否" && !p.screeningYes?.length) {
+      // 其余全否时，仅这一项为是也必须询问医生同意。
+      await bone.getByRole("button", { name: "是", exact: true }).click();
+      await expect(page.getByRole("button", { name: "同意了", exact: true })).toBeVisible();
+    }
+    if (answer) await bone.getByRole("button", { name: answer, exact: true }).click();
+    if (answer === "否" && !p.screeningYes?.length) {
+      await expect(page.getByRole("button", { name: "同意了", exact: true })).toHaveCount(0);
+    }
+  }
   if (p.doctorDate) {
     await page.getByRole("button", { name: "同意了" }).click();
     await page.getByLabel("医生同意的日期").fill(p.doctorDate);
@@ -116,6 +130,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
 
   // 第 7 步：训练条件（默认"没确认"）、器材（不预选）
   for (const [ask, v] of p.conditions ?? []) {
+    if (p.stage === "40–64 岁" && ask.includes("骨质疏松")) continue;
     await page.getByRole("group", { name: new RegExp(ask) }).getByRole("button", { name: v, exact: true }).click();
   }
   if (p.bmi) {

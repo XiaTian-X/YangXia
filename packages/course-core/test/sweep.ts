@@ -1,10 +1,12 @@
-// 枚举"能导出的所有情形"：导出快照（export-snapshot.ts）和全量导出测试（real-templates.test.ts）共用。
+// 枚举底层导出的代表输入（段历史用于计算轮数，整档放行另测）：导出快照（export-snapshot.ts）和全量导出测试（real-templates.test.ts）共用。
 // 范围：成品、段型、周、日、条件两边、轮次，以及这一天用到的每个器材选项、每个可用难度级、半量、轮换、65 岁以上的加项、
 // 起始期的培训期（含拆分）和培训期之后、从起始期升上来的稳定期照"培训期之后"的播放设置。
-// 档案走不到的组合不枚举（档案检查会拦）：不设直接进入的成品没有稳定期第 1 轮；减量段第 1 轮只在跨年龄段换版、
+// 排除已知互斥组合：不设直接进入的成品没有稳定期第 1 轮；减量段第 1 轮只在跨年龄段换版、
 // 上一个年龄段能得出减量结论时才有。
 import type { ExportInput, PlansData, PlanRow, ProductPlan, RulesData } from "../src/plan.ts";
 import { addOnDefs, allowedLevels, dayRows, maxWeek, stableParam, startLevel } from "../src/plan.ts";
+import { checkCourse } from "../src/check.ts";
+import type { exportCourse } from "../src/plan.ts";
 import type { Manifest } from "../src/manifest.ts";
 import { PROFILE_FORMAT } from "../src/profile.ts";
 
@@ -56,7 +58,7 @@ export function reducedFirstRound(rules: RulesData, age: string): boolean {
     || (r.stable?.nextCycle ?? []).some((x) => x.next?.type === "减量" && fromBefore(x.products)));
 }
 
-/** 档案的段：前面练完 round - 1 轮，这一段走到第 week 周。稳定期的 round 只分"直接进入"（1）和"从起始期升上来"（2）。 */
+/** 档案的段：前面练完 round - 1 轮，这一段走到第 week 周。稳定期还可能在第 3 轮才升上来。 */
 function segments(name: string, p: ProductPlan, type: string, round: number, week: number) {
   const stable = p.phase === "稳定";
   const before = round - 1;
@@ -75,6 +77,13 @@ function makeProfile(src: SweepSource, name: string, p: ProductPlan, type: strin
   const prod = src.manifest.products.find((x) => x.name === name)!;
   const items = src.manifest.intake.screening.find((s) => s.age === prod.age)?.items ?? [];
   const segs = segments(name, p, type, round, week);
+  // 换龄带来的首轮减量有上一年龄段的历史。它不计入当前年龄段的轮数。
+  if (round === 1 && type === "减量") {
+    const previous = Object.entries(src.plans.products).find(([, x]) => x.age === AGE_BEFORE[p.age] && x.phase !== "稳定");
+    if (!previous) throw new Error(`${name} 缺少换龄前的成品`);
+    for (const e of segs) { e.n = 2; e.start = plus(String(e.start), 28); }
+    segs.unshift(...segments(previous[0], previous[1], "标准", 1, 4));
+  }
   return {
     schema: PROFILE_FORMAT, code: "sweep", stage: STAGE[prod.age], age: prod.age, venue: prod.venue, product: name, startDate: START,
     screening: { answers: items.map((item) => ({ item, answer: "否" })), doctorCleared: true, date: START, doctorDate: START },
@@ -86,7 +95,55 @@ function makeProfile(src: SweepSource, name: string, p: ProductPlan, type: strin
   };
 }
 
-/** 枚举所有情形。每个情形的 input 可以直接交给 exportCourse。 */
+/** 由训练单决定预期。禁止把本应出课的空结果算通过。 */
+export function expectsCourse(c: SweepCase): boolean {
+  const { plans, rules, profile, week, day } = c.input;
+  const plan = plans.products[c.product];
+  const rows = dayRows(plan, rules, profile, c.type, week, day);
+  return rows.some((row) => {
+    if (!row.export.ok || row.trim.kind === "skip" || row.trim.kind === "add-if-time") return false;
+    if (row.trim.kind === "rotate") {
+      const { group, unit } = row.trim;
+      const members = rows.filter((x) => x.trim.kind === "rotate" && x.trim.group === group);
+      const turn = unit === "week" ? week - 1 : c.input.sessionsDone ?? 0;
+      const selected = c.input.picks?.[group] ?? members[turn % members.length].moves[0];
+      if (row.moves[0] !== selected) return false;
+    }
+    const move = (profile.choices as string[]).find((m) => row.moves.includes(m)) ?? row.moves[0];
+    if (move.startsWith("（")) return false;
+    const ladder = row.levels && plan.ladders[move];
+    if (!ladder) return true;
+    const level = profile.progress?.[move]?.level ?? startLevel(ladder);
+    return ladder.some((l) => l.level === level && l.export.ok);
+  });
+}
+
+type Result = ReturnType<typeof exportCourse>;
+export function outputErrors(c: SweepCase, r: Result): string[] {
+  const errors = r.issues.filter((i) => i.level === "error").map((i) => i.message);
+  if (expectsCourse(c)) {
+    if (!r.course) errors.push("训练单应当出课");
+    if (r.parts && (r.parts.length < 2 || r.parts.some((part, i) =>
+      part.coaching?.part?.n !== i + 1 || part.coaching.part.of !== r.parts!.length))) {
+      errors.push("拆分课程缺少部分或顺序不对");
+    }
+  } else if (r.course || r.parts?.length || !r.follow.length || r.follow.some((f) => !f.name || !f.reason)) {
+    errors.push("应只给出完整的照成品做指引");
+  }
+  return errors;
+}
+
+export function checkParts(c: SweepCase, r: Result, readProduct: (name: string) => string | null) {
+  const { plans, rules, manifest, profile, addOns, training } = c.input;
+  const parts = r.parts ?? (r.course ? [r.course] : []);
+  const errors = parts.flatMap((course) => checkCourse(course, {
+    plans, rules, manifest, profile, readProduct, addOns,
+    trainingFor: () => training ?? { keep: false, group: "untrained" },
+  }).filter((i) => i.level === "error").map((i) => i.message));
+  return { count: parts.length, errors };
+}
+
+/** 每个输入可直接交给 exportCourse。 */
 export function* sweepCases(src: SweepSource): Generator<SweepCase> {
   const { plans, rules, manifest } = src;
   for (const [name, p] of Object.entries(plans.products)) {
@@ -98,6 +155,7 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
     for (const type of Object.keys(p.segments)) {
       for (const round of stable ? (directEntry(rules, p.code) ? [1, 2] : [2]) : [1, 2, 3]) {
         if (type === "减量" && round === 1 && !reducedFirstRound(rules, p.age)) continue;
+        const canTrain = trained && !stable && p.rows.some((r) => r.segments.includes(type) && r.weeks.includes(1) && r.export.ok);
         for (let week = 1; week <= last; week++) {
           for (const day of p.segments[type].days) {
             for (const side of [true, false]) {
@@ -111,15 +169,24 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
               });
               yield one("默认", base());
               yield one("半量", base(), { half: true });
+              // 两道条件相互独立。只有当天有骨量分支才需要把它与高血压交叉。
+              if (rows.some((r) => r.condition?.name === "骨质疏松")) {
+                const mixed = base();
+                mixed.conditions.骨质疏松 = !mixed.conditions.骨质疏松;
+                yield one("单独切换骨质疏松", mixed);
+              }
               // 阶段 9：起始期培训期的内容（第 1 周是培训周，第 2–4 周是用完次数以后保留讲解的周）、培训期之后的播放设置
-              if (!stable && trained) {
+              if (canTrain) {
                 yield one("培训期", base(), { training: { keep: true, group: "training" } });
                 yield one("培训期 半量", base(), { training: { keep: true, group: "training" }, half: true });
-                yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
               }
+              // 减量段本身没有培训也可能以前已掌握。长者每个起始段首周都须培训，
+              // 青少年第一轮首周尚无既往结论。旧档豁免只解释未培训，不能凭空补出掌握史。
+              const noPrior = week === 1 && (p.age === "a65" || (p.age === "a13" && round === 1));
+              if (!stable && trained && !noPrior) yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
               // 从起始期升上来的稳定期（第 2 轮）：起始期过了培训期的人照"培训期之后"的播放设置；直接进入的人没有过培训期
               if (stable && trained && round === 2) yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
-              if (rows.some((r) => r.trim.kind === "rotate")) yield one("轮换第 2 次", base(), { sessionsDone: 1 });
+              if (rows.some((r) => r.trim.kind === "rotate" && r.trim.unit === "session")) yield one("轮换第 2 次", base(), { sessionsDone: 1 });
               const here = options.filter((o) => rows.some((r) => r.trim.kind === "choose" && r.moves.includes(o)));
               for (const o of here) yield one(`选项 ${o}`, { ...base(), choices: [o, ...options.filter((x) => x !== o)] });
               const seen = new Set<string>();
@@ -130,14 +197,30 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
                   if (!ladder || seen.has(mv)) continue;
                   seen.add(mv);
                   const start = startLevel(ladder);
-                  for (const level of allowedLevels(p, { ...r, moves: [mv] }, stable ? round + Math.floor((week - 1) / 4) : round, rules)) {
+                  const row = { ...r, moves: [mv] };
+                  const offset = stable ? Math.floor((week - 1) / 4) : 0;
+                  const levels = allowedLevels(p, row, round + offset, rules);
+                  // 只补更晚升入稳定期才开放的级，不复制整套相同输入。
+                  if (stable && round === 2) {
+                    for (const level of allowedLevels(p, row, 3 + offset, rules)) {
+                      if (levels.has(level)) continue;
+                      const later = makeProfile(src, name, p, type, 3, week, side);
+                      const c = one(`级 ${mv} ${level}`, { ...later, choices: [mv, ...options.filter((x) => x !== mv)], progress: { [mv]: { level } } });
+                      yield { ...c, key: c.key.replace("|第2轮|", "|第3轮|") };
+                    }
+                  }
+                  for (const level of levels) {
                     if (level === start) continue;
                     yield one(`级 ${mv} ${level}`, { ...base(), choices: [mv, ...options.filter((x) => x !== mv)], progress: { [mv]: { level } } });
                   }
                 }
               }
               for (const a of addOns) {
-                if (rows.some((r) => r.moves.includes(a.move))) yield one(`加项 ${a.id}`, base(), { addOns: [a.id] });
+                if (!rows.some((r) => r.moves.includes(a.move))) continue;
+                const profile = base();
+                // 加大次数上限必须用达到新上限的进度，默认次数不能验证这个分支。
+                if (a.kind === "repsMax") profile.progress[a.move] = { reps: a.number };
+                yield one(`加项 ${a.id}`, profile, { addOns: [a.id] });
               }
             }
           }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { ConsentHint } from "../components/ConsentHint.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -27,40 +27,67 @@ export function SchedulePage({
   const [picks, setPicks] = useState<Record<string, string>>({});
   const [confirmedNoFall, setConfirmedNoFall] = useState(false);
 
+  const generation = useRef(0);
   const load = async () => {
+    const request = ++generation.current;
     if (!profile) {
       setData(null);
       setPlanDoc(null);
       return;
     }
+    setPlanDoc(null);
+    setData(null);
     setLoading(true);
     setError(null);
     try {
       const [sched, docs] = await Promise.all([
         apiRequest<ScheduleResponse>(`/api/profiles/${profile.id}/schedule`),
-        apiRequest<{ documents: { docType: string; contentMd: string; archivedSegment: number | null }[] }>(
+        apiRequest<{ documents: { docType: string; contentMd: string; currentPlan: boolean }[] }>(
           `/api/profiles/${profile.id}/documents`,
         ),
       ]);
+      if (request !== generation.current || sched.profileId !== profile.id) return;
       setData(sched);
-      const latestPlan = docs.documents.find((d) => d.docType === "plan" && d.archivedSegment == null);
+      const latestPlan = docs.documents.find((d) => d.docType === "plan" && d.currentPlan);
       setPlanDoc(latestPlan?.contentMd ?? null);
       if (sched.days.length && (!day || !sched.days.includes(day))) {
         setDay(sched.days[0]);
       }
     } catch (err) {
-      setError(formatApiError(err));
+      if (request === generation.current) setError(formatApiError(err));
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   };
 
+  // 切换档案由父级 key 重建。当前档案写入后会递增版本，刷新时保留本次操作的结果。
   useEffect(() => {
-    setNotice(null);
     setConfirmedNoFall(false);
     setPicks({});
     void load();
-  }, [profile?.id]);
+  }, [profile?.id, profile?.version]);
+
+  const chosen = Object.fromEntries(Object.entries(picks).filter(([, v]) => Boolean(v)));
+  const choice = day && (half || Object.keys(chosen).length) ? JSON.stringify({ day, half, picks: chosen }) : "";
+  const [custom, setCustom] = useState<{ key: string; preview: ScheduleResponse["dayPreview"][string] | null } | null>(null);
+  const choiceKey = JSON.stringify([profile?.id, data?.version, choice]);
+  useEffect(() => {
+    let alive = true;
+    setCustom(null);
+    if (profile?.canManage && data && choice) {
+      apiRequest<{ preview: ScheduleResponse["dayPreview"][string] | null; version: number }>(
+        "/api/profiles/" + profile.id + "/schedule/preview", { method: "POST", body: JSON.parse(choice) },
+      ).then(r => {
+        if (!alive) return;
+        if (r.version !== data.version) {
+          setError("档案已经变化，请刷新后重新排课。");
+          return;
+        }
+        setCustom({ key: choiceKey, preview: r.preview });
+      }).catch(err => { if (alive) setError(formatApiError(err)); });
+    }
+    return () => { alive = false; };
+  }, [choiceKey, data]);
 
   if (!profile) {
     return (
@@ -161,7 +188,8 @@ export function SchedulePage({
   const canManage = profile.canManage;
   // 阶段 9：每天估算多长、要不要拆（设计稿"排课：一天拆成几部分"）
   const preview = data?.dayPreview ?? {};
-  const cur = day ? preview[day] : undefined;
+  const pending = !!choice && custom?.key !== choiceKey;
+  const cur = choice ? (pending ? undefined : custom?.preview) : preview[day];
   const trainingWeek = Object.values(preview).some((p) => p.training);
   // 发布了的课：拆成几部分的按天归在一起（一起列、一起作废）
   const groups = (data?.activeCourses ?? []).reduce<{ key: string; rows: ScheduleResponse["activeCourses"] }[]>((acc, c) => {
@@ -248,14 +276,14 @@ export function SchedulePage({
 
           <div class="day-cards" role="group" aria-label="训练日">
             {data.days.map((d) => {
-              const pv = preview[d];
+              const pv = d === day ? cur : preview[d];
               return (
                 <button key={d} type="button" class="day-card" aria-pressed={day === d} onClick={() => { setDay(d); setPicks({}); }}>
                   <span class="row-between" style={{ width: "100%", alignItems: "baseline" }}>
                     <span class="d">{d} 日</span>
                     {pv?.minutes != null && <span class="num muted" style={{ fontSize: "15px" }}>约 {pv.minutes} 分钟</span>}
                   </span>
-                  {pv ? <span class="m">{pv.moves.join("、")}</span> : <span class="m">这一天没有跟练课程，照成品做</span>}
+                  {pv ? <span class="m">{pv.moves.join("、")}</span> : <span class="m">{d === day && pending ? "等待预览" : "没有可预览的跟练课，请核对计划单和排课条件"}</span>}
                   {pv && <span class={`chip ${pv.parts ? "choose" : ""}`}>{pv.parts ? `拆成 ${pv.parts.length} 部分` : "一节练完"}</span>}
                 </button>
               );
@@ -283,7 +311,7 @@ export function SchedulePage({
                   );
                 })}
               </div>
-              <div class="muted">几部分算一次训练；热身、拉伸每部分都照成品做。按默认轮换、整量估算：换了轮换动作或勾了半量课，发布时照实再算一遍</div>
+              <div class="muted">几部分算一次训练。每部分的热身、拉伸都照成品做。按当前选择估算，发布时重新核对。</div>
             </div>
           )}
 
@@ -295,7 +323,7 @@ export function SchedulePage({
                   value={picks[group] ?? ""}
                   onChange={(e) => setPicks({ ...picks, [group]: (e.target as HTMLSelectElement).value })}
                 >
-                  <option value="">默认按轮换首项</option>
+                  <option value="">按规则自动轮换</option>
                   {moves.map((mv) => (
                     <option key={mv} value={mv}>
                       {mv}
@@ -332,7 +360,7 @@ export function SchedulePage({
             <button
               class="btn primary"
               onClick={handlePublish}
-              disabled={busy || !day || data.hasConflict || (data.age === "a65" && !confirmedNoFall)}
+              disabled={busy || pending || !day || data.hasConflict || (data.age === "a65" && !confirmedNoFall)}
             >
               {busy ? "发布中..." : `发布第 ${data.currentSegment?.week ?? 1} 周 ${day} 日课程${cur?.parts ? `（${cur.parts.length} 部分）` : ""}`}
             </button>

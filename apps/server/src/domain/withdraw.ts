@@ -151,17 +151,18 @@ export interface WithdrawResult {
   scrubbed: boolean;
 }
 
-/** 撤回并删除一份档案（权限、代号核对在接口里做过了）。 */
-export function withdrawProfile(db: DatabaseSync, ledgerPath: string, o: { profileId: string; actorUserId: string; actorSessionId: string; now: Date }): WithdrawResult {
-  const entry = newWithdrawal("删除", o.profileId, o.now, o.actorUserId, memberToDelete(db, o.profileId));
-  withLedger(ledgerPath, (record) => {
-    record(entry);
+/** 撤回并删除一份档案。在写事务内核对删除范围，提交失败仍由 withLedger 记取消。 */
+export function withdrawProfile(db: DatabaseSync, ledgerPath: string, o: { profileId: string; actorUserId: string; actorSessionId: string; now: Date; checkAndAbort: () => void }): WithdrawResult {
+  const entry = withLedger(ledgerPath, (record) =>
     withTransaction(db, () => {
+      o.checkAndAbort();
+      const entry = newWithdrawal("删除", o.profileId, o.now, o.actorUserId, memberToDelete(db, o.profileId));
+      record(entry);
       removeProfileInTx(db, entry);
       recordWithdrawalInTx(db, entry);
       writeAuditLog(db, { actorUserId: o.actorUserId, actorSessionId: o.actorSessionId, profileId: o.profileId, action: "profile.withdraw", fields: ["profiles"], ruleOrReason: "withdraw_and_delete", now: o.now });
-    });
-  });
+      return entry;
+    }));
   return { deletedMemberUserId: entry.memberUserId, scrubbed: scrubAndMark(db, o.now) };
 }
 

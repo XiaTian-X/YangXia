@@ -3,28 +3,44 @@ import { useEffect, useState } from "preact/hooks";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary } from "../types.ts";
 
-interface WithdrawPreview { devices: number; memberUsername: string | null; memberDeleted: boolean; backupKeep: string }
+interface WithdrawPreview { scopeHash: string; devices: number; memberUsername: string | null; memberDeleted: boolean; backupKeep: string }
 
 export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSummary; onCancel: () => void; onDone: (msg: string) => Promise<void> }) {
   const [pre, setPre] = useState<WithdrawPreview | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    apiRequest<{ preview: WithdrawPreview }>(`/api/profiles/${profile.id}/withdraw/preview`).then((r) => setPre(r.preview)).catch((e) => setError(formatApiError(e)));
-  }, [profile.id]);
-  const ok = typed.trim() === profile.code;
+    let live = true;
+    apiRequest<{ preview: WithdrawPreview }>(`/api/profiles/${profile.id}/withdraw/preview`).then((r) => {
+      if (!live) return;
+      if (!r.preview.scopeHash) throw new Error("请更新服务端再核对删除范围");
+      setPre(r.preview);
+    }).catch((e) => { if (live) setError(formatApiError(e)); });
+    return () => { live = false; };
+  }, [profile.id, attempt]);
+  const retry = () => {
+    setPre(null);
+    setTyped("");
+    setAttempt((n) => n + 1);
+  };
+  const ok = !!pre && typed.trim() === profile.code;
 
   const del = async () => {
+    if (!ok || !pre || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await apiRequest<{ deletedMember: boolean; scrubbed: boolean }>(`/api/profiles/${profile.id}/withdraw`, { method: "POST", body: { code: typed.trim() } });
+      const r = await apiRequest<{ deletedMember: boolean; scrubbed: boolean }>(`/api/profiles/${profile.id}/withdraw`, { method: "POST", body: { code: typed.trim(), scopeHash: pre.scopeHash } });
       await onDone(`已经删除「${profile.code}」。${r.deletedMember && pre?.memberUsername ? `成员账号 ${pre.memberUsername} 一起删了；` : ""}绑定的手机已经失效。自动备份里的到期清掉，导出过的备份文件请自己删。${r.scrubbed ? "" : "服务器上删过的内容还没擦干净（磁盘空间不够，或者数据库被占用）：重启服务会再擦。"}`);
     } catch (e) {
       // 上一次其实删了、回应没收到：按已经删了处理
       if (e instanceof ApiError && e.code === "PROFILE_NOT_FOUND") await onDone(`「${profile.code}」已经删除了。`);
-      else setError(formatApiError(e));
+      else {
+        setError(formatApiError(e));
+        if (e instanceof ApiError && e.code === "WITHDRAW_PREVIEW_CHANGED") retry();
+      }
     } finally {
       setBusy(false);
     }
@@ -46,7 +62,7 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
             <ul class="tell-list">
               <li>档案和所有课程、练习记录、复盘、评估、计划单、菜单</li>
               <li>绑这份档案的助手对话</li>
-              <li>{pre ? (pre.devices ? `扫码绑定的手机（${pre.devices} 台）马上失效，锁住缓存的课` : "现在没有扫码绑定的手机") : "扫码绑定的手机马上失效"}</li>
+              <li>{pre ? (pre.devices ? `扫码绑定的手机（${pre.devices} 台）绑定失效，手机联网得知后锁课` : "现在没有扫码绑定的手机") : "扫码绑定的手机马上失效"}</li>
               {pre?.memberUsername && <li>{pre.memberDeleted ? `成员账号 ${pre.memberUsername}：只关联这一份档案，一起删` : `成员账号 ${pre.memberUsername} 不删（还有别的档案，或者是管理员），只解除关联`}</li>}
               <li>操作留痕；只留什么时候确认、什么时候撤回、看的是哪一版、谁操作的，和档案、账号的编号</li>
               <li>自动备份里的，到期清掉{pre ? `（${pre.backupKeep}；备份一直没做成的，最新的一份会留着，请自己删）` : ""}</li>
@@ -67,10 +83,11 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
         <div class="muted">删了就回不来：以后恢复旧备份，这份档案也会再删一遍。只是想歇一阵的不用删，不发课就行。</div>
       </section>
       <section class="section danger-zone">
+        {!pre && (error ? <button type="button" class="btn" onClick={() => { setError(null); retry(); }}>重新读取删除范围</button> : <p>正在核对删除范围…</p>)}
         <label class="field2" for="wd-code" style={{ maxWidth: "340px" }}>
           输入档案代号「{profile.code}」确认
           {profile.isManaged && <span class="hint">代管的档案，请照本人或监护人的意思来</span>}
-          <input id="wd-code" type="text" autocomplete="off" value={typed} onInput={(e) => setTyped((e.target as HTMLInputElement).value)} />
+          <input id="wd-code" disabled={!pre || busy} type="text" autocomplete="off" value={typed} onInput={(e) => setTyped((e.target as HTMLInputElement).value)} />
         </label>
         <div class="row" style={{ gap: "12px" }}>
           <button type="button" class="btn big danger-solid" disabled={!ok || busy} onClick={() => void del()}>{busy ? "正在删…" : "删除，不能恢复"}</button>

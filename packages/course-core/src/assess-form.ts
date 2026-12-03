@@ -74,6 +74,7 @@ export interface AssessmentForm {
 
 /** 掌握评估的网页视图：被评的那一周、四项、被练习记录锁成否的那一项、这一周讲过的要领卡。 */
 export interface MasteryView {
+  symptoms: boolean;
   attempt: number;
   maxRepeats: number;
   start: string;
@@ -500,6 +501,7 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
   }
   form.mastery = {
     attempt: tw.attempt,
+    symptoms: d?.symptoms ?? false,
     maxRepeats: d?.maxRepeats ?? 0,
     start: e.start,
     end,

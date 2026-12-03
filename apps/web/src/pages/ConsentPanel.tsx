@@ -79,7 +79,7 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
     i.status === "齐" ? (i.have ? `${i.have.date} 在${i.have.via === "网页·当面" ? "网页当面" : i.have.via}确认` : "")
       : status.withdrawRequestedAt ? (i.kind === "健康信息" ? `已撤回；${profile.age === "a13" ? "监护人和本人两份都重新确认，就恢复" : "重新看完、确认，就恢复"}` : `已撤回；${i.scope === "菜单" ? "存菜单" : "出课"}之前要重新确认`)
       : i.status === "过期" && i.scope === "菜单" ? "菜单的安全须知变了：存菜单之前重新看"
-      : i.status === "过期" ? (i.kind === "健康信息" ? "大模型服务商换了，发给谁变了：重新看完之前助手不能用，课照常" : "《安全须知》变了：重新看完之前不出课")
+      : i.status === "过期" ? (i.kind === "健康信息" ? "健康信息告知有更新。重新确认之前助手不能用，单独这项更新不影响训练" : "《安全须知》变了：重新看完之前不出课")
       : i.scope === "菜单" ? "存菜单之前确认" : "没确认之前不出课、不出计划单";
   const tagOf = (i: ConsentItem) => (i.status === "齐" ? ["ok", "齐了"] : i.status === "过期" ? ["info", "要重新确认"] : ["warn", "缺"]);
 
@@ -105,7 +105,7 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
           </div>
         ))}
       </div>
-      <div class="muted">《安全须知》的内容变了要重新确认；换了大模型服务商，健康信息要重新确认——没确认之前助手不能用，课照常出。</div>
+      <div class="muted">《安全须知》变了，重新确认后才能出课。健康信息告知或接收方变了，重新确认后才能用助手。</div>
 
       {open && notice && (
         <div class="modal-mask" onClick={() => setOpen(null)}>

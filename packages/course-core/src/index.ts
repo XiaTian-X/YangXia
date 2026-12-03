@@ -23,6 +23,8 @@ export { buildSession, setsDoneFromPlayed, type Feeling, type ItemNote, type Ses
 export { ASSESS_FORMAT, ageAt, assessRules, balanceHold, bmiOf, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, lastEndRecord, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";
 export { fallRiskConclusion, fallRiskIssues, fallRiskRules, FRAIL, GENERAL, officialLevel, SELF_ONLY, SEVERITY, SKIPPED, UNTESTED, validateFallRisk, validateOfficial, type FallRiskRules, type Level } from "./fallrisk.ts";
 export { bodySheetLines, bodyStateOn, clearValid, cycleGoals, goalCardioHint, goalIssues, goalParam, goalRules, GOALS, goalSheetLines, lastWeighed, severeObese, validateGoalFields, validateGoalRecord, validateGoalReview, weekGoal, type Goal, type GoalRules } from "./goals.ts";
+export { dayContext } from "./day-context.ts";
+export { courseTimeIssues } from "./assess.ts";
 export { activeAddOns, addOnIssues, addOnSheetLines, validateAddFields } from "./senior.ts";
 export { buildSheet, checkSheet, progressDate, sheetFile, sheetMark } from "./sheet.ts";
 export { cleanText, conclusionLines, habitTargetsText, presentAssessmentForm, presentFormText, presentIssue } from "./present.ts";

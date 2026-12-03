@@ -35,6 +35,18 @@ const reviewsFor = (p: Record<string, any>, extra: Record<string, Record<string,
 };
 
 describe("segments 的结构", () => {
+  it("新建第一段不能直接减量。旧档保留并提示，后续换版另按上一段结论判", () => {
+    const p = profile("13-17岁-纯徒手版", [1]);
+    p.segments[0].type = "减量";
+    p.trainingSince = p.segments[0].start;
+    expect(msgs(validateSegments(p, NOW))).toContain("建档第一段");
+    delete p.trainingSince;
+    expect(msgs(validateSegments(p, NOW), "warning")).toContain("旧档案保留");
+    const later = profile("13-17岁-纯徒手版", [1, 2, 3, 4, 1], [1, 1, 1, 1, 2]);
+    later.segments[4].product = "18-39岁-居家版";
+    later.segments[4].type = "减量";
+    expect(msgs(validateSegments(later, NOW))).not.toContain("建档第一段");
+  });
   it("样例档案合格", () => expect(validateSegments(P(), NOW)).toEqual([]));
   const bad: [string, (p: Record<string, any>) => void, RegExp][] = [
     ["缺少 segments", (p) => delete p.segments, /缺少 segments/],

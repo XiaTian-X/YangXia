@@ -73,11 +73,11 @@ describe("《安全须知》一节和风险告知的版本", () => {
 
 describe("健康信息的版本", () => {
   it("命令行固定；服务端看服务商和地区（参数里没有 API Key，去掉 Key 版本不变）", () => {
-    expect(healthVersion({ channel: "命令行" })).toBe("H1-命令行");
-    expect(healthVersion({ channel: "服务端", provider: null, region: null })).toBe("H1-无");
-    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境内" })).toBe("H1-deepseek-境内");
-    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境外" })).not.toBe("H1-deepseek-境内");
-    expect(healthVersion({ channel: "服务端", provider: "openai-compatible", region: null })).toBe("H1-openai-compatible-未声明");
+    expect(healthVersion({ channel: "命令行" })).toBe("H2-命令行");
+    expect(healthVersion({ channel: "服务端", provider: null, region: null })).toBe("H2-无");
+    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境内" })).toBe("H2-deepseek-境内");
+    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境外" })).not.toBe("H2-deepseek-境内");
+    expect(healthVersion({ channel: "服务端", provider: "openai-compatible", region: null })).toBe("H2-openai-compatible-未声明");
   });
 });
 
@@ -95,6 +95,16 @@ describe("谁要确认", () => {
 describe("缺哪几条、拦在哪", () => {
   const ctx: ConsentContext = { age: "a18", managed: false, scope: "训练", riskVersion: "R1-aaa", healthVersion: "H1-deepseek-境内" };
   const codes = (rs: ConsentRecord[], c: ConsentContext, g: "出课" | "助手" | "收筛查") => consentIssues(rs, c, g).map((i) => i.code);
+  it("健康告知改版保留旧记录，助手等本人重看。未换服务商或取消服务商也不能抵掉改版", () => {
+    const old = [rec("健康信息", "本人", "H1-deepseek-境内"), rec("风险告知", "本人", "R1-aaa")];
+    for (const provider of [null, "deepseek"] as const) {
+      const current = { ...ctx, healthVersion: healthVersion({ channel: "服务端", provider, region: provider ? "境内" : null }) };
+      expect(codes(old, current, "助手")).toEqual(["CONSENT_OUTDATED"]);
+      expect(codes(old, current, "出课")).toEqual([]);
+    }
+    expect(recordedItems("a65").join()).toContain("保留加项时家里有人的记录");
+    expect(recordedItems("a18").join()).not.toContain("骨量低");
+  });
   it("什么都没有：两条都缺，出课拦两条，助手、收筛查只拦健康信息", () => {
     expect(consentGaps([], ctx).map((g) => `${g.kind}${g.status}`)).toEqual(["健康信息缺", "风险告知缺"]);
     expect(codes([], ctx, "出课")).toEqual(["CONSENT_MISSING", "CONSENT_MISSING"]);
@@ -199,6 +209,7 @@ describe("告知文字", () => {
   const ADULT = "a18 a40";
   const HEALTH: Record<string, Record<string, [string, string]>> = {
     profile: {
+      boneKnownSince: ["a40", "骨量低或骨质疏松时，记下这次变更的日期"],
       addClear: ["a65", "加项的医生同意日期"], addOnLog: ["a65", "加了、减了哪一项"], bedtime: [ALL, "上床时间"], wake: [ALL, "起床"], birth: ["a13 a18 a40 a65", "出生年月"],
       body: [ADULT, "身高、体重、腰围：只在你选了"], bodyLog: [ADULT, "体重、腰围"], bodyStopDate: [ADULT, "选了\"记\"以后才记"], cardioClear: [ADULT, "医生同意按计划减重、有氧加量的日期"],
       conditions: [TRAIN, "条件"], dietByPro: [ADULT, "减重方案"], focus: [ADULT, "想先从哪方面入手"], habitBase: ["a65", "散步时长"], school: ["a06 a13", "学段"],
@@ -211,6 +222,7 @@ describe("告知文字", () => {
       symptoms: [ALL, "疼痛、头晕、胸闷"], tired: [ADULT, "没力气"], trainings: [TRAIN, "训练次数"], weight: [ADULT, "每周体重"], weightDrop: ["a65", "体重有没有明显下降"],
     },
     assessment: {
+      wallSitWithoutHypertension: [ADULT, "保留原来明确没有高血压的记录"],
       base: ["a13 a18 a40", "每周几天力量练习"], body: [ADULT, "身高"], companion: ["a65", "家人在不在场"], doctorCleared: [ALL, "医生同意"], doctorDate: [ALL, "医生同意的日期"],
       doctorRestart: [ALL, "医生意见"], eatingCheck: [ADULT, "进食困扰"], eventDate: [ALL, "触发评估的原因"], eventDates: [ALL, "和日期"], fallAssessDone: ["a65", "正式跌倒风险评估"],
       fallRisk: ["a65", "跌倒风险自查"], fallRiskSeen: ["a65", "跌倒风险自查"], goal: [ADULT, "选的目标"], goalConsent: [ADULT, "医生或营养师同意的日期"], note: [ALL, "备注"],
@@ -292,7 +304,7 @@ describe.skipIf(!t)("确认命令的参数（不碰终端）", () => {
   const error = (args: string, profile: Record<string, unknown> | null = null, d = dir) => (plan(args, profile, d) as { error?: string }).error ?? "";
   const adult = { age: "a18", code: "小夏", product: "18-39岁-居家版", segments: [{ n: 1, type: "标准", week: 1, start: today, product: "18-39岁-居家版" }] };
   it("健康信息：选完阶段、档案没建时用 --age；给了成品按成品的年龄段；有档案按档案", () => {
-    expect(plan("健康信息 --by 本人 --age a18")).toMatchObject({ kind: "健康信息", age: "a18", version: "H1-命令行", product: null });
+    expect(plan("健康信息 --by 本人 --age a18")).toMatchObject({ kind: "健康信息", age: "a18", version: "H2-命令行", product: null });
     expect(plan("健康信息 --by 监护人 --product 6-12岁-户外与游戏版（家长版）")).toMatchObject({ age: "a06" });
     expect(plan("健康信息 --by 本人", adult)).toMatchObject({ age: "a18" });
     expect(error("健康信息 --by 本人")).toMatch(/不知道是哪个年龄段/);

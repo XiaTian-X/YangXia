@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, assessmentForm, buildAssessmentRecord, buildReviewRecord, REVIEW_FORMAT, SESSION_FORMAT, choiceGroups, evaluateAssessment, exportCourse, intakeForm, missingFields, profileFromIntake, nextWeekEntry, reviewForm, validateReview, uncoveredChoiceGroups, type IntakeTemplates, type PlansData, type RulesData } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
-import { fixtureManifest, fixturePlans } from "./helpers.ts";
+import { fixtureManifest, fixturePlans, fixtureRules } from "./helpers.ts";
 
 describe("choiceGroups：建档向导照训练单问\"按器材选一个\"", () => {
   it("没有这份成品、或者成品里没有 choose 行时返回空", () => {
@@ -395,4 +395,14 @@ describe("reviewForm：周复盘要填什么、下一周怎么走", () => {
     expect(keysOf(fc, "a06")).toEqual(["sickDays"]);
     expect(keysOf(fc, "habits")).toEqual(["habits.动够60分钟", "habits.按时上床", "habits.视屏少于2小时"]);
   });
+});
+
+it("40–64 岁逐项筛查全否时，已知骨量低仍须问医生，未确认保留动作替换", () => {
+  const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules() };
+  const screening = Object.fromEntries(t.manifest.intake.screening.find(x => x.age === "a40")!.items.map(item => [item, "否" as const]));
+  const form = (conditions: Record<string, boolean>) => intakeForm(t, { stage: "40–64 岁", product: "40-64岁-纯徒手版", venue: "bw", screening, conditions });
+  expect(form({ 骨质疏松: true }).screeningOutcome).toMatchObject({ needDoctor: true, message: expect.stringContaining("骨量低") });
+  expect(form({ 骨质疏松: false }).screeningOutcome?.needDoctor).toBe(false);
+  expect(form({}).screeningOutcome?.needDoctor).toBe(false);
+  expect(form({}).conditions.find(x => x.name === "骨质疏松")?.unconfirmed).toBe(true);
 });

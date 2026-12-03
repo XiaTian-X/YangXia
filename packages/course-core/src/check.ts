@@ -228,6 +228,10 @@ function checkProfile(course: Course, profile: unknown, m: Manifest, issues: Iss
     return err("screening", "档案缺少安全筛查结果（answers、doctorCleared）——没做筛查不能出课程");
   }
   const yes = sc.answers.filter((a: any) => a?.answer === "是").map((a: any) => a.item);
+  if (course.age === "a40" && p.conditions?.["骨质疏松"] === true &&
+      (!sc.doctorCleared || !sc.doctorDate || sc.doctorDate < sc.date || sc.doctorDate < p.boneKnownSince)) {
+    err("screening", "40–64 岁已知骨量低或骨质疏松，医生同意之前不出课程");
+  }
   if (course.age === "a65" && !sc.doctorCleared) {
     err("screening", "65 岁以上开始前都要先问医生：医生同意之前不出课程");
   }
@@ -259,8 +263,6 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     err("source.product", `读不到成品正文「${product.file}」`);
     return issues;
   }
-  const body = plain(text);
-  const lines = text.split("\n");
   const week = course.source.week;
   // 由 course export 从训练单导出的课程：按训练单和档案进度逐项核对；原文核对只给起点课程
   // （标准段、不带条件变体、起始级、次数取下限）再跑一遍作第二层，它报的问题记成警告（训练单和正文的一致由模板仓库保证）
@@ -299,8 +301,12 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     issues.push({ level, path, message: textLevel === "warning" ? `原文核对（第二层）：${message}` : message });
   };
 
+  // 每次取课都会复核。只有启用第二层文字核对时才扫描整份成品。
+  // 训练单逐项核对、动作索引、周次和轮次检查在所有路径照常执行。
+  const body = textLevel ? plain(text) : "";
+  const lines = textLevel ? text.split("\n") : [];
   course.blocks.forEach((block, bi) => {
-    if (block.kind === "circuit") {
+    if (textLevel && block.kind === "circuit") {
       const qs = block.items.flatMap((it) => it.quote).map(plain);
       const wq = qs.filter((q) => (weekMentions(q).length && !weekIssue(q, week)) || tableWeek(lines, q, week).inWeek);
       const rounds = numbersBefore(wq.join(" "), "轮");
@@ -331,7 +337,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
       const weekQ: string[] = [];   // 本周的原文：写着本周（"第 N 周"），或出自"一列一周"表格的本周那一列
       const ownQ: string[] = [];    // 这个动作自己的原文：它在本成品的处方、标题，或写着它的名字
       const own = ownTexts(ex, product.name);
-      quotes.forEach((q, qi) => {
+      if (textLevel) quotes.forEach((q, qi) => {
         if (!body.includes(q)) textErr(`${p}.quote[${qi}]`, `原文在「${product.name}」里找不到：「${q}」`);
         const tw = tableWeek(lines, q, week);
         const w = weekIssue(q, week) ?? tw.issue;

@@ -1,9 +1,9 @@
 // v4 阶段 9（9c）：培训期的课估算超过上限时一天拆成几部分；服务端迁移 4 让一天的几部分各一条课程记录，一次发布（决定 8 A）。
 // 走法：新手建档（第 1 周是培训期）→ 第 1 周三遍都没掌握（掌握评估全否、复盘重来）→ 照规则进第 2、3 周 → 发布第 3 周会拆的那一天。
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, buildReviewRecord, DECLARATION, fieldVisible, type ReviewForm } from "@yangxia/course-core";
+import { ASSESS_FORMAT, SESSION_FORMAT, buildReviewRecord, DECLARATION, fieldVisible, type ReviewForm } from "@yangxia/course-core";
 import { invalidateCourseDayInTx } from "../src/domain/profile-ops.ts";
-import { createTestServer, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
+import { createTestServer, makeA18HomeProfile, screeningAllNo, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
 let srv: TestServerHandle | null = null;
 afterEach(() => {
@@ -56,7 +56,6 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     const { s, call, relogin } = await setup();
     srv = s;
     const manifest = s.ctx.templates.current().manifest;
-    if (!(s.ctx.templates.current().rules as Record<string, any>)?.training) return; // 离线样例模板没有培训期
     const created = await call("/api/profiles", "POST", {
       profile: makeA18HomeProfile(manifest, "拆分甲"),
       initialAssessment: { schema: ASSESS_FORMAT, date: day(0), kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {} },
@@ -154,5 +153,159 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     const patched = await call(`/api/profiles/${pid}`, "PATCH", { patch: { trainingSince: day(60) } });
     expect(patched.status, await patched.clone().text()).toBe(200);
     expect((await (await call(`/api/profiles/${pid}`)).json()).profile.trainingSince).toBe(before);
+  });
+});
+
+describe("推进前的证据和已生成的计划单", () => {
+  async function ok(r: Response, status: number) {
+    expect(r.status, await r.clone().text()).toBe(status);
+    return r.json() as Promise<Record<string, any>>;
+  }
+
+  it("推进前补传使结论失效，不能借追加周次跳过重评。同日更正后允许重练，旧单转历史", async () => {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const created = await ok(await call("/api/profiles", "POST", {
+      profile: makeA18HomeProfile(s.ctx.templates.current().manifest),
+      initialAssessment: { date: day(0), kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] },
+    }), 201);
+    const base = "/api/profiles/" + created.id;
+    const pub = await ok(await call(base + "/courses/publish", "POST", { week: 1, day: "A" }), 201);
+    await ok(await call(base + "/plan-sheet", "POST", {}), 201);
+    s.setNow(new Date(day(6) + "T10:00:00Z"));
+    await relogin();
+    const assess = (pass: boolean, expectedVersion?: number) => call(base + "/assessments", "POST", { expectedVersion,
+      record: { date: day(6), kind: "培训", segment: 1, start: day(0),
+        tests: ["covered", "breath", "form", "force"].map(id => ({ id, value: id === "form" && !pass ? 0 : 1 })) } });
+    const first = await ok(await assess(true), 201);
+    const c = pub.envelope.course;
+    const session = { schema: SESSION_FORMAT, course: { id: c.id, name: c.name, source: c.source },
+      startedAt: day(5) + "T01:00:00.000Z", endedAt: day(5) + "T01:20:00.000Z",
+      items: [{ exercise: c.blocks[0].items[0].exercise, setsPlanned: 2, setsDone: 2, feel: "做不到下限或后面几下变形" }],
+      feeling: "正好", symptoms: { pain: false, dizzy: false, chest: false } };
+    await ok(await call("/api/mobile/sessions", "POST", {
+      profileId: created.id, courseRecordId: pub.id, courseSnapshotHash: pub.snapshotHash, session,
+    }), 201);
+    const rf = (await (await call(base + "/reviews/form", "POST", { symptoms: false })).json()).form as ReviewForm;
+    const review = (next: string) => call(base + "/reviews", "POST", {
+      startDate: day(0), week: 1, reviewJson: buildReviewRecord(rf, fill(rf, { trainings: 3, symptoms: false })),
+      reviewMd: DECLARATION + "\n\n第 1 周", next,
+    });
+    expect((await ok(await review("advance"), 422)).code).toBe("MASTERY_CHANGED");
+    const detail = await (await call(base)).json();
+    expect(detail.profile.segments).toHaveLength(1);
+    const segs = [...detail.profile.segments, { ...detail.profile.segments[0], start: day(7), week: 2, training: undefined }];
+    expect((await ok(await call(base, "PATCH", { patch: { segments: segs } }), 422)).code).toBe("MASTERY_CHANGED");
+    await ok(await assess(false, first.version), 409);
+    const corrected = await ok(await assess(false), 201);
+    expect(corrected.assessment.conclusion.result).toBe("没掌握");
+    await ok(await review("advance"), 422);
+    await ok(await review("repeat"), 201);
+    const docs = () => call(base + "/documents").then(r => r.json()).then(r => r.documents as any[]);
+    expect((await docs()).filter(d => d.currentPlan)).toHaveLength(0);
+    expect((await docs()).some(d => d.docType === "plan" && d.readonlyLegacy)).toBe(true);
+    s.setNow(new Date(day(7) + "T10:00:00Z"));
+    await relogin();
+    await ok(await call(base + "/plan-sheet", "POST", {}), 201);
+    expect((await docs()).filter(d => d.currentPlan).map(d => d.weekStart)).toEqual([day(7)]);
+  });
+
+  it.each([true, false])("收紧条件与旧静蹲测量、计划单（已有单 %s）", async made => {
+    const { s, call } = await setup();
+    srv = s;
+    const product = "18-39岁-纯徒手版";
+    const initialAssessment = { date: day(0), kind: "入门", base: 0, tests: [
+      { id: "pushup-test", level: 2, value: 8 }, { id: "wallsit-test", value: 45, depth: "大腿和地面平行" },
+    ] };
+    const profile = makeA18HomeProfile(s.ctx.templates.current().manifest, "静蹲甲", {
+      product, venue: "bw", segments: [{ n: 1, type: "标准", week: 1, start: day(0), product }],
+    });
+    const created = await ok(await call("/api/profiles", "POST", { profile, initialAssessment }), 201);
+    const base = "/api/profiles/" + created.id;
+    await ok(await call(base + "/courses/publish", "POST", { week: 1, day: "B" }), 201);
+    if (made) await ok(await call(base + "/plan-sheet", "POST", {}), 201);
+    const patch = { conditions: made ? { 高血压: true } : {} };
+    await ok(await call(base, "PATCH", { patch: { ...patch, wake: "25:99" } }), 422);
+    const rows = () => s.ctx.getDb().prepare("SELECT assessment_json FROM assessments WHERE profile_id=?").all(created.id) as { assessment_json: string }[];
+    expect(JSON.parse(rows()[0].assessment_json).wallSitWithoutHypertension).toBeUndefined();
+    const changed = await ok(await call(base, "PATCH", { patch }), 200);
+    expect(changed.invalidatedCourses).toHaveLength(1);
+    expect(JSON.parse(rows()[0].assessment_json)).toMatchObject({ wallSitWithoutHypertension: true, tests: initialAssessment.tests });
+    const fresh = await ok(await call(base + "/plan-sheet", "POST", {}), 201);
+    expect(fresh.contentMd).not.toContain("派克俯卧撑");
+    await ok(await call(base + "/assessments", "POST", { record: { ...initialAssessment, wallSitWithoutHypertension: true } }), 422);
+    await ok(await call(base + "/assessments", "POST", { record: initialAssessment }), 422);
+  });
+
+  it("按次轮换用已练记录，计划、预览和发布选同一动作。手选时另按本次选择预览", async () => {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const product = "18-39岁-健身房版";
+    const profile = makeA18HomeProfile(s.ctx.templates.current().manifest, "轮换甲", {
+      product, venue: "gym", segments: [{ n: 1, type: "标准", week: 1, start: day(0), product }],
+    });
+    const created = await ok(await call("/api/profiles", "POST", { profile, initialAssessment: { date: day(0), kind: "入门", base: 0, tests: [] } }), 201);
+    const base = "/api/profiles/" + created.id;
+    let week = 1;
+    const publish = (extra = {}) => call(base + "/courses/publish", "POST", { week, day: "A", ...extra });
+    const first = await ok(await publish(), 201);
+    const c = first.envelope.course;
+    await ok(await call("/api/mobile/sessions", "POST", {
+      profileId: created.id, courseRecordId: first.id, courseSnapshotHash: first.snapshotHash,
+      session: { schema: SESSION_FORMAT, course: { id: c.id, name: c.name, source: c.source },
+        startedAt: day(0) + "T01:00:00.000Z", endedAt: day(0) + "T01:20:00.000Z",
+        items: [{ exercise: c.blocks[0].items[0].exercise, setsPlanned: 2, setsDone: 2 }],
+        feeling: "正好", symptoms: { pain: false, dizzy: false, chest: false } },
+    }), 201);
+    s.setNow(new Date(day(6) + "T03:00:00Z"));
+    await relogin();
+    await ok(await call(base + "/assessments", "POST", {
+      record: { date: day(6), kind: "培训", segment: 1, start: day(0),
+        tests: ["covered", "breath", "form", "force"].map(id => ({ id, value: 1 })) },
+    }), 201);
+    const rf = (await ok(await call(base + "/reviews/form", "POST", { symptoms: false }), 200)).form as ReviewForm;
+    await ok(await call(base + "/reviews", "POST", {
+      startDate: day(0), week, reviewJson: buildReviewRecord(rf, fill(rf, { trainings: 4, symptoms: false })),
+      reviewMd: DECLARATION + "\n\n第 1 周", next: "advance",
+    }), 201);
+    s.setNow(new Date(day(7) + "T03:00:00Z"));
+    await relogin();
+    week = 2;
+    const sched = await ok(await call(base + "/schedule"), 200);
+    expect(JSON.stringify(sched.dayPreview.A)).toContain("死虫");
+    const sheet = await ok(await call(base + "/plan-sheet", "POST", {}), 201);
+    expect(sheet.contentMd.split("### B 日")[0]).toContain("死虫");
+    const second = await ok(await publish(), 201);
+    expect(second.envelope.course.source.picks.A6A7).toBe("dead-bug");
+    const picks = { A6A7: "plank" };
+    const custom = await ok(await call(base + "/schedule/preview", "POST", { day: "A", picks }), 200);
+    expect(JSON.stringify(custom.preview)).toContain("平板");
+    expect((await ok(await publish({ picks }), 201)).envelope.course.source.picks).toEqual(picks);
+  });
+
+  it("后来得知骨量低，旧的医生同意不放行。条件可保存，计划和课同时暂停", async () => {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const manifest = s.ctx.templates.current().manifest;
+    const product = "40-64岁-居家版";
+    const profile = makeA18HomeProfile(manifest, "中年甲", {
+      age: "a40", stage: "40–64 岁", birth: "1978-01", product, screening: screeningAllNo(manifest, "a40", day(0), true),
+      segments: [{ n: 1, type: "标准", week: 1, start: day(0), product }],
+    });
+    const initialAssessment = { date: day(0), kind: "入门", base: 0, prereqs: { checkup: true, bpOk: true }, tests: [{ id: "pushup-test", level: 2, value: 8 }] };
+    const created = await ok(await call("/api/profiles", "POST", { profile, initialAssessment }), 201);
+    const base = "/api/profiles/" + created.id;
+    const publish = () => call(base + "/courses/publish", "POST", { week: 1, day: "A" });
+    await ok(await publish(), 201);
+    await ok(await call(base + "/plan-sheet", "POST", {}), 201);
+    s.setNow(new Date(day(1) + "T10:00:00Z"));
+    await relogin();
+    const changed = await ok(await call(base, "PATCH", { patch: { conditions: { 高血压: false, 骨质疏松: true }, boneKnownSince: day(0) } }), 200);
+    expect(changed.profile.boneKnownSince).toBe(day(1));
+    expect(changed.invalidatedCourses).toHaveLength(1);
+    await ok(await publish(), 422);
+    await ok(await call(base + "/plan-sheet", "POST", {}), 422);
+    await ok(await call(base, "PATCH", { patch: { screening: screeningAllNo(manifest, "a40", day(1), true) } }), 200);
+    await ok(await publish(), 201);
   });
 });

@@ -259,9 +259,11 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
 }
 
 /** 手机取课用：拦着的几条（空的就不拦）和可以顺便重新确认的（换了服务商，不停课）。 */
-export function mobileConsent(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, opts: { allNotices?: boolean } = {}): { blocked: boolean; status: ConsentStatus } {
+export function mobileConsent(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, opts: { allNotices?: boolean; includeMenu?: boolean } = {}): { blocked: boolean; status: ConsentStatus } {
   const status = consentStatus(db, templates, actor, meta, opts);
   const ctx = consentContext(db, templates, meta);
   const blocked = !!meta.withdraw_requested_at || consentIssues(consentRecords(db, meta.id), ctx, "出课").length > 0;
+  // 设置页可以单独看菜单。今天页和旧客户端仍只拿训练项，菜单缺项不参与 blocked。
+  if (opts.includeMenu) return { blocked, status };
   return { blocked, status: { ...status, items: status.items.filter((i) => i.scope === "训练"), notices: status.notices.filter((n) => n.scope === "训练") } };
 }

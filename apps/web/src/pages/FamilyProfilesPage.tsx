@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { BmiCheck } from "../components/BmiCheck.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -74,7 +74,9 @@ export function FamilyProfilesPage({
   useEffect(() => {
     setNextSeg(null);
     if (!selectedProfile?.canManage) return;
-    apiRequest<NextSegmentResponse>(`/api/profiles/${selectedProfile.id}/next-segment`).then(setNextSeg).catch(() => setNextSeg(null));
+    let live = true;
+    apiRequest<NextSegmentResponse>(`/api/profiles/${selectedProfile.id}/next-segment`).then((r) => { if (live) setNextSeg(r); }).catch(() => {});
+    return () => { live = false; };
   }, [selectedProfile?.id, selectedProfile?.currentSegment?.n]);
   const [devices, setDevices] = useState<any[]>([]);
   const [auditData, setAuditData] = useState<{ issues: any[]; auditLogs: any[] } | null>(null);
@@ -83,7 +85,7 @@ export function FamilyProfilesPage({
 
   const [showCreate, setShowCreate] = useState(profiles.length === 0);
   const [withdrawing, setWithdrawing] = useState<ProfileSummary | null>(null);
-  useEffect(() => setWithdrawing(null), [selectedProfile?.id]);
+  useLayoutEffect(() => setWithdrawing(null), [selectedProfile?.id]);
   const [pairModal, setPairModal] = useState<{ code: string; profileCode: string; expiresAt: string; payload: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,21 +115,30 @@ export function FamilyProfilesPage({
     }
   };
 
+  // 以本次选择为界。甲 → 乙 → 甲时，第一轮请求即使最后才到也不能覆盖新表单。
+  const request = useRef(0);
+  const currentId = useRef<string | undefined>(undefined);
   const loadSelected = async () => {
+    if (currentId.current !== selectedProfile?.id) return;
+    const ticket = ++request.current;
+    setProfileDetail(null);
+    setAuditData(null);
+    setEditWake("");
+    setEditBedtime("");
+    setError(null);
     if (!selectedProfile || !selectedProfile.canManage) {
-      setProfileDetail(null);
-      setAuditData(null);
       return;
     }
     try {
       const [det, aud, cs] = await Promise.all([
         apiRequest<any>(`/api/profiles/${selectedProfile.id}`),
         apiRequest<any>(`/api/profiles/${selectedProfile.id}/audit`),
-        apiRequest<{ conditions: { name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[] }>(`/api/profiles/${selectedProfile.id}/conditions`)
-          .catch(() => ({ conditions: [] })),
+        apiRequest<{ conditions: { name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[] }>(`/api/profiles/${selectedProfile.id}/conditions`),
       ]);
+      if (ticket !== request.current) return;
+      if (det.id !== selectedProfile.id || !det.canManage) throw new Error("档案已变化，请重新加载");
       setConds(cs.conditions);
-      setEditConds(Object.fromEntries(cs.conditions.map((x) => [x.name, x.recorded === null ? "没确认" : x.recorded ? "是" : "否"])));
+      setEditConds(Object.fromEntries(cs.conditions.map((x) => [x.name, typeof det.profile?.conditions?.[x.name] !== "boolean" ? "没确认" : det.profile.conditions[x.name] ? "是" : "否"])));
       setProfileDetail(det);
       setAuditData(aud);
       setEditHousehold(Array.isArray(det.profile?.household) ? det.profile.household : []);
@@ -138,7 +149,7 @@ export function FamilyProfilesPage({
       setEditDoctor(sc?.doctorCleared === true ? "是" : sc ? "否" : "");
       setEditDoctorDate(sc?.doctorDate ?? "");
     } catch (err) {
-      setError(formatApiError(err));
+      if (ticket === request.current) setError(formatApiError(err));
     }
   };
 
@@ -146,21 +157,27 @@ export function FamilyProfilesPage({
     void loadCommon();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    currentId.current = selectedProfile?.id;
+    setPairModal(null);
     void loadSelected();
-  }, [selectedProfile?.id]);
+    return () => { request.current++; currentId.current = undefined; };
+  }, [selectedProfile?.id, selectedProfile?.canManage]);
 
   // 改了起床时间就按公式重算上床时间
   useEffect(() => {
     if (!selectedProfile?.stage || !/^\d{2}:\d{2}$/.test(editWake)) return;
+    let live = true;
     apiRequest<{ bedtime: string }>(`/api/bedtime?stage=${encodeURIComponent(selectedProfile.stage)}&wake=${encodeURIComponent(editWake)}`)
-      .then((r) => setEditBedtime(r.bedtime))
+      .then((r) => { if (live) setEditBedtime(r.bedtime); })
       .catch(() => {});
-  }, [editWake, selectedProfile?.stage]);
+    return () => { live = false; };
+  }, [editWake, selectedProfile?.stage, selectedProfile?.id]);
 
   const handleSaveEdit = async (e: Event) => {
     e.preventDefault();
-    if (!selectedProfile || !profileDetail) return;
+    if (!selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
+    const ticket = request.current;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -196,11 +213,12 @@ export function FamilyProfilesPage({
         method: "PATCH",
         body: { expectedVersion: profileDetail.version, patch },
       });
+      if (ticket !== request.current) return;
       setNotice("档案设置已保存");
       onRefreshProfiles();
       await loadSelected();
     } catch (err) {
-      setError(formatApiError(err));
+      if (ticket === request.current) setError(formatApiError(err));
     } finally {
       setBusy(false);
     }
@@ -245,8 +263,8 @@ export function FamilyProfilesPage({
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
-      {withdrawing && (
-        <WithdrawView profile={withdrawing} onCancel={() => { setWithdrawing(null); void onRefreshProfiles(); }} onDone={async (msg) => {
+      {withdrawing && withdrawing.id === selectedProfile?.id && (
+        <WithdrawView key={withdrawing.id} profile={withdrawing} onCancel={() => { setWithdrawing(null); void onRefreshProfiles(); }} onDone={async (msg) => {
           // 列表刷新完再收起：不让删掉的那份还露着
           await onRefreshProfiles();
           setWithdrawing(null);
@@ -343,7 +361,10 @@ export function FamilyProfilesPage({
 
           {selectedProfile && <ConsentPanel key={selectedProfile.id} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
 
-          {selectedProfile && selectedProfile.canManage && profileDetail && (
+          {selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
+            error ? <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button> : <p>正在加载档案设置…</p>
+          )}
+          {selectedProfile && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
             <div class="two-col">
               <form class="section main" onSubmit={handleSaveEdit}>
                 <h2>{selectedProfile.code} 的设置</h2>

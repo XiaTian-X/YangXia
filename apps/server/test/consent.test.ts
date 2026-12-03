@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, currentSegment, healthVersion, REVIEW_FORMAT, riskVersion, safetySection } from "@yangxia/course-core";
+import { ASSESS_FORMAT, currentSegment, DECLARATION, healthVersion, REVIEW_FORMAT, riskVersion, safetySection } from "@yangxia/course-core";
 import type { AgentEvent, AgentRuntime } from "../src/agent/runtime/interface.ts";
 import { autoBackupTick, pruneExpired } from "../src/backup/auto.ts";
 import { recoverInterruptedRestore, removeRestoreLeftovers, removeStaleTempDirs } from "../src/backup/backup.ts";
+import { loadProfileState } from "../src/db/bundle.ts";
+import { sha256Hex } from "../src/crypto/tokens.ts";
+import { createServerContext } from "../src/context.ts";
 import { openDatabase } from "../src/db/database.ts";
 import { openServerDatabase } from "../src/db/open.ts";
 import { MIGRATIONS } from "../src/db/schema.ts";
@@ -37,8 +40,8 @@ async function setup(opts: Parameters<typeof createTestServer>[0] = {}) {
     const r = await srv.req("/api/auth/login", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ username, password: PW, kind }) });
     return kind === "web" ? { cookie: extractSessionCookie(r), csrf: true, origin: "http://localhost" } : { token: (await r.json()).token as string };
   };
-  const pair = async (profileId: string) => {
-    const code = (await (await call(admin, `/api/profiles/${profileId}/pairing-code`, "POST", {})).json()).code;
+  const pair = async (profileId: string, owner: Record<string, unknown> = admin) => {
+    const code = (await (await call(owner, `/api/profiles/${profileId}/pairing-code`, "POST", {})).json()).code;
     return { token: (await (await srv.req("/api/auth/pair", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ code }) })).json()).token as string };
   };
   const manifest = srv.ctx.templates.current().manifest;
@@ -59,7 +62,7 @@ async function setup(opts: Parameters<typeof createTestServer>[0] = {}) {
   };
   const rows = (profileId: string) => srv.ctx.getDb().prepare("SELECT kind, scope, version, by_whom, via, session_kind, withdrawn_at FROM consents WHERE profile_id = ? ORDER BY rowid").all(profileId) as Record<string, any>[];
   const confirm = (who: Record<string, unknown>, id: string, body: Record<string, any>) => call(who, `/api/profiles/${id}/consents`, "POST", { seenVersion: seen(id, body.kind, body.scope), ...body });
-  const mconfirm = (who: Record<string, unknown>, id: string, body: Record<string, any>) => call(who, "/api/mobile/consents", "POST", { seenVersion: seen(id, body.kind), ...body });
+  const mconfirm = (who: Record<string, unknown>, id: string, body: Record<string, any>) => call(who, "/api/mobile/consents", "POST", { seenVersion: seen(id, body.kind, body.scope), ...body });
   const entry = async (id: string) => {
     const r = await call(admin, `/api/profiles/${id}/assessments`, "POST", { record: { schema: ASSESS_FORMAT, kind: "入门", date: "2026-11-02", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] } });
     expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
@@ -83,7 +86,7 @@ describe("建档：先有健康信息的确认，才收筛查", () => {
     const ok = await create(admin, { profile, consents: [{ kind: "健康信息", by: "本人", version: "H9-假", via: "手机" }, { kind: "风险告知", by: "本人" }] });
     expect(ok.status).toBe(201);
     expect(rows(ok.body.id)).toMatchObject([
-      { kind: "健康信息", version: "H1-无", by_whom: "本人", via: "网页", session_kind: "web" },
+      { kind: "健康信息", version: "H2-无", by_whom: "本人", via: "网页", session_kind: "web" },
       { kind: "风险告知", by_whom: "本人", via: "网页" },
     ]);
     expect(rows(ok.body.id)[1].version).toMatch(/^R1-/);
@@ -127,6 +130,39 @@ describe("建档：先有健康信息的确认，才收筛查", () => {
 });
 
 describe("谁能确认、记成谁（S1 细化方案 3.4）", () => {
+  it("独立青少年可以用绑定手机单独看菜单；缺菜单不拦训练，菜单要双方各自确认", async () => {
+    const { user, login, pair, create, rows, confirm, mconfirm, call, manifest } = await setup();
+    await user("guardian");
+    const owner = await login("guardian", "web");
+    const p = (await create(owner, { profile: { ...makeA13Profile(manifest, "小青"), household: ["a13"] }, consents: [
+      { kind: "健康信息", by: "监护人" }, { kind: "风险告知", by: "监护人" },
+    ] })).body.id;
+    const dev = await pair(p, owner);
+    expect((await mconfirm(dev, p, { kind: "健康信息" })).status).toBe(201);
+    expect((await mconfirm(dev, p, { kind: "风险告知" })).status).toBe(201);
+    const assessed = await call(owner, `/api/profiles/${p}/assessments`, "POST", { record: { schema: ASSESS_FORMAT, kind: "入门", date: "2026-11-02", base: 0, tests: [] } });
+    expect(assessed.ok, JSON.stringify(await assessed.clone().json())).toBe(true);
+    const train = await (await call(dev, "/api/mobile/consents")).json();
+    expect(train.blocked).toBe(false);
+    expect(train.status.items.every((i: any) => i.scope === "训练")).toBe(true);
+    const all = await (await call(dev, "/api/mobile/consents?includeMenu=1")).json();
+    expect(all.blocked).toBe(false);
+    const notice = all.status.notices.find((n: any) => n.scope === "菜单" && n.audience === "本人");
+    expect(notice.text).toContain("全家餐饮");
+    const menu = { kind: "风险告知", scope: "菜单", seenVersion: notice.version };
+    expect((await mconfirm(dev, p, { ...menu, kind: "健康信息" })).status).toBe(400);
+    expect(await code(await mconfirm(dev, p, { ...menu, seenVersion: "旧版" }))).toBe("CONSENT_CHANGED");
+    expect((await mconfirm(await login("guardian", "mobile_account"), p, { ...menu, profileId: p })).status).toBe(403);
+    expect((await mconfirm(dev, p, menu)).status).toBe(201);
+    expect(rows(p).at(-1)).toMatchObject({ by_whom: "本人", scope: "菜单", via: "手机" });
+    const save = () => call(owner, `/api/profiles/${p}/documents`, "POST", { docType: "menu", title: "第1周", contentMd: DECLARATION + "\n\n全家菜单" });
+    expect(await code(await save())).toBe("CONSENT_REQUIRED");
+    expect((await confirm(owner, p, { ...menu, by: "监护人" })).status).toBe(201);
+    const saved = await save();
+    expect(saved.ok, JSON.stringify(await saved.clone().json())).toBe(true);
+    expect((await call(dev, "/api/mobile/withdraw", "POST", {})).ok).toBe(true);
+    expect(await code(await mconfirm(dev, p, menu))).toBe("CONSENT_WITHDRAWN");
+  });
   it("独立成年人：本人网页、本人手机；别的成员、管理员碰不到", async () => {
     const { admin, user, login, create, rows, confirm, manifest } = await setup();
     await user("alice");
@@ -289,17 +325,64 @@ describe("拦在哪", () => {
     expect(t2.consentRequired).toBeNull();
     expect(t2.activeCourses).toHaveLength(1);
   });
+  it.each(["网页", "手机", "单课"])("%s 第一个跨过筛查期限时作废旧课，使用档案时区，重复读取不再升版本", async (first) => {
+    const { srv, admin, call, create, entry, publish, manifest } = await setup();
+    const profile = makeA18HomeProfile(manifest, "期限");
+    profile.screening.date = "2025-11-03";
+    const p = (await create(admin, { profile, consents: [{ kind: "健康信息", by: "本人" }, { kind: "风险告知", by: "本人" }] })).body.id;
+    await entry(p);
+    const cid = (await (await publish(p)).json()).id;
+    const schedule = async () => (await call(admin, `/api/profiles/${p}/schedule`)).json();
+    const today = async () => (await call(admin, `/api/mobile/today?profileId=${p}`)).json();
+    const single = () => call(admin, `/api/mobile/courses/${cid}`);
+    srv.setNow(new Date("2026-11-03T15:59:59Z"));
+    const before = await schedule();
+    expect(before.activeCourses.length).toBeGreaterThan(0);
+    srv.setNow(new Date("2026-11-03T16:00:00Z"));
+    if (first === "网页") expect((await schedule()).activeCourses).toEqual([]);
+    else if (first === "手机") expect((await today()).activeCourses).toEqual([]);
+    else expect(await code(await single())).toBe("COURSE_INVALIDATED");
+    const after = await schedule();
+    expect(after.version).toBe(before.version + 1);
+    expect(after.dayPreview).toEqual({});
+    expect(after.invalidatedCourses.some((x: any) => x.invalidatedReason.includes("满一年"))).toBe(true);
+    expect((await today()).activeCourses).toEqual([]);
+    expect(await code(await single())).toBe("COURSE_INVALIDATED");
+    expect((await schedule()).version).toBe(after.version);
+  });
+  it("缺普通周复盘和短中断提醒不作废，超过长中断期限才作废", async () => {
+    const { srv, admin, login, call, create, entry, publish, manifest } = await setup();
+    const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "中断"), consents: [{ kind: "健康信息", by: "本人" }, { kind: "风险告知", by: "本人" }] })).body.id;
+    await entry(p);
+    await publish(p);
+    const today = async () => (await call(await login("admin", "web"), `/api/mobile/today?profileId=${p}`)).json();
+    srv.setNow(new Date("2026-11-11T03:00:00Z"));
+    expect((await today()).activeCourses.length).toBeGreaterThan(0);
+    srv.setNow(new Date("2026-12-15T03:00:00Z"));
+    const after = await today();
+    expect(after.activeCourses).toEqual([]);
+    expect(after.invalidatedCourses.some((x: any) => x.invalidatedReason.includes("中断"))).toBe(true);
+  });
   it("《安全须知》变了：已发的课也取不了，单节课接口 409；重新确认就好", async () => {
     const { srv, admin, call, create, confirm, entry, manifest } = await setup();
     const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }, { kind: "风险告知", by: "本人" }] })).body.id;
     await entry(p);
     const cid = (await (await call(admin, `/api/profiles/${p}/courses/publish`, "POST", { week: 1, day: "A" })).json()).id;
     expect((await call(admin, `/api/mobile/courses/${cid}`)).status).toBe(200);
+    expect((await call(admin, `/api/profiles/${p}/plan-sheet`, "POST", {})).ok).toBe(true);
+    const plans = async () => (await (await call(admin, `/api/profiles/${p}/documents`)).json()).documents;
+    expect(await plans()).toMatchObject([{ currentPlan: true }]);
     srv.ctx.getDb().prepare("UPDATE consents SET version = 'R1-old' WHERE kind = '风险告知'").run();
+    expect(await plans()).toMatchObject([{ currentPlan: false }]);
     expect((await (await call(admin, `/api/mobile/today?profileId=${p}`)).json()).consentRequired.items.find((i: any) => i.kind === "风险告知").status).toBe("过期");
     expect(await code(await call(admin, `/api/mobile/courses/${cid}`))).toBe("CONSENT_REQUIRED");
     await confirm(admin, p, { kind: "风险告知", by: "本人" });
     expect((await call(admin, `/api/mobile/courses/${cid}`)).status).toBe(200);
+    expect(await plans()).toMatchObject([{ currentPlan: true }]);
+    srv.ctx.getDb().prepare("UPDATE courses SET status='invalidated' WHERE id=?").run(cid);
+    for (const suffix of ["", "?withTimeline=1"]) {
+      expect(await code(await call(admin, `/api/mobile/courses/${cid}${suffix}`))).toBe("COURSE_INVALIDATED");
+    }
   });
   it("缺了（过期了）确认：排课接口在本人的手机上也不给课，管的人在网页上照看；作废课、触发评估照常", async () => {
     const { srv, admin, user, login, call, create, entry, publish, manifest } = await setup();
@@ -322,7 +405,7 @@ describe("拦在哪", () => {
     await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }] });
     expect((await (await call(admin, "/api/profiles")).json()).profiles[0]).toMatchObject({ consentMissing: 1, withdrawRequestedAt: null });
     const n = await (await call(admin, `/api/consents/notice?kind=${encodeURIComponent("健康信息")}&audience=${encodeURIComponent("监护人")}&age=a13`)).json();
-    expect(n.notice).toMatchObject({ version: "H1-无", audience: "监护人" });
+    expect(n.notice).toMatchObject({ version: "H2-无", audience: "监护人" });
     expect(n.notice.text).toMatch(/不发给任何人/);
     expect((await call(admin, `/api/consents/notice?kind=${encodeURIComponent("风险告知")}&audience=${encodeURIComponent("本人")}&age=a18&product=${encodeURIComponent("没有这份")}`)).status).toBe(422);
   });
@@ -350,7 +433,7 @@ describe("大模型服务商：换了只停助手、不停课；在哪要说清�
     expect(today.consentRequired).toBeNull();
     expect(today.consentSuggested.items.find((i: any) => i.kind === "健康信息").status).toBe("过期");
     expect((await call(admin, `/api/profiles/${p}/courses/publish`, "POST", { week: 1, day: "A" })).status).toBe(201);
-    expect((await (await confirm(admin, p, { kind: "健康信息", by: "本人" })).json()).version).toBe("H1-openai-境外");
+    expect((await (await confirm(admin, p, { kind: "健康信息", by: "本人" })).json()).version).toBe("H2-openai-境外");
     expect((await say()).status).toBe(200);
     // 取消服务商（恢复备份也会没有 Key）：确认过的都算
     await patch(s, [{ key: "agent.provider", value: null }]);
@@ -384,7 +467,7 @@ describe("大模型服务商：换了只停助手、不停课；在哪要说清�
     // 官方服务商填了地址，实际发给那个地址：告知写地址，和官方不是同一版
     await patch(s, [{ key: "agent.providerRegion", value: "境内" }]);
     expect(consentChannel(db)).toMatchObject({ provider: "deepseek", region: "境内", label: "自定义服务 proxy.example.com" });
-    expect(healthVersion(consentChannel(db))).toMatch(/^H1-deepseek\.[0-9a-z]+-境内$/);
+    expect(healthVersion(consentChannel(db))).toMatch(/^H2-deepseek\.[0-9a-z]+-境内$/);
     expect((await s.confirm(admin, p, { kind: "健康信息", by: "本人" })).status).toBe(201);
     const au = db.prepare("SELECT fields_json AS f FROM audit_logs WHERE profile_id = ? AND action = 'consent.confirm' ORDER BY rowid DESC").get(p) as { f: string };
     expect(JSON.parse(au.f)).toContain(healthVersion(consentChannel(db))); // 审计里记得下这一版
@@ -518,7 +601,8 @@ async function fullProfile(s: Awaited<ReturnType<typeof setup>>, mark: string, m
   const r = await create(admin, { profile: makeA18HomeProfile(manifest, mark), isManaged: true, ...(memberUserId ? { memberUserId } : {}), consents: [{ kind: "健康信息", by: "本人", inPerson: true }, { kind: "风险告知", by: "本人", inPerson: true }] });
   const p = r.body.id as string;
   await entry(p);
-  expect((await publish(p)).status).toBe(201);
+  const published = await publish(p);
+  expect(published.status, await published.text()).toBe(201);
   expect((await call(admin, `/api/profiles/${p}/plan-sheet`, "POST", {})).status).toBe(201);
   const thread = (await (await call(admin, "/api/agent/threads", "POST", { profileId: p, title: `${mark}的对话` })).json()).thread.id as string;
   const db = srv.ctx.getDb();
@@ -534,6 +618,35 @@ async function fullProfile(s: Awaited<ReturnType<typeof setup>>, mark: string, m
 const bytesOf = (dir: string) => readdirSync(dir).filter((f) => /\.sqlite/.test(f)).map((f) => readFileSync(join(dir, f)));
 const contains = (dir: string, mark: string) => bytesOf(dir).some((b) => b.includes(Buffer.from(mark, "utf8")));
 
+async function withdraw(call: Awaited<ReturnType<typeof setup>>["call"], who: Record<string, unknown>, id: string, code: string) {
+  const path = `/api/profiles/${id}/withdraw`;
+  const { preview } = await (await call(who, path + "/preview")).json();
+  return call(who, path, "POST", { code, scopeHash: preview?.scopeHash });
+}
+
+it("没有预览、成员或绑定设备变了都不删除，也不记撤回", async () => {
+  const s = await setup();
+  const { srv, admin, call, user, pair } = s;
+  const member = await user("oldmember");
+  const other = await user("newmember");
+  const { p } = await fullProfile(s, "核对", member);
+  const path = `/api/profiles/${p}/withdraw`;
+  const preview = async () => (await (await call(admin, path + "/preview")).json()).preview.scopeHash;
+  const reject = async (scopeHash?: string) => {
+    expect(await code(await call(admin, path, "POST", { code: "核对", scopeHash }))).toBe("WITHDRAW_PREVIEW_CHANGED");
+  };
+  await reject();
+  const first = await preview();
+  await pair(p);
+  await reject(first);
+  const second = await preview();
+  const db = srv.ctx.getDb();
+  db.prepare("UPDATE profiles SET member_user_id = ? WHERE id = ?").run(other, p);
+  await reject(second);
+  expect(db.prepare("SELECT id FROM profiles WHERE id = ?").get(p)).toBeTruthy();
+  expect(db.prepare("SELECT id FROM withdrawals WHERE profile_id = ?").get(p)).toBeUndefined();
+});
+
 describe("撤回之前给人看的、列表、服务商名字", () => {
   it("预览：能管的人才看得到；手机几台、成员账号删不删、备份多久清；列表写拦没拦；服务商名字和在哪", async () => {
     const s = await setup();
@@ -541,7 +654,7 @@ describe("撤回之前给人看的、列表、服务商名字", () => {
     const member = await user("laowang");
     await user("bob");
     const { p } = await fullProfile(s, "预览", member);
-    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ devices: 1, memberUsername: "laowang", memberDeleted: true, backupKeep: "最多 7 天" });
+    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ scopeHash: expect.stringMatching(/^[a-f0-9]{64}$/), devices: 1, memberUsername: "laowang", memberDeleted: true, backupKeep: "最多 7 天" });
     for (const who of ["laowang", "bob"]) expect((await call(await login(who, "web"), `/api/profiles/${p}/withdraw/preview`)).status, who).toBe(403);
     const list = async () => (await (await call(admin, "/api/profiles")).json()).profiles.find((x: any) => x.id === p);
     expect(await list()).toMatchObject({ consentBlocked: false, consentMissing: 0 });
@@ -574,7 +687,7 @@ describe("撤回并删除", () => {
     expect(await code(await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: "不对" }))).toBe("WITHDRAW_CODE_MISMATCH");
     expect(await code(await call(await login("admin", "mobile_account"), `/api/profiles/${p}/withdraw`, "POST", { code: MARK }))).toBe("WITHDRAW_ON_WEB");
     expect((await call(await login("laowang", "web"), `/api/profiles/${p}/withdraw`, "POST", { code: MARK })).status).toBe(403);
-    const r = await (await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: MARK })).json();
+    const r = await (await withdraw(call, admin, p, MARK)).json();
     expect(r).toMatchObject({ ok: true, deletedMember: true, scrubbed: true });
     const db = srv.ctx.getDb();
     const tables = (db.prepare("SELECT m.name AS t, c.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name IN ('profile_id', 'bound_profile_id')").all() as { t: string; col: string }[]).filter((x) => !["audit_logs", "withdrawals"].includes(x.t));
@@ -600,15 +713,15 @@ describe("撤回并删除", () => {
     const alice = await user("alice");
     const aliceWeb = await login("alice", "web");
     const own = (await create(aliceWeb, { profile: makeA18HomeProfile(manifest, "爱丽"), consents: [{ kind: "健康信息", by: "本人" }] })).body.id;
-    expect((await call(admin, `/api/profiles/${own}/withdraw`, "POST", { code: "爱丽" })).status).toBe(403);
+    expect((await withdraw(call, admin, own, "爱丽")).status).toBe(403);
     const managed = (await fullProfile(s, "共用", alice)).p;
-    expect(await (await call(admin, `/api/profiles/${managed}/withdraw`, "POST", { code: "共用" })).json()).toMatchObject({ deletedMember: false });
+    expect(await (await withdraw(call, admin, managed, "共用")).json()).toMatchObject({ deletedMember: false });
     expect(srv.ctx.getDb().prepare("SELECT 1 FROM users WHERE id = ?").get(alice)).toBeTruthy();
-    expect((await call(aliceWeb, `/api/profiles/${own}/withdraw`, "POST", { code: "爱丽" })).status).toBe(200);
+    expect((await withdraw(call, aliceWeb, own, "爱丽")).status).toBe(200);
     expect((await (await call(aliceWeb, "/api/profiles")).json()).profiles).toEqual([]);
     const wife = await user("wife", "admin");
     const p2 = (await fullProfile(s, "管理员的", wife)).p;
-    expect((await call(admin, `/api/profiles/${p2}/withdraw`, "POST", { code: "管理员的" })).status).toBe(200);
+    expect((await withdraw(call, admin, p2, "管理员的")).status).toBe(200);
     expect(srv.ctx.getDb().prepare("SELECT 1 FROM users WHERE id = ?").get(wife)).toBeTruthy();
   });
   it("升级前留下的助手建档确认卡：点确认也不建，告诉去建档向导", async () => {
@@ -636,12 +749,62 @@ describe("撤回并删除", () => {
     const res = await call(admin, `/api/agent/threads/${thread}/messages`, "POST", { text: "在吗" });
     const reader = res.body!.getReader();
     await reader.read();
-    const del = await (await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: "边聊边删" })).json();
+    const del = await (await withdraw(call, admin, p, "边聊边删")).json();
     expect(del).toMatchObject({ ok: true, abortedTurns: 1 });
     release();
     while (!(await reader.read()).done) { /* 读完这一轮 */ }
     expect((srv.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM agent_messages").get() as { n: number }).n).toBe(0);
   });
+});
+
+it("课程只认可发布时已有且仍吻合的进度前缀，旧库没有摘要则从头核对", async () => {
+  const s = await setup();
+  const { p } = await fullProfile(s, "进度");
+  const db = s.srv.ctx.getDb();
+  expect(db.prepare("SELECT progress_count, progress_hash FROM courses WHERE profile_id = ?").get(p))
+    .toMatchObject({ progress_count: 0, progress_hash: sha256Hex("[]") });
+  const e = { date: "2026-11-02", rule: "减量", move: "pushup", field: "level", to: 1 };
+  db.prepare("UPDATE courses SET progress_count = 1, progress_hash = ? WHERE profile_id = ?").run(sha256Hex(JSON.stringify([e])), p);
+  const profile = loadProfileState(db, p).bundle.profile;
+  const known = (progressLog: unknown[]) => loadProfileState(db, p, { profile: { ...profile, progressLog } }).activeCourseItems[0].publishedProgressCount;
+  expect(known([e])).toBe(1);
+  expect(known([e, e])).toBe(1);
+  expect(known([{ ...e, to: 2 }])).toBe(0);
+  db.prepare("UPDATE courses SET progress_count = NULL, progress_hash = NULL WHERE profile_id = ?").run(p);
+  expect(known([e])).toBe(0);
+});
+
+it("同版本启动和恢复都重查有效课，正确课程不动，候选库检查失败回滚", async () => {
+  const s = await setup({ fileBackedDb: true });
+  const { ctx, tempDir } = s.srv;
+  const a = (await fullProfile(s, "旧课")).p;
+  const b = (await fullProfile(s, "正常课")).p;
+  const db = ctx.getDb();
+  // 模拟旧模板少了当前训练单要求的内容，保持版本号不变。
+  db.prepare("UPDATE courses SET course_json = json_set(course_json, '$.blocks', json('[]')) WHERE profile_id = ?").run(a);
+  const save = (name: string) => {
+    const file = join(tempDir, name);
+    ctx.getDb().prepare("VACUUM INTO ?").run(file);
+    return readFileSync(file);
+  };
+  const old = save("old.sqlite");
+  const check = () => {
+    const status = (id: string) => ctx.getDb().prepare("SELECT status FROM courses WHERE profile_id = ?").get(id);
+    expect(status(a)).toMatchObject({ status: "invalidated" });
+    expect(status(b)).toMatchObject({ status: "active" });
+    expect(ctx.templates.recheckAll(ctx.getDb(), ctx.now()).coursesInvalidated).toBe(0);
+  };
+  createServerContext({ db, config: ctx.config, masterKey: ctx.masterKey, templates: ctx.templates, now: ctx.now });
+  check();
+  ctx.restoreSqliteBytes(old);
+  check();
+  const broken = join(tempDir, "broken.sqlite");
+  writeFileSync(broken, old);
+  const candidate = new DatabaseSync(broken);
+  candidate.exec("CREATE TRIGGER fail_check BEFORE UPDATE OF status ON courses BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  candidate.close();
+  expect(() => ctx.restoreSqliteBytes(readFileSync(broken))).toThrow(/test rollback/);
+  check();
 });
 
 describe("撤回过的档案不复活", () => {
@@ -652,7 +815,7 @@ describe("撤回过的档案不复活", () => {
     const member = await s.user("laozhang");
     const { p } = await fullProfile(s, MARK, member);
     const backup = Buffer.from(await (await call(admin, "/api/admin/backup/export", "POST", { passphrase: "backup-pass-1234" })).arrayBuffer());
-    expect((await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: MARK })).status).toBe(200);
+    expect((await withdraw(call, admin, p, MARK)).status).toBe(200);
     const res = await call(admin, "/api/admin/backup/restore", "POST", { passphrase: "backup-pass-1234", backupBase64: backup.toString("base64") });
     expect(res.status).toBe(200);
     const gone = (db: DatabaseSync) => {
@@ -711,7 +874,7 @@ describe("撤回过的档案不复活", () => {
     const db = srv.ctx.getDb();
     const exec = db.exec.bind(db);
     db.exec = (sql: string) => { if (/^VACUUM/.test(sql)) throw new Error("database or disk is full"); return exec(sql); };
-    const r = await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: "磁盘不够" });
+    const r = await withdraw(call, admin, p, "磁盘不够");
     expect(await r.json()).toMatchObject({ ok: true, scrubbed: false });
     expect(applyWithdrawals(db, withdrawalsPath(srv.tempDir))).toBe(0); // 还是擦不成：不抛错
     db.exec = exec;
@@ -726,7 +889,7 @@ describe("撤回过的档案不复活", () => {
     const exec = db.exec.bind(db);
     let fail = true;
     db.exec = (sql: string) => { if (fail && /^COMMIT/.test(sql)) { fail = false; throw new Error("disk I/O error"); } return exec(sql); };
-    expect((await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: "没删成" })).status).toBe(500);
+    expect((await withdraw(call, admin, p, "没删成")).status).toBe(500);
     db.exec = exec;
     expect(readLedger(withdrawalsPath(srv.tempDir))).toEqual([]);
     expect(applyWithdrawals(db, withdrawalsPath(srv.tempDir))).toBe(0);
@@ -745,7 +908,7 @@ describe("撤回过的档案不复活", () => {
     const { p } = await fullProfile(s, "残留标记");
     const dbPath = join(srv.tempDir, "yangxia.sqlite");
     for (const f of ["pre-restore-ab.bak", "restore-cd.tmp"]) writeFileSync(`${dbPath}.${f}`, "残留标记");
-    expect((await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: "残留标记" })).status).toBe(200);
+    expect((await withdraw(call, admin, p, "残留标记")).status).toBe(200);
     expect(contains(srv.tempDir, "残留标记")).toBe(false);
     const dir = mkdtempSync(join(tmpdir(), "yangxia-rc-"));
     try {

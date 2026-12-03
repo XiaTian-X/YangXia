@@ -85,6 +85,50 @@ class ConsentLogicTest {
     }
 
     @Test
+    fun 菜单独立于训练_只显示本人有权确认且版本一致的告知() {
+        val own = item("风险告知", "本人", "缺", true).copy(scope = "菜单")
+        val menu = notice("风险告知").copy(scope = "菜单", text = "菜单全文")
+        val train = status("a13", false, item("风险告知", "本人", "齐", true))
+        val both = train.copy(items = listOf(own) + train.items, notices = listOf(menu) + train.notices)
+        assertEquals(train, ConsentLogic.trainingOnly(both))
+        assertTrue(ConsentLogic.steps(both).isEmpty())
+        assertEquals("风险告知 全文", ConsentLogic.firstLook(both, emptySet())!!.step.text)
+        val step = ConsentLogic.menuStep(both)!!
+        assertEquals("菜单", step.scope)
+        assertEquals("菜单全文", step.text)
+        assertEquals("菜单的安全须知", step.title)
+        assertNull(ConsentLogic.menuStep(train))
+        assertNull(ConsentLogic.menuStep(both.copy(withdrawRequestedAt = "今天")))
+        assertNull(ConsentLogic.menuStep(both.copy(items = listOf(own.copy(by = "监护人")))))
+        assertNull(ConsentLogic.menuStep(both.copy(items = listOf(own.copy(canConfirm = false)))))
+        assertNull(ConsentLogic.menuStep(both.copy(notices = listOf(menu.copy(version = "旧版")))))
+    }
+
+    @Test
+    fun 手机菜单请求显式携带用途_训练兼容原接口() = runBlocking {
+        val requests = mutableListOf<Pair<String, String>>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            requests += ex.requestURI.toString() to ex.requestBody.bufferedReader().readText()
+            ex.sendResponseHeaders(200, 2)
+            ex.responseBody.use { it.write("{}".toByteArray()) }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val api = YangXiaApiClient(allowTailscale = { false })
+            api.fetchConsents(url, "t", "p")
+            api.fetchConsents(url, "t", "p", includeMenu = true)
+            api.confirmConsent(url, "t", "p", "风险告知", "v", scope = "菜单")
+            assertEquals("/api/mobile/consents?profileId=p", requests[0].first)
+            assertTrue(requests[1].first.contains("includeMenu=1"))
+            assertEquals(Json.parseToJsonElement("""{"profileId":"p","kind":"风险告知","scope":"菜单","seenVersion":"v"}"""), Json.parseToJsonElement(requests[2].second))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun 告知分段_标题清单引用正文加粗() {
         val b = ConsentLogic.blocks("## 安全须知\n\n- **胸痛**：马上停\n  - 二级\n1. 第一条\n> 引用\n>\n---\n存在哪：服务器\n")
         assertEquals(

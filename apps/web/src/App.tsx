@@ -168,6 +168,7 @@ export function App() {
         <main class="page">
           {tab === "schedule" && (
             <SchedulePage
+              key={selectedProfile?.id}
               profile={selectedProfile}
               onNavigate={handleNavigate}
               onRefreshProfiles={() => void loadProfiles()}

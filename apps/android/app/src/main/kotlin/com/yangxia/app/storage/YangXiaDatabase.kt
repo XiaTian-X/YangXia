@@ -171,6 +171,12 @@ interface PendingSessionDao {
     @Query("UPDATE pending_sessions SET lastErrorCode = :code, lastErrorMessage = :msg, retryCount = retryCount + 1 WHERE idempotencyKey = :key")
     suspend fun recordError(key: String, code: String?, msg: String?)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_sessions WHERE profileId = :profileId AND lastErrorCode = 'CONSENT_WITHDRAWN')")
+    suspend fun hadWithdrawal(profileId: String): Boolean
+
+    @Query("UPDATE pending_sessions SET lastErrorCode = NULL, lastErrorMessage = NULL WHERE profileId = :profileId AND lastErrorCode = 'CONSENT_WITHDRAWN'")
+    suspend fun clearWithdrawalErrors(profileId: String)
+
     @Query("DELETE FROM pending_sessions WHERE idempotencyKey = :key")
     suspend fun deleteByKey(key: String)
 
