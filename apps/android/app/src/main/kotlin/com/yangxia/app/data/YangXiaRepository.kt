@@ -2,6 +2,10 @@ package com.yangxia.app.data
 
 import android.content.Context
 import android.os.Build
+import com.yangxia.app.consent.ConsentLogic
+import com.yangxia.app.consent.ConsentStatusDto
+import com.yangxia.app.consent.MobileConsentResponse
+import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.YangXiaApiClient
 import com.yangxia.app.player.CourseDto
@@ -21,7 +25,14 @@ import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.storage.DevicePrefsStore
 import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.storage.YangXiaDatabase
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -31,6 +42,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 
@@ -38,6 +50,15 @@ data class SyncReport(
     val syncedCount: Int,
     val clockSkewBlocked: Boolean,
     val lastError: String?,
+    /** 登录失效了（401）：要重新绑定或登录，没传的留着。 */
+    val authLost: Boolean = false,
+)
+
+/** 一份档案现在的确认（只在内存里，不落库）：拦着的、可以顺便重新确认的、这台手机第一次练之前要看的。 */
+data class ProfileConsent(
+    val required: ConsentStatusDto? = null,
+    val suggested: ConsentStatusDto? = null,
+    val firstLook: ConsentLogic.FirstLook? = null,
 )
 
 class YangXiaRepository(context: Context) {
@@ -45,7 +66,12 @@ class YangXiaRepository(context: Context) {
     val tokenStore = SecureTokenStore(appContext)
     val prefsStore = DevicePrefsStore(appContext)
     val db = YangXiaDatabase.getInstance(appContext)
-    val api = YangXiaApiClient(allowTailscale = { tokenStore.isAllowTailscaleCleartext() })
+    private val _authLost = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** 登录失效的令牌（随便哪个请求碰上的）：界面收到就锁。 */
+    val authLost: SharedFlow<String> = _authLost.asSharedFlow()
+
+    val api = YangXiaApiClient(allowTailscale = { tokenStore.isAllowTailscaleCleartext() }, onAuthLost = { _authLost.tryEmit(it) })
 
     @OptIn(ExperimentalSerializationApi::class)
     val json = Json {
@@ -61,6 +87,9 @@ class YangXiaRepository(context: Context) {
         json = json,
     )
 
+    private val _consents = MutableStateFlow<Map<String, ProfileConsent>>(emptyMap())
+    val consents: StateFlow<Map<String, ProfileConsent>> = _consents.asStateFlow()
+
     fun deviceDisplayName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
     suspend fun loginWithPassword(serverUrl: String, username: String, password: String): AuthCredentials {
@@ -74,10 +103,30 @@ class YangXiaRepository(context: Context) {
             boundProfileCode = null,
             username = username,
         )
+        // 本机还有锁着的、不是这个人的（登录失效以后换了个人登录）：先取回列表、清完，再解锁；取不到就不解锁
+        val locked = db.profileDao().listAll().isNotEmpty()
+        if (locked && prefsStore.lostOwnerFlow.first() != ownerOf(creds)) {
+            val ids = try {
+                api.listProfiles(cleanUrl, res.token).map { it.id }
+            } catch (e: Exception) {
+                runCatching { api.logout(cleanUrl, res.token) }
+                throw IOException("登录上了，但没取到档案：检查网络再登录一次", e)
+            }
+            forgetProfilesExcept(ids, dropPending = false)
+        }
         tokenStore.saveCredentials(creds)
-        refreshAllProfilesAndToday()
+        prefsStore.setLost("", "")
+        // 取回列表（知道哪几份是这个账号的）马上补传；取课没成也照样传
+        try {
+            refreshAllProfilesAndToday(dropPending = false)
+        } finally {
+            runCatching { flushPendingSessions() }
+        }
         return creds
     }
+
+    private fun ownerOf(c: AuthCredentials) =
+        if (c.sessionKind == "mobile_bound") "bound|${c.serverUrl}|${c.boundProfileId}" else "account|${c.serverUrl}|${c.username}"
 
     suspend fun loginWithPairCode(serverUrl: String, pairCode: String): AuthCredentials {
         val cleanUrl = serverUrl.trim().trimEnd('/')
@@ -90,10 +139,39 @@ class YangXiaRepository(context: Context) {
             boundProfileCode = res.profileCode,
             username = null,
         )
+        // 绑了另一份档案（或者以前登录过别的账号）：先清掉别的，再解锁；别的档案没传的记录留着，问过才清
+        forgetProfilesExcept(listOf(res.profileId), dropPending = false)
         tokenStore.saveCredentials(creds)
         prefsStore.setActiveProfileId(res.profileId)
+        prefsStore.setLost("", "")
+        flushPendingSessions()
         refreshTodayForProfile(res.profileId)
         return creds
+    }
+
+    /**
+     * 本机只留这几份档案：别的档案行、课程、"哪几部分练过""看过哪一版"都清掉。返回清掉的档案代号。
+     * 没传的练习记录：登录着、档案从列表里消失的一起清（方案第六节）；换了人登录、绑了别的档案的不清，问过才清。
+     */
+    suspend fun forgetProfilesExcept(keepIds: List<String>, dropPending: Boolean): List<String> {
+        val gone = db.profileDao().listAll().filter { it.profileId !in keepIds }
+        val goneCourses = db.courseDao().idsNotIn(keepIds).toSet()
+        db.profileDao().pruneMissing(keepIds)
+        db.courseDao().pruneProfiles(keepIds)
+        // 只清这次消失的那几份的：以前留着的别的档案的，问过才清
+        if (dropPending) gone.forEach { db.pendingSessionDao().deleteFor(it.profileId) }
+        if (prefsStore.prefsFlow.first().activeProfileId !in keepIds) prefsStore.setActiveProfileId("")
+        prefsStore.forget(goneCourses, gone.map { it.profileId }.toSet())
+        _consents.update { m -> m.filterKeys { it in keepIds } }
+        return gone.map { it.code }
+    }
+
+    /** 登录失效（设备被下线、档案删了、会话过期）：丢掉凭据、锁住缓存的课；没传的练习记录留着。 */
+    suspend fun markLost() {
+        val c = tokenStore.loadCredentials()
+        if (c != null) prefsStore.setLost(if (c.sessionKind == "mobile_bound") "bound" else "account", ownerOf(c))
+        tokenStore.clearToken()
+        _consents.value = emptyMap()
     }
 
     /** 登出时先尽力吊销服务端会话，再彻底清空本地凭据、档案缓存、课程缓存及待上传记录队列，防家庭共享手机跨号泄漏。 */
@@ -106,16 +184,27 @@ class YangXiaRepository(context: Context) {
         db.profileDao().clearAll()
         db.courseDao().clearAll()
         db.pendingSessionDao().clearAll()
+        prefsStore.forgetAll()
+        _consents.value = emptyMap()
         prefsStore.setActiveProfileId("")
     }
 
-    suspend fun refreshAllProfilesAndToday(): String? {
-        val creds = tokenStore.loadCredentials() ?: return null
+    /** 没传的练习记录不要了（绑定失效以后，本人说不要了才清）；别的档案的不动。 */
+    suspend fun clearPending() = db.pendingSessionDao().deleteMine()
+
+    private fun boundId() = tokenStore.loadCredentials()?.boundProfileId.orEmpty()
+
+    /** 别的档案没传的记录不要了（问过才清）。 */
+    suspend fun clearOrphans() = db.pendingSessionDao().deleteOrphans(boundId())
+
+    /** 刷新；返回这次从列表里消失、已经从本机清掉的档案代号（档案删了，或者不再关联这个账号）。 */
+    suspend fun refreshAllProfilesAndToday(dropPending: Boolean = true): List<String> {
+        val creds = tokenStore.loadCredentials() ?: return emptyList()
         runCatching { api.refreshToken(creds.serverUrl, creds.token) }
 
         if (creds.sessionKind == "mobile_bound" && !creds.boundProfileId.isNullOrBlank()) {
             refreshTodayForProfile(creds.boundProfileId)
-            return creds.boundProfileId
+            return emptyList()
         }
 
         val nowIso = Instant.now().toString()
@@ -138,14 +227,13 @@ class YangXiaRepository(context: Context) {
                 trainingAfterMax = existing?.trainingAfterMax ?: false,
             )
         }
+        // 一份都不剩的（账号被清空、列表异常）不动没传的记录，问过才清
+        val gone = forgetProfilesExcept(entities.map { it.profileId }, dropPending = dropPending && entities.isNotEmpty())
         if (entities.isEmpty()) {
-            db.profileDao().clearAll()
-            db.courseDao().clearAll()
             prefsStore.setActiveProfileId("")
-            return null
+            return gone
         }
         db.profileDao().upsertAll(entities)
-        db.profileDao().pruneMissing(entities.map { it.profileId })
 
         val currentActive = prefsStore.prefsFlow.first().activeProfileId
         val chosen = if (entities.any { it.profileId == currentActive }) currentActive else entities.firstOrNull()?.profileId
@@ -153,7 +241,91 @@ class YangXiaRepository(context: Context) {
             prefsStore.setActiveProfileId(chosen)
             refreshTodayForProfile(chosen)
         }
-        return chosen
+        return gone
+    }
+
+    private fun setConsent(profileId: String, transform: (ProfileConsent) -> ProfileConsent) =
+        _consents.update { it + (profileId to transform(it[profileId] ?: ProfileConsent())) }
+
+    /** 这份档案的确认（"确认过的"、再看一遍、第一次练之前要看的都从这里取）。 */
+    suspend fun fetchConsents(profileId: String): MobileConsentResponse? {
+        val creds = tokenStore.loadCredentials() ?: return null
+        return api.fetchConsents(creds.serverUrl, creds.token, profileId).also { applyConsents(profileId, it) }
+    }
+
+    /** 取回来的确认状态进内存：拦着的、这台手机要不要先看；记下这台手机能不能直接练。 */
+    private suspend fun applyConsents(profileId: String, res: MobileConsentResponse) {
+        val seen = prefsStore.seenNoticesFlow.first()
+        val need = ConsentLogic.needsLook(res.status, seen)
+        prefsStore.setLookOk(profileId, !res.blocked && !need)
+        setConsent(profileId) {
+            it.copy(
+                required = if (res.blocked) res.status else null,
+                suggested = if (!res.blocked && res.status.items.any { i -> i.status != "齐" }) res.status else null,
+                // 要看、回应里又没带告知文字的：原来那份留着
+                firstLook = if (res.blocked || !need) null else ConsentLogic.firstLook(res.status, seen) ?: it.firstLook,
+            )
+        }
+    }
+
+    /** 为什么还不能开练：没登录、有告知要先看、没看过又连不上、服务器还是旧版。 */
+    enum class StartBlock { SIGNED_OUT, READ_FIRST, OFFLINE, OLD_SERVER }
+
+    /** 这台手机能不能直接练这份档案：登录着、看过安全须知了（或者不用看）。没定的联网取一次。能练返回 null。 */
+    suspend fun startBlock(profileId: String): StartBlock? {
+        if (tokenStore.loadCredentials() == null) return StartBlock.SIGNED_OUT
+        val c = _consents.value[profileId]
+        if (c != null && (ConsentLogic.gate(c.required) != TodayGate.OPEN || c.firstLook != null)) return StartBlock.READ_FIRST
+        if (profileId in prefsStore.lookOkFlow.first()) return null
+        val err = runCatching { fetchConsents(profileId) }.exceptionOrNull()
+        return when {
+            tokenStore.loadCredentials() == null -> StartBlock.SIGNED_OUT
+            err is ApiHttpException && err.status == 404 -> StartBlock.OLD_SERVER
+            err != null -> StartBlock.OFFLINE
+            profileId in prefsStore.lookOkFlow.first() -> null
+            else -> StartBlock.READ_FIRST
+        }
+    }
+
+    suspend fun canStart(profileId: String): Boolean = startBlock(profileId) == null
+
+    /** 在手机上确认一条；记下这台手机看过这一版。 */
+    suspend fun confirmConsent(profileId: String, kind: String, seenVersion: String): MobileConsentResponse? {
+        val creds = tokenStore.loadCredentials() ?: return null
+        val res = api.confirmConsent(creds.serverUrl, creds.token, profileId, kind, seenVersion)
+        if (kind == "风险告知") prefsStore.markNoticeSeen(ConsentLogic.seenKey(profileId, seenVersion))
+        applyConsents(profileId, res)
+        return res
+    }
+
+    /** 独立成年人：只在本机记"看过了"。 */
+    suspend fun markSeen(profileId: String, version: String) {
+        prefsStore.markNoticeSeen(ConsentLogic.seenKey(profileId, version))
+        setConsent(profileId) { it.copy(firstLook = null) }
+    }
+
+    /**
+     * 本人撤回同意。先把没传的练习记录传上去（撤回以后服务端不再收）；传不上去的返回还剩几条、不撤回，
+     * force 时照样撤回、清掉传不上去的。
+     */
+    suspend fun withdraw(profileId: String, force: Boolean, known: ConsentStatusDto? = null): Int {
+        val creds = tokenStore.loadCredentials() ?: return 0
+        if (flushPendingSessions().authLost) throw ApiHttpException(401, "SESSION_INVALID", "登录已失效，请重新登录")
+        val left = db.pendingSessionDao().countFor(profileId)
+        if (left > 0 && !force) return left
+        api.withdraw(creds.serverUrl, creds.token, profileId)
+        db.pendingSessionDao().deleteFor(profileId)
+        // 本机先停课（后面刷新不成也不能再练），再刷新
+        db.courseDao().deleteAllActiveForProfile(profileId)
+        prefsStore.setLookOk(profileId, false)
+        val age = db.profileDao().getById(profileId)?.age.orEmpty()
+        setConsent(profileId) {
+            val s = known ?: it.required ?: it.suggested ?: ConsentStatusDto(profileId = profileId, age = age, managed = creds.boundProfileId != null)
+            // 撤回以后本人的确认都作废了：都按缺的写，要接着用得重新看
+            ProfileConsent(required = s.copy(withdrawRequestedAt = Instant.now().toString(), items = s.items.map { i -> i.copy(status = "缺") }))
+        }
+        runCatching { refreshTodayForProfile(profileId) }
+        return 0
     }
 
     suspend fun refreshTodayForProfile(profileId: String) {
@@ -162,6 +334,15 @@ class YangXiaRepository(context: Context) {
         val nowIso = Instant.now().toString()
         val prof = today.profile
         val resolvedPid = prof.id.ifBlank { profileId }
+        // 确认：拦着的、可以顺便重新确认的；没拦、这台手机就是本人的，看看第一次练之前要不要先看一遍安全须知
+        if (today.consentRequired != null || !today.supported) {
+            prefsStore.setLookOk(resolvedPid, false)
+            setConsent(resolvedPid) { ProfileConsent(today.consentRequired, today.consentSuggested, null) }
+        } else {
+            // 取不到的保留原来的 firstLook、lookOk，不因为一次网络出错就放行
+            setConsent(resolvedPid) { it.copy(required = null, suggested = today.consentSuggested) }
+            runCatching { api.fetchConsents(creds.serverUrl, creds.token, resolvedPid) }.getOrNull()?.let { applyConsents(resolvedPid, it) }
+        }
         val conflictMsg = prof.conflict?.get("message")?.jsonPrimitive?.content
             ?: if (prof.hasConflict) "检测到迟到不适记录或规则冲突，请前往网页端复盘处理" else null
 
@@ -407,10 +588,13 @@ class YangXiaRepository(context: Context) {
 
     suspend fun flushPendingSessions(): SyncReport {
         val creds = tokenStore.loadCredentials() ?: return SyncReport(0, false, "未登录")
-        val pending = db.pendingSessionDao().listAll()
+        // 只传现在这个账号看得到的档案的：别的档案的（以前绑的、以前登录的）不往这台服务器送
+        val mine = db.profileDao().listAll().map { it.profileId }.toSet() + listOfNotNull(creds.boundProfileId)
+        val pending = db.pendingSessionDao().listAll().filter { it.profileId in mine }
         var synced = 0
         var clockSkew = false
         var lastError: String? = null
+        var authLost = false
         for (item in pending) {
             try {
                 api.syncSession(
@@ -428,12 +612,16 @@ class YangXiaRepository(context: Context) {
                 db.pendingSessionDao().recordError(item.idempotencyKey, e.code, e.message)
                 if (e.code == "CLOCK_SKEW_FUTURE") clockSkew = true
                 lastError = e.message
+                if (e.isAuthLost) {
+                    authLost = true
+                    break
+                }
             } catch (e: Exception) {
                 db.pendingSessionDao().recordError(item.idempotencyKey, "NETWORK_ERROR", e.message)
                 lastError = e.message
             }
         }
-        return SyncReport(synced, clockSkew, lastError)
+        return SyncReport(synced, clockSkew, lastError, authLost)
     }
 
     suspend fun updateProfilePlayback(

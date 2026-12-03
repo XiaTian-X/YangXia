@@ -27,9 +27,12 @@ import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConnectScreen
+import com.yangxia.app.ui.screens.ConsentScreen
+import com.yangxia.app.ui.screens.LostScreen
 import com.yangxia.app.ui.screens.SettingsScreen
 import com.yangxia.app.ui.screens.SummaryScreen
 import com.yangxia.app.ui.screens.TodayScreen
+import com.yangxia.app.ui.screens.UpgradeScreen
 import com.yangxia.app.ui.screens.WorkoutScreen
 import com.yangxia.app.ui.theme.YangXiaTheme
 
@@ -84,6 +87,18 @@ class MainActivity : ComponentActivity() {
                 val dlDialog by vm.deepLinkDialog.collectAsState()
                 val focusCourseId by vm.focusCourseId.collectAsState()
                 val revertibleItems by vm.revertibleItems.collectAsState()
+                val activeConsent by vm.activeConsent.collectAsState()
+                val consentView by vm.consentView.collectAsState()
+                val settingsConsent by vm.settingsConsent.collectAsState()
+                val withdrawLeft by vm.withdrawLeft.collectAsState()
+                val upgradeMin by vm.upgradeMin.collectAsState()
+                val lostKind by vm.lostKind.collectAsState()
+                val goneCodes by vm.goneCodes.collectAsState()
+                val pendingTotal by vm.pendingTotal.collectAsState()
+                val pendingMine by vm.pendingMine.collectAsState()
+                val goneKept by vm.goneKept.collectAsState()
+                val orphanPending by vm.orphanPending.collectAsState()
+                val orphansLater by vm.orphansLater.collectAsState()
 
                 // 跟练界面保持屏幕常亮并切深色状态栏图标，离开后恢复浅色暖纸状态栏图标
                 LaunchedEffect(screen) {
@@ -144,6 +159,14 @@ class MainActivity : ComponentActivity() {
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
                             partsToday = partsToday,
+                            consentRequired = activeConsent.first.required,
+                            suggestConsent = activeConsent.second,
+                            onOpenConsent = { vm.openConsent() },
+                            onSuggestLater = { vm.suggestLater() },
+                            onOpenSuggested = { vm.openSuggested() },
+                            orphanPending = if (orphansLater) 0 else orphanPending,
+                            onClearOrphans = { vm.clearOrphans() },
+                            onKeepOrphans = { vm.keepOrphans() },
                         )
 
                         AppScreen.WORKOUT -> WorkoutScreen(
@@ -200,6 +223,40 @@ class MainActivity : ComponentActivity() {
                                 runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                             },
                             onLogout = { vm.logout() },
+                            consent = settingsConsent,
+                            onReadConsent = { vm.readConsent() },
+                            onWithdraw = { vm.withdraw() },
+                            onReconfirm = { vm.backToToday(); vm.openConsent() },
+                            withdrawLeft = withdrawLeft,
+                            onWithdrawForce = { vm.withdraw(force = true) },
+                            onWithdrawCancel = { vm.cancelWithdraw() },
+                            totalPending = pendingTotal,
+                            orphanPending = orphanPending,
+                            onClearOrphans = { vm.clearOrphans() },
+                        )
+
+                        AppScreen.CONSENT -> {
+                            val v = consentView
+                            if (v != null) {
+                                ConsentScreen(
+                                    profileCode = v.profileCode, step = v.steps[v.index], index = v.index, total = v.steps.size,
+                                    mode = v.mode, big = v.big, busy = busy, error = error,
+                                    onConfirm = { vm.confirmConsentStep() }, onBack = { vm.closeConsent() },
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { if (vm.screen.value == AppScreen.CONSENT && vm.consentView.value == null) vm.backToToday() }
+                            }
+                        }
+
+                        AppScreen.UPGRADE -> UpgradeScreen(
+                            versionName = BuildConfig.VERSION_NAME, versionCode = BuildConfig.VERSION_CODE, minVersionCode = upgradeMin,
+                            pendingCount = pendingMine, busy = busy, message = message, error = error, loggedIn = creds != null,
+                            onUpload = { vm.syncPendingNow() }, onRetry = { vm.retryAfterUpgrade() }, onBack = { vm.backToToday() },
+                        )
+
+                        AppScreen.LOST -> LostScreen(
+                            kind = lostKind, goneCodes = goneCodes, pendingCount = if (lostKind == "gone") goneKept else pendingMine, busy = busy,
+                            onClearPending = { vm.clearPendingAfterLost() }, onContinue = { vm.leaveLost() },
                         )
                     }
                 }

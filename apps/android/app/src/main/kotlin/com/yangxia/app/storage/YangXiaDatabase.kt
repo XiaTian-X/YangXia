@@ -124,6 +124,12 @@ interface CourseDao {
     @Query("DELETE FROM cached_courses WHERE profileId = :profileId AND status = 'active'")
     suspend fun deleteAllActiveForProfile(profileId: String)
 
+    @Query("SELECT courseRecordId FROM cached_courses WHERE profileId NOT IN (:keepIds)")
+    suspend fun idsNotIn(keepIds: List<String>): List<String>
+
+    @Query("DELETE FROM cached_courses WHERE profileId NOT IN (:keepIds)")
+    suspend fun pruneProfiles(keepIds: List<String>)
+
     @Query("DELETE FROM cached_courses")
     suspend fun clearAll()
 }
@@ -167,6 +173,29 @@ interface PendingSessionDao {
 
     @Query("DELETE FROM pending_sessions WHERE idempotencyKey = :key")
     suspend fun deleteByKey(key: String)
+
+    @Query("SELECT COUNT(*) FROM pending_sessions WHERE profileId = :profileId")
+    suspend fun countFor(profileId: String): Int
+
+    @Query("SELECT COUNT(*) FROM pending_sessions")
+    fun observeCount(): Flow<Int>
+
+    @Query("DELETE FROM pending_sessions WHERE profileId = :profileId")
+    suspend fun deleteFor(profileId: String)
+
+    /**
+     * 别的档案没传的（以前绑的、以前登录的账号的）：不往现在的服务器送，问过才清。
+     * 现在绑的那份、本机一份档案都没有（还没取回列表）的时候不算：免得把自己的当成别人的。
+     */
+    @Query("SELECT COUNT(*) FROM pending_sessions WHERE profileId <> :bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles)")
+    fun observeOrphans(bound: String): Flow<Int>
+
+    @Query("DELETE FROM pending_sessions WHERE profileId <> :bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles)")
+    suspend fun deleteOrphans(bound: String)
+
+    /** 除了别的档案的：本机有档案的那几份的，一份都没有的就是全部。 */
+    @Query("DELETE FROM pending_sessions WHERE profileId IN (SELECT profileId FROM cached_profiles) OR NOT EXISTS (SELECT 1 FROM cached_profiles)")
+    suspend fun deleteMine()
 
     @Query("DELETE FROM pending_sessions")
     suspend fun clearAll()

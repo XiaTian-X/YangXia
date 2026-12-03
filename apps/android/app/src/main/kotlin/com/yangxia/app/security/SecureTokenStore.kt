@@ -101,6 +101,7 @@ class SecureTokenStore(context: Context) {
         )
     }
 
+    /** 当场写盘（不用 apply）：清完凭据马上被杀进程，也不会留着。 */
     fun clearToken() {
         prefs.edit()
             .remove(KEY_TOKEN_ENC)
@@ -108,7 +109,7 @@ class SecureTokenStore(context: Context) {
             .remove(KEY_BOUND_PROFILE_ID)
             .remove(KEY_BOUND_PROFILE_CODE)
             .remove(KEY_USERNAME)
-            .apply()
+            .commit()
     }
 
     companion object {

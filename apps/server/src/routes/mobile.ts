@@ -97,7 +97,7 @@ export function registerMobileRoutes(
     assertProfileAccess(db, actor, profileId, "read_basic");
     confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, profileId, { kind: body.kind, by: "本人", seenVersion: body.seenVersion }, ctx.now());
     const meta = assertProfileAccess(db, actor, profileId, "read_basic");
-    return c.json({ ok: true, ...mobileConsent(db, ctx.templates.current(), actor, meta) }, 201);
+    return c.json({ ok: true, ...mobileConsent(db, ctx.templates.current(), actor, meta, { allNotices: true }) }, 201);
   });
 
   // 本人在手机上撤回（决定 5）：立即停课、停助手；删档案在网页上做
