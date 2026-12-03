@@ -144,7 +144,7 @@ npm run server
 
 ### 本机命令行和离线编排器
 
-运行 `npm run build` 生成 `apps/sequencer/dist/养夏跟练编排器.html`。更新代码或模板后重新打包，否则 `course export` 可能只生成课程 JSON。
+在 Git 克隆中运行 `npm run build` 生成 `apps/sequencer/dist/养夏跟练编排器.html`。更新代码或模板后重新打包。导出课程包要用 Git 核对源码，只有源码压缩包或编排器已过期时，`course export` 只生成课程 JSON。
 
 ## 和 agent 一起用
 
