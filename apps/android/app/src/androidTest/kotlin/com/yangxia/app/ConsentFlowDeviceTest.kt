@@ -41,10 +41,10 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class ConsentFlowDeviceTest {
 
-    private class Req(val method: String, val path: String, val body: String, val client: String?)
+    internal class Req(val method: String, val path: String, val body: String, val client: String?, val query: String)
 
     /** 只够测试用的 HTTP 服务端。 */
-    private class FakeServer(val handle: (Req) -> Pair<Int, String>) {
+    internal class FakeServer(val handle: (Req) -> Pair<Int, String>) {
         val log = CopyOnWriteArrayList<Req>()
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${socket.localPort}"
@@ -85,7 +85,7 @@ class ConsentFlowDeviceTest {
                 if (r < 0) break
                 at += r
             }
-            val req = Req(first[0], first[1].substringBefore("?"), String(buf), headers["x-yangxia-client"])
+            val req = Req(first[0], first[1].substringBefore("?"), String(buf), headers["x-yangxia-client"], first[1].substringAfter("?", ""))
             log += req
             val (code, body) = handle(req)
             val bytes = body.toByteArray()

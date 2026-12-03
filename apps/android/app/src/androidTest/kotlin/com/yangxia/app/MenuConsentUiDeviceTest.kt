@@ -1,0 +1,187 @@
+package com.yangxia.app
+
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.consent.ConsentItemDto
+import com.yangxia.app.consent.ConsentLogic
+import com.yangxia.app.consent.ConsentNoticeDto
+import com.yangxia.app.consent.ConsentStatusDto
+import com.yangxia.app.consent.MobileConsentResponse
+import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.security.AuthCredentials
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** 从真实今天页进设置。只在独立测试包中运行，所有回应、档案和提交都在本机模拟。 */
+@RunWith(AndroidJUnit4::class)
+class MenuConsentUiDeviceTest {
+    @get:Rule val rule = createEmptyComposeRule()
+
+    private val id = "00000000-0000-4000-8000-000000000013"
+    private val profile = """{"id":"$id","code":"夏青","age":"a13","product":"测试版","hasWorkoutCourses":true}"""
+
+    // 第二次提交时训练须知也换版。刻意让两份新版同号，防止按版本号串用阅读记录。
+    private fun status(includeMenu: Boolean, changed: Boolean, saved: Boolean): String {
+        val training = if (saved) "v2" else "训练旧版"
+        val menu = if (changed) "v2" else "菜单旧版"
+        val body = if (!changed) "旧菜单正文" else
+            (listOf("新菜单正文") + (1..55).map { "测试段落 $it" } + "新菜单末行").joinToString("\n")
+        val items = mutableListOf<ConsentItemDto>()
+        val notices = mutableListOf<ConsentNoticeDto>()
+        for (who in listOf("监护人", "本人")) {
+            fun add(kind: String, scope: String, version: String, text: String, done: Boolean) {
+                items += ConsentItemDto(kind, who, scope, if (done) "齐" else "缺", version, canConfirm = who == "本人")
+                notices += ConsentNoticeDto(kind, who, scope, version, if (who == "本人") text else "监护人专用$scope$kind")
+            }
+            add("健康信息", "训练", "H2", "健康信息正文", true)
+            add("风险告知", "训练", training, "训练正文$training", true)
+            if (includeMenu) add("风险告知", "菜单", menu, body, saved && who == "本人")
+        }
+        val status = ConsentStatusDto(id, "a13", managed = false, items = items, notices = notices)
+        return Json.encodeToString(MobileConsentResponse.serializer(), MobileConsentResponse(status = status))
+    }
+
+    private fun await(text: String) {
+        // 冷启动时 Activity 已恢复，但 Compose 的第一棵语义树可能还没挂上。
+        rule.waitUntil("等待界面显示「$text」", timeoutMillis = 10_000) {
+            rule.onAllNodes(hasText(text)).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+    }
+
+    @Test
+    fun 独立青少年菜单_返回不提交_换版重看_确认后可重读且仍要看新版训练() = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue("只在独立测试包运行", ctx.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(ctx)
+        var ready = false
+        var server: ConsentFlowDeviceTest.FakeServer? = null
+        try {
+            assumeTrue("测试包应为空", repo.tokenStore.loadCredentials() == null &&
+                repo.db.profileDao().listAll().isEmpty() && repo.db.pendingSessionDao().listAll().isEmpty())
+            ready = true
+            repo.logout()
+            // 模拟服务端。首次提交旧版时换版，只有新版的本人菜单提交才能成功。
+            val changed = java.util.concurrent.atomic.AtomicBoolean()
+            val saved = java.util.concurrent.atomic.AtomicBoolean()
+            fun expected(version: String) = Json.parseToJsonElement(
+                """{"profileId":"$id","kind":"风险告知","scope":"菜单","seenVersion":"$version"}""",
+            )
+            val srv = ConsentFlowDeviceTest.FakeServer { r ->
+                when {
+                    r.path == "/api/mobile/profiles" -> 200 to """{"profiles":[$profile]}"""
+                    r.path == "/api/mobile/today" -> 200 to """{"profile":$profile,"supported":true,"activeCourses":[],"invalidatedCourses":[]}"""
+                    r.path != "/api/mobile/consents" -> 200 to """{"ok":true}"""
+                    r.method == "GET" -> 200 to status("includeMenu=1" in r.query.split('&'), changed.get(), saved.get())
+                    Json.parseToJsonElement(r.body) == expected("菜单旧版") -> {
+                        changed.set(true)
+                        409 to """{"ok":false,"code":"CONSENT_CHANGED","message":"须知已更新"}"""
+                    }
+                    changed.get() && Json.parseToJsonElement(r.body) == expected("v2") -> {
+                        saved.set(true)
+                        201 to status(includeMenu = true, changed = true, saved = true)
+                    }
+                    else -> 400 to """{"ok":false,"code":"BAD_REQUEST","message":"不是本人菜单请求"}"""
+                }
+            }
+            server = srv
+            fun posts() = srv.log.filter { it.path == "/api/mobile/consents" && it.method == "POST" }
+                .map { Json.parseToJsonElement(it.body) }
+            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test"))
+            repo.prefsStore.setActiveProfileId(id)
+            val seen = setOf(ConsentLogic.seenKey(id, "训练旧版"))
+            repo.prefsStore.markNoticeSeen(seen.single())
+
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                await("夏青")
+                await("刷新")
+                rule.onNodeWithText("设置").performClick()
+                await("看菜单须知")
+                rule.onNodeWithText("本人 · 还没确认").assertExists()
+                rule.onNodeWithText("监护人 · 请在网页上确认").assertExists()
+                assertTrue(id in repo.prefsStore.lookOkFlow.first())
+                rule.onNodeWithText("看菜单须知").performScrollTo().performClick()
+                rule.onNodeWithText("夏青 · 排菜单时用").assertExists()
+                rule.onNodeWithText("旧菜单正文").assertExists()
+                rule.onNodeWithText("监护人专用", substring = true).assertDoesNotExist()
+                rule.onNodeWithText("训练正文", substring = true).assertDoesNotExist()
+                rule.onNodeWithTag("consent-check").performClick()
+                rule.onNodeWithTag("consent-ok").assertIsEnabled()
+                activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                rule.onNodeWithText("看菜单须知").performScrollTo().performClick()
+                rule.onNodeWithTag("consent-check").assertIsOff()
+                rule.onNodeWithText("以后再看").performClick()
+                rule.onNodeWithText("本人 · 还没确认").assertExists()
+                assertTrue(posts().isEmpty())
+
+                rule.onNodeWithText("看菜单须知").performScrollTo().performClick()
+                rule.onNodeWithTag("consent-check").performClick()
+                rule.onNodeWithTag("consent-ok").performClick()
+                await("告知刚刚变了，请重新看一遍再确认")
+                rule.onNodeWithText("新菜单正文").assertExists()
+                rule.onNodeWithText("旧菜单正文").assertDoesNotExist()
+                rule.onNodeWithText("往下看完，才能勾").assertExists()
+                rule.onNodeWithTag("consent-check").assertIsOff().assertIsNotEnabled()
+                rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+                assertEquals(listOf(expected("菜单旧版")), posts())
+                rule.onNodeWithText("新菜单末行").performScrollTo()
+                await("记成：本人 · 手机")
+                rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+                rule.onNodeWithTag("consent-check").performClick()
+                rule.onNodeWithTag("consent-ok").assertIsEnabled().performClick()
+
+                await("已记下你对菜单安全须知的确认")
+                rule.onNodeWithText("本人 · 已确认").assertExists()
+                rule.onNodeWithText("监护人 · 请在网页上确认").assertExists()
+                rule.onNodeWithText("再看一遍菜单须知").performScrollTo().performClick()
+                rule.onNodeWithText("菜单的安全须知").assertExists()
+                rule.onNodeWithText("新菜单正文").assertExists()
+                rule.onNodeWithTag("consent-check").assertDoesNotExist()
+                rule.onNodeWithTag("consent-ok").assertDoesNotExist()
+                rule.onNodeWithText("返回").performClick()
+                rule.onNodeWithText("再看一遍全文").performScrollTo().performClick()
+                rule.onNodeWithText("健康信息正文").assertExists()
+                rule.onNodeWithText("看下一条").performClick()
+                rule.onNodeWithText("训练正文v2").assertExists()
+                rule.onNodeWithText("新菜单正文").assertDoesNotExist()
+                rule.onNodeWithText("返回").performClick()
+                assertEquals(listOf(expected("菜单旧版"), expected("v2")), posts())
+                assertEquals(seen, repo.prefsStore.seenNoticesFlow.first())
+                assertFalse(id in repo.prefsStore.lookOkFlow.first())
+
+                // 菜单确认、设置里的只读重看都不能免去这台手机的训练首次阅读。
+                rule.onNodeWithText("返回").performScrollTo().performClick()
+                rule.onNodeWithText("刷新").performClick()
+                await("夏青 · 练之前先看完")
+                rule.onNodeWithText("训练正文v2").assertExists()
+                rule.onNodeWithTag("consent-check").assertIsOff()
+                rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+                assertEquals(2, posts().size)
+            }
+        } finally {
+            try {
+                if (ready) repo.logout()
+            } finally {
+                server?.close()
+                repo.quickJsProvider.close()
+            }
+        }
+    }
+}
