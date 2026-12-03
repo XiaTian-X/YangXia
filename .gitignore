@@ -1,4 +1,4 @@
-# 只提交"别人拿到仓库后需要、而且不能自动生成"的文件。
+# 保留源码、依赖锁、测试样例和安卓离线资源。运行数据和本机构建产物不提交。
 
 # 系统、编辑器
 .DS_Store
@@ -35,7 +35,8 @@ secrets.*
 .npmrc
 .netrc
 
-# Claude Code 个人设置
+# Claude Code 个人设置和本地工作副本
+/.claude/worktrees/
 .claude/settings.local.json
 CLAUDE.local.md
 
@@ -54,20 +55,39 @@ CLAUDE.local.md
 
 # 个人健康数据：档案、打卡、练习记录（只存在本地）
 /profiles/
+养夏_练习记录_*.json
+第*段-第*周-*日*.json
+*-第*段-第*周-*日*.html
 
-# 自托管服务端运行数据、数据库、加密备份与主密钥
+# 自托管目录可以另配，移到仓库其他位置的运行文件也要排除
 /data/
+setup-code.txt
+withdrawals.jsonl
+yangxia_backup_passphrase
+master.key
+*.yxbackup
+*.pre-restore-*.bak
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 *.db
-*.yxbackup
-master.key
+*.db-wal
+*.db-shm
+*.db-journal
 
 # Android 签名、构建产物与本地 SDK 配置
 *.jks
 *.apk
 *.aab
+*.apks
+*.idsig
+apps/android/**/key.properties
+apps/android/**/keystore.properties
 apps/android/.gradle/
 apps/android/local.properties
 apps/android/**/build/
@@ -84,6 +104,10 @@ packages/*/dist/
 coverage/
 test-results/
 playwright-report/
+blob-report/
+
+# 导出比对快照。安卓离线音频 audio_pcm.gz 仍需提交。
+*.json.gz
 
 # 编排器导出的媒体；测试样例目录里的同类文件例外（只放开这四种，别的忽略规则照旧生效）
 *.webm
