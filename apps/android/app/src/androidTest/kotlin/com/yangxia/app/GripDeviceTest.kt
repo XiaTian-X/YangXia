@@ -1,0 +1,167 @@
+package com.yangxia.app
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.day.*
+import com.yangxia.app.player.*
+import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.service.WorkoutPhaseStatus
+import com.yangxia.app.service.WorkoutPlaybackBus
+import com.yangxia.app.storage.*
+import com.yangxia.app.ui.AppScreen
+import com.yangxia.app.ui.AppViewModel
+import com.yangxia.app.ui.screens.*
+import com.yangxia.app.ui.theme.YangXiaTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
+import org.junit.*
+import org.junit.runner.RunWith
+import java.net.ServerSocket
+
+/** grip-pair.json 来自核心库 day.test.ts 的 lesson，成人徒手第 2 周 D 日，分别导出原课和 grip。
+ * 只在隔离包中运行。保留原课和替换课两份真实快照，只缩短测试用时间轴，避免整节播放。
+ */
+@RunWith(AndroidJUnit4::class)
+class GripDeviceTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val app = inst.targetContext
+    private val id = "grip-sample"
+    private val product = "18-39岁-纯徒手版"
+    private val bus = WorkoutPlaybackBus
+    private lateinit var vm: AppViewModel
+    private lateinit var repo: YangXiaRepository
+    private var original: DevicePrefs? = null
+
+    private fun asset(name: String) = inst.context.assets.open(name).bufferedReader().use {
+        dayJson.parseToJsonElement(it.readText()).jsonObject
+    }
+
+    private fun row(raw: JsonElement): CachedCourseEntity {
+        val c = dayJson.decodeFromJsonElement(CourseDto.serializer(), raw)
+        val variant = c.source.variant.orEmpty()
+        val key = "d-" + variant.ifEmpty { "normal" }
+        val env = DeliveryEnvelopeDto(profileId=id, week=2, day="D", snapshotHash=key, course=c,
+            checks=listOf(PreSessionCheckDto(kind="readiness")))
+        // 第一个动作已完成一组，第 3 项还没开始。在两拍间通过真实暂停入口换动作。
+        val beats = listOf(0,2).mapIndexed { i,item ->
+            TimelineEventDto(time=i*90.0, state="action", itemIndex=item, cueType="rep",
+                isSetFinalRep=true, phaseGroup="ex-$item-set-1")
+        }
+        val stages = beats.mapIndexed { i,e -> StageDto(e.phaseGroup,"测试",firstEventIdx=i) }
+        val plan = PlayerPlanResultDto(c, PlaybackSettingsDto(), timeline=TimelineDto(beats,stages,120.0), units=c.units())
+        return CachedCourseEntity(key,id,c.id,c.name,1,2,"D",false,key,dayJson.encodeToString(env),
+            dayJson.encodeToString(plan),"active",null,"t",batchId="batch",variant=variant)
+    }
+
+    @Before fun setup() {
+        Assume.assumeTrue(app.packageName != "com.yangxia.app")
+        repo = YangXiaRepository(app)
+        val profile = CachedProfileEntity(id,"样例","a18",product,true,false,null,null,"t")
+        val pair = asset("grip-pair.json")
+        val rows = listOf(row(pair.getValue("normal")), row(pair.getValue("grip")))
+        val spec = asset("data/rules.json").getValue("readiness").jsonObject
+            .getValue("byProduct").jsonObject.getValue(product).jsonObject
+        val rules = JsonObject(spec + ("version" to JsonPrimitive(1)))
+        runBlocking {
+            check(repo.tokenStore.loadCredentials()==null && repo.db.profileDao().listAll().isEmpty() &&
+                repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first()==0)
+            original = repo.prefsStore.prefsFlow.first()
+            val port = ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val creds = AuthCredentials("http://127.0.0.1:$port","sample","mobile_account",null,null,"test")
+            repo.tokenStore.saveCredentials(creds)
+            repo.db.profileDao().upsert(profile)
+            repo.db.courseDao().upsertAll(rows)
+            repo.db.dayDao().store(dayFixture(id,"a18",creds.owner()).cache.copy(spec=rules.toString()))
+            repo.prefsStore.setLookOk(id,true)
+            repo.prefsStore.update { it.copy(activeProfileId=id,useServerPrecomputed=true,forceOfflineVoice=true,
+                vibrate=false,voiceVol=0,cueVol=0,breathVol=0) }
+        }
+        rule.activityRule.scenario.onActivity { vm = ViewModelProvider(it)[AppViewModel::class.java] }
+        rule.setContent {
+            val screen by vm.screen.collectAsState()
+            val day by vm.dayScreen.collectAsState()
+            val busy by vm.busy.collectAsState()
+            val state by bus.state.collectAsState()
+            YangXiaTheme {
+                when (screen) {
+                    AppScreen.TODAY -> TodayScreen(listOf(profile),profile,true,rows,emptyList(),null,busy,null,null,
+                        {},{},{},{}, dayActions=DayActions(day,vm.repo.dayRules,vm::saveDay,vm::answerDay,vm::startCourse,{}))
+                    AppScreen.WORKOUT -> WorkoutScreen(state,emptyMap(),emptyMap(),{bus.togglePause(app)},{},{},vm::finishWorkoutEarly)
+                    else -> Unit
+                }
+            }
+        }
+        rule.answerSafety()
+        rule.onNodeWithTag("day-arrange").performScrollTo().performClick()
+    }
+
+    @After fun clean() {
+        if (!::repo.isInitialized) return
+        original?.let { prefs ->
+            bus.abortAndStop(app)
+            runBlocking {
+                repo.tokenStore.clearToken()
+                repo.logout()
+                repo.prefsStore.update { prefs }
+            }
+        }
+        repo.quickJsProvider.close()
+    }
+
+    private fun play(tag: String) {
+        rule.onNodeWithTag("day-version-$tag").performScrollTo().performClick()
+        rule.onNodeWithTag("day-start").assertIsEnabled().performScrollTo().performClick()
+        rule.waitUntil(15_000) { bus.state.value.playedEventIndices == listOf(0) }
+        rule.onNodeWithTag("workout-pause").performClick()
+        rule.waitUntil(5_000) { bus.state.value.status == WorkoutPhaseStatus.PAUSED }
+    }
+
+    @Test fun preselectedGripUsesItsOwnRecordAndDose() {
+        play("grip")
+        val st = bus.state.value
+        check(st.courseRecordId=="d-grip" && st.courseSnapshotHash=="d-grip")
+        val c = checkNotNull(st.course)
+        check(c.source.variant=="grip" && c.source.day=="D")
+        val item = c.allItems()[2]
+        check(item.exercise=="superman" && item.reps==15 && item.tempo?.up==1 && item.tempo?.down==1 && item.tempo?.top==null)
+        check(st.remainingGripText()==null)
+        rule.onNodeWithText("停播，保留已练部分").assertDoesNotExist()
+        val start = runBlocking { repo.requireDay(id).state.starts.single() }
+        check(start.variant=="grip" && start.courseRecordId==st.courseRecordId)
+    }
+
+    @Test fun pauseAndReplaceKeepsPlayedSetsWithoutCountingRows() {
+        play("")
+        val paused = bus.state.value
+        check(paused.courseRecordId=="d-normal")
+        check(paused.remainingGripText().orEmpty().contains("超人式"))
+        check(paused.copy(playedEventIndices=listOf(0,1)).remainingGripText()==null)
+        rule.onNodeWithText("停播，保留已练部分").performClick()
+        rule.waitUntil(8_000) { vm.screen.value==AppScreen.SUMMARY }
+        val ended = bus.state.value
+        check(ended.early && ended.status==WorkoutPhaseStatus.COMPLETED && ended.playedEventIndices==listOf(0))
+        check(ended.remainingGripText().orEmpty().contains("超人式"))
+        rule.runOnIdle { vm.submitSummary(emptyList(),"正好","",emptyMap()) }
+        rule.waitUntil(15_000) { vm.screen.value==AppScreen.TODAY && !vm.busy.value }
+        runBlocking {
+            val saved = repo.db.pendingSessionDao().listAll().single()
+            check(saved.startEventId==ended.startEventId && saved.courseRecordId=="d-normal" && saved.completed==false)
+            val items = dayJson.parseToJsonElement(saved.sessionJson).jsonObject.getValue("items").jsonArray.map { it.jsonObject }
+            check(items.first().getValue("setsDone").jsonPrimitive.int==1)
+            val row = items.single { it.getValue("exercise").jsonPrimitive.content=="table-row" }
+            check(row.getValue("setsDone").jsonPrimitive.int==0 && row.getValue("skipped").jsonPrimitive.boolean)
+            check(items.none { it.getValue("exercise").jsonPrimitive.content=="superman" })
+            check(!repo.stillPlayable(id,"d-normal",ended.courseSnapshotHash,ended.startEventId))
+        }
+    }
+}

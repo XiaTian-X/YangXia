@@ -1,6 +1,7 @@
 package com.yangxia.app.service
 
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.day.isGripRow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
@@ -64,7 +65,18 @@ data class WorkoutSessionState(
     val early: Boolean = false,
     val gripText: String? = null,
     val stopReason: String? = null,
-)
+) {
+    /** 已播过的划船不能再换。循环中只要还有未播的一轮，就保留暂停时的手动替换入口。 */
+    fun remainingGripText(): String? {
+        val text = gripText ?: return null
+        val c = course ?: return null
+        val played = playedEventIndices.toSet()
+        val remaining = plan?.timeline?.events?.withIndex()?.any { (index, e) ->
+            e.time >= elapsedSec && e.isSetFinalRep && e.cueType == "rep" && index !in played && c.isGripRow(e.itemIndex)
+        }
+        return text.takeIf { remaining == true && stopReason == null }
+    }
+}
 
 object WorkoutPlaybackBus {
     private val _state = MutableStateFlow(WorkoutSessionState())

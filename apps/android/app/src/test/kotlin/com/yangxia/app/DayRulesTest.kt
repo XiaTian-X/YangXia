@@ -2,13 +2,15 @@ package com.yangxia.app
 
 import com.yangxia.app.day.*
 import com.yangxia.app.network.ApiHttpException
-import com.yangxia.app.player.QuickJsTimelineProvider
+import com.yangxia.app.player.*
+import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.*
 import java.io.File
 import java.net.ConnectException
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -151,5 +153,29 @@ class DayRulesTest {
         // 同日已锁，核对冲突仍不能开第二练。
         assertFalse(coversAfterRestore(state.copy(proofIds=before.conflictIds),before.copy(blocked=true)))
         assertTrue(coversAfterRestore(state.copy(blocked=true,proofIds=before.conflictIds),before.copy(blocked=true)))
+    }
+
+    @Test fun gripPromptOnlyAppearsWhileTheOriginalDRowRemains() {
+        val pair = dayJson.parseToJsonElement(File("src/androidTest/assets/grip-pair.json").readText()).jsonObject
+        fun course(name: String) = dayJson.decodeFromJsonElement(CourseDto.serializer(), pair.getValue(name))
+        val normal = course("normal")
+        val r = dayJson.decodeFromString(Readiness.serializer(),spec).copy(variants=listOf(Variant("grip","替换",listOf("原文"))))
+        assertEquals("原文",r.gripNotice(normal))
+        assertNull(r.gripNotice(course("grip")))
+        assertNull(r.gripNotice(normal.copy(source=normal.source.copy(day="C"))))
+        for (source in listOf(normal.source.copy(half=true),normal.source.copy(variant="short"))) {
+            val hint = r.gripNotice(normal.copy(source=source)).orEmpty()
+            assertTrue(hint.contains("停止播放"))
+            assertFalse(hint.contains("原文\n") || hint == "原文" || hint.any(Char::isDigit))
+        }
+        val noRow = normal.blocks.map { it.copy(items=it.items.filterNot { item -> item.exercise=="table-row" }) }
+        assertNull(r.gripNotice(normal.copy(blocks=noRow)))
+        val beats = listOf(10.0,30.0).map { TimelineEventDto(time=it,itemIndex=2,isSetFinalRep=true,cueType="rep") }
+        val plan = PlayerPlanResultDto(normal,PlaybackSettingsDto(),timeline=TimelineDto(events=beats))
+        val paused = WorkoutSessionState(course=normal,plan=plan,gripText=r.gripNotice(normal),playedEventIndices=listOf(0),elapsedSec=20.0)
+        assertEquals("原文",paused.remainingGripText())
+        assertNull(paused.copy(playedEventIndices=listOf(0,1)).remainingGripText())
+        assertNull(paused.copy(elapsedSec=31.0).remainingGripText())
+        assertNull(paused.copy(stopReason="已停练").remainingGripText())
     }
 }

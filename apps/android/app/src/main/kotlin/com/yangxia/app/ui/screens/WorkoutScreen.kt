@@ -118,12 +118,13 @@ fun WorkoutScreen(
     val isPaused = state.status == WorkoutPhaseStatus.PAUSED
     // 训练中不能把两份快照拼成一条记录。选择替换后结束原课，已播放的部分照实保留。
     var dismissed by remember(state.startEventId, isPaused) { mutableStateOf(false) }
-    if (isPaused && state.gripText != null && !dismissed) {
+    val remainingGrip = if (isPaused) state.remainingGripText() else null
+    if (remainingGrip != null && !dismissed) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { dismissed = true },
-            title = { Text("握力累了，需要换动作吗？") },
-            text = { Text(state.gripText + "\n\n只替换还没做的部分。选择替换会结束播放，保存已练的部分。余下照成品做，不用划船的报数。") },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = onFinish) { Text("换动作，结束原课") } },
+            title = { Text("握力累了，需要停止播放吗？") },
+            text = { Text(remainingGrip + "\n\n只处理还没做的部分，不沿用划船报数。停播后可保存已经练过的部分。") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = onFinish) { Text("停播，保留已练部分") } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("保持暂停") } },
         )
     }

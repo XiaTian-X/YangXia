@@ -763,9 +763,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     vibrate = prefs.vibrate,
                     startEventId = "",
                 )
-                val grip = dayScreen.value.view?.takeIf { it.profileId == activePid }?.spec?.variants
-                    ?.firstOrNull { it.id == "grip" }?.evidence?.joinToString("\n")
-                    ?.takeIf { courseEntity.day == "D" && courseEntity.variant.isEmpty() && !courseEntity.half }
+                val grip = repo.requireDay(courseEntity.profileId).spec.gripNotice(envelope.course)
                 repo.startChecked(courseEntity, answers) { id ->
                     check(activePid == courseEntity.profileId && _screen.value == AppScreen.TODAY && !inWorkout()) { "档案已切换，请重新选课" }
                     RelaxTimerService.stop(getApplication())

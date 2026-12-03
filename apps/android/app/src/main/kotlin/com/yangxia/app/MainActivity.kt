@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity() {
                                     course = c,
                                     initialSetsDone = summarySets,
                                     stopReason = workoutState.stopReason,
-                                    gripText = workoutState.gripText,
+                                    gripText = workoutState.remainingGripText(),
                                     onSymptom = vm::recordSymptom,
                                     busy = busy,
                                     elapsedSec = workoutState.plan?.timeline?.let { com.yangxia.app.player.LiveViewMath.playedSeconds(it, workoutState.playedEventIndices) } ?: 0.0,
