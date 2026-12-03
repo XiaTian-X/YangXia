@@ -79,6 +79,14 @@ export async function startLiveTestServer() {
     setNow(d: Date) {
       clock = d;
     },
+    // 只供测试构造升级前缺少新增筛查题的合成档案。
+    beforeScreeningUpgrade(id: string) {
+      const db = ctx.getDb();
+      const row = db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(id);
+      const profile = JSON.parse(String(row?.profile_json));
+      profile.screening.answers.pop();
+      db.prepare("UPDATE profiles SET profile_json=?,version=version+1 WHERE id=?").run(JSON.stringify(profile), id);
+    },
     setupPath: setup.path,
     async close() {
       await new Promise<void>((res) => {

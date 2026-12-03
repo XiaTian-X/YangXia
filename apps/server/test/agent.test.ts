@@ -576,6 +576,7 @@ describe("阶段 3：对抗性安全、青少年只读隔离、熔断护栏与�
       "get_intake_and_bedtime",
       "get_profile_state",
       "read_template_section",
+      "search_moves",
     ]);
     expect(teenStateResult?.ok).toBe(true);
     expect(teenStateResult?.data?.readOnlyView).toBe(true);

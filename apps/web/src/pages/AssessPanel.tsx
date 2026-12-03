@@ -1,7 +1,7 @@
 // 评估（设计稿"网页 · 评估"）：四种评估要问、要测什么由核心 assessmentForm 给，网页照着渲染；
 // 记录由核心 buildAssessmentRecord 组装，结论由服务端重算、照 conclusionLines 翻成人话。
 import { buildAssessmentRecord, conclusionLines, missingFields, type AssessmentForm } from "@yangxia/course-core";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary } from "../types.ts";
@@ -38,11 +38,17 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const pending = useRef(0);
+  const [reports, setReports] = useState<NonNullable<AssessmentFormResponse["reports"]>>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [existing, setExisting] = useState("");
   const [rawJson, setRawJson] = useState("");
 
   useEffect(() => { if (initialKind) setKind(initialKind); }, [initialKind]);
 
   const load = async () => {
+    const request = ++pending.current;
+    setSelected([]); setExisting(""); setReports([]);
     setFormError(null);
     setForm(null);
     try {
@@ -52,12 +58,14 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
         apiRequest<{ assessments: AssessmentListItem[] }>(`/api/profiles/${profile.id}/assessments`),
         apiRequest<{ version: number }>(`/api/profiles/${profile.id}`),
       ]);
+      if (pending.current !== request) return;
+      setReports(f?.reports ?? []);
       if (f) {
         setForm(f.form);
         if (!product) setSwitchList(f.form.switchProducts);
       }
       setList(l.assessments ?? []);
-      setVersion(d.version);
+      setVersion(f?.version ?? d.version);
     } catch (e) {
       setError(formatApiError(e));
     }
@@ -84,10 +92,17 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     setBusy(true);
     setError(null);
     try {
+      if (kind === "触发" && existing) {
+        await apiRequest("/api/profiles/" + profile.id + "/assessments/link", {
+          method: "POST", body: { expectedVersion: version, assessmentId: existing, dayEventIds: selected },
+        });
+        setResult(["已关联原评估。请核对其他恢复要求。"]);
+        onChanged(); await load(); return;
+      }
       const record = advanced ? JSON.parse(rawJson) : buildAssessmentRecord({ ...form!, lines: [] }, values, date, { switched: !!product });
       const res = await apiRequest<{ assessment: { conclusion: Record<string, any> } }>(`/api/profiles/${profile.id}/assessments`, {
         method: "POST",
-        body: { expectedVersion: version, record },
+        body: { expectedVersion: version, record: { ...record, dayEventIds: kind === "触发" && selected.length ? selected : undefined } },
       });
       setResult(conclusionLines(res.assessment?.conclusion));
       setValues({});
@@ -134,7 +149,24 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
                 </div>
               </section>
             )}
-            <section class="section">
+            {kind === "触发" && reports.length > 0 && <section class="section stack">
+              <h2>核对手机报告</h2>
+              <p>请与本人逐条核对手机上的编号。只选这次评估和医生同意确实覆盖的情况。填写实际发生日期，晚几天才在手机上报告也不用改日期。</p>
+              {reports.map(r => <label key={r.id} class="row">
+                <input type="checkbox" checked={selected.includes(r.id)}
+                  onChange={e => setSelected(e.currentTarget.checked ? [...selected, r.id] : selected.filter(id => id !== r.id))} />
+                {r.reason} · 编号末尾 {r.id.slice(-8)}
+              </label>)}
+              <label class="field2">对应评估
+                <select value={existing} onChange={e => setExisting(e.currentTarget.value)}>
+                  <option value="">填写新评估</option>
+                  {list.filter(a => a.kind === "触发" && !a.archivedSegment && a.record.doctorCleared).map(a =>
+                    <option key={String(a.id)} value={String(a.id)}>关联 {String(a.date)} 的{a.record.reasons?.join("、")}评估（实际发生于 {a.record.eventDate}）</option>)}
+                </select>
+              </label>
+              {existing && <p>只关联已有评估，不重复登记。下方新评估表单不会提交。</p>}
+            </section>}
+            <section class="section" hidden={!!existing}>
               <h2>评估日期</h2>
               <label class="field2" for="as-date" style={{ maxWidth: "240px" }}>
                 哪天做的
@@ -173,8 +205,8 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
                   {missing.slice(0, 6).map((f) => <li key={f.key}>{f.label}</li>)}
                 </ul>
               )}
-              <button class="btn primary big" disabled={busy || !date || (!advanced && missing.length > 0)} onClick={() => void submit()}>
-                {busy ? "正在提交…" : "提交，由服务端重算结论"}
+              <button class="btn primary big" disabled={busy || (existing ? !selected.length : !date || (!advanced && missing.length > 0))} onClick={() => void submit()}>
+                {busy ? "正在提交…" : existing ? "核对后关联已有评估" : "提交，由服务端重算结论"}
               </button>
             </section>
             {result && (

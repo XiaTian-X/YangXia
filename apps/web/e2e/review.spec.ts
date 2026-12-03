@@ -1,5 +1,6 @@
 // 评估与复盘：周复盘有不适锁定、不能推周只能重来；个人进度不合规则的被拒、合规则的写入；
 // 65 岁以上入门评估（坐站、家人在旁、医生同意、跌倒风险自查问卷和步态）照表单交，结论是人话；页面不出现命令行字样。
+import { ASSESS_FORMAT, ACTIVITY_FORMAT } from "@yangxia/course-core";
 import { expect, test, type Page } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi } from "./wizard.ts";
@@ -183,4 +184,51 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
   } finally {
     await srv.close();
   }
+});
+
+test("旧档补筛没有默认答案，其他运动只进周汇总，按成品查动作", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.goto(srv.baseUrl);
+    await page.locator('input[name="setupCode"]').fill(srv.setupCode);
+    await page.locator('input[name="password"]').fill("AdminPass123!");
+    await page.locator('input[name="confirmPassword"]').fill("AdminPass123!");
+    await page.getByRole("button", { name: "创建管理员并进入" }).click();
+    await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+    const input = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },
+      { code: "旧档甲", birth: "1995-05", body: "不记", choices: ["table-row"] });
+    const { id } = await createByApi(page, api, "/api/profiles/from-intake", {
+      input, initialAssessment: {
+        schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }]
+      }
+    });
+    srv.beforeScreeningUpgrade(id);
+    await page.reload();
+    await page.getByRole("button", { name: "家庭与档案" }).click();
+    await page.getByRole("button", { name: "打开筛查" }).click();
+    const missing = page.locator("fieldset").filter({ hasText: "需补答" });
+    await expect(missing.locator(":checked")).toHaveCount(0);
+    const save = page.getByRole("button", { name: "保存本次筛查" });
+    await expect(save).toBeDisabled();
+    await missing.getByLabel("否").check();
+    await page.getByLabel(/逐项重新核对全部答案/).check();
+    await save.click();
+    await expect(save).toHaveCount(0);
+    const status = await page.evaluate(async ({ profileId, schema }) => (await fetch("/api/mobile/day-events", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1", "X-YangXia-Client": "android/3" },
+      body: JSON.stringify({
+        profileId, event: {
+          schema, id: "swim", date: "2026-11-02",
+          category: "游泳", minutes: 24, symptoms: { pain: false, dizzy: false, chest: false }
+        }
+      }),
+    })).status, { profileId: id, schema: ACTIVITY_FORMAT });
+    expect(status).toBe(201);
+    await page.getByRole("button", { name: "排课中心" }).click();
+    await expect(page.getByText("游泳 · 1 次，共 24 分钟")).toBeVisible();
+    await page.getByText("查动作和替代动作").click();
+    await page.getByLabel("动作名称").fill("平板支撑");
+    await page.getByRole("button", { name: "查询", exact: true }).click();
+    await expect(page.getByRole("heading", { name: /平板支撑 · 已入库/ }).first()).toBeVisible();
+  } finally { await srv.close(); }
 });

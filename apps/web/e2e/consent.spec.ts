@@ -5,7 +5,7 @@ import { startLiveTestServer } from "./server.ts";
 import { createProfileByWizard, readNotice } from "./wizard.ts";
 
 const PW = "AdminPass123!";
-const CLIENT = { "Content-Type": "application/json", "X-YangXia-Client": "android/2" };
+const CLIENT = { "Content-Type": "application/json", "X-YangXia-Client": "android/3" };
 
 async function init(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
   await page.goto(srv.baseUrl);

@@ -6,7 +6,7 @@ import {
   presentAssessmentForm,
   assessRules,
   auditProfileBundle,
-  bedtimeFor,
+  bedtimeFor, bedtimeNote, missingScreening, dateInZone, queryExternalMoves, readinessFor, weekDaySummary,
   choiceGroups,
   currentSegment,
   dayRows,
@@ -48,11 +48,12 @@ import { loadProfileState, type CourseDbRow, type DocumentDbRow } from "../db/bu
 import { AppError } from "../db/lock.ts";
 import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
-import { assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
+import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
+import { assertConsent, assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
 import { memberToDelete, withdrawalsPath, withdrawProfile } from "../domain/withdraw.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import {
-  appendProgressLogOp,
+  appendProgressLogOp, outstandingReports, linkExistingAssessment,
   archiveSegmentOp,
   courseRowToEnvelope,
   createProfileOp,
@@ -92,12 +93,13 @@ function withdrawalPreview(ctx: ServerContext, actor: AuthActor, id: string, now
   const b = backupSettings(db);
   const hours = b.intervalHours * b.keepCount;
   const visible = {
+    dayRecords: Number(db.prepare("SELECT COUNT(*) AS n FROM day_events WHERE profile_id=?").get(id)?.n),
     devices: devices.length, memberUsername: member?.username ?? null,
     memberDeleted: memberToDelete(db, id) !== null,
     backupKeep: hours % 24 === 0 ? `最多 ${hours / 24} 天` : `最多 ${hours} 小时`,
   };
   // 同名成员或同样台数也可能已经换人、换设备。
-  const scopeHash = sha256Hex(JSON.stringify([id, meta.code, meta.owner_user_id, meta.is_managed, meta.member_user_id, devices, visible]));
+  const scopeHash = sha256Hex(JSON.stringify([id, meta.code, meta.owner_user_id, meta.is_managed, meta.member_user_id, devices, visible, meta.version]));
   return { ...visible, scopeHash };
 }
 
@@ -213,6 +215,7 @@ const InvalidateCourseSchema = z.object({
 });
 
 const OpenNextSegmentSchema = z.object({
+  outsideExamWeek: z.boolean().optional(),
   expectedVersion: z.number().int().positive().optional(),
   optionId: z.string().min(1).max(40),
   start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -303,7 +306,7 @@ export function registerProfileRoutes(
     const wake = c.req.query("wake") || "";
     const bedtime = bedtimeFor(ctx.templates.current().manifest, stage, wake);
     if (!bedtime) throw new AppError(400, "INVALID_BEDTIME_INPUT", "无法计算上床时间，请检查阶段名称和起床时间（HH:MM）");
-    return c.json({ ok: true, stage, wake, bedtime });
+    return c.json({ ok: true, stage, wake, bedtime, note: bedtimeNote(ctx.templates.current().manifest, stage) });
   });
 
   app.get("/api/profiles", (c) => {
@@ -419,6 +422,7 @@ export function registerProfileRoutes(
       conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
       withdrawRequestedAt: meta.withdraw_requested_at,
       canManage: true,
+      missingScreening: missingScreening(ctx.templates.current().manifest, profile).length,
       profile,
       updatedAt: meta.updated_at,
       createdAt: meta.created_at,
@@ -477,6 +481,57 @@ export function registerProfileRoutes(
     });
     const left = removeRestoreLeftovers(ctx.config.dbPath, db);
     return c.json({ ok: true, deletedMember: res.deletedMemberUserId !== null, abortedTurns: aborted, scrubbed: res.scrubbed && left.length === 0 });
+  });
+
+  // 补筛入口先检查收集范围。旧档仍可打开告知页和补答页，不能用旧题序推断。
+  app.get("/api/profiles/:id/screening", (c) => {
+    const db = ctx.getDb(), id = c.req.param("id"), t = ctx.templates.current();
+    const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
+    assertConsent(db, t, meta, "收筛查");
+    const profile = JSON.parse(meta.profile_json);
+    return c.json({
+      version: meta.version, date: dateInZone(ctx.now(), meta.timezone),
+      items: screeningFor(t.manifest, profile.age)?.items ?? [], missing: missingScreening(t.manifest, profile)
+    });
+  });
+
+  app.get("/api/profiles/:id/day-overview", (c) => {
+    const db = ctx.getDb(), id = c.req.param("id"), t = ctx.templates.current();
+    const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
+    assertNotWithdrawn(meta);
+    const { bundle } = loadProfileState(db, id);
+    const spec = readinessFor(t, productOf(bundle));
+    const weeks = [...new Set<string>((bundle.profile.segments ?? []).map((s: { start: string }) => s.start))].reverse();
+    const { count, key } = pendingMedical(bundle, t, dateInZone(ctx.now(), meta.timezone));
+    return c.json({
+      version: meta.version, moveDay: spec?.moveDay, school: spec?.school, medical: { count, key },
+      weeks: weeks.map(start => ({ start, ...weekDaySummary(bundle, start) })),
+      conflicts: dayConflicts(db, id, meta.version, meta.timezone).map(({ key, options }) => ({ key, options }))
+    });
+  });
+
+  app.post("/api/profiles/:id/day-clearances", async c => {
+    const body = z.object({
+      expectedVersion: z.number().int().positive(), key: z.string(), doctorDate: z.string(),
+      coversAll: z.literal(true)
+    }).strict().parse(await c.req.json());
+    return c.json(recordMedicalDate(ctx.getDb(), ctx.templates.current(), c.get("actor"), c.req.param("id"),
+      body.expectedVersion, body.key, body.doctorDate, ctx.now()));
+  });
+
+  app.post("/api/profiles/:id/day-conflicts/resolve", async c => {
+    const body = z.object({ expectedVersion: z.number().int().positive(), key: z.string(), keep: z.array(z.string()) }).strict().parse(await c.req.json());
+    return c.json(resolveDayConflict(ctx.getDb(), ctx.templates.current(), c.get("actor"), c.req.param("id"),
+      body.expectedVersion, body.key, body.keep, ctx.now()));
+  });
+
+  app.post("/api/profiles/:id/moves/search", async c => {
+    const db = ctx.getDb(), id = c.req.param("id"), t = ctx.templates.current();
+    const meta = assertProfileAccess(db, c.get("actor"), id, "read_basic");
+    assertNotWithdrawn(meta);
+    const { query } = z.object({ query: z.string().trim().min(1).max(60) }).strict().parse(await c.req.json());
+    const { bundle } = loadProfileState(db, id);
+    return c.json({ matches: queryExternalMoves(t, productOf(bundle), query) });
   });
 
   app.patch("/api/profiles/:id", async (c) => {
@@ -572,7 +627,20 @@ export function registerProfileRoutes(
     if ("error" in form) throw new AppError(422, "ASSESSMENT_FORM_UNAVAILABLE", form.error);
     // 汇总、说明换成界面说法（测试编号、年龄段代号、英文字段名、原始 JSON）；命令行打印的 lines 不给网页
     const { lines: _lines, ...rest } = presentAssessmentForm(form);
-    return c.json({ declaration: DECLARATION, form: rest } satisfies AssessmentFormResponse);
+    return c.json({
+      declaration: DECLARATION, form: rest, version: state.meta.version,
+      reports: c.req.query("kind") === "触发" ? outstandingReports(state.bundle, ctx.templates.current(), ctx.now()) : [],
+    } satisfies AssessmentFormResponse);
+  });
+
+  app.post("/api/profiles/:id/assessments/link", async c => {
+    const id = c.req.param("id"), db = ctx.getDb(), actor = c.get("actor");
+    assertProfileAccess(db, actor, id, "manage");
+    const input = z.object({
+      expectedVersion: z.number().int().positive(), assessmentId: z.string(),
+      dayEventIds: z.array(z.string()).min(1)
+    }).strict().parse(await c.req.json());
+    return c.json(linkExistingAssessment(db, ctx.templates.current(), actor, id, input.expectedVersion, input.assessmentId, input.dayEventIds, ctx.now()));
   });
 
   app.get("/api/profiles/:id/assessments", (c) => {
@@ -837,8 +905,8 @@ export function registerProfileRoutes(
     );
 
     const courseRows = db
-      .prepare("SELECT * FROM courses WHERE profile_id = ? AND status IN ('active', 'invalidated') ORDER BY updated_at DESC LIMIT 40")
-      .all(id) as unknown as CourseDbRow[];
+      .prepare("SELECT * FROM courses WHERE profile_id = ? AND (status = 'active' OR id IN (SELECT id FROM courses WHERE profile_id = ? AND status='invalidated' ORDER BY updated_at DESC LIMIT 40)) ORDER BY updated_at DESC, variant, part")
+      .all(id, id) as unknown as CourseDbRow[];
     const showCourses = (actor.sessionKind === "web" && canPerformOnProfile(actor, meta, "manage")) || !mobileConsent(db, snap, actor, meta).blocked;
     const recentSessions = db
       .prepare(

@@ -1,6 +1,7 @@
 // 周复盘与个人进度（设计稿"网页 · 周复盘与个人进度"）：要填什么、下一周能怎么走由核心 reviewForm 给；
 // 训练次数、不适从这一周的练习记录带入，有不适锁定、不能推周；下一周由服务端排。
 // 个人进度照核心 progressForm 选动作、规则、依据，写入后服务端重放核对，不合规则的拒。
+import { DayPanel } from "./DayPanel.tsx";
 import { advanceBlockedBy, buildReviewRecord, partialMoveFields, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
 import { useEffect, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
@@ -162,6 +163,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
+      <DayPanel key={profile.id + ":" + profile.version} id={profile.id} onChanged={() => { onChanged(); void loadForm(selfSymptoms === "有"); void loadProgress(); }} />
       <div class="page-head">
         <div>
           <div class="crumb">评估与复盘 · {profile.code} · {form.product}</div>

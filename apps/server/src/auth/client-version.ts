@@ -4,7 +4,7 @@ import type { Context } from "hono";
 import { AppError } from "../db/lock.ts";
 
 /** 安卓的 versionCode 低于这个就收不到课。 */
-export const MIN_ANDROID_VERSION_CODE = 2;
+export const MIN_ANDROID_VERSION_CODE = 3;
 export const CLIENT_HEADER = "x-yangxia-client";
 
 export function requireClientVersion(c: Context): void {

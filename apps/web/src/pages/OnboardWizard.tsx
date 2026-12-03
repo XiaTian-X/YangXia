@@ -76,6 +76,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const [walkBase, setWalkBase] = useState("");
   const [focus, setFocus] = useState<string[]>([]);
   const [wake, setWake] = useState("");
+  const [bedtimeHint, setBedtimeHint] = useState("");
   const [bedtime, setBedtime] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(todayIso());
   const [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai");
@@ -115,9 +116,12 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   }, [answers.stage]);
 
   useEffect(() => {
-    if (!answers.stage || !/^\d{2}:\d{2}$/.test(wake)) { setBedtime(null); return; }
-    apiRequest<{ bedtime: string }>(`/api/bedtime?stage=${encodeURIComponent(answers.stage)}&wake=${encodeURIComponent(wake)}`)
-      .then((r) => setBedtime(r.bedtime)).catch(() => setBedtime(null));
+    setBedtime(null); setBedtimeHint("");
+    if (!answers.stage || !/^\d{2}:\d{2}$/.test(wake)) return;
+    let live = true;
+    apiRequest<{ bedtime: string; note: string }>(`/api/bedtime?stage=${encodeURIComponent(answers.stage)}&wake=${encodeURIComponent(wake)}`)
+      .then(r => { if (live) { setBedtime(r.bedtime); setBedtimeHint(r.note); } }).catch(() => { if (live) setBedtime(null); });
+    return () => { live = false; };
   }, [answers.stage, wake]);
 
   // 手机宽度时步骤条横向滚动：把当前这一步滚进视野
@@ -281,7 +285,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
     ["安全筛查", !form?.screeningOutcome ? "还没答完" : needDoctor ? (doctorCleared === "是" ? `医生 ${doctorDate} 同意` : "先问医生：同意之前不出计划和课程") : "都是\"否\""],
     ["训练条件", (form?.conditions ?? []).map((c) => `${c.name}：${answers.conditions?.[c.name] === true ? "是" : answers.conditions?.[c.name] === false ? "否" : "没确认（按保守版）"}`).join("；") || "这份成品不用问"],
     ["器材", choices.length ? choices.map((v) => options.find((o) => o.value === v)?.name ?? v).join(" → ") : "这份成品不用选"],
-    ["上床时间", bedtime ?? "没填起床时间"],
+    [bedtimeHint ? "打卡上床时间" : "上床时间", bedtime ? [bedtime, bedtimeHint].filter(Boolean).join(" · ") : "没填起床时间"],
     ["确认", `健康信息：${audience}${inPerson ? "（当面）" : ""}；安全须知：${riskDone ? `${audience}${inPerson ? "（当面）" : ""}` : "以后本人在手机上看"}`],
     ["入门评估", entryLater ? "以后在「评估与复盘」做" : entryForm ? "一起交，结论由服务端重算" : "—"],
   ];
@@ -593,6 +597,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                   <div class="stack" style={{ gap: "2px" }}>
                     <span class="muted">上床时间 = 起床 − 目标睡眠 − 入睡缓冲（照入口问卷的公式）</span>
                     <span class="num" style={{ fontSize: "28px", fontWeight: 700, color: "var(--accent-strong)" }}>{bedtime ?? "—"}</span>
+                    {bedtimeHint && <p class="hint">以上用于打卡。{bedtimeHint}</p>}
                   </div>
                 </div>
               </>

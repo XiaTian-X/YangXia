@@ -5,6 +5,10 @@ import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary, ScheduleResponse, TabId } from "../types.ts";
 
 
+import { DayPanel, MoveSearch } from "./DayPanel.tsx";
+
+const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换" } as Record<string, string>)[id] ?? "其他版本";
+
 export function SchedulePage({
   profile,
   onNavigate,
@@ -193,7 +197,7 @@ export function SchedulePage({
   const trainingWeek = Object.values(preview).some((p) => p.training);
   // 发布了的课：拆成几部分的按天归在一起（一起列、一起作废）
   const groups = (data?.activeCourses ?? []).reduce<{ key: string; rows: ScheduleResponse["activeCourses"] }[]>((acc, c) => {
-    const key = c.parts > 1 ? `${c.segment}|${c.week}|${c.day}|${c.half}` : c.id;
+    const key = c.parts > 1 ? `${c.batchId}|${c.segment}|${c.week}|${c.day}|${c.half}|${c.variant}` : c.id;
     const g = acc.find((x) => x.key === key);
     if (g) g.rows.push(c);
     else acc.push({ key, rows: [c] });
@@ -265,6 +269,8 @@ export function SchedulePage({
       )}
 
       {/* 发布跟练课程卡片 */}
+      {data?.supportedForWorkout && <MoveSearch key={profile.id} id={profile.id} />}
+      {data?.supportedForWorkout && canManage && <DayPanel key={profile.id + ":" + data.version} id={profile.id} onChanged={() => { onRefreshProfiles(); void load(); }} />}
       {data && data.supportedForWorkout && canManage && (
         <div class="card">
           <div class="row-between">
@@ -290,6 +296,7 @@ export function SchedulePage({
             })}
           </div>
 
+          {cur && <p class="hint">{cur.variants?.length ? "一并发布" + cur.variants.join("、") + "。开练前按当天情况选用，作废时同批版本一起作废。" : "这一天没有可单独播放的其他版本。培训、半量或原文无法确定做法时，照对应说明处理。"}</p>}
           {cur?.parts && (
             <div class="split-box">
               <div class="row" style={{ gap: "10px" }}>
@@ -398,7 +405,7 @@ export function SchedulePage({
                         <strong>每次练之前确认（手机上开练前问）：</strong>
                         {(c.envelope.checks ?? [])
                           .map((k) =>
-                            k.kind === "fall"
+                            k.kind !== "condition"
                               ? `${k.ask}？`
                               : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`,
                           )
@@ -425,7 +432,7 @@ export function SchedulePage({
                       <div class="row-between">
                         <strong>{c.envelope.course.name}</strong>
                         <div class="row">
-                          <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}</span>
+                          <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</span>
                           {canManage && (
                             <button class="btn small danger" onClick={() => void handleInvalidate(c.id, c.envelope.course.name)} disabled={busy}>
                               作废
@@ -442,7 +449,7 @@ export function SchedulePage({
                   <div class="part-group" key={g.key}>
                     <div class="part-group-head">
                       <span class="row" style={{ gap: "10px" }}>
-                        <strong style={{ fontSize: "16px" }}>第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}</strong>
+                        <strong style={{ fontSize: "16px" }}>第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</strong>
                         <span class="chip choose">拆成 {c.parts} 部分 · 要当天练完</span>
                       </span>
                       {canManage && (
@@ -466,7 +473,7 @@ export function SchedulePage({
                       {(c.envelope.checks ?? []).length > 0 && (
                         <div class="muted">
                           <strong>每次练之前确认（手机上开第 1 部分前问）：</strong>
-                          {(c.envelope.checks ?? []).map((k) => (k.kind === "fall" ? `${k.ask}？` : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`)).join("；")}
+                          {(c.envelope.checks ?? []).map((k) => (k.kind !== "condition" ? `${k.ask}？` : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`)).join("；")}
                         </div>
                       )}
                       {c.envelope.notes.length > 0 && (

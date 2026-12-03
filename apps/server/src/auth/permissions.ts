@@ -35,6 +35,7 @@ const MOBILE_BOUND_WHITELIST: { method: string; pattern: RegExp }[] = [
   { method: "GET", pattern: /^\/api\/mobile\/courses\/[^/]+$/ },
   { method: "POST", pattern: /^\/api\/mobile\/motions\/batch$/ },
   { method: "POST", pattern: /^\/api\/mobile\/sessions$/ },
+  { method: "POST", pattern: /^\/api\/mobile\/day-events$/ },
   { method: "PATCH", pattern: /^\/api\/mobile\/playback$/ },
   // 有记录的确认、撤回（S1b）：只能是本人那一份，由 consentActor 按会话认
   { method: "GET", pattern: /^\/api\/mobile\/consents$/ },
