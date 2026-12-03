@@ -234,6 +234,7 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
   for (const scope of ["训练", "菜单"] as const) {
     const ctx = consentContext(db, templates, meta, scope);
     const gaps = consentGaps(records, ctx);
+    const collection = blockingGaps(records, ctx, "收记录");
     for (const need of requiredConsents(age, { managed: ctx.managed })) {
       if (scope === "菜单" && need.kind === "健康信息") continue; // 健康信息只有一份
       const gap: ConsentGap | undefined = gaps.find((g) => g.kind === need.kind && g.by === need.by);
@@ -243,6 +244,7 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
       items.push({
         kind: need.kind, by: need.by, scope,
         status: gap?.status ?? "齐",
+        ...(need.kind === "健康信息" ? { needsHealthUpdate: collection.some(g => g.by === need.by) } : {}),
         version: need.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion,
         message: gap ? gapMessage(gap) : null,
         have: last ? { version: last.version, date: last.date, via: last.via } : null,

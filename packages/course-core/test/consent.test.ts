@@ -73,11 +73,11 @@ describe("《安全须知》一节和风险告知的版本", () => {
 
 describe("健康信息的版本", () => {
   it("命令行固定；服务端看服务商和地区（参数里没有 API Key，去掉 Key 版本不变）", () => {
-    expect(healthVersion({ channel: "命令行" })).toBe("H2-命令行");
-    expect(healthVersion({ channel: "服务端", provider: null, region: null })).toBe("H2-无");
-    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境内" })).toBe("H2-deepseek-境内");
-    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境外" })).not.toBe("H2-deepseek-境内");
-    expect(healthVersion({ channel: "服务端", provider: "openai-compatible", region: null })).toBe("H2-openai-compatible-未声明");
+    expect(healthVersion({ channel: "命令行" })).toBe("H3-命令行");
+    expect(healthVersion({ channel: "服务端", provider: null, region: null })).toBe("H3-无");
+    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境内" })).toBe("H3-deepseek-境内");
+    expect(healthVersion({ channel: "服务端", provider: "deepseek", region: "境外" })).not.toBe("H3-deepseek-境内");
+    expect(healthVersion({ channel: "服务端", provider: "openai-compatible", region: null })).toBe("H3-openai-compatible-未声明");
   });
 });
 
@@ -100,7 +100,8 @@ describe("缺哪几条、拦在哪", () => {
     for (const provider of [null, "deepseek"] as const) {
       const current = { ...ctx, healthVersion: healthVersion({ channel: "服务端", provider, region: provider ? "境内" : null }) };
       expect(codes(old, current, "助手")).toEqual(["CONSENT_OUTDATED"]);
-      expect(codes(old, current, "出课")).toEqual([]);
+      expect(codes(old, current, "出课")).toEqual(["CONSENT_OUTDATED"]);
+      expect(codes(old, current, "收筛查")).toEqual(["CONSENT_OUTDATED"]);
     }
     expect(recordedItems("a65").join()).toContain("保留加项时家里有人的记录");
     expect(recordedItems("a18").join()).not.toContain("骨量低");
@@ -115,6 +116,18 @@ describe("缺哪几条、拦在哪", () => {
     const rs = [rec("健康信息", "本人", "H1-deepseek-境内"), rec("风险告知", "本人", "R1-aaa")];
     for (const g of ["出课", "助手", "收筛查"] as const) expect(codes(rs, ctx, g)).toEqual([]);
   });
+  it("新增记录逐角色核对 H3 范围，允许仅换渠道，保留青少年分步建档", () => {
+    const teen = { ...ctx, age: "a13", healthVersion: "H3-deepseek-境内" };
+    const rs = [rec("健康信息", "监护人", "H3-无"), rec("健康信息", "本人", "H2-deepseek-境内")];
+    expect(blockingGaps(rs, teen, "收筛查")).toEqual([]);
+    expect(blockingGaps(rs, teen, "收记录").map(g => g.by)).toEqual(["本人"]);
+    expect(blockingGaps([...rs, rec("健康信息", "本人", "H3-命令行")], teen, "收记录")).toHaveLength(1);
+    rs.push(rec("健康信息", "本人", "H3-无"));
+    expect(blockingGaps(rs, teen, "收记录")).toEqual([]);
+    expect(blockingGaps(rs, teen, "助手")).toHaveLength(2);
+    expect(recordedItems("a13").join()).toContain("其他运动");
+    expect(recordedItems("a06").join()).not.toContain("当天状态");
+  });
   it("换了服务商（健康信息过期）：不停课，只停助手（S1 决定 7）", () => {
     const rs = [rec("健康信息", "本人", "H1-无"), rec("风险告知", "本人", "R1-aaa")];
     expect(codes(rs, ctx, "出课")).toEqual([]);
@@ -126,7 +139,7 @@ describe("缺哪几条、拦在哪", () => {
     const rs = [rec("健康信息", "本人", "H1-deepseek-境内"), rec("风险告知", "本人", "R1-aaa")];
     expect(consentGaps(rs, none)).toEqual([]);
     expect(consentGaps([rec("健康信息", "本人", "H1-命令行"), rs[1]], none).map((g) => g.status)).toEqual(["过期"]);
-    expect(consentGaps([rec("健康信息", "本人", "H2-deepseek-境内"), rs[1]], none).map((g) => g.status)).toEqual(["过期"]);
+    expect(consentGaps([rec("健康信息", "本人", "H3-deepseek-境内"), rs[1]], none).map((g) => g.status)).toEqual(["过期"]);
   });
   it("建档收筛查：13–17 岁这时只要监护人的健康信息确认；别的年龄段要自己那一份", () => {
     const teen = { ...ctx, age: "a13" };
@@ -304,7 +317,7 @@ describe.skipIf(!t)("确认命令的参数（不碰终端）", () => {
   const error = (args: string, profile: Record<string, unknown> | null = null, d = dir) => (plan(args, profile, d) as { error?: string }).error ?? "";
   const adult = { age: "a18", code: "小夏", product: "18-39岁-居家版", segments: [{ n: 1, type: "标准", week: 1, start: today, product: "18-39岁-居家版" }] };
   it("健康信息：选完阶段、档案没建时用 --age；给了成品按成品的年龄段；有档案按档案", () => {
-    expect(plan("健康信息 --by 本人 --age a18")).toMatchObject({ kind: "健康信息", age: "a18", version: "H2-命令行", product: null });
+    expect(plan("健康信息 --by 本人 --age a18")).toMatchObject({ kind: "健康信息", age: "a18", version: "H3-命令行", product: null });
     expect(plan("健康信息 --by 监护人 --product 6-12岁-户外与游戏版（家长版）")).toMatchObject({ age: "a06" });
     expect(plan("健康信息 --by 本人", adult)).toMatchObject({ age: "a18" });
     expect(error("健康信息 --by 本人")).toMatch(/不知道是哪个年龄段/);

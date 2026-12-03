@@ -7,7 +7,7 @@ import type { Issue } from "./types.ts";
 export const CONSENTS_FORMAT = "yangxia.consents/1";
 /** 应用层告知文字的版本：文字有实质改动才加 1（改措辞不加），所有人下次要重新确认。 */
 export const RISK_TEXT_VERSION = 1;
-export const HEALTH_TEXT_VERSION = 2;
+export const HEALTH_TEXT_VERSION = 3;
 /** 菜单用全家餐饮模板自己的《安全须知》（S1 决定 15）。 */
 export const MENU_PRODUCT = "全家餐饮模板";
 
@@ -185,18 +185,23 @@ export function consentGaps(records: readonly ConsentRecord[], ctx: ConsentConte
 
 /**
  * 拦在哪（S1 细化方案 3.5）：
- * - 出课：课程、计划单、段末和周期末评估、开下一段、菜单——缺或过期的风险告知、缺健康信息都拦；健康信息过期（告知更新或换了服务商）不拦（决定 7）。
+ * - 出课：风险告知和健康信息的收集范围都要有效。仅模型渠道变化时仍可练。
  * - 助手：助手读这份档案、绑档案的对话发消息——健康信息缺或过期都拦。
- * - 收筛查：建档时收筛查——缺健康信息拦；未成年人这时只要监护人的（13–17 岁本人那一份可以之后在手机上确认，没确认前不出课）。
+ * - 收筛查：建档先核对监护人，青少年本人可以绑定后确认。收记录时按全部角色核对。
  */
-export type ConsentGate = "出课" | "助手" | "收筛查";
+export type ConsentGate = "出课" | "助手" | "收筛查" | "收记录";
 
 /** 这个关要拦的缺口（成品里没有《安全须知》的风险告知不在里面，见 consentIssues 的 CONSENT_NO_SECTION）。 */
 export function blockingGaps(records: readonly ConsentRecord[], ctx: ConsentContext, gate: ConsentGate): ConsentGap[] {
   return consentGaps(records, ctx).filter((g) => {
     if (g.kind === "风险告知") return gate === "出课" && g.want !== null;
-    if (gate === "收筛查") return g.status === "缺" && (ctx.age !== "a13" || g.by === "监护人");
-    return gate === "助手" || g.status === "缺";
+    if (gate === "收筛查" && ctx.age === "a13" && g.by !== "监护人") return false;
+    if (gate === "助手") return true;
+    // 同一人可在多种渠道确认过，不能只看最后一条。命令行的处理范围与服务端不同。
+    const prefix = /^H\d+-/.exec(ctx.healthVersion)?.[0];
+    return !prefix || !records.some(r => r.kind === "健康信息" && r.by === g.by &&
+      r.version.startsWith(prefix) && r.version.length > prefix.length &&
+      r.version.endsWith("-命令行") === ctx.healthVersion.endsWith("-命令行"));
   });
 }
 
@@ -274,6 +279,8 @@ export function recordedItems(age: string): string[] {
   const training = [
     screening,
     daily,
+    "当天状态记日期、结论、有没有疼痛、头晕或胸闷、完成的放松项目。为防止重复开练和过早恢复，保留课程关联、待核和恢复限制。逐题回答只在设备上临时使用，不记具体原因",
+    "其他运动记日期、类别、大约多少分钟和有没有上述不适。断网时先存在手机上，联网后同步。家庭管理页按周汇总",
     "练习记录：每次练了什么、感受、有没有疼痛、头晕、胸闷，备注（请不要写病名、用药、血压体重数字）",
     "周复盘：训练次数、打卡天数、每项习惯做到几天、有没有疼痛、头晕、胸闷，备注",
     "新手培训期第 1 周的掌握自查（每项是 / 否），触发评估的原因（比如生病住院、摔倒）和日期，备注",
@@ -293,7 +300,7 @@ export function recordedItems(age: string): string[] {
       "评估里成品要的测量（30 秒坐站的次数）、没做完的原因、家人在不在场",
       "训练用到的条件，只记是 / 否（家里有没有别人）",
       "跌倒风险自查：每一问的是 / 否、两项步态的秒数和测试条件，等级由命令算出；正式跌倒风险评估的日期和医生说的等级",
-      "每周摔倒、差点摔倒、头晕几次；有没有生病、换药，体重有没有明显下降（都只记次数或是 / 否，不记数字）",
+      "练前发生摔倒或差点摔倒也会单独记下。每周摔倒、差点摔倒、头晕几次；有没有生病、换药，体重有没有明显下降（都只记次数或是 / 否，不记数字）",
       "加项的医生同意日期，加了、减了哪一项。去掉上下台阶时，保留加项时家里有人的记录。每次练前另问家人是否在旁边，这次的回答不存进档案",
       "每天散步时长、出生年月（只到月）",
       "不记身高、体重、腰围",
