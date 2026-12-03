@@ -213,6 +213,12 @@ describe("提交前检查", () => {
     expect(run({ "r2.json": JSON.stringify({ schema: REVIEW }) }).code).toBe(1);
     expect(run({ "a.json": JSON.stringify([{ schema: ASSESS }]) }).code).toBe(1);
   });
+  it("独立的当天状态、其他运动也属于个人记录", () => {
+    for (const kind of ["day", "activity"]) {
+      const schema = "yangxia." + kind + "/1";
+      expect(run({"export.json": JSON.stringify([{schema}])}).code).toBe(1);
+    }
+  });
   it("拦下 profiles/、.env、私钥、日历及自托管数据库/备份/密钥/安装包", () => {
     for (const f of [
       "profiles/甲/档案.json",

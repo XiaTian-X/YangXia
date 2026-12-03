@@ -30,8 +30,8 @@ import { assessmentForm } from "./assess-form.ts";
 import { checkCourse } from "./check.ts";
 import { CONSENT_PHRASE, isConsentPhrase } from "./consent.ts";
 import { appendConsent, CONSENTS_FILE, cliConsentBlock, cliConsentTodo, planConsent } from "./consent-file.ts";
-import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, hasSymptoms, validateDayEvent, type DayEvent } from "./day.ts";
-import { profileDayState, readinessFor } from "./day-profile.ts";
+import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, hasSymptoms, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
+import { daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import {
   auditProfileBundle,
@@ -605,7 +605,8 @@ async function screenCmd(dir: string, args: string[]): Promise<number> {
   if (today() !== date || readFileSync(path, "utf8") !== original || cliConsentBlock(dir, t, profile, "收筛查").length) {
     console.log("日期、档案或确认有变化，请重新核对。未修改。"); return 1;
   }
-  profile.screening = { answers, date, doctorCleared: false };
+  const previousDate = profile.screening?.doctorDate;
+  profile.screening = { answers, date, doctorCleared: false, ...(previousDate ? {doctorDate:previousDate} : {}) };
   writeFileSync(path, JSON.stringify(profile, null, 2) + "\n");
   console.log("已更新筛查。请核对仍适用的条件、医生同意和旧课。孕期、产后 6 个月内不出计划。");
   return profileCheck(dir);
@@ -676,20 +677,24 @@ async function importCmd(dir: string, args: string[]): Promise<number> {
       reject("读不了或者解析不了（不是 JSON 文件）");
       continue;
     }
-    const event = raw as DayEvent;
+    let event = raw as DayEvent;
     if (event?.schema === DAY_FORMAT || event?.schema === ACTIVITY_FORMAT) {
       const blocked = cliConsentBlock(dir, templates, profile, "收记录");
       if (blocked.length) { reject("请先由本人或监护人确认健康信息：" + blocked.join(" ")); continue; }
       const errors = validateDayEvent(event);
       if (errors.length) { reject(errors.map(e => e.message).join("，")); continue; }
       if (event.date > dateInZone(now, bundle.timeZone)) { reject("不能导入未来日期"); continue; }
+      const state = profileDayState(bundle, templates, event.date);
       const prior = bundle.dayEvents?.find(x => x.id === event.id);
+      if (event.schema === ACTIVITY_FORMAT && hasSymptoms(event.symptoms) && dayEventBlock(state,event) && !sameJson(prior,event)) {
+        console.log("这一天不能再登记训练类活动。只保留不适和停练结论。");
+        event = safetyOnly(event);
+      }
       if (prior) {
         if (sameJson(prior, event)) console.log("已导入过，跳过");
         else reject("事件编号已占用，不能覆盖");
         continue;
       }
-      const state = profileDayState(bundle, templates, event.date);
       const rule = dayEventBlock(state, event);
       if (rule) { reject(rule + "；如有不适请另记停止事件并在复盘照实核对"); continue; }
       const folder = event.schema === DAY_FORMAT ? "当天状态" : "其他运动";
@@ -856,6 +861,11 @@ async function main(argv: string[]): Promise<number> {
     if (profile) {
       if (bundle) {
         issues.push(...[...collectProgressIssues(bundle, t), ...collectRecordIssues(bundle, t)].filter((i) => i.level === "error"));
+        const date = dateInZone(new Date(), bundle.timeZone);
+        issues.push(...daySafetyIssues(bundle,t,date));
+        if (profileDayState(bundle,t,date).recoveries.length && !(raw as any)?.source?.half) {
+          issues.push({level:"error",path:"当天状态",message:"还有病后恢复要求，不能按常规课开练"});
+        }
         for (const l of cliConsentBlock(dirname(rest[pi + 1]), t, profile)) issues.push({ level: "error", path: "确认", message: l });
         const doc = doctorNeed(buildAssessContext(bundle, t));
         if (doc.needed && !doc.ok) issues.push({ level: "error", path: "screening", message: `医生同意之前不出课程（${doc.reason}：医生同意的日期 doctorDate 要不早于 ${doc.after}）` });
