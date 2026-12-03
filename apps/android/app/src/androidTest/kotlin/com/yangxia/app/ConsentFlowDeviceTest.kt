@@ -185,6 +185,60 @@ class ConsentFlowDeviceTest {
     // ---------- 没传的练习记录 ----------
 
     @Test
+    fun 补传撤下失效行_保留重发的新课和别的档案_慢刷新不能写回旧课() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start {
+            when (it.path) {
+                "/api/mobile/today" -> {
+                    entered.countDown()
+                    release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    ok("""{"profile":{"id":"$idA","version":2},"activeCourses":[{"id":"c-$idA","envelope":{"course":{"id":"c","name":"旧课"}}}]}""")
+                }
+                "/api/mobile/sessions" -> ok("""{"ok":true,"status":"accepted","staleCourse":true,"profileVersion":3,"activeCourseRecordIds":["new"]}""")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA)
+        seed(idB, pending = 0)
+        val old = repo.db.courseDao().getByRecordId("c-$idA")!!
+        val fresh = old.copy(courseRecordId = "new")
+        repo.db.courseDao().upsertAll(listOf(fresh))
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setLookOk(idA, true)
+        val late = async(Dispatchers.IO) { repo.refreshTodayForProfile(idA) }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(1, repo.flushPendingSessions().syncedCount)
+        } finally {
+            release.countDown()
+        }
+        late.await()
+        assertFalse(repo.startIfCurrent(old) { error("旧课不能再练") })
+        assertTrue(repo.startIfCurrent(fresh) {})
+        assertEquals("active", repo.db.courseDao().getByRecordId("c-$idB")?.status)
+        assertTrue(pendingIds().isEmpty())
+    }
+
+    @Test
+    fun 旧服务明确作废或重复收件_刷新失败也不续旧课_只清成功的记录() = runBlocking {
+        var signal = """"staleCourse":true"""
+        val srv = start {
+            if (it.path == "/api/mobile/sessions" && !it.body.contains("k1-")) ok("""{"ok":true,$signal}""")
+            else err(503, "BUSY")
+        }
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        for (s in listOf(signal, """"invalidatedCourses":[{"courseId":"c"}]""", """"status":"duplicate"""")) {
+            signal = s
+            seed(idA, pending = 2)
+            assertEquals(1, repo.flushPendingSessions().syncedCount)
+            assertTrue(repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
+            assertEquals("k1-$idA", repo.db.pendingSessionDao().listAll().single().idempotencyKey)
+        }
+        assertEquals(3, srv.log.count { it.path == "/api/mobile/today" })
+    }
+
+    @Test
     fun 登录失效以后换个人登录_前一个人的课清掉_没传的不清也不送() = runBlocking {
         val srv = start { normal(it, idB) }
         seed(idA)
@@ -481,6 +535,32 @@ class ConsentFlowDeviceTest {
         assertTrue(repo.prefsStore.seenNoticesFlow.first().isEmpty())
         assertFalse(idA in repo.prefsStore.lookOkFlow.first())
         assertFalse(repo.canStart(idA))
+    }
+
+    @Test
+    fun 预计算到第二部分才得知整天作废_第一部分也不能留在缓存() = runBlocking {
+        val srv = start {
+            when (it.path) {
+                "/api/mobile/today" -> ok("""{"profile":{"id":"$idA"},"activeCourses":[
+                    {"id":"c-$idA","day":"A","part":1,"parts":2,"envelope":{"course":{"id":"c","name":"第一部分"}}},
+                    {"id":"second","day":"A","part":2,"parts":2,"envelope":{"course":{"id":"d","name":"第二部分"}}}]}""")
+                "/api/mobile/courses/second" -> err(409, "COURSE_INVALIDATED")
+                "/api/mobile/courses/c-$idA" -> err(503, "BUSY")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val old = repo.prefsStore.prefsFlow.first().useServerPrecomputed
+        try {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = true) }
+            repo.refreshTodayForProfile(idA)
+            assertEquals("invalidated", repo.db.courseDao().getByRecordId("c-$idA")?.status)
+            assertTrue(repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
+        } finally {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = old) }
+        }
     }
 
     @Test

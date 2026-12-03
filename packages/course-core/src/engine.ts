@@ -59,8 +59,10 @@ export interface TemplateBundle {
 }
 
 export interface ProfileCourseItem {
-  /** 发布信封另有的练前问项，核对旧课时使用。 */
+  /** 服务端保存的实际交付内容。离线课程文件没有这些字段。 */
   checks?: PreSessionCheck[];
+  notes?: string[];
+  follow?: ExportResult["follow"];
   name: string;
   raw: Obj;
   archived?: boolean;
@@ -431,7 +433,6 @@ export function exportProfileCourse(
   const seg = currentSegment(bundle.profile)!;
   const half = input.half === true;
   const ctx = buildAssessContext(bundle, templates, { now });
-  const wkStart = (bundle.profile.segments as any[]).filter((s) => s.n === seg.n && s.week === input.week).pop()?.start;
   const { sessionsDone, addOns, training } = dayContext(ctx, input.week, input.day);
   const r = exportCourse({
     plans: templates.plans,
@@ -446,22 +447,14 @@ export function exportProfileCourse(
     addOns,
     training,
   });
-  if (addOns?.includes("step")) r.notes.push(STEP_HINT);
   const doc = doctorNeed(ctx);
   if (doc.needed && !doc.ok) {
-    r.follow = [];
-    r.notes = [];
     r.issues.push({ level: "error", path: "screening", message: `医生同意之前不出课程（${doc.reason}：医生同意的日期 doctorDate 要不早于 ${doc.after}）` });
+    return { envelope: null, course: null, follow: [], notes: [], issues: r.issues, preGateFailed: false };
   }
   const today = dateInZone(now, tz);
-  const weekStart = typeof wkStart === "string" ? wkStart : today;
   const info = productInfo(templates.manifest, seg.product);
-  const cm = info
-    ? cardioMode(templates.rules, bundle.profile, info, seg.n, input.week, bundle.reviewData, { severe: severeObese(ctx, weekStart, info.code) })
-    : null;
-  if (cm) r.notes.push(cardioText(cm));
-  const gh = goalCardioHint(ctx, (bundle.profile.segments as any[]).length - 1);
-  if (gh) r.notes.push(gh);
+  r.notes.push(...weeklyNotes(ctx, input.week, today, addOns));
   if (balanceHold(ctx)) r.notes.push("摔倒过：医生同意之前不练平衡动作（6–9 号），照成品第十二章；力量动作也先问医生");
   const g = info ? gap(ctx, info.code, today) : null;
   if (g && g.days > g.remindDays && !half) {
@@ -500,20 +493,46 @@ export function exportProfileCourse(
     }
     return out;
   };
+  const a65 = info?.age === "a65" || ownA65Ages(bundle, templates, today).length > 0;
+  const instructions = deliveryInstructions(templates.manifest, r, courses, a65, addOns);
+  const envelopes: CourseDeliveryEnvelope[] = courses.map((c, k) => ({
+    schema: DELIVERY_FORMAT,
+    course: c,
+    ...instructions[k],
+    declaration: DECLARATION,
+    templateVersion: templates.plans!.version,
+    templateHash: templates.templateHash ?? "",
+    motionHashes: hashesOf(c),
+  }));
+  return { envelope: envelopes[0], envelopes, course: courses[0], courses, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
+}
+
+function weeklyNotes(ctx: AssessContext, week: number, today: string, addOns?: string[]): string[] {
+  const seg = currentSegment(ctx.profile)!;
+  const info = productInfo(ctx.manifest, seg.product);
+  const entries = ctx.profile.segments as Obj[];
+  const start = entries.filter(s => s.n === seg.n && s.week === week).at(-1)?.start ?? today;
+  const cm = info ? cardioMode(ctx.rules, ctx.profile, info, seg.n, week, ctx.reviewData, {
+    severe: severeObese(ctx, start, info.code),
+  }) : null;
+  const goal = goalCardioHint(ctx, entries.length - 1);
+  return [...(addOns?.includes("step") ? [STEP_HINT] : []), ...(cm ? [cardioText(cm)] : []), ...(goal ? [goal] : [])];
+}
+
+function deliveryInstructions(manifest: Manifest, r: ExportResult, courses: Course[], a65: boolean, addOns?: string[]) {
   // 交给网页、手机的信封：动作编号换成中文名，命令行说法换成界面说法（命令行导出照旧）
-  const ids = templates.manifest.exercises.map((e) => e.id).sort((a, b) => b.length - a.length);
+  const ids = manifest.exercises.map((e) => e.id).sort((a, b) => b.length - a.length);
   const named = (s: string) => {
     let out = s;
     for (const id of ids) {
       if (!out.includes(id)) continue;
-      const ex = templates.manifest.exercises.find((e) => e.id === id)!;
+      const ex = manifest.exercises.find((e) => e.id === id)!;
       out = out.split(id).join(ex.short || ex.name);
     }
     return out.replace(/加 --half 重新导出半量课/g, "发布时勾上\"半量课\"");
   };
   const condChecks = r.checks ?? [];
   const checkLines = new Set(condChecks.map(checkNote));
-  const a65 = info?.age === "a65" || ownA65Ages(bundle, templates, today).length > 0;
   const checks: PreSessionCheck[] = [
     ...(a65 ? [{ kind: "fall" as const, ...FALL_CHECK }] : []),
     ...(addOns?.includes("step") ? [{
@@ -532,18 +551,12 @@ export function exportProfileCourse(
     })),
   ];
   // 拆成几部分的：照成品做的几项照原顺序放进对应的那一部分（和计划单同一个分法），手机上每部分只列自己的
-  const envelopes: CourseDeliveryEnvelope[] = courses.map((c, k) => ({
-    schema: DELIVERY_FORMAT,
-    course: c,
-    follow: (courses.length > 1 ? followOfPart(r.follow, courses, k) : r.follow).map((f) => ({ name: named(f.name), reason: named(f.reason) })),
-    notes: r.notes.filter((n) => !checkLines.has(n)).map(named),
+  const notes = r.notes.filter(n => !checkLines.has(n)).map(named);
+  return courses.map((_, k) => ({
+    follow: (courses.length > 1 ? followOfPart(r.follow, courses, k) : r.follow).map(f => ({ name: named(f.name), reason: named(f.reason) })),
+    notes,
     checks,
-    declaration: DECLARATION,
-    templateVersion: templates.plans!.version,
-    templateHash: templates.templateHash ?? "",
-    motionHashes: hashesOf(c),
   }));
-  return { envelope: envelopes[0], envelopes, course: courses[0], courses, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
 }
 
 /**
@@ -553,6 +566,7 @@ export function exportProfileCourse(
  * 3. 课程已落后于当前段/周/段型/成品（换段、推周或换成品）
  * 4. 课程导出之后发生了进度下调（减量/退回/重来/找级降级）或新增了不适记录（疼痛/头晕/胸闷）
  * 5. 按当前档案与模板重跑 checkCourse 报 error（含模板更新导致处方或安全下限变化）
+ * 6. 交付的有氧安排、照成品做的项目或练前问项已变，或者长时间中断后只能出半量课
  */
 export function detectInvalidatedCourses(
   bundle: ProfileBundle,
@@ -571,6 +585,10 @@ export function detectInvalidatedCourses(
   const deadline = courseTimeIssues(ctx).find(i => i.level === "error");
   const cur = (bundle.profile.segments ?? []).at(-1);
   const addOns = cur && typeof cur.start === "string" ? currentAddOns(ctx, cur.start) : undefined;
+  const today = dateInZone(now, tz);
+  const info = seg && productInfo(templates.manifest, seg.product);
+  const interruption = info ? gap(ctx, info.code, today) : null;
+  const a65 = info?.age === "a65" || ownA65Ages(bundle, templates, today).length > 0;
   const checkCtx = {
     manifest: templates.manifest,
     readProduct: templates.readProduct,
@@ -583,6 +601,7 @@ export function detectInvalidatedCourses(
     timeZone: tz,
   };
 
+  let currentNotes: string[] | undefined;
   for (const c of activeCourses) {
     if (c.archived) continue;
     const cid = typeof c.raw?.id === "string" ? c.raw.id : "";
@@ -595,8 +614,8 @@ export function detectInvalidatedCourses(
       out.push({ name: c.name, courseId: cid, reason: deadline.message });
       continue;
     }
-    if (c.checks && c.checks.some(x => x.kind === "condition" && x.condition === STEP_CONDITION) !== !!addOns?.includes("step")) {
-      out.push({ name: c.name, courseId: cid, reason: "上下台阶的当次陪同要求已变化，请重新发课" });
+    if (interruption?.long && !src.half) {
+      out.push({ name: c.name, courseId: cid, reason: "长时间中断后第一次只能练半量，请重新发课" });
       continue;
     }
     if (holdBal) {
@@ -627,7 +646,23 @@ export function detectInvalidatedCourses(
         continue;
       }
     }
-    const courseErr = checkCourse(c.raw, checkCtx).find((i) => i.level === "error");
+    const courseErr = checkCourse(c.raw, {
+      ...checkCtx,
+      // 沿用发布时选定的轮换动作，按同一套中文展示和拆分规则比较。
+      checkDelivery(full, courses, partIndex) {
+        if (!seg || !(c.checks || c.notes || c.follow)) return [];
+        currentNotes ??= weeklyNotes(ctx, seg.week, today, addOns);
+        const r = { ...full, notes: [...full.notes, ...currentNotes] };
+        const expected = deliveryInstructions(templates.manifest, r, courses, a65, addOns)[partIndex];
+        // 普通中断提醒会随天数变化，不因此作废。长时间中断的硬限制在上面单独检查。
+        const notes = c.notes?.filter(n => !n.startsWith("最后一次训练是 ") && !n.startsWith("没有发现中断："));
+        if ((notes && !sameJson(notes, expected.notes)) ||
+            (c.follow && !sameJson(c.follow, expected.follow)) || (c.checks && !sameJson(c.checks, expected.checks))) {
+          return [{ level: "error", path: "delivery", message: "训练提示、照成品做的项目或练前确认已变化" }];
+        }
+        return [];
+      },
+    }).find((i) => i.level === "error");
     if (courseErr) {
       out.push({ name: c.name, courseId: cid, reason: `课程校验未通过（${courseErr.message}），请重新生成` });
     }

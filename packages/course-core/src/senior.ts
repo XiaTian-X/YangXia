@@ -157,19 +157,22 @@ export function addOnIssues(ctx: AssessContext, opts?: { newEntries: Obj[] }): I
     const prior = { ...ctx, profile: { ...p, addOnLog: log.slice(0, i) } };
     const before = activeAddOns(prior, e.date);
     if (e.action === "减") {
-      if (!before.includes(e.item) && !activeAddOns(prior, prevDay(e.date)).includes(e.item)) err(i, '「' + e.item + '」' + e.date + ' 没有加着，不用减');
-      else if (log.slice(0, i).some(x => x.item === e.item && x.action === "减" && x.date === e.date)) err(i, "同一天同一项只减一次");
+      // 自动清零当天可以补记减项。当天已操作过同一项时只看此刻状态，先减又加的仍可随时减。
+      const touched = log.slice(0, i).some(x => x.item === e.item && x.date === e.date);
+      if (!before.includes(e.item) && (touched || !activeAddOns(prior, prevDay(e.date)).includes(e.item))) err(i, '「' + e.item + '」' + e.date + ' 没有加着，不用减');
       return;
     }
     // 加：只在一轮的第 1 周；上一轮 ≥ 10 练、没有摔倒头晕不适；有效的医生同意（这一项）；一轮一项；二选一；要条件
     if (roundWeek(s.week) !== 1) { err(i, `只在一轮的第 1 周加（${e.date} 是这一段第 ${s.week} 周、这一轮第 ${roundWeek(s.week)} 周）`); return; }
     if (troubleThisRound(ctx, s, e.date, opts?.newEntries.includes(e))) err(i, "这一轮已经有不适、摔倒、差点摔倒或头晕，重练也不再加项，可以减");
-    const pr = prevRound(ctx, k);
+    // 重练首周仍从这轮第一次开始处找上一轮，周期末的限制也沿用。
+    const first = list.findIndex(x => x.n === s.n && x.week === s.week);
+    const pr = prevRound(ctx, first);
     if (pr.missing) err(i, "上一轮 4 周的复盘数据不全：先补上，才知道能不能加");
     else if (pr.trainings < 10) err(i, `上一轮只练了 ${pr.trainings} 次：上一轮完成 ≥ 10 次才能加一项`);
     else if (pr.trouble) err(i, "上一轮有摔倒、差点摔倒、头晕或者哪里疼：这一轮不加项");
     if (s.week === 1) {
-      const prevN = k > 0 ? list[k - 1].n : null;
+      const prevN = first > 0 ? list[first - 1].n : null;
       const hold = prevN !== null && cycleHold(ctx, prevN);
       if (hold) err(i, "上一个周期末的结论是习惯没达标：这个周期第 1 轮不加项");
     }

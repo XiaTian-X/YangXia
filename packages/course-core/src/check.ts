@@ -8,6 +8,8 @@
 // - 带档案时：档案要和模板对得上（筛查逐项答全、成品和年龄段一致）；课程要出自档案选的成品、不能超过档案的周次；
 //   安全筛查有"是"而医生没同意、或 65 岁以上医生没同意，直接拒绝
 import { checkProfileWithTemplates } from "./intake.ts";
+import { boneDoctorEvent } from "./assess.ts";
+import { dateInZone, resolveTimeZone } from "./date.ts";
 import { validateProfile } from "./profile.ts";
 import { type Manifest, MANIFEST_FORMAT, productCode } from "./manifest.ts";
 import { redlineHits } from "./redlines.ts";
@@ -15,7 +17,7 @@ import { buildTimeline } from "./timeline.ts";
 import type { Course, CourseItem, Issue } from "./types.ts";
 import { validateCourse } from "./validate.ts";
 import { canSpeak } from "./voice.ts";
-import { checkPlanCourse, currentSegment, isStartCourse, type PlansData, roundOf, type RulesData, type TrainingExport } from "./plan.ts";
+import { type CheckDelivery, checkPlanCourse, currentSegment, isStartCourse, type PlansData, roundOf, type RulesData, type TrainingExport } from "./plan.ts";
 
 export interface CheckContext {
   manifest: Manifest;
@@ -30,6 +32,7 @@ export interface CheckContext {
   addOns?: string[];
   /** 阶段 9：第几周的课要不要带培训期的内容（命令按档案和评估记录算好传进来，和导出时一样；不传按没有培训期）。 */
   trainingFor?: (week: number) => TrainingExport;
+  checkDelivery?: CheckDelivery;
   /** 档案校验按哪一天算"今天"（服务端用自己的时钟；不传用本机时间）和哪个时区。 */
   now?: Date;
   timeZone?: string;
@@ -209,7 +212,7 @@ function ownTexts(ex: Manifest["exercises"][number], product: string): { texts: 
   };
 }
 
-function checkProfile(course: Course, profile: unknown, m: Manifest, issues: Issue[], clock: { now?: Date; timeZone?: string } = {}) {
+function checkProfile(course: Course, profile: unknown, m: Manifest, issues: Issue[], clock: CheckContext) {
   const err = (path: string, message: string) => issues.push({ level: "error", path: `profile${path ? "." + path : ""}`, message });
   if (typeof profile !== "object" || profile === null) return err("", "档案要是 JSON 对象");
   const p = profile as Record<string, any>;
@@ -228,8 +231,8 @@ function checkProfile(course: Course, profile: unknown, m: Manifest, issues: Iss
     return err("screening", "档案缺少安全筛查结果（answers、doctorCleared）——没做筛查不能出课程");
   }
   const yes = sc.answers.filter((a: any) => a?.answer === "是").map((a: any) => a.item);
-  if (course.age === "a40" && p.conditions?.["骨质疏松"] === true &&
-      (!sc.doctorCleared || !sc.doctorDate || sc.doctorDate < sc.date || sc.doctorDate < p.boneKnownSince)) {
+  const bone = boneDoctorEvent(p, course.age, clock.rules ?? null, dateInZone(clock.now ?? new Date(), resolveTimeZone(clock.timeZone, p)));
+  if (bone && (!sc.doctorCleared || !sc.doctorDate || sc.doctorDate < bone.date)) {
     err("screening", "40–64 岁已知骨量低或骨质疏松，医生同意之前不出课程");
   }
   if (course.age === "a65" && !sc.doctorCleared) {
@@ -276,7 +279,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     }
     if (!profileObj) err("source.plan", "从训练单导出的课程要连同档案一起检查（--profile）");
     else {
-      issues.push(...checkPlanCourse(course, ctx.plans, ctx.rules, m, profileObj, ctx.addOns, ctx.trainingFor?.(course.source.week)));
+      issues.push(...checkPlanCourse(course, ctx.plans, ctx.rules, m, profileObj, ctx.addOns, ctx.trainingFor?.(course.source.week), ctx.checkDelivery));
       textLevel = isStartCourse(ctx.plans, ctx.rules, profileObj, course) ? "warning" : null;
     }
   } else if (ctx.plans && ctx.rules && profileObj) {
@@ -440,6 +443,6 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   for (const ev of tl.events) {
     if (ev.voice && !canSpeak(ev.voice)) err("", `内置语音说不出「${ev.voice}」`);
   }
-  if (ctx.profile !== undefined) checkProfile(course, ctx.profile, m, issues, { now: ctx.now, timeZone: ctx.timeZone });
+  if (ctx.profile !== undefined) checkProfile(course, ctx.profile, m, issues, ctx);
   return issues;
 }

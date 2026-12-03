@@ -800,7 +800,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val today = java.time.LocalDate.now().toString()
                 if (part != null && symptoms.isNotEmpty()) repo.prefsStore.markPartDone(st.courseRecordId, today, stopped = true)
                 else if (part != null && !endedEarly) repo.prefsStore.markPartDone(st.courseRecordId, today)
-                val nextPart = if (part != null && cur != null && continueNextPart && symptoms.isEmpty() && !endedEarly && part.n < part.of) {
+                val nextPart = if (part != null && cur?.status == "active" && continueNextPart && symptoms.isEmpty() && !endedEarly && part.n < part.of) {
                     repo.db.courseDao().listByProfile(st.profileId).firstOrNull {
                         it.status == "active" && it.segment == cur.segment && it.week == cur.week && it.day == cur.day && it.half == cur.half && it.part == part.n + 1
                     }

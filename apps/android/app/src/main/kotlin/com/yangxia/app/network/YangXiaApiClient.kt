@@ -184,6 +184,11 @@ data class SessionSyncResponse(
     val status: String = "",
     val id: String? = null,
     val hasConflict: Boolean = false,
+    val profileVersion: Int? = null,
+    val activeCourseRecordIds: List<String>? = null,
+    // 旧服务端没有当前有效行清单。收到限制信号或幂等回应后，需要重新取今天的课。
+    val staleCourse: Boolean = false,
+    val invalidatedCourses: List<JsonElement> = emptyList(),
 )
 
 @OptIn(ExperimentalSerializationApi::class)

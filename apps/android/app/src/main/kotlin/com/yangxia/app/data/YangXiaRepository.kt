@@ -442,6 +442,12 @@ class YangXiaRepository(context: Context) {
         return 0
     }
 
+    /** 今天和同步共用。先撤掉不再有效的课，不能等后续联网、预计算结束才阻止开练。 */
+    private suspend fun retainActive(id: String, keep: Set<String>) {
+        if (keep.isEmpty()) db.courseDao().deleteAllActiveForProfile(id)
+        else db.courseDao().pruneMissingActive(id, keep.toList())
+    }
+
     suspend fun refreshTodayForProfile(profileId: String) {
         val creds = tokenStore.loadCredentials() ?: return
         val request = begin(profileId, today = true)
@@ -459,6 +465,12 @@ class YangXiaRepository(context: Context) {
                 stopForWithdrawal(profileId, today.consentRequired, request)
             }
             if (!request.acceptToday()) return
+            val keep = request.acceptCourses(prof.version, today.activeCourses.map { it.id }.toSet()) ?: return
+            // 先把已知作废的行转成历史，保留本机原来的课名和内容。
+            if (today.invalidatedCourses.isNotEmpty()) {
+                db.courseDao().markInvalidated(today.invalidatedCourses.map { it.id }, "课程已作废", nowIso)
+            }
+            retainActive(profileId, keep)
             if (today.consentRequired?.withdrawRequestedAt == null && (today.consentRequired != null || !today.supported)) {
                 request.invalidateOthers()
                 prefsStore.setLookOk(resolvedPid, false)
@@ -523,9 +535,13 @@ class YangXiaRepository(context: Context) {
                         }
                         "COURSE_INVALIDATED" -> {
                             stateLock.withLock {
-                                if (!request.current() || tokenStore.loadCredentials()?.token != creds.token) return
-                                request.invalidateOthers()
-                                db.courseDao().markInvalidated(c.id, e.message, nowIso)
+                                if (tokenStore.loadCredentials()?.token != creds.token) return
+                                // 服务端整天一起作废。前几部分可能已经算完，最后写入时也要剔除。
+                                val ids = today.activeCourses.filter {
+                                    it.id == c.id || (c.parts > 1 && it.segment == c.segment && it.week == c.week && it.day == c.day && it.half == c.half)
+                                }.map { it.id }
+                                request.invalidateCourses(ids.toSet())
+                                db.courseDao().markInvalidated(ids, e.message, nowIso)
                             }
                             return@mapNotNull null
                         }
@@ -580,9 +596,7 @@ class YangXiaRepository(context: Context) {
             if (tokenStore.loadCredentials()?.token != creds.token) return
             if (!request.current()) return
             val allowed = _consents.value[profileId]?.required == null && profileId !in prefsStore.withdrawnFlow.first()
-            val active = if (allowed) activeEntities else emptyList()
-            if (active.isEmpty()) db.courseDao().deleteAllActiveForProfile(resolvedPid)
-            else db.courseDao().pruneMissingActive(resolvedPid, active.map { it.courseRecordId })
+            val active = if (allowed) activeEntities.filter { request.stillActive(it.courseRecordId) } else emptyList()
             db.courseDao().upsertAll(active + invalidatedEntities)
         }
 
@@ -762,6 +776,7 @@ class YangXiaRepository(context: Context) {
         var authLost = false
         var current = SaveResult.PENDING
         val checked = mutableSetOf<String>()
+        val refresh = mutableSetOf<String>()
         for (item in pending) {
             val id = item.profileId
             val isCurrent = item.idempotencyKey == currentKey
@@ -785,7 +800,21 @@ class YangXiaRepository(context: Context) {
                     sessionJson = item.sessionJson,
                 )
                 check(result.ok) { "服务器没有确认收到记录，请重试" }
-                db.pendingSessionDao().deleteByKey(item.idempotencyKey)
+                stateLock.withLock {
+                    if (tokenStore.loadCredentials()?.token != creds.token) return SyncReport(synced, clockSkew, "登录已变化", current = current)
+                    val ids = result.activeCourseRecordIds
+                    if (ids != null) {
+                        request.acceptCourses(result.profileVersion, ids.toSet())?.let { retainActive(id, it) }
+                    } else if (result.staleCourse || result.hasConflict || result.invalidatedCourses.isNotEmpty() || result.status == "duplicate") {
+                        // 旧服务的作废清单没有行号，重复回应还可能是空的。先停这份缓存，再联网取准。
+                        request.acceptCourses(null, emptySet())?.let {
+                            retainActive(id, it)
+                            refresh += id
+                        }
+                    }
+                    // 先持久化限制再出队。中途退出，下次幂等重试会重新拿到有效行清单。
+                    db.pendingSessionDao().deleteByKey(item.idempotencyKey)
+                }
                 synced++
                 if (isCurrent) current = SaveResult.SYNCED
             } catch (e: ApiHttpException) {
@@ -812,6 +841,7 @@ class YangXiaRepository(context: Context) {
                 lastError = e.message
             }
         }
+        if (!authLost) for (id in refresh) runCatching { refreshTodayForProfile(id) }
         return SyncReport(synced, clockSkew, lastError, authLost, current)
     }
 

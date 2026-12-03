@@ -147,7 +147,7 @@ export function FamilyProfilesPage({
       setEditBedtime(det.profile?.bedtime ?? "");
       const sc = det.profile?.screening;
       setEditDoctor(sc?.doctorCleared === true ? "是" : sc ? "否" : "");
-      setEditDoctorDate(sc?.doctorDate ?? "");
+      setEditDoctorDate(sc?.doctorCleared === true ? sc.doctorDate ?? "" : "");
     } catch (err) {
       if (ticket === request.current) setError(formatApiError(err));
     }

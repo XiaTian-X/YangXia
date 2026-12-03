@@ -144,7 +144,7 @@ class Mi6DeviceRuntimeTest {
             assertEquals("A的课", db.courseDao().listByProfile("pA").first().courseName)
 
             // 强制作废旧缓存课
-            db.courseDao().markInvalidated("c1", "档案已降级", "2026-11-03")
+            db.courseDao().markInvalidated(listOf("c1"), "档案已降级", "2026-11-03")
             val c1 = db.courseDao().getByRecordId("c1")!!
             assertEquals("invalidated", c1.status)
             assertEquals("档案已降级", c1.invalidatedReason)

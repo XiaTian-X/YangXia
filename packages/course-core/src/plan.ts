@@ -140,8 +140,9 @@ export function addOnsFromLog(profile: Obj, date: string): string[] {
   const ss = (profile.segments ?? []) as Obj[];
   const log = (Array.isArray(profile.addOnLog) ? profile.addOnLog : []).filter((e: Obj) => typeof e?.date === "string" && e.date <= date);
   const clears = ss.filter((s) => typeof s.start === "string" && s.start <= date && s.phase !== "稳定").map((s) => s.start as string);
+  // 同一天先处理换段清零，再按日志顺序回放，和 addOnIssues 核对每条之前的状态一致。
   const evs = [...clears.map((d) => ({ d, k: 0, item: "" })), ...log.map((e: Obj) => ({ d: e.date as string, k: e.action === "减" ? 2 : 1, item: e.item as string }))]
-    .sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.k - b.k));
+    .sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
   const on = new Set<string>();
   for (const e of evs) {
     if (e.k === 0) on.clear();
@@ -802,8 +803,11 @@ export function isStartCourse(plans: PlansData, rules: RulesData, profile: Obj, 
   return true;
 }
 
+/** 服务端还要用同一次重算的结果核对交付文字。partIndex 从 0 起。 */
+export type CheckDelivery = (full: ExportResult, courses: Course[], partIndex: number) => Issue[];
+
 /** 用同一份档案重新导出一遍，和课程逐项比对：动作、组数、次数或秒数、休息、节奏、轮数。 */
-export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesData, manifest: Manifest, profile: Obj, addOns?: string[], training?: TrainingExport): Issue[] {
+export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesData, manifest: Manifest, profile: Obj, addOns?: string[], training?: TrainingExport, checkDelivery?: CheckDelivery): Issue[] {
   const issues: Issue[] = [];
   const err = (path: string, message: string) => issues.push({ level: "error", path, message });
   const src = course.source as Obj;
@@ -813,7 +817,10 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
   if (seg && (src.phase ?? "起始") !== seg.phase) err("source.phase", `课程是${src.phase ?? "起始"}期的，档案现在是${seg.phase}期：重新导出`);
   const full = exportCourse({ plans, rules, manifest, profile, week: course.source.week, day: course.source.day ?? "", picks: src.picks, half: src.half === true, addOns, training });
   for (const i of full.issues) issues.push({ ...i, path: `训练单 ${i.path}` });
-  if (!full.course) return issues;
+  if (!full.course) {
+    if (!issues.some(i => i.level === "error")) err("source.day", "按当前训练单这一天只有文字安排，不能沿用旧课");
+    return issues;
+  }
   // 拆成几部分的：照部分重新拆分再比对（第几部分从 coaching.part 认，id 由部分重算）
   const part = course.coaching?.part;
   let target: Course = full.course;
@@ -882,5 +889,8 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
       }
     });
   });
+  if (checkDelivery && !issues.some(i => i.level === "error")) {
+    issues.push(...checkDelivery(full, full.parts ?? [full.course], (part?.n ?? 1) - 1));
+  }
   return issues;
 }

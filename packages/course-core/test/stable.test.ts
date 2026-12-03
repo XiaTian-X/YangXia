@@ -3,10 +3,12 @@
 import { describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, type AssessContext, cardioMode, checkAssessments, cycleEnd } from "../src/assess.ts";
 import { exportCourse, roundOf } from "../src/plan.ts";
+import { detectInvalidatedCourses, exportProfileCourse, generateProfileSheet } from "../src/engine.ts";
+import { checkCourse } from "../src/check.ts";
 import { SESSION_FORMAT, validateProfile } from "../src/profile.ts";
 import { checkProgressLog, FEELS, REVIEW_FORMAT, validateSegments } from "../src/progress.ts";
 import { buildSheet, checkSheet } from "../src/sheet.ts";
-import { FIX, clone, fitAge, fixtureManifest, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
+import { FIX, clone, fitAge, fixtureManifest, fixturePlans, fixtureReadProduct, fixtureRules, readJson } from "./helpers.ts";
 
 const manifest = fixtureManifest();
 const plans = fixturePlans();
@@ -525,6 +527,25 @@ describe("周期末结论和下一段", () => {
     const out = errs(ctx(p, reviews(p), [base(p), rec(plus(p.segments[2].start, 60), "触发", { reasons: ["中断"], conclusion: {} })], plus(p.segments[2].start, 62)));
     expect(out.join()).toMatch(/回到起始期那一份/);
   });
+  it("仍在 18–39 岁起始段时满 40 岁，已明确的骨量条件从档案当地月初拦住计划和新旧课程", () => {
+    const p = profile(weeks(1, "起始", 1, 4), {
+      birth: "1986-02", timezone: "Asia/Shanghai", conditions: { 高血压: false, 骨质疏松: true },
+    });
+    const c = ctx(p, reviews(p), [entry(p, { base: 0 })]);
+    const b = { ...c, reviews: Object.keys(c.reviewData).map(k => k.replace(".json", ".md")), docs: [], courses: [] };
+    const t = { manifest, plans, rules, readProduct: fixtureReadProduct };
+    const run = (now: Date) => exportProfileCourse(b, t, { week: 4, day: "A", now });
+    const old = run(new Date("2026-01-31T15:59:59Z")).course!;
+    expect(old).toBeTruthy();
+    const now = new Date("2026-01-31T16:00:00Z");
+    expect(run(now)).toMatchObject({ course: null, notes: [], follow: [] });
+    expect(generateProfileSheet(b, t, { now }).text).toBeNull();
+    expect(checkCourse(old, { ...t, profile: p, now }).some(i => i.message.includes("骨量低"))).toBe(true);
+    expect(detectInvalidatedCourses(b, t, [{ name: "旧课", raw: old }], { now })[0].reason).toContain("骨量低");
+    Object.assign(p.screening, { doctorCleared: true, doctorDate: "2026-02-01" });
+    expect(run(now).course).toBeTruthy();
+  });
+
   it("稳定期里满 40 岁：先补体检血压（没有就拦），新的一轮开始时已经满 40 岁还用 18–39 岁版也拦", () => {
     const p = profile(weeks(1, "稳定", 1, 6), { focus: { areas: ["训练"] }, birth: "1986-01" });
     p.segments.forEach((s: any, i: number) => (s.start = plus("2025-12-08", 7 * i)));   // 第 5 周（新一轮）从 2026-01-05 开始，已满 40 岁
@@ -548,6 +569,40 @@ describe("周期末结论和下一段", () => {
 });
 
 describe("有氧：每一轮先稳态、再间歇", () => {
+  it("更正稳态自查后，动作没变也要作废仍提示间歇的旧课。普通中断提醒不作废", () => {
+    const p = profile(weeks(1, "起始", 1, 3), { conditions: { 高血压: false, 重度肥胖: false } });
+    const c = ctx(p, reviews(p, i => i === 1 ? { steadyCheck: true } : {}), [entry(p, { base: 0 })]);
+    const t = { manifest, plans, rules, readProduct: fixtureReadProduct };
+    const b = { ...c, reviews: Object.keys(c.reviewData).map(k => k.replace(".json", ".md")), docs: [], courses: [] };
+    const run = () => exportProfileCourse(b, t, { week: 3, day: "A", now: c.now }).envelope!;
+    const old = run();
+    expect(old.notes.join()).toContain("这一周做间歇");
+    const active = [{ name: "A", raw: old.course, checks: old.checks, follow: old.follow, notes: old.notes }];
+    expect(detectInvalidatedCourses(b, t, active, { now: new Date(plus(START, 21)) })).toEqual([]);
+    c.reviewData[review(p, 1)[0]].steadyCheck = false;
+    const next = run();
+    expect(next.course).toEqual(old.course);
+    expect(next.notes.join()).toContain("稳态，不做间歇");
+    expect(detectInvalidatedCourses(b, t, active, { now: c.now })).toHaveLength(1);
+    expect(detectInvalidatedCourses(b, t, [{ ...active[0], notes: next.notes }], { now: c.now })).toEqual([]);
+  });
+
+  it("长时间中断已做触发评估，仍只保留半量课。原来的普通提醒不影响复核", () => {
+    const p = profile(weeks(1, "起始", 1, 1));
+    const c = ctx(p, [], [entry(p, { base: 0 })]);
+    const t = { manifest, plans, rules, readProduct: fixtureReadProduct };
+    const b = { ...c, reviews: [], docs: [], courses: [] };
+    const active = [false, true].map(half => {
+      const { envelope } = exportProfileCourse(b, t, { week: 1, day: "A", half, now: c.now });
+      return { name: half ? "半量" : "全量", raw: envelope!.course, notes: envelope!.notes };
+    });
+    const date = plus(START, 30);
+    c.assessments.push(rec(date, "触发", { reasons: ["中断"], conclusion: {} }));
+    expect(detectInvalidatedCourses(b, t, active, { now: new Date(date) })).toEqual([
+      expect.objectContaining({ name: "全量", reason: expect.stringContaining("半量") }),
+    ]);
+  });
+
   const info = { code: "a18·bw", phase: "稳定" };
   const p = profile(weeks(1, "稳定", 1, 7));
   const rv = (steady?: boolean) => Object.fromEntries(reviews(p, (i) => (i === 5 && steady !== undefined ? { steadyCheck: steady } : {})));

@@ -127,12 +127,29 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     const today = await (await call(`/api/mobile/today?profileId=${pid}`)).json();
     expect(today.profile.training).toMatchObject({ week: 3, afterMax: true, attempt: 3 });
     expect(today.activeCourses.filter((c: any) => c.day === published.day).map((c: any) => c.part).sort()).toEqual(parts.map((_, i) => i + 1));
+    // 第 2 部分要和自己的快照比。确认回应丢失、整天又作废后重试，仍返回此刻的清单。
+    const second = mine.find((c: any) => c.part === 2);
+    const c = second.envelope.course;
+    const upload = () => call("/api/mobile/sessions", "POST", {
+      profileId: pid, idempotencyKey: "part-2", courseRecordId: second.id, courseSnapshotHash: second.snapshotHash,
+      session: { schema: SESSION_FORMAT, course: { id: c.id, name: c.name, source: c.source },
+        startedAt: day(29) + "T01:00:00.000Z", endedAt: day(29) + "T01:20:00.000Z",
+        items: [{ exercise: c.blocks[0].items[0].exercise, setsPlanned: 2, setsDone: 2 }],
+        feeling: "正好", symptoms: { pain: false, dizzy: false, chest: false } },
+    });
+    expect(second.snapshotHash).toBeTruthy();
+    const saved = await (await upload()).json();
+    expect(saved).toMatchObject({ status: "accepted", staleCourse: false, activeCourseRecordIds: expect.arrayContaining(mine.map((p: any) => p.id)) });
     // 作废其中一部分：整天几部分一起作废
     const inv = await call(`/api/profiles/${pid}/courses/${mine[0].id}/invalidate`, "POST", { reason: "换一天练" });
     expect(inv.status).toBe(200);
     expect((await inv.json()).ids).toHaveLength(parts.length);
     const left = s.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM courses WHERE profile_id = ? AND week = 3 AND day = ? AND status = 'active'").get(pid, published.day) as any;
     expect(left.n).toBe(0);
+    const duplicate = await (await upload()).json();
+    expect(duplicate.status).toBe("duplicate");
+    expect(duplicate.profileVersion).toBeGreaterThan(saved.profileVersion);
+    for (const p of mine) expect(duplicate.activeCourseRecordIds).not.toContain(p.id);
     // 手机"今天"的作废列表写明第几部分（不显示成几条同名的"第 3 周 X 日"）
     const today2 = await (await call(`/api/mobile/today?profileId=${pid}`)).json();
     const gone = today2.invalidatedCourses.filter((c: any) => c.week === 3 && c.day === published.day);
@@ -142,6 +159,12 @@ describe("培训期的课拆成几部分：一天的几部分一次发布", () =
     expect(re.status).toBe(201);
     const rows2 = s.ctx.getDb().prepare("SELECT id FROM courses WHERE profile_id = ? AND week = 3 AND day = ? AND status = 'active' ORDER BY part").all(pid, published.day) as any[];
     expect(rows2).toHaveLength(parts.length);
+    // 同一天重发后再补传旧记录，手机只能保留新课，练习记录也不能重复写入。
+    const retried = await (await upload()).json();
+    expect(retried.status).toBe("duplicate");
+    expect(retried.activeCourseRecordIds).toEqual(expect.arrayContaining(rows2.map(r => r.id)));
+    for (const p of mine) expect(retried.activeCourseRecordIds).not.toContain(p.id);
+    expect(s.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM workout_sessions").get()).toMatchObject({ n: 1 });
     const db = s.ctx.getDb();
     db.exec("BEGIN IMMEDIATE");
     const hit = invalidateCourseDayInTx(db, pid, rows2[rows2.length - 1].id, "模板改了第 2 部分的动作", new Date().toISOString());
@@ -280,7 +303,39 @@ describe("推进前的证据和已生成的计划单", () => {
     const picks = { A6A7: "plank" };
     const custom = await ok(await call(base + "/schedule/preview", "POST", { day: "A", picks }), 200);
     expect(JSON.stringify(custom.preview)).toContain("平板");
-    expect((await ok(await publish({ picks }), 201)).envelope.course.source.picks).toEqual(picks);
+    const selected = await ok(await publish({ picks }), 201);
+    expect(selected.envelope.course.source.picks).toEqual(picks);
+    // 自动轮换此刻会选死虫，取课复核仍应保留手选的平板。
+    const today = await ok(await call(`/api/mobile/today?profileId=${created.id}`), 200);
+    expect(today.activeCourses).toContainEqual(expect.objectContaining({ id: selected.id }));
+  });
+
+  it("满 40 岁尚未换版时才明确骨量低，停用旧同意，不加记变更日期，重新填写后放行", async () => {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const manifest = s.ctx.templates.current().manifest;
+    const start = "2026-11-30", today = "2026-12-01";
+    s.setNow(new Date(start + "T03:00:00Z"));
+    await relogin();
+    const profile = makeA18HomeProfile(manifest, "换版前", {
+      birth: "1986-12", startDate: start, screening: screeningAllNo(manifest, "a18", start, true),
+    });
+    profile.segments[0].start = start;
+    const initialAssessment = { date: start, kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] };
+    const created = await ok(await call("/api/profiles", "POST", { profile, initialAssessment }), 201);
+    const base = "/api/profiles/" + created.id;
+    const publish = () => call(base + "/courses/publish", "POST", { week: 1, day: "A" });
+    await ok(await publish(), 201);
+    s.setNow(new Date(today + "T03:00:00Z"));
+    await relogin();
+    const changed = await ok(await call(base, "PATCH", { patch: { conditions: { 高血压: false, 骨质疏松: true } } }), 200);
+    expect(changed.profile.boneKnownSince).toBeUndefined();
+    expect(changed.profile.screening).toMatchObject({ doctorCleared: false, doctorDate: start });
+    expect(changed.invalidatedCourses).toHaveLength(1);
+    await ok(await publish(), 422);
+    const screening = { ...changed.profile.screening, doctorCleared: true, doctorDate: today };
+    await ok(await call(base, "PATCH", { patch: { screening } }), 200);
+    await ok(await publish(), 201);
   });
 
   it("后来得知骨量低，旧的医生同意不放行。条件可保存，计划和课同时暂停", async () => {

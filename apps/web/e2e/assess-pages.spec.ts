@@ -134,6 +134,44 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     await expect(page.getByText(/现在的重量/).first()).toBeVisible();
     expect(await page.locator("main").innerText()).not.toMatch(LEAK);
 
+    // 顶部直接换档案，不靠重载页面清状态。旧档案的高级记录不能带到新表单。
+    const switcher = page.getByLabel("切换当前档案");
+    const advanced = page.getByText("高级：直接填完整的评估记录（管理员）");
+    await advanced.click();
+    await page.locator("#as-raw").fill('{"draft":"健身己"}');
+    await switcher.selectOption(bw.id);
+    await page.getByRole("tab", { name: "评估", exact: true }).click();
+    await page.getByRole("tab", { name: "周期末", exact: true }).click();
+    await advanced.click();
+    await expect(page.locator("#as-raw")).toBeVisible();
+    await expect(page.locator("#as-raw")).toHaveValue("");
+
+    // 菜单草稿和迟到的列表也按档案隔开。让甲的列表等乙的页面显示后才返回。
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const oldMenus = `**/api/profiles/${bw.id}/documents`;
+    await page.route(oldMenus, async route => {
+      await wait;
+      await route.fulfill({ json: { documents: [{ id: "old", docType: "menu", title: "只属于稳定庚的菜单", contentMd: DECL }] } });
+    });
+    const started = page.waitForRequest(oldMenus);
+    await page.getByRole("button", { name: "饮食与模板", exact: true }).click();
+    await started;
+    const received = page.waitForResponse(oldMenus);
+    try {
+      await page.getByLabel("菜单标题").fill("稳定庚的草稿");
+      await page.getByLabel("菜单与采购清单正文").fill("稳定庚的正文");
+      await switcher.selectOption(gym.id);
+      await expect(page.getByRole("heading", { name: "保存全家一周菜单（健身己）" })).toBeVisible();
+    } finally {
+      release();
+    }
+    await (await received).finished();
+    await page.unroute(oldMenus);
+    await expect(page.getByLabel("菜单标题")).toHaveValue("第1周");
+    await expect(page.getByLabel("菜单与采购清单正文")).not.toHaveValue("稳定庚的正文");
+    await expect(page.getByText("只属于稳定庚的菜单")).toHaveCount(0);
+
     await openAssess(page, "稳定庚", "周期末");
     await expect(page.getByText(/这个周期的汇总/)).toBeVisible();
     expect(await page.locator("main").innerText()).not.toMatch(LEAK);

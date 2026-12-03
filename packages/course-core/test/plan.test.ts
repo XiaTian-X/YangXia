@@ -158,6 +158,15 @@ describe("条件、器材、轮换、减量段", () => {
 });
 
 describe("课程按训练单和档案进度核对：改了就拦下", () => {
+  it("同一日改成只有文字安排时，旧课也失效", () => {
+    const product = "18-39岁-纯徒手版";
+    const old = ex(product, 1, "A").course!;
+    const changed = clone(plans);
+    for (const row of changed.products[product].rows) row.export = { ok: false, reason: "照成品做" };
+    const issues = checkPlanCourse(old, changed, rules, manifest, profile(product));
+    expect(issues.some(i => i.level === "error" && i.message.includes("只有文字安排"))).toBe(true);
+  });
+
   const P = () => profile("18-39岁-居家版", 3);
   const C = () => clone(exportCourse({ plans, rules, manifest, profile: P(), week: 3, day: "A" }).course!);
   const cases: [string, (c: Course) => void, RegExp][] = [

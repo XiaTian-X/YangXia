@@ -774,6 +774,38 @@ it("课程只认可发布时已有且仍吻合的进度前缀，旧库没有摘�
   expect(known([e])).toBe(0);
 });
 
+it("复盘附带同日加项时，核对依据包含正在提交的不适", async () => {
+  const { admin, call, create, manifest } = await setup();
+  const profile = makeA65Profile(manifest, "同日复盘");
+  const created = await create(admin, { profile, consents: [{ kind: "健康信息", by: "本人" }] });
+  expect(created.status).toBe(201);
+  // 只核对加项门禁收到的本次复盘，其他历史缺项不能代替这条不适错误。
+  const start = "2026-10-27", date = "2026-11-02";
+  const product = profile.product + "（稳定期）";
+  const res = await call(admin, `/api/profiles/${created.body.id}/reviews`, "POST", {
+    startDate: start, week: 1, reviewJson: { symptoms: true, trainings: 1 }, reviewMd: DECLARATION,
+    profilePatch: {
+      segments: [{ n: 2, week: 1, start, product, type: "标准", phase: "稳定" }],
+      addClear: [{ date, items: ["sit3sets"] }],
+      addOnLog: [{ date, item: "sit3sets", action: "加", why: "上一轮达标" }],
+    },
+  });
+  expect(res.status).toBe(422);
+  expect(await res.text()).toContain("这一轮已经有不适");
+});
+
+it.each(["notes_json", "follow_json", "checks_json"])("手机取课会重查交付的 %s，课程动作没变也不再下发过时安排", async field => {
+  const s = await setup();
+  const { p, dev } = await fullProfile(s, "交付核对");
+  const db = s.srv.ctx.getDb();
+  const today = async () => (await (await s.call(dev, "/api/mobile/today")).json()).activeCourses;
+  expect((await today()).length).toBeGreaterThan(0);
+  const old = field === "notes_json" ? ["有氧：旧安排"] : [{ name: "旧安排" }];
+  db.prepare(`UPDATE courses SET ${field} = ? WHERE profile_id = ?`).run(JSON.stringify(old), p);
+  expect(await today()).toEqual([]);
+  expect(db.prepare("SELECT status FROM courses WHERE profile_id = ?").get(p)).toMatchObject({ status: "invalidated" });
+});
+
 it("同版本启动和恢复都重查有效课，正确课程不动，候选库检查失败回滚", async () => {
   const s = await setup({ fileBackedDb: true });
   const { ctx, tempDir } = s.srv;

@@ -12,6 +12,11 @@ internal class ProfileResponseOrder {
     private var generation = 0L
     private var recovered = 0L
     private var forgotten = false
+    private var courseRevision = 0L
+    private var courseVersion = 0
+    private var activeIds = emptySet<String>()
+    // 单课接口没有档案版本。明确作废的行不能被当时已发出的任何清单带回来。
+    private val invalidatedThrough = mutableMapOf<String, Long>()
 
     fun invalidate() { generation++ }
     fun forget() { forgotten = true }
@@ -19,6 +24,7 @@ internal class ProfileResponseOrder {
     inner class Request(private val today: Boolean) {
         private val number = ++serial
         private var started = generation
+        private val initialRevision = courseRevision
 
         fun current() = !forgotten && started == generation && number >= latestRestriction && (!today || number >= latestToday)
 
@@ -31,6 +37,30 @@ internal class ProfileResponseOrder {
         fun acceptWithdrawal() = !forgotten && number >= recovered
 
         fun markRecovery() { recovered = maxOf(recovered, number) }
+
+        /**
+         * 今天和补传都能撤下缓存。只在请求重叠时比较服务端档案版本，避免恢复旧备份后一直拒收。
+         * 同版交叠取交集（告知更新不一定改档案版本）。旧服务没有清单且明确提示变化时，等下次刷新。
+         */
+        fun acceptCourses(version: Int?, ids: Set<String>): Set<String>? {
+            if (forgotten) return null
+            val v = version ?: Int.MAX_VALUE
+            val overlaps = initialRevision != courseRevision
+            if (overlaps && v < courseVersion) return null
+            val eligible = ids.filterTo(mutableSetOf()) { number > (invalidatedThrough[it] ?: 0L) }
+            activeIds = if (overlaps && v == courseVersion) activeIds intersect eligible else eligible
+            courseVersion = v
+            courseRevision++
+            return activeIds
+        }
+
+        fun stillActive(id: String) = id in activeIds
+
+        fun invalidateCourses(ids: Set<String>) {
+            ids.forEach { invalidatedThrough[it] = serial }
+            activeIds = activeIds - ids
+            courseRevision++
+        }
 
         /** 普通限制只使更早的允许回应失效，后发的今天请求仍可带回新的作废清单。 */
         fun invalidateOthers() {
