@@ -19,10 +19,15 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -329,6 +334,78 @@ class TrainingUiDeviceTest {
         parts = com.yangxia.app.ui.screens.PartsToday(done = setOf("r1", "r2"))
         rule.waitForIdle()
         rule.onNodeWithText("今天这几部分都练完了").assertExists()
+    }
+
+    @Test
+    fun 上下台阶每次问陪同_答否只省文字项_摔倒和其他不安全条件仍拦() {
+        val family = "这次做 10 号上下台阶时，是不是有家人在旁边"
+        val hint = "10 号上下台阶照成品做。每次都要家人在旁边，没有或没确认就不做这一项。"
+        val other = "另一项练前条件是否满足"
+        // 陪同照核心库发来的格式。另放一项按档案排的条件，检验两种“不是”不会混用。
+        val envelope = """{
+            "course":{"age":"a65","source":{"phase":"稳定期"}},
+            "follow":[{"name":"上下台阶","reason":"没有家人在旁边就不做上下台阶。"}],
+            "checks":[
+                {"kind":"condition","condition":"本次上下台阶陪同","ask":"$family","recorded":null,"conservative":false,"hint":"$hint"},
+                {"kind":"condition","condition":"另一项","ask":"$other","recorded":true,"conservative":false,"stop":"条件变了，要重新发课。"}
+            ]
+        }"""
+        val profile = CachedProfileEntity("p", "夏老", "a65", "椅子辅助版", true, false, null, null, "t")
+        val course = CachedCourseEntity("r", "p", "c", "课", 2, 1, "A", false, "h", envelope, null, "active", null, "t")
+        var today by mutableStateOf(true)
+        var starts = 0
+        safe {
+            if (today) TodayScreen(
+                profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(course),
+                pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
+                onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onOpenSettings = {},
+                onStartCourse = { starts++; today = false },
+            )
+        }
+        fun answer(question: String, label: String) =
+            rule.onNode(hasText(label) and hasAnyAncestor(hasContentDescription(question)))
+        val wait = rule.onNodeWithText("先回答上面的练前确认")
+        val start = rule.onNodeWithText("开始跟练", substring = true)
+        val stop = rule.onNodeWithText("今天先不跟练")
+
+        // 旧信封没有摔倒一问，65 岁以上仍会补问。只剩陪同没答时不能开始。
+        rule.onNodeWithText("没有").performScrollTo().performClick()
+        answer(other, "是").performScrollTo().performClick()
+        wait.assertIsNotEnabled()
+        answer(family, "不是").performScrollTo().performClick()
+        rule.onNodeWithText(hint).performScrollTo().assertExists()
+        rule.onNodeWithText("档案记的是：没确认", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("不在跟练里").assertExists()
+        start.assertIsEnabled()
+        shot("上下台阶-这次没有陪同")
+
+        rule.onNodeWithText("有").performScrollTo().performClick()
+        stop.assertIsNotEnabled()
+        rule.onNodeWithText("告诉家人，先问医生", substring = true).assertExists()
+        rule.onNodeWithText("没有").performScrollTo().performClick()
+        answer(other, "不是").performScrollTo().performClick()
+        stop.assertIsNotEnabled()
+        rule.onNodeWithText("条件变了，要重新发课。").assertExists()
+        answer(other, "是").performClick()
+        start.assertIsEnabled().performClick()
+        rule.onNodeWithTag("today-checks").assertDoesNotExist()
+        assertEquals(1, starts)
+
+        // 离开再进同一节课，既不能沿用“没有陪同”，也不能沿用“有陪同”。
+        fun reopen() {
+            rule.runOnIdle { today = true }
+            rule.onNodeWithText("没有").performClick()
+            answer(other, "是").performClick()
+            answer(family, "不是").assertIsNotSelected()
+            answer(family, "是").assertIsNotSelected()
+            wait.assertIsNotEnabled()
+        }
+        reopen()
+        answer(family, "是").performClick()
+        start.assertIsEnabled().performClick()
+        rule.onNodeWithTag("today-checks").assertDoesNotExist()
+        assertEquals(2, starts)
+        reopen()
     }
 
     // ---------- 练完一部分：接着练、先答练前确认、提前结束、有不适 ----------

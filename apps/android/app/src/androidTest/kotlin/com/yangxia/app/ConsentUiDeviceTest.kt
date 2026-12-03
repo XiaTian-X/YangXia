@@ -99,15 +99,16 @@ class ConsentUiDeviceTest {
     private val profile = CachedProfileEntity("p1", "夏老", "a65", "65岁以上-椅子辅助版", true, false, null, null, "2026-12-01T00:00:00Z")
 
     @Test
-    fun 菜单入口只给本人_换档案或换版本要重新勾选() {
+    fun 换档案或换版本或换用途要重新勾选() {
         var pid by mutableStateOf("p1")
         var version by mutableStateOf("v-风险告知")
+        var scope by mutableStateOf("菜单")
         var opened by mutableStateOf(false)
         val base = status("a13", false, item("风险告知", "本人", "缺", true).copy(scope = "菜单"))
         val s = base.copy(notices = listOf(ConsentNoticeDto("风险告知", "本人", "菜单", "v-风险告知", "菜单须知")))
         safe {
             if (!opened) Column { ConsentSettingsSection(s, 0, false, {}, {}, {}, onMenu = { opened = true }) }
-            else ConsentScreen("代号", ConsentStep("风险告知", version, "菜单须知", "菜单"), 0, 1,
+            else ConsentScreen("代号", ConsentStep("风险告知", version, "同一段正文", scope), 0, 1,
                 ConsentMode.RECORD, false, false, null, {}, {}, profileId = pid)
         }
         rule.onNodeWithText("看菜单须知").performClick()
@@ -121,6 +122,35 @@ class ConsentUiDeviceTest {
         rule.onNodeWithTag("consent-ok").assertIsEnabled()
         rule.runOnIdle { version = "新" }
         rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+        rule.onNodeWithTag("consent-check").performClick()
+        rule.onNodeWithTag("consent-ok").assertIsEnabled()
+        rule.runOnIdle { scope = "训练" }
+        rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+    }
+
+    @Test
+    fun 菜单入口限本人_不能替监护人_撤回或旧服务端不显示() {
+        val menu = item("风险告知", "本人", "缺", true).copy(scope = "菜单", have = null)
+        val guardian = menu.copy(by = "监护人", canConfirm = false)
+        val training = status("a13", false, item("风险告知", "本人", "齐", true))
+        val teen = training.copy(
+            items = training.items + listOf(menu, guardian),
+            notices = training.notices + ConsentNoticeDto("风险告知", "本人", "菜单", "v-风险告知", "菜单须知"),
+        )
+        var current by mutableStateOf(teen)
+        safe { Column { ConsentSettingsSection(current, 0, false, {}, {}, {}) } }
+        rule.onNodeWithText("看菜单须知").assertExists()
+        rule.onNodeWithText("监护人 · 请在网页上确认").assertExists()
+        rule.runOnIdle { current = teen.copy(items = listOf(menu.copy(canConfirm = false), guardian.copy(canConfirm = true))) }
+        rule.onNodeWithText("看菜单须知").assertDoesNotExist()
+        rule.onNodeWithText("本人 · 请本人用自己的账号或绑定的手机确认").assertExists()
+        rule.runOnIdle { current = teen.copy(withdrawRequestedAt = "2026-12-03T00:00:00Z") }
+        rule.onNodeWithText("菜单的安全须知").assertDoesNotExist()
+        rule.onNodeWithText("看菜单须知").assertDoesNotExist()
+        rule.runOnIdle { current = training }
+        rule.onNodeWithText("菜单的安全须知").assertDoesNotExist()
+        rule.onNodeWithText("看菜单须知").assertDoesNotExist()
+        rule.onNodeWithText("再看一遍全文").assertExists()
     }
 
     @Test
