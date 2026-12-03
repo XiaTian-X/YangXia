@@ -147,7 +147,7 @@ export function conclusionLines(c: Record<string, any> | null | undefined): stri
   if (!c || typeof c !== "object") return [];
   const out: string[] = [];
   if (c.needDoctor === true) out.push("开工前提有\"否\"：先去体检、问医生，拿到结果再开始");
-  else if (c.needDoctor === false) out.push("开工前提都满足");
+  else if (c.needDoctor === false) out.push("体检和血压已核对。开始前还要满足筛查及医生同意要求。");
   if (typeof c.bmi === "number") out.push(`BMI ${c.bmi}（${c.bmiClass ?? "未分档"}）`);
   const fr = c.fallRisk;
   if (fr && typeof fr === "object") {

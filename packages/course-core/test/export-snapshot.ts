@@ -7,10 +7,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { checkCourse } from "../src/check.ts";
 import { loadTemplates, requirePlans } from "../src/node.ts";
 import { exportCourse } from "../src/plan.ts";
-import { sweepCases, type SweepCase, type SweepSource } from "./sweep.ts";
+import { checkParts, outputErrors, sweepCases, type SweepCase, type SweepSource } from "./sweep.ts";
 
 const FORMAT = "yangxia.export-snapshot/1";
 type Obj = Record<string, unknown>;
@@ -113,19 +112,20 @@ function compare(file: string, src: SweepSource, ignore: string[], allowFigure =
 }
 
 function check(src: SweepSource & { readProduct: (name: string) => string | null }) {
-  let n = 0;
+  let n = 0, withCourse = 0, textOnly = 0, split = 0, checked = 0;
   const bad: string[] = [];
   for (const c of sweepCases(src)) {
     n++;
     const r = exportCourse(c.input);
-    const errs = r.issues.filter((i) => i.level === "error");
-    const training = c.input.training ?? { keep: false, group: "untrained" as const };
-    // 拆成几部分的每部分各自核对（核对按同一个培训期输入重新导出、重新拆分）
-    const chk = (r.parts ?? (r.course ? [r.course] : [])).flatMap((x) =>
-      checkCourse(x, { manifest: src.manifest, readProduct: src.readProduct, profile: c.input.profile, plans: src.plans, rules: src.rules, addOns: c.input.addOns, trainingFor: () => training }).filter((i) => i.level === "error"));
-    if (errs.length || chk.length) bad.push(`${c.key}：${[...errs, ...chk].map((i) => i.message).join(" | ").slice(0, 200)}`);
+    const parts = checkParts(c, r, src.readProduct);
+    const errors = [...outputErrors(c, r), ...parts.errors];
+    if (errors.length) bad.push(`${c.key}：${errors.join(" | ").slice(0, 200)}`);
+    if (r.course) withCourse++;
+    else if (r.follow.length) textOnly++;
+    if (parts.count > 1) split++;
+    checked += parts.count;
   }
-  console.log(`全量导出 ${n} 种情形，${bad.length} 种有错误`);
+  console.log(`导出输入 ${n} 项，有课 ${withCourse} 项（其中拆分 ${split} 项），仅文字 ${textOnly} 项，逐课核对 ${checked} 份，错误 ${bad.length} 项。整档拒绝用例另跑 npm test。`);
   for (const s of bad.slice(0, 20)) console.log(s);
   return bad.length ? 1 : 0;
 }

@@ -130,7 +130,7 @@ fun TodayScreen(
     }
     val minutes = remember(selected?.courseRecordId, selected?.precomputedPlanJson, env?.minutes) { env?.minutes ?: selected?.let(::minutesOf) }
     // 练前确认的回答只用来决定能不能开练，不存、不传
-    val answers = remember(selected?.courseRecordId) { mutableStateMapOf<Int, Boolean>() }
+    val answers = remember(selected?.courseRecordId, selected?.snapshotHash) { mutableStateMapOf<Int, Boolean>() }
     // 65 岁以上一律每次问摔倒：信封里没带的（迁移之前发的课）用同一句兜底
     val a65 = env?.course?.age == "a65" || activeProfile?.age == "a65"
     // 练前确认每一部分开练前都问（用户 2026-12-01 定：上午练完第 1 部分、中午差点摔倒，晚上开第 2 部分也要问到）
@@ -394,10 +394,9 @@ private fun ChecksCard(checks: List<PreSessionCheckDto>, answers: Map<Int, Boole
                     }
                 } else {
                     YesNo(label = c.ask, yes = "是", no = "不是", noFirst = false, value = a, onChange = { onAnswer(i, it) })
-                    val rec = when (c.recorded) { true -> "是"; false -> "否"; null -> "没确认（按保守版本）" }
                     val differs = a != null && c.recorded != null && a != c.recorded
                     Text(
-                        "档案记的是：$rec。${c.hint ?: "和档案记的不一样时，照成品原文换做法"}",
+                        c.conditionHint(),
                         fontSize = 13.sp,
                         lineHeight = 21.sp,
                         fontWeight = if (differs) FontWeight.Bold else FontWeight.Normal,

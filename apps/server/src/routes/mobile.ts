@@ -9,7 +9,7 @@ import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import type { CourseDbRow } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
-import { assertConsent, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
+import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
 import { withdrawalsPath } from "../domain/withdraw.ts";
 import { courseRowToEnvelope, submitMobileSessionOp, trainingWeekNow, updatePlaybackOp } from "../domain/profile-ops.ts";
 
@@ -37,8 +37,13 @@ const UpdatePlaybackSchema = z.object({
   }),
 });
 
-/** 手机上只确认本人那一份（训练用的）；版本、在哪由服务端推。 */
-const MobileConsentSchema = z.object({ profileId: z.string().uuid().optional(), kind: z.enum(["风险告知", "健康信息"]), seenVersion: z.string().min(1).max(80) });
+/** 手机只确认本人那一份，旧客户端默认训练。健康信息只有一份。 */
+const MobileConsentSchema = z.object({
+  profileId: z.string().uuid().optional(),
+  kind: z.enum(["风险告知", "健康信息"]),
+  scope: z.enum(["训练", "菜单"]).default("训练"),
+  seenVersion: z.string().min(1).max(80),
+}).refine((b) => b.scope !== "菜单" || b.kind === "风险告知", "菜单只单独确认风险告知");
 const MobileWithdrawSchema = z.object({ profileId: z.string().uuid().optional() });
 
 function resolveTargetProfileId(actor: AuthActor, requested?: string | null): string {
@@ -86,7 +91,7 @@ export function registerMobileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, actor, resolveTargetProfileId(actor, c.req.query("profileId")), "read_basic");
-    return c.json({ declaration: DECLARATION, ...mobileConsent(db, ctx.templates.current(), actor, meta, { allNotices: true }) });
+    return c.json({ declaration: DECLARATION, ...mobileConsent(db, ctx.templates.current(), actor, meta, { allNotices: true, includeMenu: c.req.query("includeMenu") === "1" }) });
   });
 
   app.post("/api/mobile/consents", async (c) => {
@@ -94,10 +99,11 @@ export function registerMobileRoutes(
     const body = MobileConsentSchema.parse(await c.req.json());
     const db = ctx.getDb();
     const profileId = resolveTargetProfileId(actor, body.profileId);
-    assertProfileAccess(db, actor, profileId, "read_basic");
-    confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, profileId, { kind: body.kind, by: "本人", seenVersion: body.seenVersion }, ctx.now());
+    const before = assertProfileAccess(db, actor, profileId, "read_basic");
+    if (body.scope === "菜单") assertNotWithdrawn(before);
+    confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, profileId, { kind: body.kind, by: "本人", scope: body.scope, seenVersion: body.seenVersion }, ctx.now());
     const meta = assertProfileAccess(db, actor, profileId, "read_basic");
-    return c.json({ ok: true, ...mobileConsent(db, ctx.templates.current(), actor, meta, { allNotices: true }) }, 201);
+    return c.json({ ok: true, ...mobileConsent(db, ctx.templates.current(), actor, meta, { allNotices: true, includeMenu: body.scope === "菜单" }) }, 201);
   });
 
   // 本人在手机上撤回（决定 5）：立即停课、停助手；删档案在网页上做
@@ -117,6 +123,8 @@ export function registerMobileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const profileId = resolveTargetProfileId(actor, c.req.query("profileId"));
+    assertProfileAccess(db, actor, profileId, "read_basic");
+    ctx.templates.recheckProfile(db, profileId, ctx.now());
     const meta = assertProfileAccess(db, actor, profileId, "read_basic");
     const profile = JSON.parse(meta.profile_json) as Record<string, unknown>;
     const serverNow = ctx.now().toISOString();
@@ -226,6 +234,10 @@ export function registerMobileRoutes(
     resolveTargetProfileId(actor, row.profile_id);
     const meta = assertProfileAccess(db, actor, row.profile_id, "read_basic");
     assertConsent(db, ctx.templates.current(), meta, "出课");
+    ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
+    if (!db.prepare("SELECT 1 FROM courses WHERE id = ? AND status = 'active'").get(id)) {
+      throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
+    }
     const payload = courseRowToEnvelope(row);
 
     const withTimeline = c.req.query("withTimeline") === "1";

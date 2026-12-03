@@ -53,7 +53,7 @@ import { REVIEW_FORMAT, type SessionFile } from "./progress.ts";
 import { nextSegmentOptions, openNextSegment } from "./next-segment.ts";
 import { trainingExportFor } from "./training.ts";
 import { failedRedlineCases } from "./redlines.ts";
-import { activeAddOns } from "./senior.ts";
+import { currentAddOns } from "./senior.ts";
 import { buildSrt } from "./srt.ts";
 import { buildTimeline, itemSpec } from "./timeline.ts";
 import type { Course, Issue } from "./types.ts";
@@ -749,7 +749,7 @@ async function main(argv: string[]): Promise<number> {
       bundle = loadProfileBundle(dirname(rest[pi + 1]), profile).bundle;
       const src = (raw as any)?.source ?? {};
       const wk = ((profile.segments ?? []) as any[]).filter((s) => s.n === src.segment && s.week === src.week).pop();
-      if (wk && typeof wk.start === "string") addOns = activeAddOns(buildAssessContext(bundle, t), wk.start);
+      if (wk && typeof wk.start === "string") addOns = currentAddOns(buildAssessContext(bundle, t), wk.start);
     }
     const tctx = bundle ? buildAssessContext(bundle, t) : null;
     const issues = checkCourse(raw, { manifest: t.manifest, readProduct: t.readProduct, profile, plans: t.plans, rules: t.rules, addOns, ...(tctx ? { trainingFor: (w: number) => trainingExportFor(tctx, w) } : {}) });

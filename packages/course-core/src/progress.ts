@@ -72,6 +72,12 @@ export function validateSegments(p: Obj, now = new Date(), timeZone?: string): I
   });
   if (bad) return out;
   const first = ss[0] as SegmentEntry;
+  // 第一段没有可供继承的段末结论。换龄后的首轮可能减量，但那已是另一段。
+  if (first.type === "减量") {
+    const message = "建档第一段应为标准段，减量段须有前一段的依据";
+    if (p.trainingSince === first.start) err("segments[0].type", message);
+    else out.push({ level: "warning", path: "segments[0].type", message: message + "。旧档案保留历史，请核对原记录" });
+  }
   if (first.n !== 1 || first.week !== 1) err("segments[0]", "第一项要是第 1 段第 1 周");
   if (typeof p.startDate === "string" && first.start !== p.startDate) err("segments[0].start", `第一项的开始日期要和 startDate（${p.startDate}）一致`);
   for (let i = 1; i < ss.length; i++) {

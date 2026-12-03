@@ -45,7 +45,7 @@ CONTENT = [
 PERSONAL = re.compile(rb'(^|[\n{,])\s*"?schema"?\s*:\s*"?yangxia\.(profile|session|review|assessment)/')
 # 主仓库扩展：命令行的确认记录（安全与适配 S1）
 PERSONAL_CONSENTS = re.compile(rb'(^|[\n{,])\s*"?schema"?\s*:\s*"?yangxia\.consents/')
-TEMPLATE_DIRS = ("content/", "tools/", "dist/")   # 模板仓库：改了这些就要跑 tpl.py check
+TEMPLATE_DIRS = ("content/", "tools/", "figures/", "dist/")   # 模板仓库：改了这些就要跑 tpl.py check
 
 
 def git(*args):
@@ -53,18 +53,19 @@ def git(*args):
 
 
 def template_checks(paths):
-    """只在模板仓库（根目录有 tpl.py）里做：暂存了 content/、tools/、dist/ 的改动时，
+    """只在模板仓库（根目录有 tpl.py）里做：暂存了 模板源文件、更新记录或产物 的改动时，
     这三处不能有没暂存的改动或没跟踪的新文件（否则查的是工作区、提交的是暂存区），再跑一遍 python3 tpl.py check。"""
     import os
     root = git("rev-parse", "--show-toplevel").decode("utf-8").strip()
-    if not os.path.exists(os.path.join(root, "tpl.py")) or not any(p.startswith(TEMPLATE_DIRS) for p in paths):
+    metadata = ("CHANGELOG.md", "tpl.py")
+    if not os.path.exists(os.path.join(root, "tpl.py")) or not any(p.startswith(TEMPLATE_DIRS) or p in metadata for p in paths):
         return []
-    dirs = [d.rstrip("/") for d in TEMPLATE_DIRS]
+    dirs = [d.rstrip("/") for d in TEMPLATE_DIRS] + list(metadata)
     loose = [p.decode("utf-8") for p in git("diff", "--name-only", "-z", "--", *dirs).split(b"\0") if p]
     loose += [p.decode("utf-8") for p in git("ls-files", "--others", "--exclude-standard", "-z", "--", *dirs).split(b"\0") if p]
     if loose:
         shown = "、".join(loose[:5]) + ("……" if len(loose) > 5 else "")
-        return [f"content/、tools/、dist/ 还有没暂存的改动或没跟踪的新文件（{shown}）：先 git add 或撤销，"
+        return [f"模板源文件、更新记录或产物 还有没暂存的改动或没跟踪的新文件（{shown}）：先 git add 或撤销，"
                 "提交前检查查的是工作区，要和要提交的内容一致"]
     # 提交时必须和上一发布版比对动作库（普通副本没有标签可以跳过，提交不行）
     env = {**os.environ, "YANGXIA_REQUIRE_BASELINE": "1"}
@@ -96,7 +97,9 @@ def main():
             problems.append(f"{path}：这是个人档案或练习记录，只能放在 profiles/（不提交）")
         if not path.startswith(FIXTURE_PREFIXES) and PERSONAL_CONSENTS.search(blob):
             problems.append(f"{path}：这是有记录的确认（个人数据），只能放在 profiles/（不提交）")
-    problems += template_checks(paths)
+    # 包含纯删除及重命名的原路径。已删除的文件没有暂存内容，不能送进上面的逐文件检查。
+    changed = git("diff", "--cached", "--name-only", "--no-renames", "-z")
+    problems += template_checks([p.decode("utf-8") for p in changed.split(b"\0") if p])
     if problems:
         print("提交前检查没通过：", file=sys.stderr)
         for p in problems:

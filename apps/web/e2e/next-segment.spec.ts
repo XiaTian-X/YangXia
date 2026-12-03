@@ -73,7 +73,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
     await page.getByRole("button", { name: "创建管理员并进入" }).click();
     await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
     const rules = await api(page, "/api/intake/form", { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" });
-    test.skip(!rules.form.training, "离线样例模板没有培训期");
+    expect(rules.form.training).toBeTruthy();
 
     // 居家版、有基础（入门评估 base 2）：第 1 段没问培训期、按不要；4 周每周练 4 次
     const home = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },

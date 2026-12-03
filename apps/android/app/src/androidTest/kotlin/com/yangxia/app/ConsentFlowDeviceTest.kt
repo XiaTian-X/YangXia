@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.consent.ConsentLogic
 import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.data.SaveResult
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
@@ -13,6 +14,8 @@ import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -380,6 +383,200 @@ class ConsentFlowDeviceTest {
     // ---------- 撤回 ----------
 
     @Test
+    fun 今天旧课迟到_不能覆盖先返回的作废清单() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val srv = start {
+            when {
+                it.path != "/api/mobile/today" -> normal(it, idA)
+                first.getAndSet(false) -> {
+                    entered.countDown()
+                    release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    ok("""{"profile":{"id":"$idA"},"supported":true,"activeCourses":[{"id":"c-$idA","envelope":{"course":{"id":"c","name":"旧课"}}}]}""")
+                }
+                else -> ok("""{"profile":{"id":"$idA"},"supported":true,"invalidatedCourses":[{"id":"c-$idA","invalidatedReason":"这节课已作废"}]}""")
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val late = async(Dispatchers.IO) { repo.refreshTodayForProfile(idA) }
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            repo.refreshTodayForProfile(idA)
+        } finally {
+            release.countDown()
+        }
+        late.await()
+        assertEquals("invalidated", repo.db.courseDao().getByRecordId("c-$idA")?.status)
+    }
+
+    @Test
+    fun 今天和确认的明确撤回_迟到也要停课() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(2)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val srv = start {
+            when {
+                it.path == "/api/mobile/consents" -> {
+                    entered.countDown()
+                    release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    ok("""{"blocked":true,"status":${status(idB, withdrawn = "今天")}}""")
+                }
+                it.path == "/api/mobile/today" && first.getAndSet(false) -> {
+                    entered.countDown()
+                    release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    today(idA, required = status(idA, withdrawn = "今天"))
+                }
+                it.path == "/api/mobile/today" -> today(idB, required = status(idB, item("健康信息", "缺", true)))
+                else -> normal(it, idA, idB)
+            }
+        }
+        seed(idA, pending = 0)
+        seed(idB, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        val lateToday = async(Dispatchers.IO) { repo.refreshTodayForProfile(idA) }
+        val lateConsent = async(Dispatchers.IO) { repo.fetchConsents(idB) }
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            repo.refreshTodayForProfile(idB)
+        } finally {
+            release.countDown()
+        }
+        lateToday.await()
+        lateConsent.await()
+        for (id in listOf(idA, idB)) {
+            assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[id]?.required))
+            assertFalse(repo.canStart(id))
+        }
+    }
+
+    @Test
+    fun 同一批只按本节结果报告_旧的成功不能盖掉这节失败() = runBlocking {
+        val srv = start {
+            if (it.path == "/api/mobile/sessions" && it.body.contains("new-key")) err(503, "BUSY")
+            else normal(it, idA)
+        }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        val old = repo.db.pendingSessionDao().listAll().single()
+        val report = repo.enqueueAndFlush(old.copy(idempotencyKey = "new-key", createdAt = 1))
+        assertEquals(1, report.syncedCount)
+        assertEquals(SaveResult.PENDING, report.current)
+        assertEquals("new-key", repo.db.pendingSessionDao().listAll().single().idempotencyKey)
+        val next = repo.enqueueAndFlush(old.copy(idempotencyKey = "next", createdAt = 2))
+        assertEquals(SaveResult.SYNCED, next.current)
+    }
+
+    @Test
+    fun 菜单确认不算看过训练须知_只记本人菜单这一份() = runBlocking {
+        val srv = start { normal(it, idA) }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        // 本机原先有资格。菜单回应里训练须知已换版，不能继续沿用。
+        repo.prefsStore.setLookOk(idA, true)
+        repo.confirmConsent(idA, "风险告知", "v-风险告知", scope = "菜单")
+        assertTrue(srv.log.single().body.contains("\"scope\":\"菜单\""))
+        assertTrue(repo.prefsStore.seenNoticesFlow.first().isEmpty())
+        assertFalse(idA in repo.prefsStore.lookOkFlow.first())
+        assertFalse(repo.canStart(idA))
+    }
+
+    @Test
+    fun 单课预计算已作废或已撤回_不能回退成可练() = runBlocking {
+        var code = "COURSE_INVALIDATED"
+        val srv = start {
+            when (it.path) {
+                "/api/mobile/today" -> ok("""{"profile":{"id":"$idA"},"supported":true,"activeCourses":[{"id":"c-$idA","envelope":{"course":{"id":"c","name":"课"}}}]}""")
+                "/api/mobile/courses/c-$idA" -> err(409, code)
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val old = repo.prefsStore.prefsFlow.first().useServerPrecomputed
+        try {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = true) }
+            repo.refreshTodayForProfile(idA)
+            assertEquals("invalidated", repo.db.courseDao().getByRecordId("c-$idA")?.status)
+            code = "CONSENT_WITHDRAWN"
+            seed(idA, pending = 0)
+            repo.refreshTodayForProfile(idA)
+            assertFalse(repo.canStart(idA))
+            assertTrue(repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
+        } finally {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = old) }
+        }
+    }
+
+    @Test
+    fun 补传才知道撤回_只锁这份_迟到回应和重开都不能解锁_恢复后可以补传() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var restored = false
+        val srv = start {
+            when {
+                it.path == "/api/mobile/consents" && !restored -> {
+                    entered.countDown()
+                    release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    consents(idA, false, done.first, done.second)
+                }
+                it.path == "/api/mobile/sessions" && !restored -> err(409, "CONSENT_WITHDRAWN")
+                else -> normal(it, idA, idB)
+            }
+        }
+        seed(idA, pending = 2)
+        seed(idB, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        for (id in listOf(idA, idB)) repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(id, "v-风险告知"))
+        val old = repo.db.courseDao().getByRecordId("c-$idA")!!
+        val late = async(Dispatchers.IO) { repo.fetchConsents(idA) }
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            repo.flushPendingSessions()
+        } finally {
+            release.countDown()
+        }
+        assertNull(late.await())
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/sessions" })
+        assertEquals(listOf(idA, idA), pendingIds())
+        assertFalse(repo.canStart(idA))
+        assertFalse(repo.startIfCurrent(old) { error("不应启动下一部分") })
+        assertTrue(repo.canStart(idB))
+        assertTrue(repo.db.courseDao().listByProfile(idA).isEmpty())
+        assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[idA]?.required))
+        val reopened = YangXiaRepository(app)
+        try {
+            assertFalse(reopened.canStart(idA))
+            restored = true
+            reopened.fetchConsents(idA)
+            assertTrue(reopened.canStart(idA))
+            assertFalse(reopened.startIfCurrent(old) { error("恢复后旧课仍然不可用") })
+            assertFalse(reopened.db.pendingSessionDao().hadWithdrawal(idA))
+            assertEquals(2, reopened.flushPendingSessions().syncedCount)
+            assertTrue(pendingIds().isEmpty())
+        } finally {
+            reopened.quickJsProvider.close()
+        }
+    }
+
+    @Test
+    fun 旧版待传撤回错误_重开断网也锁_不丢记录() = runBlocking {
+        val srv = start { err(503, "BUSY") }
+        seed(idA)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setLookOk(idA, true)
+        repo.db.pendingSessionDao().recordError("k0-$idA", "CONSENT_WITHDRAWN", "已撤回")
+        assertFalse(repo.canStart(idA))
+        assertTrue(repo.db.courseDao().listByProfile(idA).isEmpty())
+        repo.flushPendingSessions()
+        assertTrue(srv.log.none { it.path == "/api/mobile/sessions" })
+        assertEquals(listOf(idA), pendingIds())
+    }
+
+    @Test
     fun 撤回_先传没传的_传不上去先问_撤回以后刷新不成也不能练() = runBlocking {
         var withdrawn = false
         val srv = start {
@@ -396,7 +593,8 @@ class ConsentFlowDeviceTest {
         assertEquals(1, repo.withdraw(idA, force = false))
         assertFalse(withdrawn)
         assertEquals(1, pendingIds().size)
-        assertEquals(0, repo.withdraw(idA, force = true))
+        val known = com.yangxia.app.consent.ConsentStatusDto(profileId = idA, age = "a65", managed = true)
+        assertEquals(0, repo.withdraw(idA, force = true, known = known))
         assertTrue(withdrawn)
         assertTrue(pendingIds().isEmpty())
         assertTrue("课停了", repo.db.courseDao().listByProfile(idA).none { it.status == "active" })

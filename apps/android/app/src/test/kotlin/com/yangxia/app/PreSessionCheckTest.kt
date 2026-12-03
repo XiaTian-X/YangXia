@@ -43,6 +43,16 @@ class PreSessionCheckTest {
     }
 
     @Test
+    fun 每次在旁只看当次回答_不挡其他跟练() {
+        val hint = "每次都要家人在旁边，没有就不做上下台阶。"
+        val check = PreSessionCheckDto(condition = "本次上下台阶陪同", conservative = false, hint = hint)
+        assertEquals(hint, check.conditionHint())
+        assertFalse(check.blocks(false))
+        assertFalse(check.blocks(true))
+        assertTrue(check.copy(condition = "家里没有别人").conditionHint().contains("档案记的是"))
+    }
+
+    @Test
     fun fallFallbackUsesTheSameWordsAsCore() {
         // 和核心库 engine.ts 的 FALL_CHECK 同一句（旧课兜底）；Gradle test 工作目录在 apps/android/app
         val engine = listOf(

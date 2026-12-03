@@ -278,6 +278,7 @@
         ]
       }
     },
+    "boneKnownSince": { "type": "string", "format": "date", "description": "40–64 岁建档后，骨量低或骨质疏松明确为是的日期，用于核对医生同意" },
     "conditions": {
       "type": "object",
       "description": "训练单用到的条件（高血压、骨质疏松、家里没有别人、没地方跳、家长在旁边），只记是 / 否；没记的按模板规则层的\"没确认时\"导出保守版本",
@@ -500,6 +501,7 @@
           "date": { "type": "string", "format": "date" },
           "item": { "type": "string" },
           "action": { "enum": ["加", "减"] },
+          "hadCompany": { "const": true, "description": "已存上下台阶加项当时家里有人，仍要每次核对是否在旁" },
           "why": { "type": "string", "minLength": 1 }
         }
       }

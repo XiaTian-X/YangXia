@@ -88,20 +88,31 @@ class DevicePrefsStore(private val context: Context) {
     /** 安全与适配 S1d：这台手机看过哪一版安全须知（"档案 id|版本"）。 */
     val seenNoticesFlow: Flow<Set<String>> = context.yangXiaDataStore.data.map { it[KEY_SEEN_NOTICES] ?: emptySet() }
 
-    suspend fun markNoticeSeen(key: String) {
+    suspend fun markNoticeSeen(key: String, allowStart: Boolean = true) {
         context.yangXiaDataStore.edit { p ->
             p[KEY_SEEN_NOTICES] = (p[KEY_SEEN_NOTICES] ?: emptySet()) + key
-            p[KEY_LOOK_OK] = (p[KEY_LOOK_OK] ?: emptySet()) + key.substringBefore('|')
+            val id = key.substringBefore('|')
+            if (allowStart && id !in p[KEY_WITHDRAWN].orEmpty()) p[KEY_LOOK_OK] = p[KEY_LOOK_OK].orEmpty() + id
         }
     }
 
     /** 这台手机可以直接练的档案：看过安全须知了，或者这台手机不是本人的、不用看。不在里面的，练之前要先联网看一遍。 */
     val lookOkFlow: Flow<Set<String>> = context.yangXiaDataStore.data.map { it[KEY_LOOK_OK] ?: emptySet() }
 
+    val withdrawnFlow: Flow<Set<String>> = context.yangXiaDataStore.data.map { it[KEY_WITHDRAWN].orEmpty() }
+
+    suspend fun setWithdrawn(profileId: String, value: Boolean) {
+        context.yangXiaDataStore.edit { p ->
+            val ids = p[KEY_WITHDRAWN].orEmpty()
+            p[KEY_WITHDRAWN] = if (value) ids + profileId else ids - profileId
+            if (value) p[KEY_LOOK_OK] = p[KEY_LOOK_OK].orEmpty() - profileId
+        }
+    }
+
     suspend fun setLookOk(profileId: String, ok: Boolean) {
         context.yangXiaDataStore.edit { p ->
             val cur = p[KEY_LOOK_OK] ?: emptySet()
-            p[KEY_LOOK_OK] = if (ok) cur + profileId else cur - profileId
+            p[KEY_LOOK_OK] = if (ok && profileId !in p[KEY_WITHDRAWN].orEmpty()) cur + profileId else cur - profileId
         }
     }
 
@@ -124,6 +135,7 @@ class DevicePrefsStore(private val context: Context) {
             p[KEY_DONE_PARTS] = (p[KEY_DONE_PARTS] ?: emptySet()).filter { it.substringBefore('|') !in courseRecordIds }.toSet()
             p[KEY_SEEN_NOTICES] = (p[KEY_SEEN_NOTICES] ?: emptySet()).filter { it.substringBefore('|') !in profileIds }.toSet()
             p[KEY_LOOK_OK] = (p[KEY_LOOK_OK] ?: emptySet()) - profileIds
+            p[KEY_WITHDRAWN] = p[KEY_WITHDRAWN].orEmpty() - profileIds
         }
     }
 
@@ -133,6 +145,7 @@ class DevicePrefsStore(private val context: Context) {
             p.remove(KEY_DONE_PARTS)
             p.remove(KEY_SEEN_NOTICES)
             p.remove(KEY_LOOK_OK)
+            p.remove(KEY_WITHDRAWN)
             p.remove(KEY_LOST)
             p.remove(KEY_LOST_OWNER)
         }
@@ -143,6 +156,7 @@ class DevicePrefsStore(private val context: Context) {
         private val KEY_LOST = stringPreferencesKey("binding_lost")
         private val KEY_LOST_OWNER = stringPreferencesKey("binding_lost_owner")
         private val KEY_LOOK_OK = stringSetPreferencesKey("look_ok_profiles")
+        private val KEY_WITHDRAWN = stringSetPreferencesKey("withdrawn_profiles")
         private val KEY_DONE_PARTS = stringSetPreferencesKey("done_parts")
         private val KEY_ACTIVE_PROFILE = stringPreferencesKey("active_profile_id")
         private val KEY_VOICE_VOL = intPreferencesKey("voice_vol")

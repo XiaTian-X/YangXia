@@ -151,6 +151,7 @@
         }
       }
     },
+    "wallSitWithoutHypertension": { "const": true, "description": "保留历史静蹲测量时已明确没有高血压的依据，不能用于新测量" },
     "companion": {
       "type": "boolean",
       "description": "65 岁以上测试时家人在场"

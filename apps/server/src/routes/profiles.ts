@@ -13,6 +13,7 @@ import {
   DECLARATION,
   conclusionLines,
   inspectEndSummary,
+  generateProfileSheet,
   intakeConditions,
   intakeForm,
   productCode,
@@ -79,7 +80,26 @@ const ConsentInputSchema = z.object({
   seenVersion: z.string().min(1).max(80),
 });
 
-const WithdrawSchema = z.object({ code: z.string().min(1).max(40) });
+const WithdrawSchema = z.object({ code: z.string().min(1).max(40), scopeHash: z.string().optional() });
+
+function withdrawalPreview(ctx: ServerContext, actor: AuthActor, id: string, now: Date): WithdrawPreview {
+  const db = ctx.getDb();
+  const meta = assertProfileAccess(db, actor, id, "manage");
+  const member = meta.member_user_id
+    ? db.prepare("SELECT username FROM users WHERE id = ?").get(meta.member_user_id) as { username: string } | undefined
+    : undefined;
+  const devices = db.prepare("SELECT id FROM auth_sessions WHERE bound_profile_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY id").all(id, now.toISOString());
+  const b = backupSettings(db);
+  const hours = b.intervalHours * b.keepCount;
+  const visible = {
+    devices: devices.length, memberUsername: member?.username ?? null,
+    memberDeleted: memberToDelete(db, id) !== null,
+    backupKeep: hours % 24 === 0 ? `最多 ${hours / 24} 天` : `最多 ${hours} 小时`,
+  };
+  // 同名成员或同样台数也可能已经换人、换设备。
+  const scopeHash = sha256Hex(JSON.stringify([id, meta.code, meta.owner_user_id, meta.is_managed, meta.member_user_id, devices, visible]));
+  return { ...visible, scopeHash };
+}
 
 const CreateProfileSchema = z.object({
   profile: z.record(z.string(), z.unknown()),
@@ -432,22 +452,7 @@ export function registerProfileRoutes(
   });
 
   app.get("/api/profiles/:id/withdraw/preview", (c) => {
-    const actor = c.get("actor");
-    const id = c.req.param("id");
-    const db = ctx.getDb();
-    const meta = assertProfileAccess(db, actor, id, "manage");
-    const member = meta.member_user_id ? (db.prepare("SELECT username FROM users WHERE id = ?").get(meta.member_user_id) as { username: string } | undefined) : undefined;
-    const devices = (db.prepare("SELECT COUNT(*) AS n FROM auth_sessions WHERE bound_profile_id = ? AND revoked_at IS NULL AND expires_at > ?").get(id, ctx.now().toISOString()) as { n: number }).n;
-    const b = backupSettings(db);
-    const hours = b.intervalHours * b.keepCount;
-    return c.json({
-      preview: {
-        devices,
-        memberUsername: member?.username ?? null,
-        memberDeleted: memberToDelete(db, id) !== null,
-        backupKeep: hours % 24 === 0 ? `最多 ${hours / 24} 天` : `最多 ${hours} 小时`,
-      } satisfies WithdrawPreview,
-    });
+    return c.json({ preview: withdrawalPreview(ctx, c.get("actor"), c.req.param("id"), ctx.now()) });
   });
 
   // 撤回并删除：独立成年人本人；代管档案和未成年人档案由管理员或 owner 照本人、监护人的要求。只在网页上，要输代号
@@ -456,14 +461,22 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = WithdrawSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    const meta = assertProfileAccess(db, actor, id, "manage");
-    if (actor.sessionKind !== "web") throw new AppError(403, "WITHDRAW_ON_WEB", "删除档案要在网页上做；手机上可以先撤回同意、停用");
-    if (body.code.trim() !== meta.code) throw new AppError(400, "WITHDRAW_CODE_MISMATCH", "输入的代号和档案的代号不一样，没有删除");
-    const aborted = abortTurnsForProfile(db, id);
-    const member = memberToDelete(db, id);
-    const res = withdrawProfile(db, withdrawalsPath(ctx.config.dataDir), { profileId: id, actorUserId: actor.userId, actorSessionId: actor.sessionId, now: ctx.now() });
+    const now = ctx.now();
+    let aborted = 0;
+    const res = withdrawProfile(db, withdrawalsPath(ctx.config.dataDir), {
+      profileId: id, actorUserId: actor.userId, actorSessionId: actor.sessionId, now,
+      checkAndAbort() {
+        const meta = assertProfileAccess(db, actor, id, "manage");
+        if (actor.sessionKind !== "web") throw new AppError(403, "WITHDRAW_ON_WEB", "删除档案要在网页上做。手机上可以先撤回同意、停用");
+        if (body.code.trim() !== meta.code) throw new AppError(400, "WITHDRAW_CODE_MISMATCH", "输入的代号和档案的代号不一样，没有删除");
+        if (body.scopeHash !== withdrawalPreview(ctx, actor, id, now).scopeHash) {
+          throw new AppError(409, "WITHDRAW_PREVIEW_CHANGED", "请重新核对删除范围，再输入代号。没有删除。");
+        }
+        aborted = abortTurnsForProfile(db, id);
+      },
+    });
     const left = removeRestoreLeftovers(ctx.config.dbPath, db);
-    return c.json({ ok: true, deletedMember: member !== null && res.deletedMemberUserId === member, abortedTurns: aborted, scrubbed: res.scrubbed && left.length === 0 });
+    return c.json({ ok: true, deletedMember: res.deletedMemberUserId !== null, abortedTurns: aborted, scrubbed: res.scrubbed && left.length === 0 });
   });
 
   app.patch("/api/profiles/:id", async (c) => {
@@ -716,9 +729,16 @@ export function registerProfileRoutes(
       : (db
           .prepare("SELECT * FROM documents WHERE profile_id = ? AND doc_type = 'plan' ORDER BY updated_at DESC")
           .all(id) as unknown as DocumentDbRow[]);
+    // 日期、模板、补传记录也能使旧单失效。历史保留，只有当前仍可按原样生成的那张能当本周单。
+    const current = rows.some(d => d.doc_type === "plan" && !d.readonly_legacy && d.archived_segment == null)
+      && !mobileConsent(db, ctx.templates.current(), actor, meta).blocked
+      ? generateProfileSheet(loadProfileState(db, id).bundle, ctx.templates.current(), { now: ctx.now() })
+      : null;
     return c.json({
       declaration: DECLARATION,
       documents: rows.map((d) => ({
+        currentPlan: d.doc_type === "plan" && !meta.withdraw_requested_at && !d.readonly_legacy && d.archived_segment == null &&
+          current?.file === d.legacy_path && current.text === d.content_md,
         id: d.id,
         docType: d.doc_type,
         title: d.title,
@@ -791,6 +811,8 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
+    assertProfileAccess(db, actor, id, "read_basic");
+    ctx.templates.recheckProfile(db, id, ctx.now());
     const meta = assertProfileAccess(db, actor, id, "read_basic");
     const profile = JSON.parse(meta.profile_json) as Record<string, any>;
     const seg = currentSegment(profile);
@@ -836,7 +858,7 @@ export function registerProfileRoutes(
       supportedForWorkout: meta.age !== "a06",
       days,
       pickGroupsByDay,
-      dayPreview: meta.age === "a06" ? {} : schedulePreview(db, snap, id, ctx.now()),
+      dayPreview: !showCourses || meta.withdraw_requested_at || meta.age === "a06" ? {} : schedulePreview(db, snap, id, ctx.now()),
       // 排课页给管的人看，课照列；别的人、手机上，缺确认的和取课一样不给
       activeCourses: showCourses ? courseRows.filter((r) => r.status === "active").map(courseRowToEnvelope) : [],
       invalidatedCourses: courseRows
@@ -855,6 +877,15 @@ export function registerProfileRoutes(
         })),
       recentSessions,
     } satisfies ScheduleResponse);
+  });
+
+  app.post("/api/profiles/:id/schedule/preview", async (c) => {
+    const id = c.req.param("id");
+    const choice = PublishCourseSchema.pick({ day: true, half: true, picks: true }).parse(await c.req.json());
+    const db = ctx.getDb();
+    const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
+    const preview = meta.withdraw_requested_at ? null : schedulePreview(db, ctx.templates.current(), id, ctx.now(), choice)[choice.day];
+    return c.json({ preview: preview ?? null, version: meta.version });
   });
 
   app.post("/api/profiles/:id/courses/publish", async (c) => {

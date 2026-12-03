@@ -223,8 +223,9 @@ class MainActivity : ComponentActivity() {
                                 runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                             },
                             onLogout = { vm.logout() },
-                            consent = settingsConsent,
+                            consent = settingsConsent?.takeIf { it.profileId == activeProfile?.profileId },
                             onReadConsent = { vm.readConsent() },
+                            onMenuConsent = { vm.openMenuConsent() },
                             onWithdraw = { vm.withdraw() },
                             onReconfirm = { vm.backToToday(); vm.openConsent() },
                             withdrawLeft = withdrawLeft,
@@ -239,6 +240,7 @@ class MainActivity : ComponentActivity() {
                             val v = consentView
                             if (v != null) {
                                 ConsentScreen(
+                                    profileId = v.profileId,
                                     profileCode = v.profileCode, step = v.steps[v.index], index = v.index, total = v.steps.size,
                                     mode = v.mode, big = v.big, busy = busy, error = error,
                                     onConfirm = { vm.confirmConsentStep() }, onBack = { vm.closeConsent() },

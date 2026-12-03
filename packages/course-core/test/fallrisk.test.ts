@@ -3,7 +3,7 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, type AssessContext, balanceHold, checkAssessments, doctorNeed, validateAssessment } from "../src/assess.ts";
+import { ASSESS_FORMAT, type AssessContext, balanceHold, checkAssessments, courseTimeIssues, doctorNeed, validateAssessment } from "../src/assess.ts";
 import { fallRiskConclusion, fallRiskIssues, fallRiskRules } from "../src/fallrisk.ts";
 import { buildSheet } from "../src/sheet.ts";
 import { REVIEW_FORMAT } from "../src/progress.ts";
@@ -273,6 +273,10 @@ describe("档案目录：先问医生、正式评估、到期", () => {
   });
   it("6 个月复查到期没做：拦下", () => {
     const mid = pos({ walk4m: walk(5.5) });
+    const due = fallRiskConclusion(mid, rr).reassessBy!;
+    const expired = (day: string) => courseTimeIssues(ctx(profile(), [entry(mid)], day)).some(i => i.message.includes("跌倒自查到期"));
+    expect(expired(due)).toBe(false);
+    expect(expired(plus(due, 1))).toBe(true);
     expect(errs(ctx(profile(), [entry(mid)], plus(START, 183)))).toMatch(/跌倒自查到期/);
     expect(errs(ctx(profile(), [entry(mid)], plus(START, 100)))).not.toMatch(/跌倒自查到期/);
   });
@@ -451,6 +455,9 @@ describe("65 岁以上的保护按人的年龄", () => {
   };
   it("满 65 岁当月起要医生同意（不等换成品）", () => {
     expect(doctorNeed(ctx(turning(), [])).needed).toBe(true);
+    const switchRequired = (day: string) => courseTimeIssues(ctx(turning(), [], day)).some(i => i.message.includes("A65_SWITCH"));
+    expect(switchRequired("2026-11-30")).toBe(false);
+    expect(switchRequired("2026-12-01")).toBe(true);
   });
   it("满 65 岁当月起的新评估不能记身高体重腰围", () => {
     const p = turning();

@@ -99,6 +99,31 @@ class ConsentUiDeviceTest {
     private val profile = CachedProfileEntity("p1", "夏老", "a65", "65岁以上-椅子辅助版", true, false, null, null, "2026-12-01T00:00:00Z")
 
     @Test
+    fun 菜单入口只给本人_换档案或换版本要重新勾选() {
+        var pid by mutableStateOf("p1")
+        var version by mutableStateOf("v-风险告知")
+        var opened by mutableStateOf(false)
+        val base = status("a13", false, item("风险告知", "本人", "缺", true).copy(scope = "菜单"))
+        val s = base.copy(notices = listOf(ConsentNoticeDto("风险告知", "本人", "菜单", "v-风险告知", "菜单须知")))
+        safe {
+            if (!opened) Column { ConsentSettingsSection(s, 0, false, {}, {}, {}, onMenu = { opened = true }) }
+            else ConsentScreen("代号", ConsentStep("风险告知", version, "菜单须知", "菜单"), 0, 1,
+                ConsentMode.RECORD, false, false, null, {}, {}, profileId = pid)
+        }
+        rule.onNodeWithText("看菜单须知").performClick()
+        rule.waitForIdle()
+        inside("确认菜单须知，返回设置")
+        rule.onNodeWithTag("consent-check").performClick()
+        rule.onNodeWithTag("consent-ok").assertIsEnabled()
+        rule.runOnIdle { pid = "p2" }
+        rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+        rule.onNodeWithTag("consent-check").performClick()
+        rule.onNodeWithTag("consent-ok").assertIsEnabled()
+        rule.runOnIdle { version = "新" }
+        rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+    }
+
+    @Test
     fun 告知滚到底才能勾_勾了才能确认_第二条重新来() {
         val steps = listOf(ConsentStep("健康信息", "v1", "发给谁：DeepSeek\n$longText"), ConsentStep("风险告知", "v2", longText))
         var index by mutableStateOf(0)
@@ -172,7 +197,8 @@ class ConsentUiDeviceTest {
         rule.waitForIdle()
         rule.onNodeWithText("这节课读不出来", substring = true).assertExists() // 没拦：课和按钮都在
         inside("看一遍、确认")
-        shot("今天页-换服务商")
+        rule.onNodeWithText("健康信息的说明或接收方有更新", substring = true).assertExists()
+        shot("今天页-健康信息更新")
         rule.onNodeWithText("以后再说").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("看一遍、确认").assertDoesNotExist()

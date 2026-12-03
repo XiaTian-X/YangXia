@@ -261,10 +261,13 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
     if (nc) out.blocked = `${nc.group}：${nc.advice}`;
     else if (sc.items.every((x) => ans[x] === "是" || ans[x] === "否")) {
       const yes = sc.items.some((x) => ans[x] === "是");
-      const needDoctor = age === "a65" || sc.kind === "all" || yes;
+      const bone = age === "a40" && answers.conditions?.["骨质疏松"] === true;
+      const needDoctor = age === "a65" || sc.kind === "all" || yes || bone;
       out.screeningOutcome = {
         needDoctor,
         message: age === "a65" ? "65 岁以上开始前都要先问医生：医生同意之前不出计划和课程"
+          : bone ? "医生说过骨量低或骨质疏松，开始前先问医生。同意之前不出计划和课程。"
+          : age === "a40" && !needDoctor ? "筛查各项都答了否。仍要按成品核对体检、血压和骨量情况。"
           : needDoctor ? "筛查有\"是\"：先问医生，医生同意之前不出计划和课程" : "筛查都是\"否\"：可以开始",
       };
     }

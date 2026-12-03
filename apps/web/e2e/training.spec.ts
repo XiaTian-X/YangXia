@@ -63,7 +63,7 @@ test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部�
     await page.getByRole("button", { name: "创建管理员并进入" }).click();
     await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
     const f = await api(page, "/api/intake/form", { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" });
-    test.skip(!f.form.training, "离线样例模板没有培训期");
+    expect(f.form.training).toBeTruthy();
 
     // 新手（入门评估 base 0）：第一段第 1 周是培训期
     const screening = Object.fromEntries((f.form.screening.items as string[]).map((x) => [x, "否"]));

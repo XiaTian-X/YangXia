@@ -5,10 +5,11 @@ import { ASSESS_FORMAT, type AssessContext, assessRules, checkAssessments, cycle
 import { fallRiskConclusion, fallRiskRules } from "../src/fallrisk.ts";
 import { checkPlanCourse, exportCourse } from "../src/plan.ts";
 import { REVIEW_FORMAT } from "../src/progress.ts";
-import { activeAddOns, addOnIssues, validateAddFields } from "../src/senior.ts";
+import { detectInvalidatedCourses, exportProfileCourse, generateProfileSheet } from "../src/engine.ts";
+import { currentAddOns, activeAddOns, addOnIssues, validateAddFields } from "../src/senior.ts";
 import { buildSheet } from "../src/sheet.ts";
 import { clearValid } from "../src/goals.ts";
-import { FIX, fitAge, fixtureManifest, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
+import { FIX, fitAge, fixtureReadProduct, fixtureManifest, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
 
 const manifest = fixtureManifest();
 const plans = fixturePlans();
@@ -278,5 +279,102 @@ describe("65 岁以上稳定期断了超过 28 天", () => {
     const { p, rv, A } = path(3);
     const e = errs(ctx(p, rv.slice(0, 5), A, plus(p.segments[5].start, 30)));
     expect(e).toMatch(/超过 28 天/);
+  });
+});
+
+describe("按当天和完整轮次核对加减项", () => {
+  const t = { manifest, plans, rules, readProduct: fixtureReadProduct };
+  const setup = (item = "sit3sets") => {
+    const { p, rv, A } = path(6, undefined, { addClear: consent(START) });
+    Object.assign(A[1].raw, { doctorCleared: true, doctorDate: START });
+    const start = p.segments[8].start, current = p.segments[9].start;
+    p.addOnLog = [{ date: start, item, action: "加", why: "上一轮 12 练" }];
+    const c = ctx(p, rv.slice(0, -1), A);
+    const bundle = { ...c, reviews: Object.keys(c.reviewData).map(k => k.replace(".json", ".md")), docs: [], courses: [] };
+    return { p, c, bundle, start, current };
+  };
+
+  it("周中减项按档案当地日生效。新课、计划和旧课作废一致，回导上一周不恢复已经减掉的量", () => {
+    const { p, bundle, current } = setup();
+    const before = new Date(current + "T15:59:59Z"), after = new Date(current + "T16:00:00Z");
+    bundle.timeZone = "Asia/Shanghai";
+    p.addOnLog.push({ date: plus(current, 1), item: "sit3sets", action: "减", why: "吃力" });
+    const run = (week: number, now: Date) => {
+      const r = exportProfileCourse(bundle, t, { week, day: "A", now });
+      expect(r.issues.filter(i => i.level === "error")).toEqual([]);
+      return r.course!;
+    };
+    const sets = (course: ReturnType<typeof run>) => course.blocks.flatMap(b => b.items).find(x => x.exercise === "a65-01-sit-to-stand")?.sets;
+    const old = run(6, before);
+    expect(sets(old)).toBe(3);
+    expect(sets(run(6, after))).toBe(2);
+    expect(sets(run(5, after))).toBe(2);
+    expect(generateProfileSheet(bundle, t, { now: after }).text).toContain("现在没有加项");
+    const active = [{ name: "旧课", raw: old }];
+    expect(detectInvalidatedCourses(bundle, t, active, { now: before })).toHaveLength(0);
+    expect(detectInvalidatedCourses(bundle, t, active, { now: after })).toHaveLength(1);
+  });
+
+  it.each(["symptoms", "nearFalls", "dizzy", "falls"])("本轮重练首周保留 %s，能减不能再加", field => {
+    const { p, c, start, current } = setup();
+    p.segments[9].week = 5;
+    p.addOnLog[0].date = current;
+    expect(addOnIssues(c)).toEqual([]);
+    c.reviewData[start + "-第5周.json"][field] = field === "symptoms" ? true : 1;
+    expect(addOnIssues(c).map(i => i.message).join()).toContain("重练也不再加项");
+    p.addOnLog[0].date = start;
+    p.addOnLog.push({ date: current, item: "sit3sets", action: "减", why: "吃力" });
+    expect(addOnIssues(c)).toEqual([]);
+  });
+
+  it("本轮加项前的练习不适和摔倒事件独立生效，不能用后来才发生的事件倒查", () => {
+    const { p, c, start } = setup();
+    p.addOnLog[0].date = plus(start, 2);
+    c.sessions.push({ name: "记录", raw: { startedAt: start + "T02:00:00Z", symptoms: { chest: true } } });
+    expect(addOnIssues(c).map(i => i.message).join()).toContain("重练也不再加项");
+    c.sessions = [];
+    const fall = rec(plus(start, 3), "触发", { reasons: ["摔倒"], eventDate: start });
+    c.assessments.push(fall);
+    expect(addOnIssues(c).map(i => i.message).join()).toContain("重练也不再加项");
+    Object.assign(fall.raw, { eventDate: plus(start, 3) });
+    expect(addOnIssues(c)).toEqual([]);
+  });
+
+  it("当天加又减，改为独处也允许。不能重复减", () => {
+    const { p, c, start } = setup("step");
+    p.addOnLog[0].hadCompany = true;
+    p.addOnLog.push({ date: start, action: "减", item: "step", why: "改为独处" });
+    p.conditions.家里没有别人 = true;
+    expect(addOnIssues(c)).toEqual([]);
+    expect(activeAddOns(c, start)).toEqual([]);
+    p.addOnLog.push({ ...p.addOnLog[1] });
+    expect(addOnIssues(c).length).toBeGreaterThan(0);
+  });
+
+  it("看完医生已清零的上下台阶不用再补一条减，也能改为独处", () => {
+    const { p, c, current } = setup("step");
+    p.addOnLog[0].hadCompany = true;
+    p.conditions.家里没有别人 = true;
+    expect(addOnIssues(c).length).toBeGreaterThan(0);
+    c.assessments.push(rec(current, "触发", { reasons: ["看完医生回来"], doctorDate: current }));
+    expect(activeAddOns(c, current)).toEqual([]);
+    expect(addOnIssues(c)).toEqual([]);
+  });
+
+  it("上下台阶逐次问是否在旁，旧信封缺这项须重发。已减后改成独处，仍保留当时的事实", () => {
+    const { p, c, bundle, current } = setup("step");
+    const now = c.now;
+    const r = exportProfileCourse(bundle, t, { week: 6, day: "A", now });
+    expect(r.issues.filter(i => i.level === "error")).toEqual([]);
+    const checks = r.envelope!.checks;
+    expect(checks).toContainEqual(expect.objectContaining({ condition: "本次上下台阶陪同", recorded: null, hint: expect.stringContaining("没有或没确认就不做") }));
+    expect(generateProfileSheet(bundle, t, { now }).text).toContain("10 号上下台阶");
+    expect(detectInvalidatedCourses(bundle, t, [{ name: "旧课", raw: r.course!, checks: [] }], { now })).toHaveLength(1);
+    expect(detectInvalidatedCourses(bundle, t, [{ name: "新课", raw: r.course!, checks }], { now })).toHaveLength(0);
+    p.addOnLog[0].hadCompany = true;
+    p.addOnLog.push({ date: current, action: "减", item: "step", why: "现在独处" });
+    p.conditions.家里没有别人 = true;
+    expect(addOnIssues(c)).toEqual([]);
+    expect(currentAddOns(c, current)).toEqual([]);
   });
 });

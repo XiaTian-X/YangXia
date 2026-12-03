@@ -11,6 +11,7 @@ import {
   type ProfileDocItem,
   type SessionFile,
 } from "@yangxia/course-core";
+import { sha256Hex } from "../crypto/tokens.ts";
 import type { ProfileRowMeta } from "./lock.ts";
 
 export interface CourseDbRow {
@@ -36,6 +37,8 @@ export interface CourseDbRow {
   template_hash: string;
   motion_hashes_json: string;
   snapshot_hash: string;
+  progress_count: number | null;
+  progress_hash: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -241,7 +244,11 @@ export function loadProfileState(
     courses.push(item);
     if (r.status === "active") {
       activeCourseRows.push(r);
-      activeCourseItems.push({ ...item, rowId: r.id });
+      const log = Array.isArray(profile.progressLog) ? profile.progressLog : [];
+      // 只有前缀仍逐条吻合，才能确认这些调整在发布时已纳入。重写旧项后按原规则再查。
+      const publishedProgressCount = r.progress_count != null && r.progress_count <= log.length
+        && sha256Hex(JSON.stringify(log.slice(0, r.progress_count))) === r.progress_hash ? r.progress_count : 0;
+      activeCourseItems.push({ ...item, rowId: r.id, checks: JSON.parse(r.checks_json), publishedProgressCount });
     }
   }
 

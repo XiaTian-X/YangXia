@@ -27,6 +27,10 @@ import {
   appendProgressLogOp,
   archiveSegmentOp,
   auditProfileForMutation,
+  checkBeforeAdvance,
+  retainConditionHistory,
+  forMutation,
+  uniqueAssessmentPath,
   generatePlanSheetOp,
   nextSegmentOptionsOp,
   openNextSegmentOp,
@@ -127,6 +131,7 @@ function precheckProfilePatch(
   }
   const state = loadProfileState(db, profileId, { profile: candidate });
   if (nextTz) state.bundle.timeZone = nextTz;
+  retainConditionHistory(state.bundle, before, snap, now);
   const issues = auditProfileForMutation(state.bundle, snap, now);
   const errs = issues.filter((i) => i.level === "error");
   if (errs.length) {
@@ -816,8 +821,6 @@ const submitAssessmentTool: BusinessToolDef<{ record: Record<string, unknown>; l
       delete rawRecord.conclusion;
       const kind = String(rawRecord.kind ?? "");
       const date = String(rawRecord.date ?? "");
-      const previewPath = args.logicalPath ?? `评估/${date}-${kind}.json`;
-
       return stageOrCommit(
         tctx,
         this.name,
@@ -830,6 +833,7 @@ const submitAssessmentTool: BusinessToolDef<{ record: Record<string, unknown>; l
           const state = loadProfileState(db, pid);
           const snap = tctx.ctx.templates.current();
           const now = tctx.ctx.now();
+          const previewPath = uniqueAssessmentPath(db, pid, date, kind, args.logicalPath);
           const ev = evaluateAssessment(state.bundle, snap, kind, { name: previewPath, raw: rawRecord }, { now });
           if (ev.error) throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", ev.error);
           const errs = ev.issues.filter((i) => i.level === "error");
@@ -838,7 +842,7 @@ const submitAssessmentTool: BusinessToolDef<{ record: Record<string, unknown>; l
           const finalRecord = { ...rawRecord, conclusion: computedConclusion };
           const nextState = loadProfileState(db, pid, { extraAssessments: [{ name: previewPath, raw: finalRecord }] });
           const fullAudit = auditProfileBundle(
-            { ...nextState.bundle, courses: nextState.bundle.courses.filter((c) => c.archived) },
+            forMutation(nextState.bundle, snap, now),
             snap,
             { now },
           );
@@ -926,13 +930,14 @@ const submitWeeklyReviewTool: BusinessToolDef<{
           if (args.nextSegmentEntry) {
             candidate.segments = [...(Array.isArray(before.segments) ? before.segments : []), args.nextSegmentEntry];
           }
+          checkBeforeAdvance(db, pid, before, candidate, tctx.ctx.templates.current(), tctx.ctx.now());
           const rj: Obj = { ...args.reviewJson, schema: REVIEW_FORMAT, start: args.startDate, week: args.week };
           const state = loadProfileState(db, pid, {
             profile: candidate,
             extraReviews: [{ startDate: args.startDate, week: args.week, json: rj, md: args.reviewMd }],
           });
           const issues = auditProfileBundle(
-            { ...state.bundle, courses: state.bundle.courses.filter((c) => c.archived) },
+            forMutation(state.bundle, tctx.ctx.templates.current(), tctx.ctx.now()),
             tctx.ctx.templates.current(),
             { now: tctx.ctx.now() },
           );

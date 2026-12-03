@@ -306,4 +306,13 @@ CREATE INDEX idx_withdrawals_profile ON withdrawals(profile_id, at);
 ALTER TABLE profiles ADD COLUMN withdraw_requested_at TEXT;
 `,
   },
+  {
+    version: 6,
+    name: "006_course_progress_at_publish",
+    sql: `
+-- 只保存发布时进度日志的长度和摘要。旧课无依据，沿用原来的保守判断。
+ALTER TABLE courses ADD COLUMN progress_count INTEGER;
+ALTER TABLE courses ADD COLUMN progress_hash TEXT;
+`,
+  },
 ];

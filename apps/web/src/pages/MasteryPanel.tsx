@@ -36,13 +36,14 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
   const allYes = m.items.every((x) => values[x.key] === true);
   const noCompanion = m.companion && values.companion === false;
   const last = m.attempt >= 1 + m.maxRepeats;
-  const repeatText = last ? "第 1 周已经练满遍数：照规则进第 2 周，这一段保留培训期提示" : `第 1 周再练一遍（第 ${m.attempt + 1} 遍${m.attempt + 1 === 1 + m.maxRepeats ? "，最后一遍" : ""}）`;
+  const hold = "这一周有不适，先按成品处理。下周重练第 1 周。";
+  const repeatText = m.symptoms ? hold : last ? "第 1 周已经练满遍数：照规则进第 2 周，这一段保留培训期提示" : `第 1 周再练一遍（第 ${m.attempt + 1} 遍${m.attempt + 1 === 1 + m.maxRepeats ? "，最后一遍" : ""}）`;
   const verdict = notReady
     ? { tone: "wait", head: "还差几项没答", t: `答完四项${m.companion ? "、家人在场" : ""}才能保存`, s: "" }
     : noCompanion
       ? { tone: "no", head: "照规则会算成", t: "按没做评估算", s: repeatText }
       : allYes
-        ? { tone: "ok", head: "照规则会算成", t: "掌握", s: "复盘页可以推到第 2 周" }
+        ? { tone: m.symptoms ? "no" : "ok", head: "照规则会算成", t: "掌握", s: m.symptoms ? hold : "由周复盘核对能否推到第 2 周" }
         : { tone: "no", head: "照规则会算成", t: "没掌握", s: repeatText };
 
   return (

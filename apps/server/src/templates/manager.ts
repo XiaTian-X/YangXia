@@ -1,7 +1,6 @@
-// 模板快照只读管理器与原子热重载（先构造不可变快照校验通过再替换指针，随后逐档案独立检测作废课程）。
+// 模板快照只读管理器与原子热重载（先构造不可变快照校验通过再替换指针，在事务内复核有效课）。
 import type { DatabaseSync } from "node:sqlite";
 import {
-  detectInvalidatedCourses,
   MANIFEST_FORMAT,
   PLANS_FORMAT,
   RULES_FORMAT,
@@ -9,9 +8,8 @@ import {
 } from "@yangxia/course-core";
 import { loadTemplates, type MotionIndexEntry, type Templates } from "@yangxia/course-core/node";
 import { writeAuditLog } from "../db/audit.ts";
-import { loadProfileState } from "../db/bundle.ts";
-import { AppError, withProfileLock } from "../db/lock.ts";
-import { invalidateCourseDayInTx } from "../domain/profile-ops.ts";
+import { AppError, withTransaction } from "../db/lock.ts";
+import { invalidateAffectedCoursesInTx } from "../domain/profile-ops.ts";
 
 export interface TemplatesSnapshot extends TemplateBundle {
   version: string;
@@ -35,9 +33,15 @@ function toSnapshot(loaded: Templates, loadedAt: string): TemplatesSnapshot {
   if (!loaded.rules || loaded.rules.format !== RULES_FORMAT) {
     throw new AppError(500, "TEMPLATE_INVALID", "模板缺少合法的 rules.json");
   }
+  // 正文参与课程核对和告知版本计算，必须和训练单一起切换。重载失败时仍能读到原来的整套正文。
+  const docs = new Map(loaded.listDocs().map((name) => [name, loaded.readDoc(name)]));
+  const readDoc = (name: string) => docs.get(name.replace(/\.md$/, "")) ?? null;
+  for (const product of loaded.manifest.products) {
+    if (!readDoc(product.name)) throw new AppError(500, "TEMPLATE_INVALID", `模板缺少成品正文「${product.name}」`);
+  }
   return {
     manifest: loaded.manifest,
-    readProduct: loaded.readProduct,
+    readProduct: readDoc,
     plans: loaded.plans,
     rules: loaded.rules,
     motions: loaded.motions,
@@ -47,8 +51,8 @@ function toSnapshot(loaded: Templates, loadedAt: string): TemplatesSnapshot {
     motionIndex: loaded.motionIndex,
     motionHashes: loaded.motionHashes,
     loadedAt,
-    listDocs: loaded.listDocs,
-    readDoc: loaded.readDoc,
+    listDocs: () => [...docs.keys()],
+    readDoc,
     resolveImage: loaded.resolveImage,
   };
 }
@@ -81,76 +85,59 @@ export class TemplatesManager {
     return this.snapshot;
   }
 
-  /**
-   * 原子重载模板快照，随后逐档案独立加锁执行 detectInvalidatedCourses（避免长事务锁整库；
-   * 通过 getDb 延迟取连接，避免 await 期间发生在线恢复热替换导致持旧句柄）。
-   */
-  async reload(
-    getDb: () => DatabaseSync,
-    actor: { userId: string; sessionId: string },
-    now = new Date(),
-  ): Promise<ReloadResult> {
-    const prev = this.snapshot;
+  /** 启动、在线恢复、重载和手机取课都用当前内容复核。同号的模板也可能改过。 */
+  private checkInTx(db: DatabaseSync, pid: string, next: TemplatesSnapshot, now: Date,
+    actor?: { userId: string; sessionId: string }): number {
+    const pending = db.prepare(`SELECT 1 FROM courses WHERE profile_id = ? AND status = 'active'
+      UNION ALL SELECT 1 FROM documents WHERE profile_id = ? AND doc_type = 'plan'
+        AND archived_segment IS NULL AND readonly_legacy = 0 LIMIT 1`).get(pid, pid);
+    if (!pending) return 0;
+    const stats = { retiredSheets: 0 };
+    const count = invalidateAffectedCoursesInTx(db, pid, next, now, stats).length;
+    if (count || stats.retiredSheets) {
+      db.prepare("UPDATE profiles SET version = version + 1, updated_at = ? WHERE id = ?").run(now.toISOString(), pid);
+      writeAuditLog(db, {
+        actorUserId: actor?.userId, actorSessionId: actor?.sessionId, profileId: pid,
+        action: actor ? "courses.invalidated_by_template_reload" : "courses.invalidated_by_recheck",
+        fields: [...(count ? ["courses.status"] : []), ...(stats.retiredSheets ? ["documents.status"] : [])],
+        ruleOrReason: `templates:${next.version}`, now,
+      });
+    }
+    return count;
+  }
+
+  recheckProfile(db: DatabaseSync, profileId: string, now: Date): number {
+    return withTransaction(db, () => this.checkInTx(db, profileId, this.snapshot, now));
+  }
+
+  private checkAllInTx(db: DatabaseSync, next: TemplatesSnapshot, now: Date, actor?: { userId: string; sessionId: string }) {
+    const profiles = db.prepare("SELECT id FROM profiles").all() as { id: string }[];
+    let coursesInvalidated = 0;
+    for (const { id } of profiles) coursesInvalidated += this.checkInTx(db, id, next, now, actor);
+    return { profilesChecked: profiles.length, coursesInvalidated };
+  }
+
+  recheckAll(db: DatabaseSync, now: Date) {
+    return withTransaction(db, () => this.checkAllInTx(db, this.snapshot, now));
+  }
+
+  async reload(getDb: () => DatabaseSync, actor: { userId: string; sessionId: string }, now = new Date()): Promise<ReloadResult> {
     const next = this.customLoader
       ? await this.customLoader()
       : toSnapshot(await loadTemplates(this.explicitDir), now.toISOString());
-
-    // 校验通过后原子替换全局只读指针
-    this.snapshot = next;
-
+    // 异步加载后再取连接。逐档案提交会在中途失败时留下混用两个模板的库。
     const db = getDb();
-    const profileIds = (db.prepare("SELECT id FROM profiles").all() as { id: string }[]).map((r) => r.id);
-    let coursesInvalidated = 0;
-
-    for (const pid of profileIds) {
-      const curDb = getDb();
-      const count = withProfileLock(curDb, pid, undefined, () => {
-        const state = loadProfileState(curDb, pid);
-        if (!state.activeCourseItems.length) return 0;
-        const invalid = detectInvalidatedCourses(state.bundle, next, state.activeCourseItems, { now });
-        if (!invalid.length) return 0;
-
-        const byName = new Map(state.activeCourseItems.map((c) => [c.name, c.rowId]));
-        let hit = 0;
-        for (const inv of invalid) {
-          const rowId = byName.get(inv.name);
-          if (!rowId) continue;
-          // 拆成几部分的整天一起作废（只有一部分核对不过也一样）
-          hit += invalidateCourseDayInTx(curDb, pid, rowId, inv.reason, now.toISOString()).length;
-        }
-        if (hit > 0) {
-          curDb.prepare("UPDATE profiles SET version = version + 1, updated_at = ? WHERE id = ?").run(now.toISOString(), pid);
-          writeAuditLog(curDb, {
-            actorUserId: actor.userId,
-            actorSessionId: actor.sessionId,
-            profileId: pid,
-            action: "courses.invalidated_by_template_reload",
-            fields: ["courses.status"],
-            ruleOrReason: `templates:${next.version}`,
-            now,
-          });
-        }
-        return hit;
+    const previousVersion = this.snapshot.version;
+    const counts = withTransaction(db, () => {
+      const result = this.checkAllInTx(db, next, now, actor);
+      writeAuditLog(db, {
+        actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: null,
+        action: "templates.reload", fields: ["template_version", "template_hash"],
+        ruleOrReason: `${previousVersion}->${next.version}`, now,
       });
-      coursesInvalidated += count;
-    }
-
-    writeAuditLog(getDb(), {
-      actorUserId: actor.userId,
-      actorSessionId: actor.sessionId,
-      profileId: null,
-      action: "templates.reload",
-      fields: ["template_version", "template_hash"],
-      ruleOrReason: `${prev.version}->${next.version}`,
-      now,
+      return result;
     });
-
-    return {
-      previousVersion: prev.version,
-      version: next.version,
-      templateHash: next.templateHash,
-      profilesChecked: profileIds.length,
-      coursesInvalidated,
-    };
+    this.snapshot = next;
+    return { previousVersion, version: next.version, templateHash: next.templateHash, ...counts };
   }
 }

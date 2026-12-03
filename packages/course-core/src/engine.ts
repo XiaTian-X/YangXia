@@ -16,6 +16,7 @@ import {
   cardioText,
   checkAssessments,
   checkRecord,
+  courseTimeIssues,
   cycleEnd,
   doctorNeed,
   gap,
@@ -30,10 +31,11 @@ import { courseClips, type MotionsData } from "./figure-motion.ts";
 import { cycleGoals, goalCardioHint, goalIssues, severeObese } from "./goals.ts";
 import { checkProfileWithTemplates } from "./intake.ts";
 import type { Manifest } from "./manifest.ts";
-import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData, trainingCount } from "./plan.ts";
+import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
 import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSession } from "./profile.ts";
 import { checkProgress, checkProgressLog, progressOn, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
-import { activeAddOns, addOnIssues } from "./senior.ts";
+import { dayContext } from "./day-context.ts";
+import { currentAddOns, addOnIssues, STEP_CONDITION, STEP_HINT } from "./senior.ts";
 import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
 import { followOfPart } from "./split.ts";
 import type { Course, Issue } from "./types.ts";
@@ -57,12 +59,16 @@ export interface TemplateBundle {
 }
 
 export interface ProfileCourseItem {
+  /** 发布信封另有的练前问项，核对旧课时使用。 */
+  checks?: PreSessionCheck[];
   name: string;
   raw: Obj;
   archived?: boolean;
   archivedSegment?: number;
   /** 服务端可选：该课程导出/发布日期（YYYY-MM-DD，档案时区），供过重旧课作废判定。 */
   createdDate?: string;
+  /** 已核对与发布时相同的进度日志前缀，避免同日按降量重发后再次作废。 */
+  publishedProgressCount?: number;
   /** 服务端可选：该课程发布精确时间戳（ISO 8601），用于区分同日“先不适后重发的新课”与“发布前的迟到不适”。 */
   createdAt?: string;
 }
@@ -300,7 +306,7 @@ export function collectCourseIssues(bundle: ProfileBundle, templates: TemplateBu
   const seg = currentSegment(bundle.profile);
   const cur = (bundle.profile.segments ?? []).at(-1);
   const ctx0 = buildAssessContext(bundle, templates, { now });
-  const addOns = cur && typeof cur.start === "string" ? activeAddOns(ctx0, cur.start) : undefined;
+  const addOns = cur && typeof cur.start === "string" ? currentAddOns(ctx0, cur.start) : undefined;
   const checkCtx = (p: Obj) => ({
     manifest: templates.manifest,
     readProduct: templates.readProduct,
@@ -423,24 +429,10 @@ export function exportProfileCourse(
     return { envelope: null, course: null, follow: [], notes: [], issues: pre, preGateFailed: true };
   }
   const seg = currentSegment(bundle.profile)!;
-  // 每次轮换按练过几次算：同一天同一节课的几部分只算一次；
-  // 今天拆成几部分只练了一部分的不算（重新发布这一天时，后面几部分照样用同一个选择）
-  const todayLocal = dateInZone(now, tz);
-  const dated = bundle.sessions
-    .filter((s) => s.raw.course?.source?.day === input.day && s.raw.course?.source?.segment === seg.n)
-    .map((s) => ({ raw: s.raw, date: typeof s.raw?.startedAt === "string" ? dateInZone(new Date(s.raw.startedAt), tz) : "" }));
-  // 练习记录只带课程 id 和 source：第几部分从 id 认（id 由 source 和第几部分算出来）
-  const partOf = (x: { raw: any }) => {
-    const c = x.raw?.course;
-    return typeof c?.id === "string" && c.source ? coursePartOf(c.id, c.source) ?? undefined : undefined;
-  };
-  const todayParts = dated.filter((x) => x.date === todayLocal && (partOf(x)?.of ?? 1) > 1);
-  const halfDone = todayParts.length > 0 && new Set(todayParts.map((x) => partOf(x)!.n)).size < Math.max(...todayParts.map((x) => partOf(x)!.of));
-  const sessionsDone = trainingCount(halfDone ? dated.filter((x) => !todayParts.includes(x)) : dated);
   const half = input.half === true;
   const ctx = buildAssessContext(bundle, templates, { now });
   const wkStart = (bundle.profile.segments as any[]).filter((s) => s.n === seg.n && s.week === input.week).pop()?.start;
-  const addOns = typeof wkStart === "string" ? activeAddOns(ctx, wkStart) : undefined;
+  const { sessionsDone, addOns, training } = dayContext(ctx, input.week, input.day);
   const r = exportCourse({
     plans: templates.plans,
     rules: templates.rules,
@@ -452,10 +444,13 @@ export function exportProfileCourse(
     sessionsDone,
     half,
     addOns,
-    training: trainingExportFor(ctx, input.week),
+    training,
   });
+  if (addOns?.includes("step")) r.notes.push(STEP_HINT);
   const doc = doctorNeed(ctx);
-  if (r.course && doc.needed && !doc.ok) {
+  if (doc.needed && !doc.ok) {
+    r.follow = [];
+    r.notes = [];
     r.issues.push({ level: "error", path: "screening", message: `医生同意之前不出课程（${doc.reason}：医生同意的日期 doctorDate 要不早于 ${doc.after}）` });
   }
   const today = dateInZone(now, tz);
@@ -521,6 +516,11 @@ export function exportProfileCourse(
   const a65 = info?.age === "a65" || ownA65Ages(bundle, templates, today).length > 0;
   const checks: PreSessionCheck[] = [
     ...(a65 ? [{ kind: "fall" as const, ...FALL_CHECK }] : []),
+    ...(addOns?.includes("step") ? [{
+      kind: "condition" as const, condition: STEP_CONDITION,
+      ask: "这次做 10 号上下台阶时，是不是有家人在旁边",
+      recorded: null, conservative: false, hint: STEP_HINT, stop: "没有家人在旁边就不做上下台阶。",
+    }] : []),
     ...condChecks.map((c) => ({
       kind: "condition" as const,
       condition: c.condition,
@@ -568,8 +568,9 @@ export function detectInvalidatedCourses(
   const seg = currentSegment(bundle.profile);
   const doc = doctorNeed(ctx);
   const holdBal = balanceHold(ctx);
+  const deadline = courseTimeIssues(ctx).find(i => i.level === "error");
   const cur = (bundle.profile.segments ?? []).at(-1);
-  const addOns = cur && typeof cur.start === "string" ? activeAddOns(ctx, cur.start) : undefined;
+  const addOns = cur && typeof cur.start === "string" ? currentAddOns(ctx, cur.start) : undefined;
   const checkCtx = {
     manifest: templates.manifest,
     readProduct: templates.readProduct,
@@ -590,6 +591,14 @@ export function detectInvalidatedCourses(
       out.push({ name: c.name, courseId: cid, reason: `医生同意之前暂停训练（${doc.reason}）` });
       continue;
     }
+    if (deadline) {
+      out.push({ name: c.name, courseId: cid, reason: deadline.message });
+      continue;
+    }
+    if (c.checks && c.checks.some(x => x.kind === "condition" && x.condition === STEP_CONDITION) !== !!addOns?.includes("step")) {
+      out.push({ name: c.name, courseId: cid, reason: "上下台阶的当次陪同要求已变化，请重新发课" });
+      continue;
+    }
     if (holdBal) {
       out.push({ name: c.name, courseId: cid, reason: "65 岁以上摔倒后在医生同意前暂停训练与平衡动作" });
       continue;
@@ -601,7 +610,8 @@ export function detectInvalidatedCourses(
     if (c.createdDate && templates.plans && templates.rules) {
       const baseDate = c.createdDate;
       const baseMs = c.createdAt ? Date.parse(c.createdAt) : Number.NaN;
-      const downAfter = (bundle.profile.progressLog ?? []).some((e: any) => e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
+      const downAfter = (bundle.profile.progressLog ?? []).some((e: any, i: number) =>
+        !(e?.date === baseDate && i < (c.publishedProgressCount ?? 0)) && e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, addDays(baseDate, -1), now, tz)?.[e.move]?.[e.field] ?? Infinity))));
       const sickAfter = bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);
@@ -675,6 +685,7 @@ export function evaluateAssessment(
   const want = recordConclusion(ctx, file, product, asEntry) ?? {};
   const issues = [
     ...validateAssessment(file.raw),
+    ...(file.raw.wallSitWithoutHypertension === undefined ? [] : [{ level: "error" as const, path: "wallSitWithoutHypertension", message: "新评估按当前条件核对，不能自行标记为历史测量" }]),
     ...checkRecord(ctx, { ...file, raw: { ...file.raw, conclusion: file.raw.conclusion ?? want } }, product, asEntry),
   ];
   return { conclusion: want, issues };

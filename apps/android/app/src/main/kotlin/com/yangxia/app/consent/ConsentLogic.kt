@@ -52,8 +52,13 @@ data class ConsentStep(
     val kind: String,
     val version: String,
     val text: String,
+    val scope: String = "训练",
 ) {
-    val title: String get() = if (kind == "健康信息") "记哪些健康信息" else "安全须知"
+    val title: String get() = when {
+        scope == "菜单" -> "菜单的安全须知"
+        kind == "健康信息" -> "记哪些健康信息"
+        else -> "安全须知"
+    }
 }
 
 /** 今天页开不开：没拦、要本人在这台手机上看、等别的人（本人或监护人）确认、本人撤回了。 */
@@ -68,12 +73,23 @@ object ConsentLogic {
     private fun stepOf(s: ConsentStatusDto, i: ConsentItemDto): ConsentStep? {
         val version = i.version ?: return null
         val n = s.notices.firstOrNull { it.kind == i.kind && it.audience == i.by && it.scope == i.scope && it.version == version } ?: return null
-        return ConsentStep(i.kind, version, n.text)
+        return ConsentStep(i.kind, version, n.text, i.scope)
+    }
+
+    fun trainingOnly(s: ConsentStatusDto) = s.copy(
+        items = s.items.filter { it.scope == "训练" },
+        notices = s.notices.filter { it.scope == "训练" },
+    )
+
+    fun menuStep(s: ConsentStatusDto): ConsentStep? {
+        if (s.withdrawRequestedAt != null) return null
+        val item = s.items.firstOrNull { it.scope == "菜单" && it.kind == "风险告知" && self(it) } ?: return null
+        return stepOf(s, item)
     }
 
     /** 要在这台手机上看、确认的几条，健康信息在前。 */
     fun steps(s: ConsentStatusDto): List<ConsentStep> =
-        s.items.filter { self(it) && it.status != "齐" }.sortedBy { if (it.kind == "健康信息") 0 else 1 }.mapNotNull { stepOf(s, it) }
+        s.items.filter { it.scope == "训练" && self(it) && it.status != "齐" }.sortedBy { if (it.kind == "健康信息") 0 else 1 }.mapNotNull { stepOf(s, it) }
 
     fun gate(required: ConsentStatusDto?): TodayGate = when {
         required == null -> TodayGate.OPEN
@@ -86,7 +102,7 @@ object ConsentLogic {
 
     /** 这台手机确认不了、还缺着的：写请谁在哪确认（一条一句）。 */
     fun waiting(s: ConsentStatusDto): List<String> {
-        val left = s.items.filter { it.status != "齐" && !self(it) }
+        val left = s.items.filter { it.scope == "训练" && it.status != "齐" && !self(it) }
         val out = mutableListOf<String>()
         left.filter { it.by == "监护人" }.map { name(it) }.distinct().takeIf { it.isNotEmpty() }
             ?.let { out += "监护人的${it.joinToString("、")}：请监护人在网页「家庭与档案」里看完、确认。" }
@@ -95,7 +111,7 @@ object ConsentLogic {
             out += if (s.managed) "$what：这是你的手机，替不了本人。请本人用自己的手机（登录自己的账号，或者扫码绑定）看完；或者本人在旁边，在网页「家庭与档案」里一起看。"
             else "$what：这是你的手机，替不了孩子。请用孩子自己的手机扫码绑定，在孩子的手机上看完。"
         }
-        if (s.items.any { it.status != "齐" && it.version == null }) out += "成品里找不到《安全须知》：请管理员先把模板更新好。"
+        if (s.items.any { it.scope == "训练" && it.status != "齐" && it.version == null }) out += "成品里找不到《安全须知》：请管理员先把模板更新好。"
         return out
     }
 
@@ -112,12 +128,12 @@ object ConsentLogic {
 
     /** 这台手机要不要先看：按条目和看过的版本判，不看有没有告知文字（确认接口的回应可能不带已经齐的那几条）。 */
     fun needsLook(s: ConsentStatusDto, seen: Set<String>): Boolean {
-        val item = s.items.firstOrNull { it.kind == "风险告知" && self(it) } ?: return false
+        val item = s.items.firstOrNull { it.scope == "训练" && it.kind == "风险告知" && self(it) } ?: return false
         return item.version != null && seenKey(s.profileId, item.version) !in seen
     }
 
     fun firstLook(s: ConsentStatusDto, seen: Set<String>): FirstLook? {
-        val item = s.items.firstOrNull { it.kind == "风险告知" && self(it) } ?: return null
+        val item = s.items.firstOrNull { it.scope == "训练" && it.kind == "风险告知" && self(it) } ?: return null
         val step = stepOf(s, item) ?: return null
         if (seenKey(s.profileId, step.version) in seen) return null
         return FirstLook(step, record = s.managed || s.age == "a13", age = s.age)

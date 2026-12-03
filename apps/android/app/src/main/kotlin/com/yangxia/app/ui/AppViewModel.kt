@@ -346,8 +346,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** 设置里"再看一遍全文"。 */
     fun readConsent() {
         val s = _settingsConsent.value ?: return
+        if (s.profileId != activePid) return
         val steps = s.notices.filter { it.audience == "本人" && it.scope == "训练" }.map { ConsentStep(it.kind, it.version, it.text) }
         if (steps.isNotEmpty()) showConsent(activePid, s.age, steps, ConsentMode.READ, AppScreen.SETTINGS)
+    }
+
+    fun openMenuConsent() {
+        val s = _settingsConsent.value ?: return
+        if (s.profileId != activePid) return
+        val step = ConsentLogic.menuStep(s) ?: return
+        val read = s.items.any { it.scope == "菜单" && it.by == "本人" && it.status == "齐" }
+        showConsent(s.profileId, s.age, listOf(step), if (read) ConsentMode.READ else ConsentMode.RECORD, AppScreen.SETTINGS)
     }
 
     fun suggestLater() {
@@ -369,17 +378,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** 看完、勾上、点确认。一条一条来；告知在看过以后变了的，重新取、重新看。 */
     fun confirmConsentStep() {
         val v = _consentView.value ?: return
-        if (_busy.value) return
+        if (_busy.value || v.mode == ConsentMode.READ || v.profileId != activePid) return
         _busy.value = true
         val step = v.steps[v.index]
         viewModelScope.launch {
             clearBanner()
             runCatching {
                 if (v.mode == ConsentMode.LOCAL) repo.markSeen(v.profileId, step.version)
-                else repo.confirmConsent(v.profileId, step.kind, step.version)
+                else {
+                    val res = repo.confirmConsent(v.profileId, step.kind, step.version, step.scope)
+                    if (step.scope == "菜单" && v.profileId == activePid) _settingsConsent.value = res.status
+                }
             }.onSuccess {
+                if (_consentView.value != v || v.profileId != activePid) return@onSuccess
                 if (v.index + 1 < v.steps.size) {
                     _consentView.value = v.copy(index = v.index + 1)
+                } else if (step.scope == "菜单") {
+                    closeConsent()
+                    _message.value = "已记下你对菜单安全须知的确认"
                 } else {
                     _consentView.value = null
                     _screen.value = AppScreen.TODAY
@@ -389,10 +405,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { e ->
                 if (e is ApiHttpException && e.code == "CONSENT_CHANGED") {
-                    val fresh = runCatching { repo.fetchConsents(v.profileId)?.status }.getOrNull()
-                    val steps = fresh?.let { s -> ConsentLogic.steps(s).ifEmpty { listOfNotNull(ConsentLogic.firstLook(s, emptySet())?.step) } }.orEmpty()
-                    if (steps.isNotEmpty()) _consentView.value = v.copy(steps = steps, index = 0)
-                    _error.value = "告知刚刚变了：请重新看一遍再确认"
+                    val menu = step.scope == "菜单"
+                    val fresh = runCatching { repo.fetchConsents(v.profileId, includeMenu = menu)?.status }.getOrNull()
+                    if (_consentView.value != v || v.profileId != activePid) return@onFailure
+                    if (menu) _settingsConsent.value = fresh
+                    val steps = fresh?.let { s ->
+                        if (menu) listOfNotNull(ConsentLogic.menuStep(s))
+                        else ConsentLogic.steps(s).ifEmpty { listOfNotNull(ConsentLogic.firstLook(s, emptySet())?.step) }
+                    }.orEmpty()
+                    if (steps.isNotEmpty()) _consentView.value = v.copy(steps = steps, index = 0) else closeConsent()
+                    _error.value = "告知刚刚变了，请重新看一遍再确认"
+                } else if (e is ApiHttpException && e.code == "CONSENT_WITHDRAWN") {
+                    _settingsConsent.value = null
+                    _consentView.value = null
+                    _screen.value = AppScreen.TODAY
                 } else {
                     onFailure(e, "没记上：检查网络再试一次")
                 }
@@ -404,7 +430,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** 撤回同意：先把没传的记录传上去；传不上去的先问一句。 */
     fun withdraw(force: Boolean = false) {
         val pid = activePid
-        if (pid.isBlank()) return
+        if (pid.isBlank() || _settingsConsent.value?.profileId != pid) return
         viewModelScope.launch {
             _busy.value = true
             clearBanner()
@@ -439,7 +465,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val pid = activePid
         if (pid.isBlank()) return
         viewModelScope.launch {
-            runCatching { repo.fetchConsents(pid)?.status }.onSuccess { _settingsConsent.value = it }
+            runCatching { repo.fetchConsents(pid, includeMenu = true)?.status }.onSuccess {
+                if (pid == activePid && _screen.value == AppScreen.SETTINGS) _settingsConsent.value = it
+            }
         }
     }
 
@@ -573,10 +601,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lost()
                 } else if (report.clockSkewBlocked) {
                     _error.value = "检测到手机系统时间比服务端超前，请先校准手机系统时间后再重试同步"
+                } else if (report.lastError != null) {
+                    if (report.syncedCount > 0) _message.value = "已同步 ${report.syncedCount} 条，另有记录留在本机"
+                    _error.value = readable(report.lastError) ?: "没传上去：检查网络再试一次"
                 } else if (report.syncedCount > 0) {
                     _message.value = "已成功同步 ${report.syncedCount} 条练习记录"
-                } else if (report.lastError != null) {
-                    _error.value = readable(report.lastError) ?: "没传上去：检查网络再试一次"
                 } else {
                     _message.value = "没有待同步的离线记录"
                 }
@@ -613,7 +642,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startCourse(courseEntity: CachedCourseEntity) {
+    fun startCourse(courseEntity: CachedCourseEntity, previousSave: String? = null) {
         if (courseEntity.status != "active") {
             _error.value = "该课程已作废（${courseEntity.invalidatedReason ?: "规则变更"}），禁止开练，请刷新获取新课"
             _busy.value = false
@@ -623,13 +652,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             clearBanner()
             // 缺确认、本人撤回了、这台手机第一次练之前没看过安全须知：先看（没定的联网取一次）
+            _message.value = previousSave
             val block = repo.startBlock(courseEntity.profileId)
-            if (block != null || _creds.value == null || pendingLost) {
+            if (block != null || _creds.value == null || pendingLost || courseEntity.profileId != activePid) {
                 _busy.value = false
                 if (pendingLost) lost()
+                if (courseEntity.profileId != activePid) return@launch
                 if (_creds.value != null && _screen.value == AppScreen.TODAY && !openConsent(courseEntity.profileId)) {
-                    _error.value = if (block == YangXiaRepository.StartBlock.OLD_SERVER) "家里的服务器还是旧版，先升级服务器再练"
-                    else "这台手机第一次练之前，要联网看一遍安全须知：连上家里的服务器，点刷新再试"
+                    _error.value = when {
+                        repo.consents.value[courseEntity.profileId]?.required?.withdrawRequestedAt != null -> "已撤回同意，不能开练"
+                        block == YangXiaRepository.StartBlock.OLD_SERVER -> "家里的服务器还是旧版，先升级服务器再练"
+                        else -> "这台手机第一次练之前，要联网看一遍安全须知：连上家里的服务器，点刷新再试"
+                    }
                 }
                 return@launch
             }
@@ -648,29 +682,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _motionMetaMap.value = metaMap
 
                 // 上面等时间轴、动图的时候登录失效了：不开
-                if (_creds.value == null || pendingLost) {
+                if (_creds.value == null || pendingLost || courseEntity.profileId != activePid) {
                     if (pendingLost) lost()
                     return@runCatching
                 }
-                WorkoutPlaybackBus.startWorkout(
-                    getApplication(),
-                    WorkoutPlaybackBus.StartPayload(
-                        profileId = courseEntity.profileId,
-                        profileCode = prof?.code ?: envelope.profileCode,
-                        courseRecordId = courseEntity.courseRecordId,
-                        courseSnapshotHash = courseEntity.snapshotHash,
-                        course = envelope.course,
-                        courseJson = rawCourseJson,
-                        plan = plan,
-                        deviceVoiceVol = prefs.voiceVol,
-                        deviceCueVol = prefs.cueVol,
-                        deviceBreathVol = prefs.breathVol,
-                        deviceSoundStyle = prefs.soundStyle,
-                        forceOfflineVoice = prefs.forceOfflineVoice,
-                        vibrate = prefs.vibrate,
-                    ),
+                val payload = WorkoutPlaybackBus.StartPayload(
+                    profileId = courseEntity.profileId,
+                    profileCode = prof?.code ?: envelope.profileCode,
+                    courseRecordId = courseEntity.courseRecordId,
+                    courseSnapshotHash = courseEntity.snapshotHash,
+                    course = envelope.course,
+                    courseJson = rawCourseJson,
+                    plan = plan,
+                    deviceVoiceVol = prefs.voiceVol,
+                    deviceCueVol = prefs.cueVol,
+                    deviceBreathVol = prefs.breathVol,
+                    deviceSoundStyle = prefs.soundStyle,
+                    forceOfflineVoice = prefs.forceOfflineVoice,
+                    vibrate = prefs.vibrate,
                 )
-                _screen.value = AppScreen.WORKOUT
+                val started = repo.startIfCurrent(courseEntity) {
+                    WorkoutPlaybackBus.startWorkout(getApplication(), payload)
+                    _screen.value = AppScreen.WORKOUT
+                    // 自动续练不会停留在今天页。让上一部分的结果在播放器上也能看到。
+                    if (previousSave != null) android.widget.Toast.makeText(getApplication<Application>(), previousSave, android.widget.Toast.LENGTH_LONG).show()
+                }
+                if (!started) _error.value = "这节课现在不能练，请刷新今天的课"
             }.onFailure { e ->
                 _error.value = readable(e) ?: "无法启动跟练引擎"
             }
@@ -777,20 +814,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // 下一部分有练前确认要问（65 岁以上的摔倒一问、条件确认）：回到今天页答完再开始；没有要问的直接接着练
                 val asks = nextPart != null && partAsks(nextPart)
+                val saved = report.current.message(part?.n)
                 if (nextPart != null && !asks) {
                     // 忙的状态交给 startCourse（它算完时间轴才复位），这里不再复位，免得连点开两次
                     continuing = true
-                    startCourse(nextPart)
+                    startCourse(nextPart, previousSave = saved)
                     return@runCatching
                 }
                 // 回今天页时选中下一部分那一天（同时发了几天课的，不跳到别的一天上）
-                if (asks) _focusCourseId.value = nextPart!!.courseRecordId
-                _message.value = when {
-                    asks -> "第 ${part!!.n} 部分存好了：答完下面的练前确认，就开始第 ${part.n + 1} 部分"
-                    report.syncedCount > 0 -> "练习记录已保存并同步至服务端"
-                    report.clockSkewBlocked -> "记录已离线保存，但手机时间超前导致同步被拒，请先校准系统时间"
-                    else -> "记录已离线保存，待联网后自动补传"
-                }
+                if (asks) _focusCourseId.value = nextPart.courseRecordId
+                _message.value = saved + if (asks) "。答完下面的练前确认，就开始第 ${part!!.n + 1} 部分" else ""
                 runCatching { repo.refreshTodayForProfile(st.profileId) }
             }.onFailure { e ->
                 _error.value = readable(e) ?: "保存练习记录失败"

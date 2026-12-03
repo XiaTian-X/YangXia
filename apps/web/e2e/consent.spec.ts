@@ -189,9 +189,41 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await pick(page, "夏老");
     await expect(page.getByText("夏老 2026-11-02 撤回了同意")).toBeVisible();
     await expect(page.locator(".grid-3 .card", { hasText: "夏老" })).toContainText("本人撤回了，等删除");
+    // 详情失败时不能把刚刚选中的另一份档案表单保存给夏老。
+    await pick(page, "小夏");
+    await expect(page.getByRole("heading", { name: "小夏 的设置" })).toBeVisible();
+    const detail = /\/api\/profiles\/[^/?]+$/;
+    await page.route(detail, (r) => r.fulfill({ status: 503, json: { message: "测试切换加载失败" } }), { times: 1 });
+    await pick(page, "夏老");
+    await expect(page.getByRole("button", { name: "重新加载档案" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "保存设置" })).toHaveCount(0);
+    await page.getByRole("button", { name: "重新加载档案" }).click();
+    await expect(page.getByRole("heading", { name: "夏老 的设置" })).toBeVisible();
+    // 慢响应乱序。让小夏的详情在切回夏老并加载完成后才到。
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    let received!: () => void;
+    const waiting = new Promise<void>((resolve) => { received = resolve; });
+    await page.route(detail, async (route) => {
+      received();
+      await delayed;
+      await route.continue();
+    }, { times: 1 });
+    await pick(page, "小夏");
+    await waiting;
+    await pick(page, "夏老");
+    await expect(page.getByRole("heading", { name: "夏老 的设置" })).toBeVisible();
+    const delivered = page.waitForResponse((r) => detail.test(r.url()));
+    release();
+    await delivered;
+    await expect(page.getByRole("heading", { name: "夏老 的设置" })).toBeVisible();
+    await page.route("**/withdraw/preview", (r) => r.fulfill({ status: 503, json: { message: "预览失败" } }), { times: 1 });
     await page.getByRole("button", { name: "删除这份档案" }).click();
+    await expect(page.locator("#wd-code")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "删除，不能恢复" })).toBeDisabled();
+    await page.getByRole("button", { name: "重新读取删除范围" }).click();
     await expect(page.getByRole("heading", { name: "撤回并删除「夏老」" })).toBeVisible();
-    await expect(page.getByText("扫码绑定的手机（1 台）马上失效")).toBeVisible();
+    await expect(page.getByText("扫码绑定的手机（1 台）绑定失效")).toBeVisible();
     await expect(page.getByText(/到期清掉（最多 2 天；/)).toBeVisible();
     const del = page.getByRole("button", { name: "删除，不能恢复" });
     await expect(del).toBeDisabled();
@@ -201,6 +233,11 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await overflow(page)).toBe(false);
     await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator("#wd-code").fill("夏老");
+    await page.route("**/withdraw", (r) => r.fulfill({ status: 409, json: { code: "WITHDRAW_PREVIEW_CHANGED", message: "范围变化" } }), { times: 1 });
+    await del.click();
+    await expect(page.locator("#wd-code")).toHaveValue("");
+    await expect(del).toBeDisabled();
     await page.locator("#wd-code").fill("夏老");
     await del.click();
     await expect(page.getByText(/已经删除「夏老」。绑定的手机已经失效/)).toBeVisible();

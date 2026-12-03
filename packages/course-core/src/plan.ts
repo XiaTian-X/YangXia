@@ -124,6 +124,7 @@ export interface AddOnDef {
   number?: number;
   group?: string;
   requires?: { name: string; value: boolean };
+  requiresEachTime?: string;
   quotes: { section: string; text: string }[];
   note: string;
 }
@@ -514,6 +515,10 @@ export function exportCourse(input: ExportInput): ExportResult {
     }
     if (move.startsWith("（")) {
       follow({ name: move.slice(1, -1), reason: r.export.ok ? "不在动作索引里" : r.export.reason });
+      continue;
+    }
+    if (move === "pike-pushup" && profile.conditions?.["高血压"] !== false) {
+      err("templates", "这份训练单缺少高血压或没确认时的替换，请更新模板后重试");
       continue;
     }
     if (!r.export.ok) {

@@ -199,6 +199,15 @@ describe("engine.ts 存储无关核心引擎", () => {
     const active = [{ name: "课程/第1段-第1周-A日.json", raw: exp.course!, createdDate: "2026-11-02" }];
     expect(detectInvalidatedCourses(bundle, t, active, { now })).toEqual([]);
 
+    // 同日先减量再发布，不应一取课就作废。发布后又减或旧库缺少依据仍拦。
+    const down = { date: "2026-11-02", move: "pushup", field: "level", to: 1, rule: "减量" };
+    const changed = { ...bundle, profile: { ...bundle.profile, progressLog: [down] } };
+    const republished = [{ ...active[0], publishedProgressCount: 1 }];
+    expect(detectInvalidatedCourses(changed, t, republished, { now })).toEqual([]);
+    expect(detectInvalidatedCourses(changed, t, active, { now })).toHaveLength(1);
+    changed.profile.progressLog.push(down);
+    expect(detectInvalidatedCourses(changed, t, republished, { now })).toHaveLength(1);
+
     // 2. 导出后新增不适 → 强制作废
     const sickBundle: ProfileBundle = {
       ...bundle,

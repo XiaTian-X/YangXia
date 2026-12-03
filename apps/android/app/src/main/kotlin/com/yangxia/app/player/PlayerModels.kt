@@ -325,6 +325,13 @@ data class PreSessionCheckDto(
         else -> answer != null && recorded != null && conservative != null && recorded != conservative && answer != recorded
     }
 
+    /** 每次单独问陪同，回答不写进档案，缺陪同只跳过文字项。 */
+    fun conditionHint(): String {
+        if (condition == "本次上下台阶陪同") return hint ?: "每次都要家人在旁边，没有就不做上下台阶。"
+        val rec = when (recorded) { true -> "是"; false -> "否"; null -> "没确认（按保守版本）" }
+        return "档案记的是：$rec。${hint ?: "和档案记的不一样时，照成品原文换做法"}"
+    }
+
     companion object {
         /** 迁移之前发的课没带练前确认：65 岁以上照样每次问摔倒（和核心库 FALL_CHECK 同一句）。 */
         val FALL_FALLBACK = PreSessionCheckDto(

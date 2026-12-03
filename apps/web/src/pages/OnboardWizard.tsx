@@ -464,6 +464,19 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                     </div>
                   ))}
                 </div>
+                {form.age === "a40" && (
+                  <div class="qrow">
+                    <span class="q">医生有没有说过你骨量低或者骨质疏松</span>
+                    <Pills label="骨量低或骨质疏松" value={answers.conditions?.骨质疏松 === true ? "是" : answers.conditions?.骨质疏松 === false ? "否" : "没确认"}
+                      options={[{ value: "是", label: "是" }, { value: "否", label: "否" }, { value: "没确认", label: "没确认" }]}
+                      onChange={(x) => {
+                        const next = { ...(answers.conditions ?? {}) };
+                        if (x === "没确认") delete next.骨质疏松; else next.骨质疏松 = x === "是";
+                        set({ conditions: next });
+                      }} />
+                    <div class="muted">没确认时，动作按保守版本安排。</div>
+                  </div>
+                )}
                 {form.blocked ? <div class="notice danger">{form.blocked}：不建档。</div>
                   : !form.screeningOutcome ? <div class="notice plain">还有 {form.screening.items.filter((x) => !answers.screening?.[x]).length} 项没答：逐项答完才有结论。</div>
                   : <div class={`notice ${needDoctor ? "warn" : "ok"}`}>{form.screeningOutcome.message}</div>}
@@ -486,7 +499,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
               <>
                 <div><div class="eyebrow2">第 7 步</div><h2>训练条件和器材</h2><div class="muted">只问这份成品用得到的；没确认的照规则按保守版导出</div></div>
                 {form.conditions.length === 0 && <div class="notice plain">这份成品不用问训练条件。</div>}
-                {form.conditions.map((c) => {
+                {form.conditions.filter(c => form.age !== "a40" || c.name !== "骨质疏松").map((c) => {
                   const v = answers.conditions?.[c.name];
                   return (
                     <div class="qbox" key={c.name} style={{ padding: "14px 16px" }}>

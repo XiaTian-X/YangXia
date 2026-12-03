@@ -1,16 +1,13 @@
 // 服务端集成测试助手：内存 SQLite + 低成本测试 scrypt + 可注入时钟 + 真模板/离线样例自动加载。
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSESS_FORMAT,
   PROFILE_FORMAT,
   type Manifest,
-  type MotionsData,
-  type PlansData,
   requiredConsents,
-  type RulesData,
   healthVersion,
 } from "@yangxia/course-core";
 import { templatesDir } from "@yangxia/course-core/node";
@@ -26,50 +23,17 @@ import type { ProfileRowMeta } from "../src/db/lock.ts";
 import { consentContext } from "../src/domain/consent-ops.ts";
 import { TemplatesManager, type TemplatesSnapshot } from "../src/templates/manager.ts";
 
-const REPO_ROOT = new URL("../../../", import.meta.url).pathname;
-const FIX = join(REPO_ROOT, "contracts", "fixtures");
+import { fixtureTemplateDir } from "./fixture-templates.ts";
 
 export const FAST_SCRYPT = { N: 1024, r: 8, p: 1, keylen: 64 };
 /** 测试服务端的首次初始化口令（生产环境由启动时生成、写日志和数据目录）。 */
 export const TEST_SETUP_CODE = "TEST-SETU-PCOD";
 
-function loadFixtureSnapshot(): TemplatesSnapshot {
-  const manifest = JSON.parse(readFileSync(join(FIX, "manifest.json"), "utf8")) as Manifest;
-  const plans = JSON.parse(readFileSync(join(FIX, "data", "plans.json"), "utf8")) as PlansData;
-  const rules = JSON.parse(readFileSync(join(FIX, "data", "rules.json"), "utf8")) as RulesData;
-  const motions = JSON.parse(readFileSync(join(FIX, "data", "motions.json"), "utf8")) as MotionsData;
-  const motionIndex = Object.fromEntries(
-    Object.entries(motions.clips).map(([id, clip]) => [id, { id, clip, hash: `fix-${id}`, sizeBytes: JSON.stringify(clip).length }]),
-  );
-  const motionHashes = Object.fromEntries(Object.keys(motions.clips).map((id) => [id, `fix-${id}`]));
-  return {
-    manifest,
-    plans,
-    rules,
-    motions,
-    readProduct: () => null,
-    version: manifest.version,
-    dir: FIX,
-    templateHash: "fixture-template-hash",
-    motionIndex,
-    motionHashes,
-    loadedAt: new Date().toISOString(),
-    listDocs: () => [],
-    readDoc: () => null,
-    resolveImage: () => null,
-  };
-}
-
 let cachedRealManager: TemplatesSnapshot | null = null;
-async function getSnapshot(preferReal = true): Promise<TemplatesSnapshot> {
-  if (preferReal && (await templatesDir())) {
-    if (!cachedRealManager) {
-      const mgr = await TemplatesManager.create();
-      cachedRealManager = mgr.current();
-    }
-    return cachedRealManager;
-  }
-  return loadFixtureSnapshot();
+async function getSnapshot(tempDir: string): Promise<TemplatesSnapshot> {
+  if (!(await templatesDir())) return (await TemplatesManager.create(fixtureTemplateDir(tempDir))).current();
+  cachedRealManager ??= (await TemplatesManager.create()).current();
+  return cachedRealManager;
 }
 
 export interface TestResponse extends Response {
@@ -129,8 +93,8 @@ export async function createTestServer(opts: {
   const db = openDatabase(dbPath);
   let curNow = opts.now ?? new Date("2026-11-02T03:00:00.000Z");
 
-  const snap = await getSnapshot(true);
-  const templates = new TemplatesManager(snap, { customLoader: opts.customReloadLoader });
+  const snap = await getSnapshot(tempDir);
+  const templates = new TemplatesManager(snap, { explicitDir: snap.dir, customLoader: opts.customReloadLoader });
 
   const config: ServerConfig = {
     host: "127.0.0.1",
