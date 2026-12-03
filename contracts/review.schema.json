@@ -31,6 +31,11 @@
       "minimum": 0,
       "description": "这一周练了几次（不能少于这一周的练习记录数）"
     },
+    "minimumTrainings": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "总训练中最低可行的次数。不能超过总次数或少于实际记录，不计进阶。"
+    },
     "checkinDays": {
       "type": "integer",
       "minimum": 0,

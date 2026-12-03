@@ -1,6 +1,7 @@
 // 65 岁以上稳定期（v4 阶段 6b）：加一项。起始期"下一轮的方向"那一条"想加量先问医生，医生同意的话，一次只加一项"：
 // 医生同意（addClear）以后，一轮的第 1 周最多加一项（addOnLog），训练单不动、导出时按 rules.stable.addOns 改坐站起的上限或组数。
 // 设计值 A65_ADD_ONE、A65_ADD_REPS、A65_ADD_CLEAR；摔倒、头晕的轮末处理在 assess.ts（A65_STABLE_FALL）。
+import { adverseDays } from "./day-profile.ts";
 import { type AssessContext, assessRules, cycleHold, param, productInfo } from "./assess.ts";
 import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
 import { clearValid } from "./goals.ts";
@@ -98,6 +99,7 @@ function troubleThisRound(ctx: AssessContext, entry: SegmentEntry, day: string, 
     return between(addDays(s.start, 6)) && !!rv && (rv.symptoms === true || rv.falls > 0 || rv.nearFalls > 0 || rv.dizzy > 0);
   })) return true;
   const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
+  if (adverseDays(ctx.dayEvents).some(e => between(e.date))) return true;
   if (ctx.sessions.some(({ raw: r }) => (r?.symptoms?.pain || r?.symptoms?.dizzy || r?.symptoms?.chest)
     && Number.isFinite(Date.parse(r.startedAt)) && between(dateInZone(new Date(r.startedAt), tz)))) return true;
   return ctx.assessments.some(a => hasReason(a, "摔倒") &&
@@ -131,7 +133,7 @@ function prevRound(ctx: AssessContext, k: number): { trainings: number; trouble:
     const rv = ctx.reviewData[reviewDataName(last)];
     if (!rv) { missing = true; continue; }
     const cap = ar ? param(ar.assess, "每周排的训练", famOf(ctx, last) ?? "")?.number ?? Infinity : Infinity;
-    trainings += Math.min(rv.trainings ?? 0, cap);
+    trainings += Math.min(Math.max(0, (rv.trainings ?? 0) - (rv.minimumTrainings ?? 0)), cap);
   }
   return { trainings, trouble, missing };
 }

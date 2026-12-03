@@ -1,0 +1,14 @@
+{
+  "schema": "yangxia.day/1",
+  "id": "sample-day",
+  "date": "2026-11-02",
+  "symptoms": {
+    "pain": false,
+    "dizzy": false,
+    "chest": false
+  },
+  "decision": "按非训练日过",
+  "relax": [
+    "walk"
+  ]
+}

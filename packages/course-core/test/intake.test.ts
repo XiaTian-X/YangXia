@@ -31,7 +31,7 @@ describe("档案和模板核对", () => {
   it("合格样例没有错误", () => expect(errs(P())).toEqual([]));
 
   const bad: [string, (p: Record<string, any>) => void, RegExp][] = [
-    ["筛查一项没答", (p) => (p.screening.answers = []), /少答了 8 项/],
+    ["筛查一项没答", (p) => (p.screening.answers = []), /少答了 12 项/],
     ["筛查少答一项", (p) => p.screening.answers.pop(), /少答了 1 项/],
     ["筛查改了原话", (p) => (p.screening.answers[0].item += "？"), /不是 a18 筛查项的原话/],
     ["筛查重复", (p) => p.screening.answers.push(clone(p.screening.answers[0])), /重复/],

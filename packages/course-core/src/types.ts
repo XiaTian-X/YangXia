@@ -69,6 +69,7 @@ export interface CourseSource {
   picks?: Record<string, string>;
   /** 半量课（中断、生病回来的第一次）：组数、轮数减半向上取整，不当加量依据。 */
   half?: true;
+  variant?: string;
 }
 
 export interface Course {

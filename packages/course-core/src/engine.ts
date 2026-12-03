@@ -4,6 +4,8 @@
 // - exportProfileCourse：门禁校验 + 导出 + 组装 CourseDeliveryEnvelope（含 follow、notes、动图哈希与免责声明）
 // - detectInvalidatedCourses：判定因不适、降量、摔倒、医生门禁、换段或模板变更而作废的活跃课程
 // - generateProfileSheet / evaluateAssessment / prepareSessionImport：计划单、评估重算与练习记录导入核对
+import { adverseDays, weekDaySummary, dayRecordIssues, daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
+import { hasSymptoms } from "./day.ts";
 import { trainingExportFor, trainingIssues } from "./training.ts";
 import {
   ASSESS_FORMAT,
@@ -86,6 +88,10 @@ export interface ProfileDocItem {
 }
 
 export interface ProfileBundle {
+  dayEvents?: import('./day.ts').DayEvent[];
+  completedRecoveryIds?: string[];
+  clearedMedicalIds?: string[];
+  dayConflict?: boolean;
   profile: Obj;
   timeZone?: string;
   sessions: SessionFile[];
@@ -105,6 +111,7 @@ export interface ProfileBundle {
  * - condition：训练单写了"每次练之前确认"的条件（规则层 per_session）；当天和档案记的不一样，照 hint 换做法。
  */
 export type PreSessionCheck =
+  | { kind: "readiness"; ask: string }
   | { kind: "fall"; ask: string; stop: string }
   | {
       kind: "condition";
@@ -192,13 +199,26 @@ export function reviewNamesOf(bundle: ProfileBundle): string[] {
 
 export function buildAssessContext(bundle: ProfileBundle, templates: TemplateBundle, opts?: { now?: Date }): AssessContext {
   const timeZone = resolveTimeZone(bundle.timeZone, bundle.profile);
+  // 迟到的不适和最低可行记录立即参与重算。仍核对原复盘，不能静默覆盖使用者的文件。
+  const reviewData = { ...bundle.reviewData };
+  if (bundle.dayEvents?.length || bundle.sessions.some(s => s.raw?.course?.source?.variant)) {
+    for (const [name, old] of Object.entries(reviewData)) {
+      if (typeof old?.start !== "string" || !Number.isFinite(Date.parse(old.start))) continue;
+      const w = weekDaySummary(bundle, old.start);
+      const rv = reviewData[name] = { ...old };
+      if (hasSymptoms(w.symptoms)) rv.symptoms = true;
+      if (w.minimumTrainings > (rv.minimumTrainings ?? 0)) rv.minimumTrainings = w.minimumTrainings;
+      if (bundle.profile.age === "a65") for (const k of ["falls", "nearFalls", "dizzy"] as const) if (w[k] > (rv[k] ?? 0)) rv[k] = w[k];
+    }
+  }
   return {
     profile: bundle.profile,
     manifest: templates.manifest,
     plans: templates.plans,
     rules: templates.rules,
     sessions: bundle.sessions,
-    reviewData: bundle.reviewData,
+    dayEvents: bundle.dayEvents,
+    reviewData,
     assessments: bundle.assessments,
     now: opts?.now,
     timeZone,
@@ -261,9 +281,9 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   const reviews = reviewNamesOf(bundle);
   const ctx = buildAssessContext(bundle, templates, { now });
-  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz)];
+  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents)];
   if (templates.plans && templates.rules) {
-    out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz)
+    out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));
   } else {
     out.push({ level: "warning", path: "档案.json", message: "模板还没有训练单（dist/data/）：个人进度没核对，先更新模板" });
@@ -342,11 +362,11 @@ export function collectCourseIssues(bundle: ProfileBundle, templates: TemplateBu
       const hit = earlier.find((e) => !checkCourse(c.raw, checkCtx({ ...bundle.profile, progress: e.progress })).some((i) => i.level === "error"));
       const downAfter = hit && (bundle.profile.progressLog ?? []).some((e: any) => e?.date > hit.day && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, hit.day, now, tz)?.[e.move]?.[e.field] ?? Infinity))));
-      const sickAfter = hit && bundle.sessions.some((s) => {
+      const sickAfter = hit && (adverseDays(bundle.dayEvents).some(e => e.date >= hit.day) || bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);
         return !Number.isNaN(st) && dateInZone(new Date(st), tz) >= hit.day
           && !!(s.raw?.symptoms?.pain || s.raw?.symptoms?.dizzy || s.raw?.symptoms?.chest);
-      });
+      }));
       if (hit && (downAfter || sickAfter)) {
         out.push({ level: "error", path: c.name, message: `这份课程是按 ${hit.day} 的进度导出的，之后${sickAfter ? "有过疼痛、头晕或胸闷" : "进度往下调过"}：旧课程比现在重，连同对应的课程包一起删掉，或者重新导出` });
         continue;
@@ -369,6 +389,7 @@ export function auditProfileBundle(bundle: ProfileBundle, templates: TemplateBun
   return [
     ...inProfile(validateProfile(bundle.profile, { now, timeZone: tz })),
     ...inProfile(checkProfileWithTemplates(bundle.profile, templates.manifest)),
+    ...dayRecordIssues(bundle, dateInZone(now, tz)),
     ...collectArchiveIssues(bundle),
     ...collectRecordIssues(bundle, templates, { now }),
     ...collectDocumentIssues(bundle, templates, { now }),
@@ -385,6 +406,7 @@ export function preExportErrors(bundle: ProfileBundle, templates: TemplateBundle
   return [
     ...validateProfile(bundle.profile, { now, timeZone: tz }).map((i) => ({ ...i, path: `档案.json ${i.path}` })),
     ...checkProfileWithTemplates(bundle.profile, templates.manifest).map((i) => ({ ...i, path: `档案.json ${i.path}` })),
+    ...daySafetyIssues(bundle, templates, dateInZone(now, tz)),
     ...collectArchiveIssues(bundle),
     ...collectProgressIssues(bundle, templates, { now }),
     ...collectRecordIssues(bundle, templates, { now }),
@@ -392,6 +414,7 @@ export function preExportErrors(bundle: ProfileBundle, templates: TemplateBundle
 }
 
 export interface ExportProfileCourseInput {
+  variant?: string;
   week: number;
   day: string;
   picks?: Record<string, string>;
@@ -412,7 +435,15 @@ export interface ExportProfileCourseResult {
   preGateFailed: boolean;
 }
 
-/** 门禁校验 + 导出一天课程 + 组装完整交付信封（含 follow、notes、动图片段哈希与免责声明）。 */
+/** 当前档案能独立发布的附加版本，纯文字和未满足前提的版本都不在内。 */
+export function availableCourseVariants(bundle: ProfileBundle, templates: TemplateBundle, input: ExportProfileCourseInput): string[] {
+  const product = currentSegment(bundle.profile)?.product;
+  if (!product || input.half) return [];
+  const spec = readinessFor(templates, product);
+  return (spec?.variants ?? []).filter(v => (!v.day || v.day === input.day) && !!exportProfileCourse(bundle, templates, { ...input, variant: v.id }).course).map(v => v.id);
+}
+
+/** 门禁校验、导出一天课程、组装完整交付信封。 */
 export function exportProfileCourse(
   bundle: ProfileBundle,
   templates: TemplateBundle,
@@ -427,6 +458,8 @@ export function exportProfileCourse(
     };
   }
   const pre = preExportErrors(bundle, templates, { now });
+  const dayState = profileDayState(bundle, templates, dateInZone(now, tz));
+  if (dayState.recoveries.length && !input.half) pre.push({ level: "error", path: "当天状态", message: "病后第一次只用半量，先核对恢复条件" });
   if (pre.length) {
     return { envelope: null, course: null, follow: [], notes: [], issues: pre, preGateFailed: true };
   }
@@ -443,6 +476,7 @@ export function exportProfileCourse(
     day: input.day,
     picks: input.picks,
     sessionsDone,
+    variant: input.variant,
     half,
     addOns,
     training,
@@ -494,7 +528,7 @@ export function exportProfileCourse(
     return out;
   };
   const a65 = info?.age === "a65" || ownA65Ages(bundle, templates, today).length > 0;
-  const instructions = deliveryInstructions(templates.manifest, r, courses, a65, addOns);
+  const instructions = deliveryInstructions(templates, r, courses, a65, addOns);
   const envelopes: CourseDeliveryEnvelope[] = courses.map((c, k) => ({
     schema: DELIVERY_FORMAT,
     course: c,
@@ -519,7 +553,8 @@ function weeklyNotes(ctx: AssessContext, week: number, today: string, addOns?: s
   return [...(addOns?.includes("step") ? [STEP_HINT] : []), ...(cm ? [cardioText(cm)] : []), ...(goal ? [goal] : [])];
 }
 
-function deliveryInstructions(manifest: Manifest, r: ExportResult, courses: Course[], a65: boolean, addOns?: string[]) {
+function deliveryInstructions(templates: TemplateBundle, r: ExportResult, courses: Course[], a65: boolean, addOns?: string[]) {
+  const { manifest } = templates;
   // 交给网页、手机的信封：动作编号换成中文名，命令行说法换成界面说法（命令行导出照旧）
   const ids = manifest.exercises.map((e) => e.id).sort((a, b) => b.length - a.length);
   const named = (s: string) => {
@@ -551,6 +586,7 @@ function deliveryInstructions(manifest: Manifest, r: ExportResult, courses: Cour
     })),
   ];
   // 拆成几部分的：照成品做的几项照原顺序放进对应的那一部分（和计划单同一个分法），手机上每部分只列自己的
+  if (readinessFor(templates, courses[0].source.product)) checks.push({ kind: "readiness", ask: "今天的状态适合这次训练吗" });
   const notes = r.notes.filter(n => !checkLines.has(n)).map(named);
   return courses.map((_, k) => ({
     follow: (courses.length > 1 ? followOfPart(r.follow, courses, k) : r.follow).map(f => ({ name: named(f.name), reason: named(f.reason) })),
@@ -601,6 +637,8 @@ export function detectInvalidatedCourses(
     timeZone: tz,
   };
 
+  const dayState = profileDayState(bundle, templates, today);
+  const eventProblem = dayState.medicalIds.length || dayState.fallIds.length || dayState.recoveries.some(r => r.kind === "senior");
   let currentNotes: string[] | undefined;
   for (const c of activeCourses) {
     if (c.archived) continue;
@@ -612,6 +650,10 @@ export function detectInvalidatedCourses(
     }
     if (deadline) {
       out.push({ name: c.name, courseId: cid, reason: deadline.message });
+      continue;
+    }
+    if (eventProblem || (dayState.recoveries.length && !src.half)) {
+      out.push({ name: c.name, courseId: cid, reason: eventProblem ? "先问医生并核对本次限制" : "病后第一次只用半量" });
       continue;
     }
     if (interruption?.long && !src.half) {
@@ -632,7 +674,7 @@ export function detectInvalidatedCourses(
       const downAfter = (bundle.profile.progressLog ?? []).some((e: any, i: number) =>
         !(e?.date === baseDate && i < (c.publishedProgressCount ?? 0)) && e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, addDays(baseDate, -1), now, tz)?.[e.move]?.[e.field] ?? Infinity))));
-      const sickAfter = bundle.sessions.some((s) => {
+      const sickAfter = adverseDays(bundle.dayEvents).some(e => e.date > baseDate) || bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);
         if (Number.isNaN(st)) return false;
         const isSick = !!(s.raw?.symptoms?.pain || s.raw?.symptoms?.dizzy || s.raw?.symptoms?.chest);
@@ -653,7 +695,7 @@ export function detectInvalidatedCourses(
         if (!seg || !(c.checks || c.notes || c.follow)) return [];
         currentNotes ??= weeklyNotes(ctx, seg.week, today, addOns);
         const r = { ...full, notes: [...full.notes, ...currentNotes] };
-        const expected = deliveryInstructions(templates.manifest, r, courses, a65, addOns)[partIndex];
+        const expected = deliveryInstructions(templates, r, courses, a65, addOns)[partIndex];
         // 普通中断提醒会随天数变化，不因此作废。长时间中断的硬限制在上面单独检查。
         const notes = c.notes?.filter(n => !n.startsWith("最后一次训练是 ") && !n.startsWith("没有发现中断："));
         if ((notes && !sameJson(notes, expected.notes)) ||
@@ -701,6 +743,7 @@ export function evaluateAssessment(
   file: AssessFile,
   opts?: { product?: string; now?: Date },
 ): { conclusion: Record<string, unknown> | null; issues: Issue[]; error?: string } {
+  if (bundle.dayConflict && kind !== "触发") return { conclusion: null, issues: [], error: "先核对同日重复开练" };
   const ar = assessRules(templates.rules);
   if (!ar) return { conclusion: null, issues: [], error: "模板还没有评估规则（rules.json 的 assess）" };
   if (!["入门", "段末", "周期末", "触发", "培训"].includes(kind)) return { conclusion: null, issues: [], error: "种类写 入门 / 段末 / 周期末 / 触发 / 培训" };
@@ -736,7 +779,7 @@ export function inspectEndSummary(bundle: ProfileBundle, templates: TemplateBund
     const info = productInfo(templates.manifest, seg.product);
     if (!info) return null;
     const n = seg.week === 4 || seg.n === 1 ? seg.n : seg.n - 1;
-    return { segment: n, summary: segmentEnd(bundle.profile, n, bundle.reviewData, ar, info.code) };
+    return { segment: n, summary: segmentEnd(bundle.profile, n, ctx.reviewData, ar, info.code) };
   }
   const segs = bundle.profile.segments as any[];
   const stableNs = [...new Set(segs.filter((x) => x.phase === "稳定").map((x) => x.n))] as number[];

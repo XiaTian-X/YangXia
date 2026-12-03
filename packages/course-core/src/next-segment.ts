@@ -12,6 +12,7 @@ import {
   productInfo,
   segmentEnd,
 } from "./assess.ts";
+import { isRecoveryTrigger, profileDayState } from "./day-profile.ts";
 import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
 import { auditProfileBundle, buildAssessContext, type ProfileBundle, reviewNamesOf, type TemplateBundle } from "./engine.ts";
 import { GOAL_REVERT } from "./goals.ts";
@@ -29,7 +30,8 @@ export type NextOptionId =
   | "enter-stable-maintain"
   | "cycle-continue"
   | "cycle-continue-maintain"
-  | "cycle-back";
+  | "cycle-back"
+  | "senior-restart";
 
 export interface NextSegmentOption {
   id: NextOptionId;
@@ -67,7 +69,7 @@ export interface NextSegmentOptions {
   message: string;
   /** 刚练完的那一段。 */
   segment: number | null;
-  basis: { assessment: string; kind: "段末" | "周期末"; date: string; result: string; quotes: string[] } | null;
+  basis: { assessment: string; kind: "段末" | "周期末" | "触发"; date: string; result: string; quotes: string[] } | null;
   blocked: { reason: string; issues: Issue[] } | null;
   options: NextSegmentOption[];
   start: { earliest: string; latest: string; suggested: string } | null;
@@ -140,6 +142,49 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   const segment = last.n;
   const info = productInfo(templates.manifest, last.product);
   if (!info) return empty("blocked", `模板里没有成品「${last.product}」`, { segment });
+  const day = dateInZone(now, resolveTimeZone(bundle.timeZone, p));
+  const state = profileDayState(bundle, templates, day);
+  if (state.conflict || state.pendingIds.length) return empty("blocked", "先核对重复开练或补完安全问题", { segment });
+  if (state.medicalIds.length) return empty("doctor", "先问医生并完成本次限制的核对", { segment });
+  if (state.fallIds.length) return empty("doctor", "先问医生并做摔倒触发评估", { segment });
+  const sick = state.recoveries.filter(x => x.kind === "senior");
+  if (info.age === "a65" && sick.length) {
+    const first = ss.find(s => s.n === segment)!;
+    const trigger = bundle.assessments.filter(a => a.raw?.date >= first.start &&
+      sick.every(e => isRecoveryTrigger(a.raw, "生病住院", e.date, day))).sort((a, b) => String(b.raw.date).localeCompare(a.raw.date))[0];
+    if (!trigger) return empty("doctor", "生病后先问医生，照实完成生病住院触发评估、医生同意和跌倒自查", { segment });
+    const product = familyProduct(templates, info.code, "起始");
+    if (!product) return empty("blocked", "找不到同一年龄和场地的起始期成品", { segment });
+    const earliest = later(addDays(last.start, 7), String(trigger.raw.date), day);
+    const latest = addDays(day, 1);
+    if (earliest > latest) return empty("wait", "本周结束后先复盘，再从起始期第一周开始", { segment, waitUntil: earliest });
+    if (!reviewNamesOf(bundle).includes(reviewName(last)) || !bundle.reviewData[reviewDataName(last)]) return empty("needReview", "请先完成本周复盘", { segment });
+    const ctx = buildAssessContext(bundle, templates, { now });
+    const start = opts.start ?? earliest;
+    const entry: Obj = { n: segment + 1, type: stable ? "标准" : last.type, week: 1, start, product };
+    if (!stable) {
+      entry.restart = "评估/" + trigger.name.split("/").pop();
+      if ((first as Obj).habitTargets) entry.habitTargets = (first as Obj).habitTargets;
+    }
+    // 正好到了段末或周期末时，原有评估仍须完成，减量结论保留。
+    if (last.week === lastWeek) {
+      const end = lastEndRecord(bundle.assessments, stable ? "周期末" : "段末", segment);
+      if (!end) return empty("needAssessment", "已到这一段的最后一周，请先做段末或周期末评估", { segment });
+      if (stable) {
+        const c = cycleEnd(ctx, segment);
+        if ("error" in c) return empty("blocked", c.error, { segment });
+        if (c.next.phase === "起始") entry.type = c.next.type ?? "标准";
+      } else {
+        const c = segmentEnd(p, segment, ctx.reviewData, ar, info.code);
+        if ("error" in c) return empty("blocked", c.error, { segment });
+        if (c.next === "减量" || c.next === "标准") entry.type = c.next;
+        entry.habitTargets = c.habitTargets;
+      }
+    }
+    const draft: Draft = { id: "senior-restart", label: "病后回起始期第一周", entry, productChange: stable ? product : null, tell: ["先问医生，核对跌倒风险自查和加项。重新从起始期第一周开始。"] };
+    const option = evaluateDraft(bundle, templates, ctx, draft, audit, new Set(), last);
+    return { ...empty("ready", ""), segment, basis: { assessment: trigger.name, kind: "触发", date: trigger.raw.date, result: draft.label, quotes: [] }, options: [option], start: { earliest, latest, suggested: earliest } };
+  }
   if (last.week !== lastWeek) {
     return empty("notFinished", `第 ${segment} 段现在是第 ${last.week} 周：练完第 ${lastWeek} 周、做完${stable ? "周期末" : "段末"}评估才开下一段`, { segment });
   }
@@ -166,7 +211,7 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   let downgraded = false;
   if (!stable) {
     const dizzy = ((rec.raw.tests ?? []) as Obj[]).filter((t) => t?.stopReason === "头晕").length;
-    const c = segmentEnd(p, segment, bundle.reviewData, ar, info.code, { dizzy });
+    const c = segmentEnd(p, segment, ctx.reviewData, ar, info.code, { dizzy });
     if ("error" in c) return empty("blocked", c.error, { segment });
     ({ result, quotes, habitTargets, upward, downgraded } = c);
     endNext = c.next;

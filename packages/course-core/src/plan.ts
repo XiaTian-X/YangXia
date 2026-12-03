@@ -2,6 +2,7 @@
 // - exportCourse：按档案（成品、段、周、进度、条件、器材）把某一天导出成课程，agent 只选哪一天，不填数字；
 // - checkPlanCourse：用同一份档案重新导出一遍，和课程逐项比对（"和训练单 + 档案进度逐项核对"）。
 // 训练单和成品正文的一致性由模板仓库的 check.py 保证（表格独立推一遍比对、原句逐字核对、漏转核对）。
+import { COURSE_VARIANTS, type VariantRule } from "./day.ts";
 import type { Manifest, ManifestExercise } from "./manifest.ts";
 import { breathFloor } from "./settings.ts";
 import { splitUnits } from "./split.ts";
@@ -89,6 +90,8 @@ export interface PlansData {
 }
 
 export interface RulesData {
+  readiness?: { version: number; byProduct: Record<string, import('./day.ts').ReadinessSpec> };
+  externalMoves?: import('./day.ts').ExternalMove[];
   format: string;
   conditions: Record<string, { ask: string; products: string[]; default: boolean; text: boolean; per_session?: boolean; note: string }>;
   progress: { rule: string; products: string[]; value: { min: number; max: number } | null | string; note: string }[];
@@ -340,6 +343,7 @@ export function baseTempo(breathing: string): Tempo | null {
 export const NO_TEMPO_REASON = "呼吸节奏原文没写发力、下放各几秒，课程格式要写节奏，照成品做";
 
 export interface ExportInput {
+  variant?: string;
   plans: PlansData;
   rules: RulesData;
   manifest: Manifest;
@@ -420,6 +424,41 @@ function exName(ex: ManifestExercise, lv: LadderLevel | null, ladder: LadderLeve
   return full.length <= 24 ? full : ex.short;
 }
 
+/** 派生只改模板有明确依据的行。计入前几项时保留纯文字位置，不能自动用后面的动作凑数。 */
+function variantRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: string, input: ExportInput): PlanRow[] | null {
+  const { profile, rules, week, day } = input;
+  if (!COURSE_VARIANTS.some(id => id === v.id) || !v.evidence?.length || input.half || input.training?.keep || (v.day && v.day !== day)) return null;
+  const active = rows.filter(r => r.trim.kind !== "skip" && r.trim.kind !== "add-if-time");
+  if (v.id === "grip") {
+    if (!v.move || !v.reps || !v.breathing || !baseTempo(v.breathing)) return null;
+    const target = active.find(r => r.block === "circuit" && r.order === v.order && r.moves.some(m => m === "table-row" || m === "door-row"));
+    if (!target || !target.moves.some(m => profile.choices?.includes(m))) return null;
+    const replacement: PlanRow = {
+      ...target, moves: [v.move], levels: null, trim: { kind: "keep" }, reps: { min: v.reps, max: v.reps, unit: "reps" },
+      reps_from: "week", breathing: v.breathing, export: { ok: true }
+    };
+    return rows.map(r => r === target ? replacement : r);
+  }
+  if (v.id.startsWith("minimum-")) {
+    if (!v.move || !v.sets) return null;
+    const row = progressRow(p, rules, profile, type, week, v.move);
+    if (!row?.export.ok || !row.levels || row.block !== "sets" || row.moves.length !== 1 || !row.sets || row.sets < v.sets || row.trim.kind === "skip") return null;
+    return [{ ...row, sets: v.sets }];
+  }
+  if (v.id === "lower") {
+    if (v.setsLess !== 1 || v.levelsDown !== 1) return null;
+    return active.map(r => r.sets && r.sets > v.setsLess! && r.levels && r.export.ok
+      ? { ...r, sets: r.sets - v.setsLess! }
+      : { ...r, export: { ok: false, reason: "这一项没有可以确定的降级或组数，先不跟练，按原文处理" } });
+  }
+  if (!v.sets) return null;
+  // D 日有氧独列，循环按原来的动作次序和轮间休息。先处理条件，再取前几项。
+  const main = active.some(r => r.block === "circuit") ? active.filter(r => r.block === "circuit") : active;
+  const selected = v.id === "pe" ? main.filter(r => r.moves.some(m => v.moves?.includes(m))) : main.slice(0, v.take ?? 0);
+  if (!selected.length || (v.id === "pe" && selected.length !== v.moves?.length)) return null;
+  return selected.map(r => ({ ...r, sets: r.sets == null ? null : Math.min(r.sets, v.sets!) }));
+}
+
 /** 档案选的成品、最后一段的段型和周次，导出某一天。 */
 export function exportCourse(input: ExportInput): ExportResult {
   const { plans, rules, manifest, profile, week, day } = input;
@@ -464,7 +503,17 @@ export function exportCourse(input: ExportInput): ExportResult {
   const defs = seg.phase === "稳定" ? addOnDefs(rules, p.code) : [];
   const weekStart = ((profile.segments ?? []) as Obj[]).filter((s) => s.n === seg.n && s.week === week).pop()?.start;
   const active = defs.length ? input.addOns ?? addOnsFromLog(profile, typeof weekStart === "string" ? weekStart : "9999-12-31") : [];
-  const rows = dayRows(p, rules, profile, ptype, week, day).map((r) => (defs.length ? withAddOns(r, defs, active) : r));
+  let rows = dayRows(p, rules, profile, ptype, week, day).map((r) => (defs.length ? withAddOns(r, defs, active) : r));
+  const v = rules.readiness?.version === 1 ? rules.readiness.byProduct[productName]?.variants.find(x => x.id === input.variant) : undefined;
+  if (input.variant) {
+    const derived = v && variantRows(v, rows, p, ptype, input);
+    if (!v || !derived) {
+      err("variant", "这次训练没有可用的这个版本，请照成品原文核对");
+      return out;
+    }
+    rows = derived;
+    out.notes.push(v.label + "，本次不当加量依据。", ...v.evidence);
+  }
   // 阶段 9：培训期的内容（模板有 training、breathCue 和这一家族的规则才出）
   const tb = trainingBits(rules, plans, p.code);
   const keep = !!(input.training?.keep && tb && seg.phase !== "稳定");
@@ -531,10 +580,11 @@ export function exportCourse(input: ExportInput): ExportResult {
     let lv: LadderLevel | null = null;
     let exerciseId = move;
     if (ladder) {
-      const level = Number.isInteger(progress[move]?.level) ? progress[move].level : startLevel(ladder);
+      const level = (Number.isInteger(progress[move]?.level) ? progress[move].level : startLevel(ladder)) - (v?.levelsDown ?? 0);
       lv = ladder.find((l) => l.level === level) ?? null;
       const ok = allowedLevels(p, { ...r, moves: [move] }, roundOf(profile, plans), rules);
       if (!lv || !ok.has(level)) {
+        if (v?.id === "lower") { follow({ name: move, reason: "没有能用的更低一级，先不跟练，按原文处理" }); continue; }
         err(`profile.progress.${move}.level`, `「${move}」第 ${level} 级第 ${seg.n} 段第 ${week} 周不能用（这一周可以用第 ${[...ok].join("、")} 级）`);
         continue;
       }
@@ -555,7 +605,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       continue;
     }
     let amount = r.reps.min;
-    if (r.reps_from === "progress" && Number.isInteger(progress[move]?.reps)) amount = progress[move].reps;
+    if (v?.id !== "lower" && r.reps_from === "progress" && Number.isInteger(progress[move]?.reps)) amount = progress[move].reps;
     // 加项"加到 12 次"去掉以后：个人进度里留着的次数不改，导出按现在的上限截（设计值 A65_ADD_REPS）
     const addMax = Math.max(0, ...defs.filter((d) => d.kind === "repsMax" && d.move === move && typeof d.number === "number").map((d) => d.number as number));
     if (amount > r.reps.max && amount <= addMax) {
@@ -574,7 +624,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       ...(ex.mode === "reps" ? { reps: amount } : { duration: amount }),
       ...(ex.per_side ? { perSide: true } : {}),
       rest: r.block === "circuit" ? 0 : r.rest ?? 0,
-      quote: quotesFor(r, week),
+      quote: v ? [...v.evidence.slice(0, 2).map(x => x.slice(0, 200)), ...quotesFor(r, week)].slice(0, 4) : quotesFor(r, week),
     };
     const figure = figureFor(rules, p.code, ex, move, lv, ladder, r);
     if (figure) item.figure = figure;
@@ -620,14 +670,15 @@ export function exportCourse(input: ExportInput): ExportResult {
   const short = productName.replace(/岁-/, " ").replace(/版.*$/, "");
   out.course = {
     schema: "yangxia.course/1",
-    id: input.id ?? courseIdFor(productName, seg.n, seg.type, week, day, !!input.half),
-    name: `${short} · 第 ${week} 周 · ${day} 日${input.half ? " · 半量" : ""}`.slice(0, 60),
+    id: input.id ?? courseIdFor(productName, seg.n, seg.type, week, day, !!input.half, undefined, input.variant),
+    name: `${short} · 第 ${week} 周 · ${day} 日${input.half ? " · 半量" : v ? " · " + v.label : ""}`.slice(0, 60),
     age: prod.age as Course["age"],
     source: {
       product: productName, templates: plans.version, week, day,
       plan: PLANS_FORMAT, segment: seg.n, type: seg.type, phase: seg.phase,
       ...(Object.keys(picks).length ? { picks } : {}),
       ...(input.half ? { half: true } : {}),
+      ...(input.variant ? { variant: input.variant } : {}),
     } as Course["source"],
     blocks,
   };
@@ -674,7 +725,7 @@ export function exportCourse(input: ExportInput): ExportResult {
         const part = { n: i + 1, of: pieces.length };
         return {
           ...c,
-          id: input.id ? `${input.id}${part.n}` : courseIdFor(productName, seg.n, seg.type, week, day, !!input.half, part),
+          id: input.id ? `${input.id}${part.n}` : courseIdFor(productName, seg.n, seg.type, week, day, !!input.half, part, input.variant),
           name: `${whole.name} · 第 ${part.n} 部分`.slice(0, 60),
           coaching: { ...c.coaching, part },
         };
@@ -735,8 +786,8 @@ function quotesFor(r: PlanRow, week: number): string[] {
  * 导出课程的 id：成品、段、段型、周、日、半量算出来（轮换、模板版本、进度不进 id，同一天重新导出 id 不变）。
  * profile import 用同一个算法从练习记录的 source 重算，核对记录没被手改。
  */
-export function courseIdFor(product: string, segment: number, type: string, week: number, day: string, half: boolean, part?: { n: number; of: number }): string {
-  return `c_${hash(`${product}|${segment}|${type}|${week}|${day}${half ? "|half" : ""}${part ? `|part${part.n}of${part.of}` : ""}`)}`;
+export function courseIdFor(product: string, segment: number, type: string, week: number, day: string, half: boolean, part?: { n: number; of: number }, variant?: string): string {
+  return `c_${hash(`${product}|${segment}|${type}|${week}|${day}${half ? "|half" : ""}${variant ? `|variant:${variant}` : ""}${part ? `|part${part.n}of${part.of}` : ""}`)}`;
 }
 
 /**
@@ -748,7 +799,7 @@ export function partLessonKey(raw: Obj, date: string): string | null {
   const src = c?.source;
   if (typeof c?.id !== "string" || !src || typeof src.product !== "string" || !Number.isInteger(src.segment) || !Number.isInteger(src.week)) return null;
   const part = coursePartOf(c.id, src);
-  return part ? `${date}|${src.product}|${src.segment}|${src.type ?? "标准"}|${src.week}|${src.day ?? ""}|${src.half === true ? "half" : ""}` : null;
+  return part ? `${date}|${src.product}|${src.segment}|${src.type ?? "标准"}|${src.week}|${src.day ?? ""}|${src.half === true ? "half" : ""}|${src.variant ?? ""}` : null;
 }
 
 /** 一批练习记录算几次训练：同一天同一节课的几部分算一次。 */
@@ -771,10 +822,10 @@ export const MAX_PARTS = 9;
  * 从课程 id 认出是第几部分（练习记录只带 id 和 source，不信记录自报的）：按 source 重算，不拆的对得上返回 null，
  * 几部分的按 1 到 of 逐个试算；都对不上返回 undefined（id 被改过）。
  */
-export function coursePartOf(id: string, src: { product: string; segment: number; type?: string; week: number; day?: string; half?: boolean }): { n: number; of: number } | null | undefined {
+export function coursePartOf(id: string, src: { product: string; segment: number; type?: string; week: number; day?: string; half?: boolean; variant?: string }): { n: number; of: number } | null | undefined {
   const args = [src.product, src.segment, src.type ?? "标准", src.week, src.day ?? "", src.half === true] as const;
-  if (courseIdFor(...args) === id) return null;
-  for (let of = 2; of <= MAX_PARTS; of++) for (let n = 1; n <= of; n++) if (courseIdFor(...args, { n, of }) === id) return { n, of };
+  if (courseIdFor(...args, undefined, src.variant) === id) return null;
+  for (let of = 2; of <= MAX_PARTS; of++) for (let n = 1; n <= of; n++) if (courseIdFor(...args, { n, of }, src.variant) === id) return { n, of };
   return undefined;
 }
 
@@ -815,7 +866,7 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
   if (seg && src.segment !== undefined && src.segment !== seg.n) err("source.segment", `课程是第 ${src.segment} 段的，档案现在是第 ${seg.n} 段：重新导出`);
   if (seg && src.type !== undefined && src.type !== seg.type) err("source.type", `课程是${src.type}段的，档案现在是${seg.type}段：重新导出`);
   if (seg && (src.phase ?? "起始") !== seg.phase) err("source.phase", `课程是${src.phase ?? "起始"}期的，档案现在是${seg.phase}期：重新导出`);
-  const full = exportCourse({ plans, rules, manifest, profile, week: course.source.week, day: course.source.day ?? "", picks: src.picks, half: src.half === true, addOns, training });
+  const full = exportCourse({ plans, rules, manifest, profile, week: course.source.week, day: course.source.day ?? "", picks: src.picks, variant: src.variant, half: src.half === true, addOns, training });
   for (const i of full.issues) issues.push({ ...i, path: `训练单 ${i.path}` });
   if (!full.course) {
     if (!issues.some(i => i.level === "error")) err("source.day", "按当前训练单这一天只有文字安排，不能沿用旧课");
@@ -832,6 +883,7 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
     err("coaching.part", "这一天按规则不用拆：重新导出");
     return issues;
   }
+  if (src.variant && target.id !== course.id) err("id", "版本编号和原课不符");
   const want = { ...full, course: target };
   // 培训期的内容：有没有、呼吸练习原文、讲解的字速都要和模板、档案对得上
   const wc = target.coaching ?? {};
@@ -871,6 +923,7 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
     blk.items.forEach((it, ii) => {
       const w = wb.items[ii];
       const p = `blocks[${bi}].items[${ii}]`;
+      if (src.variant && JSON.stringify(it.quote) !== JSON.stringify(w.quote)) err(`${p}.quote`, "版本的处方依据不符");
       if (it.name !== w.name) err(`${p}.name`, `名称应该是「${w.name}」（难度级），课程写「${it.name}」`);
       for (const k of ["sets", "reps", "duration", "rest", "mode", "perSide"] as const) {
         const x = it[k] ?? (k === "sets" ? 1 : k === "perSide" ? false : undefined);

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ASSESS_FORMAT,
+  DAY_FORMAT,
   assessmentForm,
   auditProfileBundle,
   buildAssessmentRecord,
@@ -23,7 +24,7 @@ import {
   type TemplateBundle,
 } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
-import { confirmAll } from "./helpers.ts";
+import { confirmAll, fixtureManifest, fixtureReadProduct, fixtureRules, fixturePlans } from "./helpers.ts";
 
 type Obj = Record<string, any>;
 const dayAt = (n: number) => new Date(Date.UTC(2026, 0, 5 + n)).toISOString().slice(0, 10);
@@ -403,5 +404,38 @@ describe("开下一段：命令行", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("当天状态影响开段", () => {
+  const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules(), readProduct: fixtureReadProduct };
+  it("最低可行只算训练下限，按周先扣再封顶，不把原样误判为减量", async () => {
+    const a = flow(t, "home", { review: w => ({ trainings: w === 1 ? 5 : 4, minimumTrainings: w === 1 ? 1 : 0 }) });
+    expect(nextSegmentOptions(a.bundle, t, { now: a.now }).options.some(o => o.id === "enter-stable")).toBe(true);
+    const b = flow(t, "home", { review: w => ({ trainings: 4, minimumTrainings: w === 1 ? 3 : 0 }) });
+    const result = nextSegmentOptions(b.bundle, t, { now: b.now });
+    expect(result.basis?.result).toBe("原样");
+    expect(result.options.map(o => o.id)).toEqual(["repeat-standard"]);
+  });
+  it("老年起始期病后要求真实触发评估、医生同意和自查，重新从第 1 周开始", async () => {
+    const { bundle } = flow(t, "a65", { trainings: 3 });
+    bundle.profile.segments = bundle.profile.segments.slice(0, 2);
+    bundle.assessments = bundle.assessments.slice(0, 1);
+    for (const k of Object.keys(bundle.reviewData)) if (k.slice(0, 10) > day(7)) delete bundle.reviewData[k];
+    bundle.docs = bundle.docs.slice(0, 2);
+    const now = noon(day(13));
+    bundle.dayEvents = [{ schema: DAY_FORMAT, id: "ill", date: day(9), decision: "生病停练", recovery: "senior", symptoms: { pain: false, dizzy: false, chest: false } }];
+    expect(nextSegmentOptions(bundle, t, { now }).status).toBe("doctor");
+    const first = bundle.assessments[0].raw;
+    const fallRisk = JSON.parse(JSON.stringify(first.fallRisk).replaceAll(day(0), day(12)));
+    bundle.profile.screening.doctorDate = day(12);
+    const trigger = { name: "评估/" + day(12) + "-触发.json", raw: { schema: first.schema, kind: "触发", date: day(12), reasons: ["生病住院"], eventDate: day(9), doctorCleared: true, doctorDate: day(12), companion: true, tests: [], fallRisk, conclusion: first.conclusion } };
+    bundle.assessments.push(trigger);
+    const result = nextSegmentOptions(bundle, t, { now });
+    expect(result.options.map(o => o.id)).toEqual(["senior-restart"]);
+    expect(result.options[0].rejected).toBeNull();
+    const next = openNextSegment(bundle, t, { now, optionId: "senior-restart", start: day(14) });
+    if ("error" in next) throw Error(JSON.stringify(next));
+    expect(next.profile.segments.at(-1)).toMatchObject({ n: 2, week: 1, restart: trigger.name });
   });
 });

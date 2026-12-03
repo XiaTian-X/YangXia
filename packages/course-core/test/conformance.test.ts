@@ -1,4 +1,5 @@
 // JSON Schema（contracts/course.schema.json）和 TypeScript 结构校验，对同一批样例要给出同样的判断。
+import { validateDayEvent } from "../src/day.ts";
 import Ajv2020 from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 import { validateCourse } from "../src/validate.ts";
@@ -20,4 +21,19 @@ describe("课程格式：Schema 和 TS 校验一致", () => {
       expect(validateCourse(course).course).toBeNull();
     });
   }
+});
+
+
+describe("当天状态和其他运动分别校验", () => {
+  for (const kind of ["day", "activity"]) it(kind + " 样例合格，逐题回答和练习开始时间不能混入", () => {
+    const schema = new Ajv2020({ strict: false, formats: { date: true } }).compile(readJson(CONTRACTS + kind + ".schema.json") as object);
+    const sample = readJson<Record<string, unknown>>(CONTRACTS + "fixtures/days/ok-" + kind + ".json");
+    expect(schema(sample)).toBe(true);
+    expect(validateDayEvent(sample)).toEqual([]);
+    for (const extra of [{ answers: {} }, { startedAt: "2026-11-02T00:00:00Z" }, { note: "不收备注" }]) {
+      const bad = { ...sample, ...extra };
+      expect(schema(bad)).toBe(false);
+      expect(validateDayEvent(bad).length).toBeGreaterThan(0);
+    }
+  });
 });

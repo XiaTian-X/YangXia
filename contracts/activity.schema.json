@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yangxia.activity/1",
+  "title": "养夏其他运动",
+  "description": "仅保存结论、必要关联和不适，不保存逐题回答。日期、事件关联和放行由核心库进一步核对。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "date",
+    "symptoms",
+    "category",
+    "minutes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "yangxia.activity/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "date": {
+      "type": "string",
+      "format": "date"
+    },
+    "symptoms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pain",
+        "dizzy",
+        "chest"
+      ],
+      "properties": {
+        "pain": {
+          "type": "boolean"
+        },
+        "dizzy": {
+          "type": "boolean"
+        },
+        "chest": {
+          "type": "boolean"
+        }
+      }
+    },
+    "category": {
+      "enum": [
+        "球类",
+        "跑步",
+        "游泳",
+        "骑车",
+        "跳绳",
+        "太极和广场舞",
+        "徒步",
+        "散步",
+        "其他"
+      ]
+    },
+    "minutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1440
+    }
+  }
+}
