@@ -1,13 +1,14 @@
 // 移动端同步专用端点（同时支持账号登录态与扫码绑定 mobile_bound 严格白名单）。
 import { Hono } from "hono";
 import { z } from "zod";
-import { DECLARATION, revertibleItems } from "@yangxia/course-core";
+import { currentSegment, dateInZone, DECLARATION, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../auth/permissions.ts";
 import { requireClientVersion } from "../auth/client-version.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
-import type { CourseDbRow } from "../db/bundle.ts";
+import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
+import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
 import { AppError } from "../db/lock.ts";
 import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
 import { withdrawalsPath } from "../domain/withdraw.ts";
@@ -24,6 +25,8 @@ const SubmitSessionSchema = z.object({
   idempotencyKey: z.string().min(1).max(120).optional(),
   courseRecordId: z.string().uuid().optional(),
   courseSnapshotHash: z.string().min(1).max(128).optional(),
+  startEventId: z.string().min(1).max(120).optional(),
+  completed: z.boolean().optional(),
   replace: z.boolean().optional(),
 });
 
@@ -56,6 +59,26 @@ function resolveTargetProfileId(actor: AuthActor, requested?: string | null): st
   }
   if (!requested) throw new AppError(400, "PROFILE_ID_REQUIRED", "请提供 profileId");
   return requested;
+}
+
+function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
+  const db = ctx.getDb();
+  const t = ctx.templates.current();
+  const { meta, bundle, activeCourseRows } = loadProfileState(db, id);
+  const now = ctx.now();
+  const screeningRequired = missingScreening(t.manifest, bundle.profile).length > 0;
+  const allowed = !screeningRequired && meta.age !== "a06" && !mobileConsent(db, t, actor, meta).blocked;
+  const readiness = allowed ? readinessFor(t, productOf(bundle)) : null;
+  return {
+    serverNow: now.toISOString(),
+    profileVersion: meta.version,
+    timezone: meta.timezone,
+    screeningRequired,
+    canCollectDayEvents: !!readiness,
+    readiness: readiness ? { ...readiness, version: 1 } : null,
+    dayState: readiness ? currentDay(db, id, bundle, t, dateInZone(now, bundle.timeZone)) : null,
+    activeCourseRecordIds: readiness ? activeCourseRows.filter(r => r.batch_id).map(r => r.id).sort() : [],
+  };
 }
 
 export function registerMobileRoutes(
@@ -153,10 +176,11 @@ export function registerMobileRoutes(
 
     // 缺确认（或者本人撤回了）：不给课，手机先显示确认页；换了服务商的不停课，只提示可以重新确认
     const consent = mobileConsent(db, ctx.templates.current(), actor, meta);
-    const activeRows = consent.blocked
+    const daily = daySnapshot(ctx, actor, profileId);
+    const activeRows = consent.blocked || !daily.readiness
       ? []
       : (db
-          .prepare("SELECT * FROM courses WHERE profile_id = ? AND status = 'active' ORDER BY segment DESC, week DESC, day ASC, half ASC")
+        .prepare("SELECT * FROM courses WHERE profile_id = ? AND status = 'active' AND batch_id <> '' ORDER BY segment DESC, week DESC, day, half, variant, part")
           .all(profileId) as unknown as CourseDbRow[]);
     const invalidatedRows = db
       .prepare(
@@ -175,6 +199,7 @@ export function registerMobileRoutes(
         version: meta.version,
         hasConflict: meta.has_conflict === 1,
         conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+        week: currentSegment(profile)?.week,
         // 阶段 9：现在这一周是培训期第几遍、或者用完次数以后保留提示的周（今天页标"培训期 · 第 N 遍"）
         training: (() => {
           try {
@@ -218,7 +243,7 @@ export function registerMobileRoutes(
         snapshotHash: r.snapshot_hash,
         updatedAt: r.updated_at,
       })),
-      serverNow,
+      ...daily,
     });
   });
 
@@ -235,7 +260,7 @@ export function registerMobileRoutes(
     const meta = assertProfileAccess(db, actor, row.profile_id, "read_basic");
     assertConsent(db, ctx.templates.current(), meta, "出课");
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
-    if (!db.prepare("SELECT 1 FROM courses WHERE id = ? AND status = 'active'").get(id)) {
+    if (!row.batch_id || !daySnapshot(ctx, actor, row.profile_id).activeCourseRecordIds.includes(id)) {
       throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
     }
     const payload = courseRowToEnvelope(row);
@@ -283,6 +308,18 @@ export function registerMobileRoutes(
     });
   });
 
+  app.post("/api/mobile/day-events", async (c) => {
+    requireClientVersion(c);
+    const actor = c.get("actor");
+    const body = z.object({ profileId: z.string().uuid().optional(), event: z.unknown(), offline: z.boolean().default(false) }).strict().parse(await c.req.json());
+    const id = resolveTargetProfileId(actor, body.profileId);
+    const db = ctx.getDb();
+    assertProfileAccess(db, actor, id, "submit_session");
+    ctx.templates.recheckProfile(db, id, ctx.now());
+    const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now());
+    return c.json({ ok: true, ...result, ...daySnapshot(ctx, actor, id) }, result.status === "accepted" ? 201 : 200);
+  });
+
   app.post("/api/mobile/sessions", async (c) => {
     const actor = c.get("actor");
     const body = SubmitSessionSchema.parse(await c.req.json());
@@ -300,6 +337,8 @@ export function registerMobileRoutes(
         idempotencyKey: body.idempotencyKey,
         courseRecordId: body.courseRecordId,
         courseSnapshotHash: body.courseSnapshotHash,
+        startEventId: body.startEventId,
+        completed: body.completed,
         replace: body.replace,
       },
       ctx.now(),
@@ -320,12 +359,7 @@ export function registerMobileRoutes(
     // 补传和幂等重试都要带回此刻可保留的课程行。原记录的 staleCourse 只代表首次入库时的状态。
     // 正常写入已在事务内复核。重复请求也要按今天的规则检查一次。
     if (res.status === "duplicate") ctx.templates.recheckProfile(db, profileId, ctx.now());
-    const meta = assertProfileAccess(db, actor, profileId, "read_basic");
-    const blocked = mobileConsent(db, ctx.templates.current(), actor, meta).blocked;
-    const activeCourseRecordIds = blocked ? [] : db
-      .prepare("SELECT id FROM courses WHERE profile_id = ? AND status = 'active' ORDER BY id")
-      .all(profileId).map(row => String(row.id));
-    return c.json({ ok: true, ...res, profileVersion: meta.version, activeCourseRecordIds }, res.status === "accepted" ? 201 : 200);
+    return c.json({ ok: true, ...res, ...daySnapshot(ctx, actor, profileId) }, res.status === "accepted" ? 201 : 200);
   });
 
   app.patch("/api/mobile/playback", async (c) => {

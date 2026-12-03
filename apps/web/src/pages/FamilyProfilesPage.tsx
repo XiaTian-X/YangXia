@@ -4,6 +4,7 @@ import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import { qrSvgPath } from "../lib/qr.ts";
 import type { AuthMe, NextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
+import { ScreeningUpdate } from "./ScreeningUpdate.tsx";
 import { ConsentPanel } from "./ConsentPanel.tsx";
 import { OnboardWizard } from "./OnboardWizard.tsx";
 import { WithdrawView } from "./WithdrawView.tsx";
@@ -98,6 +99,7 @@ export function FamilyProfilesPage({
   const [conds, setConds] = useState<{ name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[]>([]);
   const [editConds, setEditConds] = useState<Record<string, "是" | "否" | "没确认">>({});
   const [editWake, setEditWake] = useState("");
+  const [bedtimeHint, setBedtimeHint] = useState("");
   const [editBedtime, setEditBedtime] = useState("");
   const [editDoctor, setEditDoctor] = useState<"" | "是" | "否">("");
   const [editDoctorDate, setEditDoctorDate] = useState("");
@@ -166,10 +168,11 @@ export function FamilyProfilesPage({
 
   // 改了起床时间就按公式重算上床时间
   useEffect(() => {
+    setBedtimeHint("");
     if (!selectedProfile?.stage || !/^\d{2}:\d{2}$/.test(editWake)) return;
     let live = true;
-    apiRequest<{ bedtime: string }>(`/api/bedtime?stage=${encodeURIComponent(selectedProfile.stage)}&wake=${encodeURIComponent(editWake)}`)
-      .then((r) => { if (live) setEditBedtime(r.bedtime); })
+    apiRequest<{ bedtime: string; note: string }>(`/api/bedtime?stage=${encodeURIComponent(selectedProfile.stage)}&wake=${encodeURIComponent(editWake)}`)
+      .then((r) => { if (live) { setEditBedtime(r.bedtime); setBedtimeHint(r.note); } })
       .catch(() => {});
     return () => { live = false; };
   }, [editWake, selectedProfile?.stage, selectedProfile?.id]);
@@ -361,6 +364,10 @@ export function FamilyProfilesPage({
 
           {selectedProfile && <ConsentPanel key={selectedProfile.id} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
 
+          {selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && profileDetail.missingScreening > 0 &&
+            <ScreeningUpdate key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
+              version={profileDetail.version} screening={profileDetail.profile.screening}
+              onSaved={() => { void onRefreshProfiles(); void loadSelected(); }} />}
           {selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
             error ? <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button> : <p>正在加载档案设置…</p>
           )}
@@ -376,6 +383,7 @@ export function FamilyProfilesPage({
                   <div class="field2">
                     上床时间<span class="hint">按公式算，改起床时间会跟着变</span>
                     <span class="num" style={{ fontSize: "24px", color: "var(--accent-strong)" }}>{editBedtime || "—"}</span>
+                    {bedtimeHint && <p class="hint">以上用于打卡。{bedtimeHint}</p>}
                   </div>
                 </div>
 

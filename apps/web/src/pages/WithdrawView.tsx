@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary } from "../types.ts";
 
-interface WithdrawPreview { scopeHash: string; devices: number; memberUsername: string | null; memberDeleted: boolean; backupKeep: string }
+interface WithdrawPreview { dayRecords: number; scopeHash: string; devices: number; memberUsername: string | null; memberDeleted: boolean; backupKeep: string }
 
 export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSummary; onCancel: () => void; onDone: (msg: string) => Promise<void> }) {
   const [pre, setPre] = useState<WithdrawPreview | null>(null);
@@ -62,6 +62,7 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
             <ul class="tell-list">
               <li>档案和所有课程、练习记录、复盘、评估、计划单、菜单</li>
               <li>绑这份档案的助手对话</li>
+              {!!pre?.dayRecords && <li>同时删除当天状态和其他运动记录，共 {pre.dayRecords} 条。</li>}
               <li>{pre ? (pre.devices ? `扫码绑定的手机（${pre.devices} 台）绑定失效，手机联网得知后锁课` : "现在没有扫码绑定的手机") : "扫码绑定的手机马上失效"}</li>
               {pre?.memberUsername && <li>{pre.memberDeleted ? `成员账号 ${pre.memberUsername}：只关联这一份档案，一起删` : `成员账号 ${pre.memberUsername} 不删（还有别的档案，或者是管理员），只解除关联`}</li>}
               <li>操作留痕；只留什么时候确认、什么时候撤回、看的是哪一版、谁操作的，和档案、账号的编号</li>

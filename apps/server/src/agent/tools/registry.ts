@@ -9,7 +9,7 @@ import {
   ASSESS_FORMAT,
   assessRules,
   auditProfileBundle,
-  bedtimeFor,
+  bedtimeFor, bedtimeNote, queryExternalMoves,
   currentSegment,
   DECLARATION,
   evaluateAssessment,
@@ -17,7 +17,7 @@ import {
   isValidTimeZone,
   PROFILE_FORMAT,
   REVIEW_FORMAT,
-  screeningFor,
+  screeningFor, weekDaySummary,
   type Issue,
 } from "@yangxia/course-core";
 import { assertProfileAccess, canPerformOnProfile } from "../../auth/permissions.ts";
@@ -205,7 +205,7 @@ const getProfileStateTool: BusinessToolDef<Record<string, never>> = {
           product: profile.product,
           timezone: meta.timezone,
           currentSegment: curSeg,
-          hasConflict: meta.has_conflict === 1,
+          hasConflict: meta.has_conflict === 1 || !!state.bundle.dayConflict,
           conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
           conditions: profile.conditions ?? {},
           choices: profile.choices ?? [],
@@ -213,6 +213,8 @@ const getProfileStateTool: BusinessToolDef<Record<string, never>> = {
           playback: profile.playback ?? {},
           progress: profile.progress ?? {},
           screeningSummary: summarizeScreening(profile.screening),
+          dayConflict: !!state.bundle.dayConflict,
+          weeklyActivity: profile.segments?.length ? weekDaySummary(state.bundle, profile.segments.at(-1).start) : null,
           activeCourseCount: state.activeCourseRows.length,
           recentSessionsCount: state.bundle.sessions.filter((s) => !s.archived).length,
           auditIssues: issues,
@@ -241,6 +243,7 @@ const getIntakeAndBedtimeTool: BusinessToolDef<{ age?: string; stage?: string; w
         ok: true,
         data: {
           declaration: DECLARATION,
+          bedtimeNote: args.stage ? bedtimeNote(snap.manifest, args.stage) : "",
           stages: snap.manifest.intake.stages,
           notCovered: (snap.manifest.intake as Obj).not_covered ?? [],
           products: args.age ? snap.manifest.products.filter((p) => p.age === args.age) : snap.manifest.products,
@@ -683,7 +686,7 @@ const inspectNextSegmentTool: BusinessToolDef<Record<string, never>> = {
   },
 };
 
-const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; trainingChoice?: boolean }> = {
+const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; trainingChoice?: boolean; outsideExamWeek?: boolean }> = {
   name: "open_next_segment",
   highRisk: true,
   description:
@@ -692,6 +695,7 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
     "被拒、不支持的选项写不进去（不支持的情形照旧用 update_schedule_and_segment，由整档核对兜底）。高危操作：对话中先校验并生成确认卡。",
   parameters: z.object({
     optionId: z.string().min(1).max(40),
+    outsideExamWeek: z.boolean().optional().describe("青少年须本人核对开始日期避开考试周，不能代答"),
     start: DATE_STR,
     trainingChoice: z.boolean().optional(),
   }),
@@ -706,6 +710,7 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
         args,
         () => {
           const db = tctx.ctx.getDb();
+          if (loadProfileState(db, pid).meta.age === "a13" && args.outsideExamWeek !== true) throw new AppError(422, "EXAM_WEEK", "先请本人核对开始日期避开考试周");
           const r = nextSegmentOptionsOp(db, tctx.ctx.templates.current(), pid, tctx.ctx.now());
           assertProfileAccess(db, tctx.actor, pid, "manage");
           if (r.status !== "ready" || !r.start) throw new AppError(422, "NEXT_SEGMENT_NOT_READY", r.message || "现在开不了下一段", { issues: r.blocked?.issues ?? [] });
@@ -723,7 +728,7 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
           return {
             expectedVersion: r.version,
             // 本人选的培训期写明本人答的（要 / 不要）；规则定的照规则写
-            summary: `确认开第 ${String(entry.n)} 段：${opt.label}，${args.start} 起，${opt.training === "choose" ? `第 1 周的培训期本人答"${training ? "要" : "不要"}"` : training ? "第 1 周是培训期" : "第 1 周不做培训期"}`,
+            summary: `${loadProfileState(db, pid).meta.age === "a13" ? "请先核对已避开考试周，符合再确认。" : ""}确认开第 ${String(entry.n)} 段：${opt.label}，${args.start} 起，${opt.training === "choose" ? `第 1 周的培训期本人答"${training ? "要" : "不要"}"` : training ? "第 1 周是培训期" : "第 1 周不做培训期"}`,
             preview: {
               action: "open_next_segment",
               basis: r.basis,
@@ -745,7 +750,7 @@ const openNextSegmentTool: BusinessToolDef<{ optionId: string; start: string; tr
             tctx.ctx.templates.current(),
             tctx.actor,
             pid,
-            { optionId: args.optionId, start: args.start, trainingChoice: args.trainingChoice, expectedVersion: tctx.expectedVersion },
+            { optionId: args.optionId, start: args.start, outsideExamWeek: args.outsideExamWeek, trainingChoice: args.trainingChoice, expectedVersion: tctx.expectedVersion },
             tctx.ctx.now(),
           );
           return { ok: true, data: { version: res.version, newEntry: res.option.entry, productChange: res.option.productChange, tell: res.option.tell, invalidatedCourses: res.invalidatedCourses } };
@@ -817,6 +822,7 @@ const submitAssessmentTool: BusinessToolDef<{ record: Record<string, unknown>; l
   async execute(args, tctx) {
     try {
       const pid = requireBoundProfileId(tctx);
+      if ("dayEventIds" in args.record) throw new AppError(422, "TRIGGER_LINK", "请本人在网页核对报告编号，助手不能代关联");
       const rawRecord: Obj = { ...args.record, schema: ASSESS_FORMAT };
       delete rawRecord.conclusion;
       const kind = String(rawRecord.kind ?? "");
@@ -1187,7 +1193,25 @@ const archiveSegmentTool: BusinessToolDef<{ segment: number }> = {
   },
 };
 
+const searchMoves: BusinessToolDef<{ query: string }> = {
+  name: "search_moves",
+  description: "按当前成品查询动作名称、别名、位置和收录状态。只供查阅，不能据此替换动作、排课或加量。",
+  readOnly: true,
+  parameters: z.object({ query: z.string().trim().min(1).max(60) }),
+  async execute(args, tctx) {
+    try {
+      const id = requireBoundProfileId(tctx);
+      const db = tctx.ctx.getDb();
+      assertProfileAccess(db, tctx.actor, id, "read_basic");
+      const { bundle } = loadProfileState(db, id);
+      const product = String(currentSegment(bundle.profile)?.product ?? bundle.profile.product ?? "");
+      return { ok: true, data: { matches: queryExternalMoves(tctx.ctx.templates.current(), product, args.query) } };
+    } catch (err) { return wrapToolError(err); }
+  },
+};
+
 export const ALL_BUSINESS_TOOLS: BusinessToolDef<any>[] = [
+  searchMoves,
   getProfileStateTool,
   getIntakeAndBedtimeTool,
   inspectAssessmentTool,

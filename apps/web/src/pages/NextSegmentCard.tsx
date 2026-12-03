@@ -69,6 +69,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
 }) {
   const [data, setData] = useState<NextSegmentResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [checkedWeek, setCheckedWeek] = useState("");
   const [start, setStart] = useState<string>("");
   const [optionId, setOptionId] = useState<string>("");
   const [training, setTraining] = useState<boolean | null>(null);
@@ -100,6 +101,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   }, [profile.id, refreshKey]);
 
   const pickDate = (d: string) => {
+    setCheckedWeek("");
     setStart(d);
     void load(d);
   };
@@ -112,7 +114,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
     try {
       const opened = await apiRequest<OpenNextSegmentResponse>(`/api/profiles/${profile.id}/next-segment`, {
         method: "POST",
-        body: { expectedVersion: data.version ?? undefined, optionId: opt.id, start, ...(opt.training === "choose" ? { trainingChoice: training === true } : {}) },
+        body: { expectedVersion: data.version ?? undefined, optionId: opt.id, start, ...(profile.age === "a13" ? { outsideExamWeek: checkedWeek === profile.id + start } : {}), ...(opt.training === "choose" ? { trainingChoice: training === true } : {}) },
       });
       const tr = opt.training === "required" || (opt.training === "choose" && training === true);
       setDone({ opened, start, training: tr, today: addDay(data.start!.latest, -1) });
@@ -242,7 +244,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   const opt = data.options.find((o) => o.id === optionId) ?? null;
   const dates = data.start ? datesIn(data.start) : [];
   const today = data.start ? addDay(data.start.latest, -1) : "";
-  const ready = !!opt && !!start && (opt.training !== "choose" || training !== null);
+  const ready = !!opt && !!start && (profile.age !== "a13" || checkedWeek === profile.id + start) && (opt.training !== "choose" || training !== null);
   const label = !opt ? "先选一种开法" : opt.training === "choose" && training === null ? "先答培训期那一问" : `照规则核对后开第 ${next} 段`;
 
   return (
@@ -314,6 +316,11 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
         </div>
       )}
 
+      {profile.age === "a13" && start && <label class="row">
+        <input type="checkbox" checked={checkedWeek === profile.id + start}
+          onChange={e => setCheckedWeek(e.currentTarget.checked ? profile.id + start : "")} />
+        已与本人核对，所选开始日期避开考试周
+      </label>}
       {dates.length > 0 && (
         <div class="stack" style={{ gap: "8px" }}>
           <h3 class="h3">开始日期</h3>

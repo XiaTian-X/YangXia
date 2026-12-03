@@ -315,4 +315,44 @@ ALTER TABLE courses ADD COLUMN progress_count INTEGER;
 ALTER TABLE courses ADD COLUMN progress_hash TEXT;
 `,
   },
+  {
+    version: 7,
+    name: "007_daily_activity_and_course_variants",
+    sql: `
+-- 原课保留原编号。没有同批凭据的旧课须重发才能使用新的练前流程。
+ALTER TABLE courses ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE courses ADD COLUMN variant TEXT NOT NULL DEFAULT '';
+DROP INDEX idx_courses_active_unique;
+CREATE UNIQUE INDEX idx_courses_active_unique
+  ON courses(profile_id, segment, week, day, half, variant, part) WHERE status = 'active';
+CREATE INDEX idx_course_batch ON courses(profile_id, batch_id);
+
+CREATE TABLE day_events (
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  local_day TEXT NOT NULL,
+  event_json TEXT NOT NULL,
+  PRIMARY KEY(profile_id, id)
+);
+CREATE INDEX idx_events_day ON day_events(profile_id, local_day);
+-- 逐次对应到已同步的停止记录。只记医生实际同意恢复的日期，不收诊断或就诊详情。
+CREATE TABLE day_clearances (
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  doctor_date TEXT NOT NULL,
+  PRIMARY KEY(profile_id, event_id)
+);
+-- 普通档案更新不能清除双机冲突。核对后保留同一练的各部分，空数组表示均不计训练。
+CREATE TABLE day_conflicts (
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  local_day TEXT NOT NULL,
+  keep_ids TEXT,
+  PRIMARY KEY(profile_id, local_day)
+);
+ALTER TABLE workout_sessions ADD COLUMN start_event_id TEXT;
+ALTER TABLE workout_sessions ADD COLUMN completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0,1));
+CREATE UNIQUE INDEX idx_session_start_event ON workout_sessions(profile_id, start_event_id)
+  WHERE start_event_id IS NOT NULL;
+`,
+  },
 ];

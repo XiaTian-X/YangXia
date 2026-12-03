@@ -24,6 +24,11 @@ import {
   detectInvalidatedCourses,
   evaluateAssessment,
   exportProfileCourse,
+  availableCourseVariants,
+  readinessFor,
+  missingScreening,
+  profileDayState,
+  sameJson,
   firstSegmentTraining,
   trainingRules,
   generateProfileSheet,
@@ -59,6 +64,7 @@ import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
+import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { assertConsent, assertLinkableMember, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
@@ -148,6 +154,22 @@ function updateConditionHistory(db: DatabaseSync, id: string, before: Obj, bundl
 // 推进前用已保存的周次检查最新记录。候选档案里这一周已变成历史，会误把新证据当成推进后补传。
 export function checkBeforeAdvance(db: DatabaseSync, id: string, before: Obj, after: Obj, t: TemplatesSnapshot, now: Date) {
   const last = Array.isArray(before.segments) ? before.segments.at(-1) : null;
+  const next = Array.isArray(after.segments) ? after.segments.at(-1) : null;
+  const advances = last && next && (next.n > last.n || next.week > last.week);
+  const newAdds = (after.addOnLog ?? []).slice((before.addOnLog ?? []).length);
+  const oldLog = before.progressLog ?? [];
+  const nextLog = after.progressLog ?? [];
+  const changesLoad = !sameJson(oldLog, nextLog.slice(0, oldLog.length)) ||
+    nextLog.slice(oldLog.length).some((entry: Obj) => !["退回", "减量"].includes(entry.rule)) ||
+    newAdds.some((e: Obj) => e.action === "加");
+  if (advances || changesLoad) {
+    const state = loadProfileState(db, id);
+    const today = dateInZone(now, state.bundle.timeZone);
+    const day = profileDayState(state.bundle, t, today);
+    if (day.conflict || day.pendingIds.length) {
+      throw new AppError(409, "DAY_REVIEW_REQUIRED", "先核对同日重复开练或补完安全问题，再推进或增加训练量");
+    }
+  }
   if (!last || last.week !== 1 || (currentWeekStart(after) === last.start && after.segments.at(-1)?.week === 1)) return;
   const ctx = buildAssessContext(loadProfileState(db, id).bundle, t, { now });
   const issues = onlyErrors(ctx.assessments
@@ -162,7 +184,7 @@ function expiredSheets(bundle: Bundle, t: TemplatesSnapshot, now: Date) {
   const plans = bundle.docs.filter(d => d.kind === "plan" && !d.archived && !d.legacyReadonly && sheetMark(d.text));
   if (!plans.length) return [];
   const ctx = buildAssessContext(bundle, t, { now });
-  const paused = !doctorNeed(ctx).ok;
+  const paused = !doctorNeed(ctx).ok || missingScreening(t.manifest, bundle.profile).length > 0 || bundle.dayConflict;
   return plans.filter(d => paused || checkSheet(ctx, d.name, d.text).length > 0);
 }
 
@@ -203,10 +225,10 @@ export function invalidateCourseDayInTx(db: DatabaseSync, profileId: string, row
     .prepare("SELECT id, status, segment, week, day, half, parts FROM courses WHERE id = ? AND profile_id = ?")
     .get(rowId, profileId) as { id: string; status: string; segment: number; week: number; day: string; half: number; parts: number } | undefined;
   if (!row) return [];
-  const ids = row.parts > 1 && row.status === "active"
+  const ids = row.status === "active"
     ? (db.prepare("SELECT id FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'")
         .all(profileId, row.segment, row.week, row.day, row.half) as { id: string }[]).map((r) => r.id)
-    : row.status === "active" ? [rowId] : [];
+    : [];
   const upd = db.prepare("UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'");
   for (const cid of ids) upd.run(reason, nowIso, cid);
   return ids;
@@ -227,12 +249,20 @@ export function invalidateAffectedCoursesInTx(
   // 旧库或拆课的展示文件名可能相同。只用行 ID 定位，把数据库实际改过的每一行各报告一次。
   const candidates = state.activeCourseItems.map(c => ({ ...c, name: c.rowId }));
   const invalid = detectInvalidatedCourses(state.bundle, templates, candidates, { now });
+  const missing = missingScreening(templates.manifest, state.bundle.profile).length > 0;
+  const product = String(currentSegment(state.bundle.profile)?.product ?? "");
+  const ready = readinessFor(templates, product);
+  for (const row of state.activeCourseRows) {
+    if (missing || !ready || !row.batch_id || !JSON.parse(row.checks_json).some((c: { kind: string }) => c.kind === "readiness")) {
+      invalid.push({ name: row.id, courseId: row.course_id, reason: missing ? "筛查有新问题，请补齐后重发" : "请配套更新模板，重新发布带练前自查的课程" });
+    }
+  }
   const byRow = new Map(state.activeCourseItems.map(c => [c.rowId, c]));
   const out: InvalidatedCourse[] = [];
   for (const inv of invalid) {
     for (const id of invalidateCourseDayInTx(db, profileId, inv.name, inv.reason, now.toISOString())) {
       const item = byRow.get(id)!;
-      const reason = id === inv.name ? inv.reason : "同一天拆成几部分的另一部分作废了：" + inv.reason;
+      const reason = id === inv.name ? inv.reason : "同批的其他部分或版本作废了：" + inv.reason;
       out.push({ name: item.name, courseId: String(item.raw.id ?? ""), reason });
     }
   }
@@ -500,6 +530,27 @@ export function updateProfileOp(
       throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${nextTz}`);
     }
     candidate.timezone = nextTz;
+    if (nextTz !== meta.timezone && readEvents(db, profileId).some(e =>
+      e.date >= [dateInZone(now, meta.timezone), dateInZone(now, nextTz)].sort()[0])) {
+      throw new AppError(409, "DAY_TIMEZONE_LOCKED", "当天已有状态或活动，等原时区和新时区都过了这一天再修改时区");
+    }
+    if (!sameJson(before.screening, candidate.screening)) {
+      assertConsent(db, templates, meta, "收筛查");
+      const wasYes = new Set((before.screening?.answers ?? []).filter((a: Obj) => a.answer === "是").map((a: Obj) => a.item));
+      const addedYes = (candidate.screening?.answers ?? []).some((a: Obj) => a.answer === "是" && !wasYes.has(a.item));
+      const upgrading = missingScreening(templates.manifest, before).length > 0;
+      if (addedYes || upgrading || (candidate.screening?.date > before.screening?.doctorDate &&
+        candidate.screening?.doctorDate === before.screening?.doctorDate)) {
+        if ((addedYes || upgrading) && candidate.screening?.date !== dateInZone(now, nextTz)) {
+          throw new AppError(422, "SCREEN_AGAIN", "有新增的“是”，请今天重新核对全部筛查项并填写实际筛查日期");
+        }
+        // 历史评估仍需原同意日期作为依据。仅保留日期，不能把旧同意用于新的放行。
+        candidate.screening.doctorCleared = false;
+        if (before.screening?.doctorDate) candidate.screening.doctorDate = before.screening.doctorDate;
+        else delete candidate.screening.doctorDate;
+        delete candidate.screening.doctorAdvice;
+      }
+    }
 
     if (candidate.code !== meta.code) {
       const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ? AND id != ?").get(candidate.code, profileId);
@@ -616,6 +667,57 @@ export function updatePlaybackOp(
   });
 }
 
+/** 只把本人核对过的报告关联到实际触发评估。报告日不等于摔倒或生病当天。 */
+export function outstandingReports(bundle: Bundle, t: TemplatesSnapshot, now: Date) {
+  const state = profileDayState(bundle, t, dateInZone(now, bundle.timeZone));
+  return [
+    ...state.fallIds.map(id => ({ id, reason: "摔倒" })),
+    ...state.recoveries.filter(r => r.kind === "senior" && !bundle.assessments.some(a =>
+      a.raw.kind === "触发" && a.raw.reasons?.includes("生病住院") && a.raw.dayEventIds?.includes(r.id)))
+      .map(r => ({ id: r.id, reason: "生病住院" })),
+  ];
+}
+
+function checkLinks(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, bundle: Bundle, record: Obj, ids: string[], now: Date) {
+  assertConsent(db, t, meta, "收记录");
+  const pending = outstandingReports(bundle, t, now);
+  if (record.kind !== "触发" || !Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+    ids.some(id => !pending.some(p => p.id === id && record.reasons?.includes(p.reason))) ||
+    record.doctorCleared !== true || typeof record.doctorDate !== "string" ||
+    record.doctorDate > record.date || record.doctorDate < record.eventDate) {
+    throw new AppError(422, "TRIGGER_LINK", "请核对本人报告、实际发生日期和对应的医生同意");
+  }
+  // 只同步本次明确记录的同意。旧的评估不能覆盖后来的筛查或撤销。
+  const sc = bundle.profile.screening;
+  if (sc && record.doctorDate >= sc.date && (!sc.doctorDate || record.doctorDate > sc.doctorDate)) {
+    sc.doctorCleared = true;
+    sc.doctorDate = record.doctorDate;
+    db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(bundle.profile), meta.id);
+  }
+}
+
+export function linkExistingAssessment(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
+  expectedVersion: number, assessmentId: string, ids: string[], now: Date) {
+  return withProfileLock(db, profileId, expectedVersion, meta => {
+    const row = db.prepare("SELECT assessment_json FROM assessments WHERE id=? AND profile_id=? AND kind='触发' AND archived_segment IS NULL").get(assessmentId, profileId);
+    if (!row) throw new AppError(404, "ASSESSMENT_NOT_FOUND", "找不到这份触发评估");
+    const record = JSON.parse(String(row.assessment_json));
+    checkLinks(db, t, meta, loadProfileState(db, profileId).bundle, record, ids, now);
+    record.dayEventIds = [...new Set([...(record.dayEventIds ?? []), ...ids])];
+    db.prepare("UPDATE assessments SET assessment_json=? WHERE id=?").run(JSON.stringify(record), assessmentId);
+    const after = loadProfileState(db, profileId).bundle;
+    const issues = onlyErrors(auditProfileForMutation(after, t, now));
+    if (issues.length) throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "关联后未通过核对", { issues });
+    db.prepare("UPDATE profiles SET version=version+1,updated_at=? WHERE id=?").run(now.toISOString(), profileId);
+    invalidateAffectedCoursesInTx(db, profileId, t, now);
+    writeAuditLog(db, {
+      actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId, action: "assessment.link",
+      fields: ["dayEventIds"], ruleOrReason: "reported_event", now
+    });
+    return { ok: true, version: meta.version + 1 };
+  });
+}
+
 export interface SubmitAssessmentInput {
   expectedVersion?: number;
   record: Obj;
@@ -635,6 +737,7 @@ export function submitAssessmentOp(
     const rawRecord: Obj = { ...input.record, schema: ASSESS_FORMAT };
     delete rawRecord.conclusion;
     const kind = String(rawRecord.kind ?? "");
+    if (rawRecord.dayEventIds !== undefined) checkLinks(db, templates, meta, state.bundle, rawRecord, rawRecord.dayEventIds, now);
     if (kind === "段末" || kind === "周期末") assertConsent(db, templates, meta, "出课");
     // 本人撤回了、还没删的：不再收新的身体测量；触发评估（摔倒、生病这类）照收
     else if (kind !== "触发") assertNotWithdrawn(meta);
@@ -727,6 +830,10 @@ export function submitReviewOp(
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
     const beforeProfile = JSON.parse(meta.profile_json) as Obj;
     const safePatch: Obj = input.profilePatch ? { ...input.profilePatch } : {};
+    if ("screening" in safePatch && !sameJson(safePatch.screening, beforeProfile.screening)) {
+      throw new AppError(422, "SCREEN_SEPARATELY", "请先在家庭与档案中单独核对筛查和医生同意");
+    }
+    if (Number(input.reviewJson?.minimumTrainings) > 0) assertConsent(db, templates, meta, "收记录");
     // 禁止通过复盘附带 patch 修改档案元标识字段，避免与 profiles 表列漂移
     delete safePatch.schema;
     delete safePatch.code;
@@ -1136,13 +1243,17 @@ export function publishCourseOp(
       );
     }
 
-    const exp = exportProfileCourse(state.bundle, templates, {
+    const selection = {
       week: input.week,
       day: input.day,
       picks: input.picks,
       half: input.half,
       now,
-    });
+    };
+    if (!readinessFor(templates, String(currentSegment(state.bundle.profile)?.product ?? ""))) {
+      throw new AppError(422, "READINESS_UNAVAILABLE", "这份成品没有新版练前规则，请配套更新模板后再发课");
+    }
+    const exp = exportProfileCourse(state.bundle, templates, selection);
     const errs = onlyErrors(exp.issues);
     if (errs.length || !exp.course || !exp.envelope) {
       throw new AppError(422, "COURSE_EXPORT_BLOCKED", "课程未通过安全或规则门禁，无法发布", {
@@ -1168,16 +1279,18 @@ export function publishCourseOp(
 
     const publishedLog = state.bundle.profile.progressLog ?? [];
     const progressHash = sha256Hex(JSON.stringify(publishedLog));
-    const rows = envelopes.map((env, i) => {
+    const batchId = newId();
+    const saveVersion = (version: string, items: CourseDeliveryEnvelope[]) => items.map((env, i) => {
+      const parts = items.length;
       const part = i + 1;
       const recordId = newId();
       const snapshotHash = sha256Hex(JSON.stringify(env));
-      const legacyPath = `课程/第${segN}段-第${input.week}周-${input.day}日${halfTag}${parts > 1 ? `-第${part}部分` : ""}.json`;
+      const legacyPath = `课程/第${segN}段-第${input.week}周-${input.day}日${halfTag}${version ? "-" + version : ""}${parts > 1 ? `-第${part}部分` : ""}.json`;
       db.prepare(
         `INSERT INTO courses
           (id, profile_id, course_id, segment, week, day, half, part, parts, status, legacy_path, course_json, follow_json, notes_json, checks_json,
-           template_version, template_hash, motion_hashes_json, snapshot_hash, progress_count, progress_hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           template_version, template_hash, motion_hashes_json, snapshot_hash, progress_count, progress_hash, created_at, updated_at, batch_id, variant)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         recordId,
         profileId,
@@ -1202,9 +1315,21 @@ export function publishCourseOp(
         progressHash,
         nowIso,
         nowIso,
+        batchId,
+        version,
       );
       return { id: recordId, snapshotHash };
     });
+    const rows = saveVersion("", envelopes);
+    const variants: string[] = [];
+    for (const variant of availableCourseVariants(state.bundle, templates, selection)) {
+      const alt = exportProfileCourse(state.bundle, templates, { ...selection, variant });
+      if (!alt.envelope || onlyErrors(alt.issues).length) continue;
+      const items = alt.envelopes ?? [alt.envelope];
+      if (items.some(e => e.course.source?.variant !== variant)) throw new Error("派生版本与课程来源不符");
+      saveVersion(variant, items);
+      variants.push(variant);
+    }
     const { id: recordId, snapshotHash } = rows[0];
 
     const nextVersion = meta.version + 1;
@@ -1225,6 +1350,7 @@ export function publishCourseOp(
       snapshotHash,
       version: nextVersion,
       envelope: exp.envelope,
+      batchId, variants,
       // 拆成几部分的每一部分（不拆的只有一份）
       parts: rows.map((r, i) => ({ id: r.id, snapshotHash: r.snapshotHash, envelope: envelopes[i] })),
       warnings: onlyWarnings(exp.issues),
@@ -1289,6 +1415,7 @@ function nextSegmentUndoable(db: DatabaseSync, profileId: string, profile: Obj, 
 }
 
 export interface OpenNextSegmentInput {
+  outsideExamWeek?: boolean;
   optionId: string;
   start: string;
   trainingChoice?: boolean;
@@ -1311,6 +1438,8 @@ export function openNextSegmentOp(
     assertConsent(db, templates, meta, "出课");
     const before = JSON.parse(meta.profile_json) as Obj;
     const state = loadProfileState(db, profileId);
+    if (meta.age === "a13" && input.outsideExamWeek !== true)
+      throw new AppError(422, "EXAM_WEEK", "请与本人核对开始日期，避开考试周");
     const r = openNextSegment(state.bundle, templates, {
       optionId: input.optionId,
       start: input.start,
@@ -1517,6 +1646,8 @@ export interface SubmitMobileSessionInput {
   idempotencyKey?: string;
   courseRecordId?: string;
   courseSnapshotHash?: string;
+  startEventId?: string;
+  completed?: boolean;
   replace?: boolean;
 }
 
@@ -1631,9 +1762,9 @@ export function submitMobileSessionOp(
       if (courseRecord.status !== "active") staleCourse = 1;
       const activeSame = db
         .prepare(
-          "SELECT snapshot_hash FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND part = ? AND status = 'active'",
+          "SELECT snapshot_hash FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND part = ? AND variant = ? AND status = 'active'",
         )
-        .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0, courseRecord.part) as
+        .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0, courseRecord.part, courseRecord.variant) as
         | { snapshot_hash: string }
         | undefined;
       if (input.courseSnapshotHash) {
@@ -1649,13 +1780,47 @@ export function submitMobileSessionOp(
     const nowIso = now.toISOString();
     let sessionId: string;
     let legacyPath: string;
+    const localDay = dateInZone(new Date(startedAt), state.bundle.timeZone);
+    const starts = readEvents(db, profileId).filter(isStart);
+    const start = starts.find(e => e.id === input.startEventId);
+    let complete = false;
+    if (input.startEventId) {
+      assertConsent(db, templates, meta, "收记录");
+      if (!start || !courseRecord || start.courseRecordId !== courseRecord.id ||
+        input.courseRecordId !== courseRecord.id || courseRecord.course_id !== courseId ||
+        input.courseSnapshotHash !== courseRecord.snapshot_hash) {
+        throw new AppError(409, "START_MISMATCH", "练习和开练时的课程不一致，请核对");
+      }
+      const course = JSON.parse(courseRecord.course_json) as Course;
+      const actualItems = normalized.items as Obj[];
+      const required = course.blocks.flatMap(b => b.items.map(it => ({
+        exercise: it.exercise, count: b.kind === "circuit" ? b.rounds : it.sets ?? 1,
+      })));
+      complete = input.completed === true && !edited && !hasSymptoms && !staleCourse &&
+        start.date === localDay && !!endedAt && dateInZone(new Date(endedAt), state.bundle.timeZone) === localDay &&
+        required.length > 0 && actualItems.length === required.length &&
+        required.every((it, i) => {
+          const actual = actualItems[i];
+          return actual.exercise === it.exercise && actual.setsPlanned === it.count &&
+            actual.setsDone === it.count && !actual.skipped;
+        });
+      const existing = db.prepare("SELECT legacy_path FROM workout_sessions WHERE profile_id=? AND start_event_id=?")
+        .get(profileId, start.id);
+      if (existing && (!isReplace || existing.legacy_path !== prep.replaceTarget))
+        throw new AppError(409, "START_ALREADY_SAVED", "这一部分已经有练习记录，请先核对");
+    }
 
     if (isReplace) {
       // 按 prepareSessionImport 匹配到的逻辑路径定位原记录（兼容 Z / .000Z / +08:00 等价时间戳）
       const existing = db
-        .prepare("SELECT id, legacy_path FROM workout_sessions WHERE profile_id = ? AND legacy_path = ?")
-        .get(profileId, prep.replaceTarget!) as { id: string; legacy_path: string | null } | undefined;
+        .prepare("SELECT id, legacy_path, session_json, start_event_id FROM workout_sessions WHERE profile_id = ? AND legacy_path = ?")
+        .get(profileId, prep.replaceTarget!) as { id: string; legacy_path: string | null; session_json: string; start_event_id: string | null } | undefined;
       if (!existing) throw new AppError(404, "SESSION_NOT_FOUND", "要替换的原练习记录不存在");
+      if (existing.start_event_id && existing.start_event_id !== start?.id)
+        throw new AppError(409, "START_MISMATCH", "替换不能改变这条记录的开练关联");
+      const previousSymptoms = JSON.parse(existing.session_json).symptoms;
+      if (["pain","dizzy","chest"].some(k => previousSymptoms?.[k] && !sym[k]))
+        throw new AppError(409, "SYMPTOMS_RETAINED", "替换记录不能抹去已报告的不适，请在复盘时核对");
       sessionId = existing.id;
       legacyPath = existing.legacy_path ?? uniqueSessionPath(db, profileId, prep.suggestedName ?? `打卡/${sessionId}.json`);
       // 防 replace 时 idempotencyKey 与另一条记录碰撞触发 UNIQUE 500
@@ -1710,6 +1875,13 @@ export function submitMobileSessionOp(
         nowIso,
       );
     }
+
+    // 旧端可以补传。它没有开练占位，如果同日另有新端记录，必须复核。
+    db.prepare("UPDATE workout_sessions SET start_event_id=?,completed=? WHERE id=?")
+      .run(start?.id ?? null, complete ? 1 : 0, sessionId);
+    if (!start && starts.some(e => e.date === localDay)) noteDayConflict(db, profileId, localDay);
+    if (start && db.prepare("SELECT 1 FROM day_conflicts WHERE profile_id=? AND local_day=?").get(profileId, start.date))
+      noteDayConflict(db, profileId, start.date);
 
     // 3. 落库后安全联动：
     //    (a) 完整复用 collectProgressIssues（覆盖周复盘、进度日志、评估、目标、65+ 加项）检测所有冲突；
@@ -1811,6 +1983,8 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
       if (!r.course) continue;
       const parts = r.parts ?? null;
       out[day] = {
+        variants: availableCourseVariants(state.bundle, templates, { week: seg.week, day, half: choice?.half, picks: choice?.picks, now })
+          .map(id => readinessFor(templates, String(seg.product))?.variants.find(v => v.id === id)?.label ?? id),
         minutes: minutesOf(r.course),
         training: r.course.coaching?.training === true,
         moves: movesOf(r.course),
@@ -1826,6 +2000,8 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
 
 /** 构造交付信封对象（从 courses 表读出还原）。 */
 export function courseRowToEnvelope(row: CourseDbRow): {
+  batchId: string;
+  variant: string;
   id: string;
   courseId: string;
   segment: number;
@@ -1845,6 +2021,8 @@ export function courseRowToEnvelope(row: CourseDbRow): {
   return {
     id: row.id,
     courseId: row.course_id,
+    batchId: row.batch_id,
+    variant: row.variant,
     segment: row.segment,
     week: row.week,
     day: row.day,

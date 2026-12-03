@@ -79,6 +79,7 @@ export interface ConsentStatus {
 
 /** 撤回并删除之前给人看的：会连带什么。 */
 export interface WithdrawPreview {
+  dayRecords: number;
   scopeHash: string;
   /** 绑定这份档案的手机几台。 */
   devices: number;
@@ -110,6 +111,8 @@ export interface IntakeFormResponse {
 }
 
 export interface AssessmentFormResponse {
+  version?: number;
+  reports?: { id: string; reason: string }[];
   declaration: string;
   /** 不含命令行打印的 lines。 */
   form: Omit<AssessmentForm, "lines">;
@@ -173,6 +176,8 @@ export interface AssessmentListItem {
 
 /** 排课中心：一份档案现在这一段、能发布哪几天、发了的课、作废了的课、最近的练习记录。 */
 export interface ScheduleCourse {
+  batchId: string;
+  variant: string;
   id: string;
   courseId: string;
   segment: number;
@@ -192,6 +197,7 @@ export interface ScheduleCourse {
 
 /** 排课页每天的预览（阶段 9）：按现在这一周、默认轮换、整量估算多长，要不要拆成几部分。 */
 export interface DayPreview {
+  variants?: string[];
   /** 整节课约几分钟（向上取整）。 */
   minutes: number | null;
   /** 这一周的课带培训期的内容（呼吸练习、讲解）。 */

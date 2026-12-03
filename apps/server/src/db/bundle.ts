@@ -13,6 +13,7 @@ import {
 } from "@yangxia/course-core";
 import { sha256Hex } from "../crypto/tokens.ts";
 import type { ProfileRowMeta } from "./lock.ts";
+import { dayData } from "./day-data.ts";
 
 export interface CourseDbRow {
   id: string;
@@ -22,6 +23,8 @@ export interface CourseDbRow {
   week: number;
   day: string;
   half: number;
+  variant: string;
+  batch_id: string;
   /** 阶段 9（迁移 4）：一天拆成几部分时这是第几部分、一共几部分（不拆的都是 1）。 */
   part: number;
   parts: number;
@@ -58,6 +61,8 @@ export interface SessionDbRow {
   archived_segment: number | null;
   legacy_path: string | null;
   session_json: string;
+  start_event_id: string | null;
+  completed: number;
   created_at: string;
   updated_at: string;
 }
@@ -139,12 +144,16 @@ export function loadProfileState(
   const sessionRows = db
     .prepare("SELECT * FROM workout_sessions WHERE profile_id = ? ORDER BY started_at ASC, created_at ASC")
     .all(profileId) as unknown as SessionDbRow[];
-  const sessions: SessionFile[] = sessionRows.map((r) => {
+  const days = dayData(db, profileId, sessionRows, timeZone);
+  const sessions: SessionFile[] = days.retained.map((r) => {
     const archived = r.archived_segment != null;
     const name = r.legacy_path ?? (archived ? `历史/第${r.archived_segment}段/打卡/${r.id}.json` : `打卡/${r.id}.json`);
     return {
       name,
       raw: JSON.parse(r.session_json) as Record<string, any>,
+      courseRecordId: r.course_record_id ?? undefined,
+      startEventId: r.start_event_id ?? undefined,
+      completed: r.completed === 1,
       archived,
       archivedSegment: r.archived_segment ?? undefined,
     };
@@ -261,6 +270,10 @@ export function loadProfileState(
       profile,
       timeZone,
       sessions,
+      dayEvents: days.events,
+      dayConflict: days.dayConflict,
+      completedRecoveryIds: days.completedRecoveryIds,
+      clearedMedicalIds: days.clearedMedicalIds,
       reviewData,
       courses,
       assessments,

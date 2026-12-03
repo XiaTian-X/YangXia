@@ -654,7 +654,7 @@ describe("撤回之前给人看的、列表、服务商名字", () => {
     const member = await user("laowang");
     await user("bob");
     const { p } = await fullProfile(s, "预览", member);
-    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ scopeHash: expect.stringMatching(/^[a-f0-9]{64}$/), devices: 1, memberUsername: "laowang", memberDeleted: true, backupKeep: "最多 7 天" });
+    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ dayRecords: 0, scopeHash: expect.stringMatching(/^[a-f0-9]{64}$/), devices: 1, memberUsername: "laowang", memberDeleted: true, backupKeep: "最多 7 天" });
     for (const who of ["laowang", "bob"]) expect((await call(await login(who, "web"), `/api/profiles/${p}/withdraw/preview`)).status, who).toBe(403);
     const list = async () => (await (await call(admin, "/api/profiles")).json()).profiles.find((x: any) => x.id === p);
     expect(await list()).toMatchObject({ consentBlocked: false, consentMissing: 0 });
@@ -1052,14 +1052,15 @@ describe("最低客户端版本（决定 8）", () => {
       ]) {
         const res = await r;
         expect(res.status, client).toBe(426);
-        expect(await res.json()).toMatchObject({ code: "UPGRADE_REQUIRED", details: { minAndroidVersionCode: 2 } });
+        expect(await res.json()).toMatchObject({ code: "UPGRADE_REQUIRED", details: { minAndroidVersionCode: 3 } });
       }
     }
     // 旧版扫了真的码：426，码没用掉；登录被 426 也不算失败次数
     const real = (await (await call(admin, `/api/profiles/${p}/pairing-code`, "POST", {})).json()).code;
     const redeem = (client: string) => srv.req("/api/auth/pair", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ code: real }), client });
     expect((await redeem("android/1")).status).toBe(426);
-    expect((await redeem("android/2")).status).toBe(201);
+    expect((await redeem("android/2")).status).toBe(426);
+    expect((await redeem("android/3")).status).toBe(201);
     for (let i = 0; i < 12; i++) await srv.req("/api/auth/login", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ username: "admin", password: "错的", kind: "mobile_account" }), client: "android/1" });
     expect((await srv.req("/api/auth/login", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ username: "admin", password: PW }), client: "" })).status).toBe(200);
     expect((await call(dev, "/api/mobile/sessions", "POST", { session: {} }, { client: "" })).status).not.toBe(426);
