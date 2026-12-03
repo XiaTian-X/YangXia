@@ -7381,17 +7381,6 @@
     "venue": "gym",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -7400,14 +7389,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -7418,33 +7461,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -7624,17 +7681,6 @@
     "venue": "home",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -7643,14 +7689,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -7661,33 +7761,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -7927,17 +8041,6 @@
     "venue": "bw",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -7946,14 +8049,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -7964,33 +8121,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -8242,17 +8413,6 @@
     "venue": "gym",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -8261,14 +8421,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -8279,33 +8493,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -8485,17 +8713,6 @@
     "venue": "home",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -8504,14 +8721,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -8522,33 +8793,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -8788,17 +9073,6 @@
     "venue": "bw",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -8807,14 +9081,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -8825,33 +9153,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -9103,17 +9445,6 @@
     "venue": "chair",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -9122,14 +9453,116 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "glucoseChest",
+      "evidence": [
+       "降糖药或胰岛素",
+       "出现心慌、手抖、出冷汗",
+       "马上停下、坐下、吃糖",
+       "坐下休息几分钟仍不缓解"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过心慌吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。出现心慌时按安全须知马上停下、坐下、吃糖，再按医生教的办法处理。先问医生。若胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "medical": true
+     },
+     {
+      "id": "glucoseDizzy",
+      "evidence": [
+       "降糖药或胰岛素",
+       "特别饿、头晕",
+       "马上停下、坐下、吃糖",
+       "经常这样，要告诉医生"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过头晕吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。出现头晕时按安全须知马上停下、坐下、吃糖，再按医生教的办法处理。告诉医生。不缓解或反复出现，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
+     },
+     {
+      "id": "glucoseSymptoms",
+      "evidence": [
+       "降糖药或胰岛素",
+       "手抖、出冷汗、特别饿",
+       "马上停下、坐下、吃糖"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过手抖、出汗或特别饿吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。出现手抖、出冷汗或特别饿时按安全须知马上停下、坐下、吃糖，再按医生教的办法处理。"
+     },
+     {
+      "id": "glucoseSpeech",
+      "evidence": [
+       "降糖药或胰岛素",
+       "特别饿、头晕、说话糊涂",
+       "嘴角歪、说话不清"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过说话糊涂吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。若突然说话不清，马上打 120。告诉家人，按安全须知里降糖药或胰岛素那条和医生教的办法处理，先问医生。",
+      "design": "DAY_GATE",
+      "medical": true
+     },
+     {
+      "id": "glucose",
+      "evidence": [
+       "降糖药或胰岛素",
+       "不空腹练，练前先吃过饭"
+      ],
+      "text": "用降糖药或胰岛素，还没吃饭吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。以后不空腹练，练前先吃过饭。"
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -9141,11 +9574,12 @@
        "坐下休息几分钟仍不缓解",
        "今天比平时头晕、心慌或胸闷"
       ],
-      "text": "有胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、胸口发紧、心慌或异常气短吗？",
       "outcome": "今天不练",
-      "notice": "立即停下，坐好，告诉家人。胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
+      "notice": "立即停下，坐好，告诉家人，先问医生。胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "ill",
@@ -9156,7 +9590,19 @@
       "text": "发烧、感冒浑身不舒服、拉肚子，或者病还没好利索吗？",
       "outcome": "生病停练",
       "notice": "今天不练。生病、住院回来先问医生。",
-      "recovery": "senior"
+      "recovery": "senior",
+      "medical": true
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "sleep",
@@ -9175,16 +9621,6 @@
       "text": "如果家里有血压计，今天血压比平时高或低很多，或超出医生说的范围吗？",
       "outcome": "今天不练",
       "notice": "今天不练，不用填写数值。"
-     },
-     {
-      "id": "glucose",
-      "evidence": [
-       "吃降糖药的",
-       "心慌、手抖、出汗"
-      ],
-      "text": "如果吃降糖药，还没吃饭，或今天出现过心慌、手抖、出汗吗？",
-      "outcome": "今天不练",
-      "notice": "今天不练。心慌也要选胸部不适。出现症状照安全须知和医生教的办法处理。"
      },
      {
       "id": "tired",
@@ -9221,17 +9657,6 @@
     "venue": "bw",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -9240,14 +9665,67 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "病好后一运动就胸闷、心慌",
+       "马上停下，告诉家长，去医院检查",
+       "胸痛、胸闷休息几分钟不缓解"
+      ],
+      "text": "生病时或病后活动时胸痛、胸闷、心慌，或喘得比平时厉害吗？",
+      "outcome": "今天不练",
+      "notice": "马上停下，告诉家长，去医院检查。胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "teen",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -9256,24 +9734,28 @@
      {
       "id": "chest",
       "evidence": [
-       "胸痛、胸闷休息几分钟不缓解"
+       "胸痛、胸闷休息几分钟不缓解",
+       "即使后来缓解了"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "马上停下，告诉家长，去医院检查。胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "病好后一运动就胸闷、心慌、特别累"
+       "病好后一运动就胸闷、心慌、特别累",
+       "马上停下，告诉家长，去医院检查"
       ],
       "text": "病好后一活动就特别累吗？",
       "outcome": "今天不练",
       "notice": "马上停下，告诉家长，去医院检查。",
       "design": "DAY_GATE",
-      "recovery": "teen"
+      "recovery": "teen",
+      "medical": true
      },
      {
       "id": "ill",
@@ -9286,6 +9768,17 @@
       "notice": "不练，不剧烈跑跳，告诉家长。体育课按学校规定请假。",
       "design": "DAY_GATE",
       "recovery": "teen"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "testSoon",
@@ -9460,17 +9953,6 @@
     "venue": "gym",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -9479,14 +9961,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -9497,33 +10033,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -9703,17 +10253,6 @@
     "venue": "home",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -9722,14 +10261,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -9740,33 +10333,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -10006,17 +10613,6 @@
     "venue": "bw",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -10025,14 +10621,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -10043,33 +10693,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -10321,17 +10985,6 @@
     "venue": "gym",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -10340,14 +10993,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -10358,33 +11065,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -10564,17 +11285,6 @@
     "venue": "home",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -10583,14 +11293,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -10601,33 +11365,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -10867,17 +11645,6 @@
     "venue": "bw",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -10886,14 +11653,68 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "咳嗽到胸口发闷",
+       "胸闷、心慌、异常气短",
+       "停练、去看医生",
+       "胸痛、胸闷坐下休息几分钟仍不缓解"
+      ],
+      "text": "咳嗽到胸口发闷，或病后出现胸痛、胸闷、心慌、异常气短吗？",
+      "outcome": "今天不练",
+      "notice": "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "adult",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -10904,33 +11725,47 @@
       "evidence": [
        "胸痛、胸闷坐下休息几分钟仍不缓解"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "停练就医。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "比生病前明显更容易累"
+       "比生病前明显更容易累",
+       "停练、去看医生"
       ],
       "text": "病后比生病前明显更容易累吗？",
       "outcome": "今天不练",
       "notice": "停练，去看医生。",
       "design": "DAY_GATE",
-      "recovery": "adult"
+      "recovery": "adult",
+      "medical": true
      },
      {
       "id": "ill",
       "evidence": [
        "退烧后 48 小时再恢复，第一次只做一半的量"
       ],
-      "text": "发烧、浑身酸痛、咳嗽到胸口发闷，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
+      "text": "发烧、浑身酸痛，或病还没好（不含下面单纯轻微鼻咽症状）吗？",
       "outcome": "生病停练",
-      "notice": "完全停练。胸口发闷也要选胸部不适。恢复前核对病后条件。",
+      "notice": "完全停练。恢复前核对病后条件。",
       "design": "DAY_GATE",
       "recovery": "adult"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "overtime",
@@ -11182,17 +12017,6 @@
     "venue": "chair",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -11201,14 +12025,116 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "glucoseChest",
+      "evidence": [
+       "降糖药或胰岛素",
+       "出现心慌、手抖、出冷汗",
+       "马上停下、坐下、吃糖",
+       "坐下休息几分钟仍不缓解"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过心慌吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。出现心慌时按安全须知马上停下、坐下、吃糖，再按医生教的办法处理。先问医生。若胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "medical": true
+     },
+     {
+      "id": "glucoseDizzy",
+      "evidence": [
+       "降糖药或胰岛素",
+       "特别饿、头晕",
+       "马上停下、坐下、吃糖",
+       "经常这样，要告诉医生"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过头晕吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。出现头晕时按安全须知马上停下、坐下、吃糖，再按医生教的办法处理。告诉医生。不缓解或反复出现，尽快去医院。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
+     },
+     {
+      "id": "glucoseSymptoms",
+      "evidence": [
+       "降糖药或胰岛素",
+       "手抖、出冷汗、特别饿",
+       "马上停下、坐下、吃糖"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过手抖、出汗或特别饿吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。出现手抖、出冷汗或特别饿时按安全须知马上停下、坐下、吃糖，再按医生教的办法处理。"
+     },
+     {
+      "id": "glucoseSpeech",
+      "evidence": [
+       "降糖药或胰岛素",
+       "特别饿、头晕、说话糊涂",
+       "嘴角歪、说话不清"
+      ],
+      "text": "用降糖药或胰岛素，今天出现过说话糊涂吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。若突然说话不清，马上打 120。告诉家人，按安全须知里降糖药或胰岛素那条和医生教的办法处理，先问医生。",
+      "design": "DAY_GATE",
+      "medical": true
+     },
+     {
+      "id": "glucose",
+      "evidence": [
+       "降糖药或胰岛素",
+       "不空腹练，练前先吃过饭"
+      ],
+      "text": "用降糖药或胰岛素，还没吃饭吗？",
+      "outcome": "今天不练",
+      "notice": "今天不练。以后不空腹练，练前先吃过饭。"
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -11220,11 +12146,12 @@
        "坐下休息几分钟仍不缓解",
        "今天比平时头晕、心慌或胸闷"
       ],
-      "text": "有胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、胸口发紧、心慌或异常气短吗？",
       "outcome": "今天不练",
-      "notice": "立即停下，坐好，告诉家人。胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
+      "notice": "立即停下，坐好，告诉家人，先问医生。胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "ill",
@@ -11235,7 +12162,19 @@
       "text": "发烧、感冒浑身不舒服、拉肚子，或者病还没好利索吗？",
       "outcome": "生病停练",
       "notice": "今天不练。生病、住院回来先问医生。",
-      "recovery": "senior"
+      "recovery": "senior",
+      "medical": true
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "sleep",
@@ -11254,16 +12193,6 @@
       "text": "如果家里有血压计，今天血压比平时高或低很多，或超出医生说的范围吗？",
       "outcome": "今天不练",
       "notice": "今天不练，不用填写数值。"
-     },
-     {
-      "id": "glucose",
-      "evidence": [
-       "吃降糖药的",
-       "心慌、手抖、出汗"
-      ],
-      "text": "如果吃降糖药，还没吃饭，或今天出现过心慌、手抖、出汗吗？",
-      "outcome": "今天不练",
-      "notice": "今天不练。心慌也要选胸部不适。出现症状照安全须知和医生教的办法处理。"
      },
      {
       "id": "tired",
@@ -11300,17 +12229,6 @@
     "venue": "bw",
     "questions": [
      {
-      "id": "pain",
-      "evidence": [
-       "新出现关节肿痛"
-      ],
-      "text": "新出现关节肿痛，或有关节痛、刺痛吗？",
-      "outcome": "今天不练",
-      "notice": "先停下，不拉疼的部位。照安全须知处理。",
-      "design": "DAY_GATE",
-      "symptom": "pain"
-     },
-     {
       "id": "calf",
       "evidence": [
        "一侧小腿突然又肿又疼"
@@ -11319,14 +12237,67 @@
       "outcome": "今天不练",
       "notice": "停练，尽快去医院。",
       "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "illChest",
+      "evidence": [
+       "病好后一运动就胸闷、心慌",
+       "马上停下，告诉家长，去医院检查",
+       "胸痛、胸闷休息几分钟不缓解"
+      ],
+      "text": "生病时或病后活动时胸痛、胸闷、心慌，或喘得比平时厉害吗？",
+      "outcome": "今天不练",
+      "notice": "马上停下，告诉家长，去医院检查。胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。恢复前还要核对病后条件。",
+      "design": "DAY_GATE",
+      "symptom": "chest",
+      "recovery": "teen",
+      "medical": true
+     },
+     {
+      "id": "painMedical",
+      "evidence": [
+       "关节",
+       "不缓解"
+      ],
+      "text": "关节痛一直不缓解、反复出现，或疼痛已到成品要求就医的情形吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知和“疼了怎么办”就医。",
+      "design": "DAY_GATE",
+      "symptom": "pain",
+      "medical": true
+     },
+     {
+      "id": "pain",
+      "evidence": [
+       "新出现关节肿痛"
+      ],
+      "text": "还有新出现的关节肿痛、关节痛或刺痛吗？",
+      "outcome": "今天不练",
+      "notice": "先停下，不拉疼的部位。照安全须知处理。",
+      "design": "DAY_GATE",
       "symptom": "pain"
+     },
+     {
+      "id": "dizzyMedical",
+      "evidence": [
+       "眼前发黑",
+       "不缓解"
+      ],
+      "text": "今天晕倒过，或者头晕、眼前发黑一直不缓解或反复出现吗？",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。",
+      "design": "DAY_GATE",
+      "symptom": "dizzy",
+      "medical": true
      },
      {
       "id": "dizzy",
       "evidence": [
        "眼前发黑"
       ],
-      "text": "有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
+      "text": "还有头晕、眼前发黑、站不稳或快晕倒的感觉吗？",
       "outcome": "今天不练",
       "notice": "停下来，坐稳，照安全须知处理。",
       "design": "DAY_GATE",
@@ -11335,24 +12306,28 @@
      {
       "id": "chest",
       "evidence": [
-       "胸痛、胸闷休息几分钟不缓解"
+       "胸痛、胸闷休息几分钟不缓解",
+       "即使后来缓解了"
       ],
-      "text": "胸痛、胸闷、心慌或异常气短吗？",
+      "text": "还有胸痛、胸闷、心慌或异常气短吗？",
       "outcome": "今天不练",
       "notice": "马上停下，告诉家长，去医院检查。胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。",
       "design": "DAY_GATE",
-      "symptom": "chest"
+      "symptom": "chest",
+      "medical": true
      },
      {
       "id": "postIll",
       "evidence": [
-       "病好后一运动就胸闷、心慌、特别累"
+       "病好后一运动就胸闷、心慌、特别累",
+       "马上停下，告诉家长，去医院检查"
       ],
       "text": "病好后一活动就特别累吗？",
       "outcome": "今天不练",
       "notice": "马上停下，告诉家长，去医院检查。",
       "design": "DAY_GATE",
-      "recovery": "teen"
+      "recovery": "teen",
+      "medical": true
      },
      {
       "id": "ill",
@@ -11365,6 +12340,17 @@
       "notice": "不练，不剧烈跑跳，告诉家长。体育课按学校规定请假。",
       "design": "DAY_GATE",
       "recovery": "teen"
+     },
+     {
+      "id": "otherMedical",
+      "evidence": [
+       "不缓解"
+      ],
+      "text": "还有符合安全须知中要就医的情况吗？包括停下来仍不缓解或反复出现的停止信号。",
+      "outcome": "今天不练",
+      "notice": "停练，照安全须知就医。符合急救情形立即打 120。",
+      "design": "DAY_GATE",
+      "medical": true
      },
      {
       "id": "testSoon",
@@ -11606,6 +12592,7 @@
    "oneWorkoutPerLocalDay": true,
    "mergeSymptoms": true,
    "mergeRecovery": true,
+   "mergeMedical": true,
    "chooseBeforeFirstPart": true,
    "combineVariants": false,
    "variantsDuringTrainingWeek": false
@@ -12841,36 +13828,106 @@
    "products": [
     "18-39岁-居家版",
     "18-39岁-纯徒手版",
-    "40-64岁-居家版",
-    "40-64岁-纯徒手版",
     "18-39岁-居家版（稳定期）",
-    "18-39岁-纯徒手版（稳定期）",
-    "40-64岁-居家版（稳定期）",
-    "40-64岁-纯徒手版（稳定期）"
+    "18-39岁-纯徒手版（稳定期）"
    ],
    "source": "成品动作库",
-   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "reason": "仅在对应动作第 2 级使用。还要满足该周、条件和进阶要求，不能直接换。",
    "moveId": "split-squat-stool",
    "locations": [
     {
      "product": "18-39岁-居家版",
      "day": "A",
-     "order": 2
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "requirement": "仅在对应动作第 2 级使用。还要满足该周、条件和进阶要求，不能直接换。"
     },
     {
      "product": "18-39岁-纯徒手版",
      "day": "A",
-     "order": 2
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "requirement": "仅在对应动作第 2 级使用。还要满足该周、条件和进阶要求，不能直接换。"
     },
     {
      "product": "18-39岁-居家版（稳定期）",
      "day": "A",
-     "order": 2
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "requirement": "仅在对应动作第 2 级使用。还要满足该周、条件和进阶要求，不能直接换。"
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
      "day": "A",
-     "order": 2
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "requirement": "仅在对应动作第 2 级使用。还要满足该周、条件和进阶要求，不能直接换。"
+    }
+   ]
+  },
+  {
+   "name": "后脚搭矮凳",
+   "aliases": [
+    "后脚搭凳分腿蹲"
+   ],
+   "status": "已入库",
+   "products": [
+    "40-64岁-居家版",
+    "40-64岁-纯徒手版",
+    "40-64岁-居家版（稳定期）",
+    "40-64岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "仅在对应动作第 2 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。",
+   "moveId": "split-squat-stool",
+   "locations": [
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 2 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 2 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 2 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 2,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 2 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
     }
    ]
   },
@@ -12881,17 +13938,110 @@
    "products": [
     "18-39岁-居家版",
     "18-39岁-纯徒手版",
+    "18-39岁-居家版（稳定期）",
+    "18-39岁-纯徒手版（稳定期）"
+   ],
+   "source": "成品动作库",
+   "reason": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。",
+   "moveId": "bss",
+   "locations": [
+    {
+     "product": "18-39岁-居家版",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "18-39岁-纯徒手版",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "18-39岁-居家版（稳定期）",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "18-39岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 2,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 2 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    }
+   ]
+  },
+  {
+   "name": "保加利亚分腿蹲",
+   "aliases": [],
+   "status": "已入库",
+   "products": [
     "40-64岁-居家版",
     "40-64岁-纯徒手版",
-    "18-39岁-居家版（稳定期）",
-    "18-39岁-纯徒手版（稳定期）",
     "40-64岁-居家版（稳定期）",
     "40-64岁-纯徒手版（稳定期）"
    ],
    "source": "成品动作库",
-   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "reason": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 3 轮。还要满足该周、条件和进阶要求，不能直接换。",
    "moveId": "bss",
-   "locations": []
+   "locations": [
+    {
+     "product": "40-64岁-居家版",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 3,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 3 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "40-64岁-纯徒手版",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 3,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 3 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "40-64岁-居家版（稳定期）",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 3,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 3 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    },
+    {
+     "product": "40-64岁-纯徒手版（稳定期）",
+     "day": "A",
+     "order": 2,
+     "kind": "level",
+     "ladder": "split-squat",
+     "level": 3,
+     "minRound": 3,
+     "requirement": "仅在对应动作第 3 级使用。按已累计的轮次，最早第 3 轮。还要满足该周、条件和进阶要求，不能直接换。"
+    }
+   ]
   },
   {
    "name": "臀桥",
@@ -14589,17 +15739,50 @@
   {
    "name": "扶扶手上下一级台阶",
    "aliases": [
-    "上下一级台阶"
+    "上下一级台阶",
+    "上下台阶"
    ],
    "status": "已入库",
    "products": [
-    "65岁以上-椅子辅助版",
+    "65岁以上-椅子辅助版"
+   ],
+   "source": "成品动作库",
+   "reason": "起始期只查阅第七章选做说明，先问医生。家里有人且每次都有家人在旁边才做。膝盖疼、没有扶手也不做。",
+   "moveId": "a65-10-step",
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版",
+     "day": "A",
+     "order": 10,
+     "kind": "optional",
+     "requiresEachTime": "每次都有家人在旁边",
+     "requirement": "起始期只查阅第七章选做说明，先问医生。家里有人且每次都有家人在旁边才做。膝盖疼、没有扶手也不做。"
+    }
+   ]
+  },
+  {
+   "name": "扶扶手上下一级台阶",
+   "aliases": [
+    "上下一级台阶",
+    "上下台阶"
+   ],
+   "status": "已入库",
+   "products": [
     "65岁以上-椅子辅助版（稳定期）"
    ],
    "source": "成品动作库",
-   "reason": "按当天训练单、条件和级别核对，不能自行加进课。",
+   "reason": "稳定期只在获准加项后按文字做。医生须同意加这一项。只在一轮第 1 周加，每轮最多加一项。上一轮至少完成 10 练，没有摔倒、头晕、差点摔倒和疼痛。家里有人且每次都有家人在旁边才做。膝盖疼、没有扶手也不做。",
    "moveId": "a65-10-step",
-   "locations": []
+   "locations": [
+    {
+     "product": "65岁以上-椅子辅助版（稳定期）",
+     "day": "A",
+     "order": 10,
+     "kind": "addOn",
+     "requiresEachTime": "每次都有家人在旁边",
+     "requirement": "稳定期只在获准加项后按文字做。医生须同意加这一项。只在一轮第 1 周加，每轮最多加一项。上一轮至少完成 10 练，没有摔倒、头晕、差点摔倒和疼痛。家里有人且每次都有家人在旁边才做。膝盖疼、没有扶手也不做。"
+    }
+   ]
   },
   {
    "name": "鸟狗式",

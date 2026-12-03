@@ -39,6 +39,8 @@ describe("当天状态只保留执行限制和实际活动", () => {
     expect(decideReadiness(a, ["sleep"]).relax).toEqual(["walk30"]);
     expect(decideReadiness(a, ["reluctant"]).variants.sort()).toEqual(["minimum-push", "minimum-squat"]);
     expect(decideReadiness(y, ["pe", "exam"], "A").variants).toEqual(["pe"]);
+    expect(decideReadiness(y, ["pe"], "A")).toMatchObject({optionalRest:true,relax:[]});
+    expect(decideReadiness(y, ["pe", "ill"], "A").optionalRest).toBe(false);
     expect(decideReadiness(y, ["pe"], "B").variants).toEqual(["short"]);
     expect(decideReadiness(y, ["cold", "exam"], "A").variants).toEqual([]);
     expect(decideReadiness(readinessFor(t, "18-39岁-健身房版")!, ["time"]).variants).toEqual([]);

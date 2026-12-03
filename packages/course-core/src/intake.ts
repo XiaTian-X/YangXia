@@ -20,6 +20,22 @@ export function screeningFor(m: Manifest, age: string) {
   return m.intake.screening.find((s) => s.age === age) ?? null;
 }
 
+/** 打卡公式不因住校或最晚就寝建议而改变。实际安排另列，原话从同一份模板读。 */
+export function bedtimeNote(m: Manifest, stage: string): string {
+  const row = m.intake.stages.find(x => x.stage === stage) as
+    { age: string | null; official_bedtime?: { text?: string }; bedtimeNote?: string } | undefined;
+  if (!row || (row.age !== "a06" && row.age !== "a13")) return "";
+  return [row.official_bedtime?.text, row.bedtimeNote ??
+    "打卡按公式计算。实际安排取更早的时间，住校时另看成品的作息说明。"].filter(Boolean).join("。");
+}
+
+/** 旧题按原文匹配，不能用题数或位置推断新题的答案。 */
+export function missingScreening(m: Manifest, profile: Obj): string[] {
+  const old = Array.isArray(profile.screening?.answers) ? profile.screening.answers : [];
+  return (screeningFor(m, profile.age)?.items ?? []).filter(item =>
+    !old.some((a: Obj) => a?.item === item && (a.answer === "是" || a.answer === "否")));
+}
+
 /**
  * 筛查项里属于"不覆盖的人群"（问卷里建议写着"不覆盖"的那几类，如孕期、产后 6 个月内）的项：
  * 答"是"就不出计划，医生同意了也一样——那是另一套方案的事，不是这份模板。

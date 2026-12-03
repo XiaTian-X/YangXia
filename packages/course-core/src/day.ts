@@ -34,7 +34,7 @@ export interface ExternalMove {
   source: string;
   reason: string;
   moveId?: string;
-  locations?: { product: string; day: string; order: number }[];
+  locations?: { product: string; day: string; order: number; kind?: string; requirement?: string; minRound?: number }[];
   hint?: string;
 }
 export interface VariantRule {
@@ -208,7 +208,7 @@ export function decideReadiness(spec: ReadinessSpec, selected: string[], day?: s
   if (stopped(decision)) variants = [];
   else if (!restricted) variants = variants.filter(v => v === "" || v === "grip");
   if (!restricted || decision === "今天不练" || decision === "生病停练" || recovery) relax = [];
-  return { decision, symptoms, ...(medical ? { medical: true } : {}), ...(recovery ? { recovery } : {}), variants, relax, notices, optionalRest: rest && !!relax.length };
+  return { decision, symptoms, ...(medical ? { medical: true } : {}), ...(recovery ? { recovery } : {}), variants, relax, notices, optionalRest: rest && !medical && !recovery && !stopped(decision) };
 }
 
 /** 服务端快照只在同日沿用。跨日仍带未核、病后和摔倒限制，显式证据由服务端核对。 */
@@ -253,6 +253,11 @@ export function foldDay(date: string, events: DayEvent[], base?: DayState | null
   if (hasSymptoms(result.symptoms)) result.decision = "今天不练";
   result.blocked ||= stopped(result.decision) || result.starts.some(s => result.allowedVariants && !result.allowedVariants.includes(s.variant));
   return result;
+}
+
+/** 已停练时不能再记训练类活动，但不能因此丢掉不适。 */
+export function safetyOnly(event: ActivityEvent): ReadinessEvent {
+  return { schema: DAY_FORMAT, id: event.id, date: event.date, decision: "今天不练", symptoms: event.symptoms };
 }
 
 export function dayEventBlock(state: DayState, event: DayEvent): string | null {
