@@ -76,10 +76,11 @@ data class DayState(
     val fallIds: List<String> = emptyList(), val medicalIds: List<String> = emptyList(), val conflict: Boolean = false,
     val allowedVariants: List<String>? = null,
     val proofIds: List<String> = emptyList(),
+    val conflictIds: List<String> = emptyList(),
 ) {
     val requiresReview get() = medicalIds.isNotEmpty() || fallIds.isNotEmpty() || recoveries.any { it.kind == "senior" }
-    val cannotStart get() = blocked || conflict || symptoms.any || requiresReview || recoveries.any { it.date >= date }
-    val cannotRelax get() = conflict || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
+    val cannotStart get() = blocked || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.any { it.date >= date }
+    val cannotRelax get() = conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
         pendingIds.isNotEmpty() || decision in setOf("今天不练","生病停练")
     val done get() = starts.filter { it.id in completedStartIds }.map { it.courseRecordId }.toSet()
     fun active(id: String, course: String) = !cannotStart && pendingIds.isEmpty() &&
@@ -197,7 +198,9 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         val review = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { !coversAfterRestore(base.copy(date = date), it) }
         val state = s.copy(
             blocked = s.blocked || s.symptoms.any || otherStart,
-            conflict = s.conflict || base.conflict || review,
+            conflict = s.conflict || base.conflict || base.conflictIds.isNotEmpty() || review,
+            conflictIds = base.conflictIds,
+            proofIds = base.proofIds,
             closedStartIds = (s.closedStartIds + base.closedStartIds + mine.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
             completedStartIds = (s.completedStartIds + base.completedStartIds + mine.filter { it.completed == true }.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
         )
@@ -205,21 +208,19 @@ class DayRules(private val js: QuickJsTimelineProvider) {
     }
 }
 
-/** 只对实际回退保留的旧快照使用。相同编号仍在执行，或服务端已明确核对，才算找到依据。 */
+/** 每次替换旧快照前核对原编号。跨日只释放当日限制，跨日义务须仍在执行或已有核对依据。 */
 internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
     if (now.date < before.date) return false
     val active = now.medicalIds + now.fallIds + now.pendingIds + now.recoveries.map { it.id }
     val required = before.medicalIds + before.fallIds + before.pendingIds + before.recoveries.map { it.id }
     if (!(active + now.proofIds).containsAll(required)) return false
-    if (before.conflict) {
-        val starts = before.starts.map { it.id }
-        if (starts.isEmpty() || starts.any { id -> id !in now.proofIds && !(now.conflict && now.starts.any { it.id == id }) }) return false
-    }
+    // 冲突可能发生在以前的训练日，当前 starts 既可能为空，也可能属于另一天。
+    if (!(now.conflictIds + now.proofIds).containsAll(before.conflictIds)) return false
     if (now.date > before.date) return true
     if (before.blocked && !now.blocked || before.symptoms + now.symptoms != now.symptoms) return false
     if (before.starts.any { it !in now.starts } || !now.closedStartIds.containsAll(before.closedStartIds)) return false
     if (now.completedStartIds.any { it in before.closedStartIds && it !in before.completedStartIds }) return false
-    if (now.blocked) return true
     if (decisions.indexOf(now.decision) > decisions.indexOf(before.decision)) return false
+    if (now.blocked) return true
     return before.allowedVariants == null || now.allowedVariants?.all { it in before.allowedVariants } == true
 }
