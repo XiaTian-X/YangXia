@@ -90,6 +90,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             require(raw.keys.containsAll(listOf("medicalIds","fallIds","closedStartIds","completedStartIds")))
             val state = dayJson.decodeFromJsonElement<DayState>(raw)
             require(state.date == date && state.decision in decisions)
+            require(!state.conflict || state.conflictIds.isNotEmpty())
             dayJson.decodeFromString<Readiness>(spec).checkSupported()
             DayCache(id, owner, zone, time.toEpochMilli(), SystemClock.elapsedRealtime(), version, spec, dayJson.encodeToString(state),
                 if (fresh) null else old?.blocked)
@@ -101,15 +102,15 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         if ((!fresh && rollback) || (old != null && version == old.version && next.syncedAt < old.syncedAt)) return false
         val state = dayJson.decodeFromString<DayState>(next.state)
         val guards = dayJson.decodeFromString<List<DayState>>(old?.restoreGuard ?: "[]").toMutableList()
-        if (old != null && (rollback || old.timezone != zone) && old.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(old.state)
+        // 备份恢复后版本号可能已追平甚至超过本机。每次取课和补传回执都逐项核对原限制。
+        if (old != null && old.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(old.state)
         val release = mutableListOf<String>()
         if (authoritative) for (hold in dao.holds(id)) {
             if (server(hold.owner) != server(owner)) continue
-            // 未传事实只能由原身份提交。普通换人前的服务端快照可被更高版本替代；
-            // 已发现的回退缺口独立保留，后续版本号重新增长也不能抹去。
+            // 未传事实只能由原身份提交。换身份也要核对原编号，保留尚未找回的限制。
             if (hold.owner != owner && hold.owner in dao.pendingOwners(id)) continue
             guards += dayJson.decodeFromString<List<DayState>>(hold.guard)
-            if (version <= hold.version || zone != hold.timezone) guards += dayJson.decodeFromString<DayState>(hold.state)
+            guards += dayJson.decodeFromString<DayState>(hold.state)
             release += hold.owner
         }
         val missing = guards.distinct().filterNot { coversAfterRestore(state,it) }

@@ -241,6 +241,8 @@ class DayFlowDeviceTest {
         }
         switch()
         fresh(21,blankDay())
+        Assert.assertTrue(repo.requireDay(id).restoreReview)
+        fresh(22,blankDay().copy(proofIds=listOf("original")))
         Assert.assertFalse(repo.requireDay(id).state.cannotStart)
         switch()
         fresh(3,blankDay().copy(medicalIds=listOf("unrelated")))
@@ -248,6 +250,47 @@ class DayFlowDeviceTest {
         fresh(22,blankDay().copy(proofIds=listOf("unrelated")))
         Assert.assertTrue(repo.requireDay(id).restoreReview)
         fresh(23,blankDay().copy(proofIds=listOf("original")))
+        Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+    }
+
+    @Test fun everySnapshotChecksPriorRestrictionsEvenAfterVersionCatchesUp() = runBlocking {
+        setup { error("只使用本地合成回应") }
+        val ledger = DayLedger(repo.db,repo.dayRules)
+        val old = blankDay().copy(medicalIds=listOf("original"))
+        val cache = dayFixture(id,"a18",owner,old).cache.copy(version=20)
+        fun raw(state:DayState) = dayJson.parseToJsonElement(dayJson.encodeToString(state)).jsonObject
+        suspend fun today(version:Int,state:DayState) {
+            ledger.today(id,owner,com.yangxia.app.network.MobileTodayResponse(
+                profile=com.yangxia.app.network.MobileTodayProfileDto(id=id,age="a18",timezone=cache.timezone,version=version),
+                canCollectDayEvents=true,serverNow=Instant.now().toString(),
+                readiness=dayJson.parseToJsonElement(cache.spec).jsonObject,dayState=raw(state)),true)
+        }
+        suspend fun ack(version:Int,state:DayState) {
+            check(ledger.ack(id,owner,com.yangxia.app.network.SessionSyncResponse(ok=true,status="duplicate",
+                canCollectDayEvents=true,profileVersion=version,serverNow=Instant.now().toString(),dayState=raw(state))))
+        }
+        for (version in listOf(20,21)) {
+            repo.db.dayDao().store(cache)
+            today(version,blankDay())
+            Assert.assertTrue(repo.requireDay(id).restoreReview)
+            ack(version+1,blankDay().copy(proofIds=listOf("other")))
+            Assert.assertTrue(repo.requireDay(id).restoreReview)
+            ack(version+2,blankDay().copy(proofIds=listOf("original")))
+            Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+            repo.db.dayDao().store(cache)
+            ack(version,blankDay())
+            Assert.assertTrue(repo.requireDay(id).restoreReview)
+            today(version+1,blankDay().copy(proofIds=listOf("original")))
+            Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+        }
+        repo.db.dayDao().store(cache.copy(state=dayJson.encodeToString(blankDay().copy(blocked=true,decision="今天不练"))))
+        ack(21,blankDay())
+        Assert.assertTrue(repo.requireDay(id).restoreReview)
+        val conflict = blankDay().copy(conflict=true,conflictIds=listOf("old-start"))
+        repo.db.dayDao().store(cache.copy(state=dayJson.encodeToString(conflict)))
+        today(21,blankDay())
+        Assert.assertTrue(repo.requireDay(id).restoreReview)
+        today(22,blankDay().copy(proofIds=listOf("old-start")))
         Assert.assertFalse(repo.requireDay(id).state.cannotStart)
     }
 }

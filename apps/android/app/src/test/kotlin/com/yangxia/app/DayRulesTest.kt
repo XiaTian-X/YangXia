@@ -123,6 +123,7 @@ class DayRulesTest {
         assertTrue(coversAfterRestore(state,state))
         val stopped = state.copy(blocked=true,decision="今天不练")
         assertFalse(coversAfterRestore(state,stopped))
+        assertFalse(coversAfterRestore(stopped.copy(decision="按非训练日过"),stopped))
         val tomorrow = state.copy(date="2026-12-04")
         assertTrue(coversAfterRestore(tomorrow,stopped))
         assertFalse(coversAfterRestore(tomorrow,stopped.copy(pendingIds=listOf("old"))))
@@ -137,5 +138,18 @@ class DayRulesTest {
         val recovery = stopped.copy(recoveries=listOf(Recovery("ill",date,"adult")))
         assertFalse(coversAfterRestore(tomorrow.copy(recoveries=listOf(Recovery("new",date,"adult"))),recovery))
         assertTrue(coversAfterRestore(tomorrow.copy(proofIds=listOf("ill")),recovery))
+    }
+
+    @Test fun conflictProofUsesTheOriginalIdsEvenOnADayWithoutStarts() {
+        val before = state.copy(conflict=true,conflictIds=listOf("first","second"))
+        val next = state.copy(date="2026-12-04")
+        assertTrue(before.starts.isEmpty())
+        assertFalse(coversAfterRestore(next,before))
+        assertFalse(coversAfterRestore(next.copy(proofIds=listOf("first","other")),before))
+        assertTrue(coversAfterRestore(next.copy(conflict=true,conflictIds=listOf("second"),proofIds=listOf("first")),before))
+        assertTrue(coversAfterRestore(next.copy(proofIds=listOf("first","second")),before))
+        // 同日已锁，核对冲突仍不能开第二练。
+        assertFalse(coversAfterRestore(state.copy(proofIds=before.conflictIds),before.copy(blocked=true)))
+        assertTrue(coversAfterRestore(state.copy(blocked=true,proofIds=before.conflictIds),before.copy(blocked=true)))
     }
 }
