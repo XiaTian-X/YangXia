@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   ASSESS_FORMAT,
   DAY_FORMAT,
+  profileDayState, weekDaySummary, validateAssessment, fallRiskConclusion, fallRiskRules, preExportErrors,
   assessmentForm,
   auditProfileBundle,
   buildAssessmentRecord,
@@ -253,7 +254,7 @@ describe("开下一段：前提、被拒、日期", () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
     const { bundle, now } = flow(t, "home", { review: (w) => (w === 4 ? { trainings: 0 } : {}) });
-    const sess = (d: string) => ({ name: `打卡/${d}.json`, raw: { schema: SESSION_FORMAT, course: { id: "c_abcdef12", name: "x", source: { product: "18-39岁-居家版", segment: 1, week: 4, day: "A", type: "标准" } }, startedAt: `${d}T01:00:00.000Z`, endedAt: `${d}T01:30:00.000Z`, feeling: "正好", items: [], symptoms: { pain: false, dizzy: false, chest: false } } });
+    const sess = (d: string) => ({ name: `打卡/${d}.json`, raw: { schema: SESSION_FORMAT, course: { id: "c_abcdef12", name: "x", source: { product: "18-39岁-居家版", segment: 1, week: 4, day: "A", type: "标准" } }, startedAt: `${d}T01:00:00.000Z`, endedAt: `${d}T01:30:00.000Z`, feeling: "正好", items: [{ exercise: "squat", setsPlanned: 1, setsDone: 1 }], symptoms: { pain: false, dizzy: false, chest: false } } });
     const b = { ...bundle, sessions: [sess(day(22))] as never };
     const r = nextSegmentOptions(b, t, { now });
     expect(r.status).toBe("ready");
@@ -424,18 +425,72 @@ describe("当天状态影响开段", () => {
     for (const k of Object.keys(bundle.reviewData)) if (k.slice(0, 10) > day(7)) delete bundle.reviewData[k];
     bundle.docs = bundle.docs.slice(0, 2);
     const now = noon(day(13));
-    bundle.dayEvents = [{ schema: DAY_FORMAT, id: "ill", date: day(9), decision: "生病停练", recovery: "senior", symptoms: { pain: false, dizzy: false, chest: false } }];
+    bundle.dayEvents = [{ schema: DAY_FORMAT, id: "ill", date: day(13), decision: "生病停练", recovery: "senior", symptoms: { pain: false, dizzy: false, chest: false } }];
     expect(nextSegmentOptions(bundle, t, { now }).status).toBe("doctor");
     const first = bundle.assessments[0].raw;
     const fallRisk = JSON.parse(JSON.stringify(first.fallRisk).replaceAll(day(0), day(12)));
     bundle.profile.screening.doctorDate = day(12);
     const trigger = { name: "评估/" + day(12) + "-触发.json", raw: { schema: first.schema, kind: "触发", date: day(12), reasons: ["生病住院"], eventDate: day(9), doctorCleared: true, doctorDate: day(12), companion: true, tests: [], fallRisk, conclusion: first.conclusion } };
     bundle.assessments.push(trigger);
+    // 先有真实评估，次日才报告。只有本人核对并显式关联，才可以照这次评估重开。
+    expect(nextSegmentOptions(bundle, t, { now }).status).toBe("doctor");
+    Object.assign(trigger.raw, { dayEventIds: ["ill"] });
     const result = nextSegmentOptions(bundle, t, { now });
     expect(result.options.map(o => o.id)).toEqual(["senior-restart"]);
     expect(result.options[0].rejected).toBeNull();
     const next = openNextSegment(bundle, t, { now, optionId: "senior-restart", start: day(14) });
     if ("error" in next) throw Error(JSON.stringify(next));
     expect(next.profile.segments.at(-1)).toMatchObject({ n: 2, week: 1, restart: trigger.name });
+    bundle.profile = next.profile;
+    expect(profileDayState(bundle, t, day(14)).recoveries).toEqual([]);
+    expect(preExportErrors(bundle, t, { now: noon(day(14)) })).toEqual([]);
+    bundle.dayEvents.push({ ...bundle.dayEvents[0], id: "later" });
+    expect(profileDayState(bundle, t, day(14)).recoveries.map(e => e.id)).toEqual(["later"]);
+  });
+
+  it("跨周补报摔倒按发生日计一次。旧评估可补关联，同日另报须重新核对", () => {
+    const { bundle } = flow(t, "a65", { trainings: 3 });
+    bundle.profile.segments = bundle.profile.segments.slice(0, 2);
+    bundle.assessments = bundle.assessments.slice(0, 1);
+    for (const k of Object.keys(bundle.reviewData)) if (k.slice(0, 10) > day(7)) delete bundle.reviewData[k];
+    bundle.docs = bundle.docs.slice(0, 2);
+    const actual = day(4), assessed = day(5), reported = day(9);
+    const screening = bundle.profile.screening;
+    screening.date = screening.doctorDate = assessed;
+    screening.answers.find((a: Obj) => a.item.includes("最近一年摔倒过")).answer = "是";
+    const report = { schema: DAY_FORMAT, id: "first", date: reported, decision: "今天不练", fall: "fall", symptoms: { pain: false, dizzy: false, chest: false } } as const;
+    bundle.dayEvents = [report];
+    const skipped = { result: "按规则不测", reason: "跌倒过" };
+    const fallRisk = {
+      askedOn: assessed, general: { fell: true, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,
+      severity: { twoPlus: false, medical: false, helpUp: false, syncope: false }, frail: { fatigue: false, stairs: false, walk: false, illness: false, weightLoss: false }, walk4m: skipped, tug: skipped
+    };
+    const official = { date: assessed, afterFall: true };
+    const raw: Obj = {
+      schema: ASSESS_FORMAT, kind: "触发", date: assessed, reasons: ["摔倒"], eventDate: actual,
+      doctorCleared: true, doctorDate: assessed, fallRisk, fallRiskSeen: true, official, tests: [],
+      conclusion: { fallRisk: fallRiskConclusion(fallRisk, fallRiskRules(t.rules)!, { official }) }
+    };
+    const file = { name: "评估/" + assessed + "-触发.json", raw };
+    bundle.assessments.push(file);
+    const locked = () => profileDayState(bundle, t, reported).fallIds;
+    expect(locked()).toEqual(["first"]);
+    raw.dayEventIds = ["first"];
+    expect(locked()).toEqual([]);
+    bundle.dayEvents.push({ ...report, id: "second" });
+    expect(locked()).toEqual(["second"]);
+    raw.dayEventIds.push("second");
+    expect(locked()).toEqual([]);
+    expect(weekDaySummary(bundle, day(0)).falls).toBe(1);
+    expect(weekDaySummary(bundle, day(7))).toMatchObject({ falls: 0, fallReports: 2 });
+    expect(preExportErrors(bundle, t, { now: noon(reported) })).toEqual([]);
+    for (const patch of [{ dayEventIds: ["unknown"] }, { dayEventIds: ["first", "first"] }, { reasons: ["生病住院"] },
+      { eventDate: day(10), date: day(12), doctorDate: day(11) }, { doctorDate: day(3) }, { doctorDate: day(6) }, { doctorCleared: false }]) {
+      const invalid = { ...raw, ...patch };
+      const candidate = { ...file, raw: invalid };
+      const ev = evaluateAssessment(bundle, t, "触发", candidate, { now: noon(day(13)) });
+      expect([...validateAssessment(invalid), ...ev.issues].some(x => x.path.includes("dayEventIds"))).toBe(true);
+      expect(profileDayState({ ...bundle, assessments: [candidate] }, t, day(13)).fallIds).toContain("first");
+    }
   });
 });

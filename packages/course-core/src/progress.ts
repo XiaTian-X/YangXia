@@ -6,7 +6,7 @@
 import { adverseDays, isVariantSession, weekDaySummary } from "./day-profile.ts";
 import { hasSymptoms, type DayEvent } from "./day.ts";
 import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
-import { addOnsFromLog, allowedLevels, currentSegment, partLessonKey, planType, type PlansData, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
+import { hasTraining, addOnsFromLog, allowedLevels, currentSegment, partLessonKey, planType, type PlansData, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
 import { validateGoalReview } from "./goals.ts";
 import type { Issue } from "./types.ts";
 
@@ -141,7 +141,7 @@ export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], revie
   const sessionDates: string[] = [];
   for (const s of sessions) {
     const t = Date.parse(s.raw?.startedAt);
-    if (!Number.isNaN(t)) sessionDates.push(dateInZone(new Date(t), timeZone));
+    if (hasTraining(s.raw) && !Number.isNaN(t)) sessionDates.push(dateInZone(new Date(t), timeZone));
   }
   for (const d of sessionDates) dates.add(d);
   ss.forEach((s, i) => {
@@ -162,7 +162,7 @@ export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], revie
  * - 某一周有不适，同一段的下一周不能比它高；
  * - 练习记录练的周次比当时高：提醒。
  */
-export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = []): Issue[] {
+export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = []): Issue[] {
   const tz = resolveTimeZone(timeZone, profile);
   const out: Issue[] = [];
   const ss = profile.segments as SegmentEntry[];
@@ -182,6 +182,7 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
     }
     // 历史/ 里的记录，日期落在这些周里的照样算数（不能靠挪进 历史/ 躲开不适记录）
     if (symptomatic(s.raw)) sick.add(i);
+    if (!hasTraining(s.raw)) continue;
     if (s.raw?.course?.source?.half === true) halfWeeks.add(i);
     // 同一天同一节课的几部分只算一次训练
     const part = partLessonKey(s.raw, localDate(new Date(t), tz));
@@ -195,7 +196,7 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
   ss.forEach((e, i) => {
     const rv = reviewData[reviewDataName(e)];
     if (rv) {
-      const summary = weekDaySummary({ profile, sessions, dayEvents, timeZone: tz }, e.start);
+      const summary = weekDaySummary({ profile, sessions, dayEvents, assessments, timeZone: tz }, e.start);
       const minimum = rv.minimumTrainings ?? 0;
       const n = count.get(i) ?? 0;
       const path = "复盘/" + reviewDataName(e);
@@ -203,7 +204,9 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       if (minimum < summary.minimumTrainings || minimum + n - summary.minimumTrainings > rv.trainings && minimum > 0) bad("最低可行和其他训练次数要分别覆盖已记录的次数");
       if (hasSymptoms(summary.symptoms) && rv.symptoms !== true) bad("当天状态、练习或其他运动中已有不适，请核对复盘");
       if (profile.age === "a65") for (const key of ["falls", "nearFalls", "dizzy"] as const) {
-        if ((rv[key] ?? 0) < summary[key]) bad("复盘不得少记已记录的摔倒、差点摔倒和头晕");
+        if (key === "falls" && i < ss.length - 1 && (rv.falls ?? 0) < summary.falls) {
+          out.push({ level: "warning", path, message: "补报摔倒后按触发评估的实际日期计入本周，请核对历史复盘" });
+        } else if ((rv[key] ?? 0) < summary[key]) bad("复盘不得少记已记录的摔倒、差点摔倒和头晕");
       }
     }
     if (i === ss.length - 1) return;
@@ -354,7 +357,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
     return Number.isNaN(ms) ? null : dateInZone(new Date(ms), tz);
   };
   const sessionPeriod = (s: SessionFile) => periodIndex(ss, Date.parse(s.raw?.startedAt), tz);
-  const events = adverseDays(dayEvents);
+  const events = adverseDays(dayEvents, assessments);
   const sickPeriods = new Set(events.map(e => periodIndexForDate(ss, e.date)).filter(i => i >= 0));
   for (const s of sessions) {
     const i = sessionPeriod(s);
@@ -424,7 +427,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
     // 只有当天调整版的动作不作证据。混合周可以用同动作普通课的独立完成记录。
     const ordinaryEvidence = (index: number, rv: Obj) => {
       const records = sessions.filter(s => sessionPeriod(s) === index);
-      if (!records.some(isVariantSession) && !(rv.minimumTrainings > 0)) return true;
+      if (!records.some(s => isVariantSession(s) && hasTraining(s.raw)) && !(rv.minimumTrainings > 0)) return true;
       const needed = rv.moves?.find((x: Obj) => x.move === e.move)?.easyTwice ? 2 : 1;
       return new Set(records.filter(s => !isVariantSession(s) && !s.raw.edited && !s.raw.course?.source?.half &&
         itemOf(s.raw)?.setsDone > 0 && itemOf(s.raw).setsDone === itemOf(s.raw).setsPlanned && !itemOf(s.raw).skipped).map(sessionDate)).size >= needed;
@@ -447,7 +450,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (!sess) return false;
       const at = Date.parse(sess.raw?.startedAt);
       // 中间那次这个动作没练（0 组，比如被砍掉了）不算"又练过"
-      return sessions.some((x) => { const xt = Date.parse(x.raw?.startedAt); return x !== sess && !Number.isNaN(xt) && xt > at && dateInZone(new Date(xt), tz) < e.date && itemOf(x.raw)?.setsDone > 0; });
+      return sessions.some((x) => { const xt = Date.parse(x.raw?.startedAt); return x !== sess && hasTraining(x.raw) && !Number.isNaN(xt) && xt > at && dateInZone(new Date(xt), tz) < e.date && itemOf(x.raw)?.setsDone > 0; });
     };
     const spareNeed = (rule: string, fallback: number) => weeksOf(rule)?.min ?? fallback;
     const inWeeks = (rule: string) => {

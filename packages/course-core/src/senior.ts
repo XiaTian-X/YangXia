@@ -99,7 +99,7 @@ function troubleThisRound(ctx: AssessContext, entry: SegmentEntry, day: string, 
     return between(addDays(s.start, 6)) && !!rv && (rv.symptoms === true || rv.falls > 0 || rv.nearFalls > 0 || rv.dizzy > 0);
   })) return true;
   const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
-  if (adverseDays(ctx.dayEvents).some(e => between(e.date))) return true;
+  if (adverseDays(ctx.dayEvents, ctx.assessments).some(e => between(e.date))) return true;
   if (ctx.sessions.some(({ raw: r }) => (r?.symptoms?.pain || r?.symptoms?.dizzy || r?.symptoms?.chest)
     && Number.isFinite(Date.parse(r.startedAt)) && between(dateInZone(new Date(r.startedAt), tz)))) return true;
   return ctx.assessments.some(a => hasReason(a, "摔倒") &&

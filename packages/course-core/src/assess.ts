@@ -9,6 +9,7 @@ import { habitPassWeeks, type PlansData, ROUND_WEEKS, roundWeek, type RulesData,
 import { fallRiskConclusion, fallRiskIssues, fallRiskRules, validateFallRisk, validateOfficial } from "./fallrisk.ts";
 import { bodyStateOn, cycleGoals, goalRules, lastWeighed, validateGoalFields, validateGoalRecord } from "./goals.ts";
 import { validateAddFields } from "./senior.ts";
+import { triggerLinkProblem, triggerLinkShape } from "./trigger-links.ts";
 import { gapBefore, longGapDays, reviewDataName, type SegmentEntry, type SessionFile, trainingDates } from "./progress.ts";
 import type { Issue } from "./types.ts";
 
@@ -18,7 +19,7 @@ export const KINDS = ["入门", "段末", "触发", "周期末", "培训"] as co
 export const REASONS = ["跨段", "满一年", "身体变化", "生病住院", "生病", "摔倒", "换场地", "中断", "看完医生回来", "回起始期", "跌倒自查到期"] as const;
 const SWITCH_REASONS = ["跨段", "换场地"];
 const TOP_KEYS = ["wallSitWithoutHypertension", "schema", "date", "kind", "product", "segment", "start", "reasons", "base", "prereqs", "body", "tests", "companion", "doctorCleared", "doctorDate",
-  "eventDate", "eventDates", "fallAssessDone", "weightDrop", "doctorRestart", "fallRisk", "fallRiskSeen", "official", "goal", "eatingCheck", "goalConsent", "conclusion", "note"];
+  "eventDate", "eventDates", "dayEventIds", "fallAssessDone", "weightDrop", "doctorRestart", "fallRisk", "fallRiskSeen", "official", "goal", "eatingCheck", "goalConsent", "conclusion", "note"];
 const HANDS = ["不用手", "扶椅子", "手撑"];
 const STOPS = ["头晕", "腿软", "身体晃"];
 const BIKE = ["稳态分钟", "间歇轮数"];
@@ -201,6 +202,8 @@ export function validateAssessment(raw: unknown): Issue[] {
   const err = (path: string, message: string) => out.push({ level: "error", path, message });
   if (!isObj(raw)) return [{ level: "error", path: "", message: "评估记录要是 JSON 对象" }];
   if (raw.schema !== ASSESS_FORMAT) err("schema", `格式标识要写 "${ASSESS_FORMAT}"`);
+  const link = triggerLinkShape(raw);
+  if (link) err("dayEventIds", link);
   const extra = Object.keys(raw).filter((k) => !TOP_KEYS.includes(k));
   if (extra.length) err("", `评估记录只能有这些字段：${TOP_KEYS.join("、")}；多了 ${extra.join("、")}（身体数据只能写在 body 里，6–17 岁、65 岁以上不记）`);
   if (typeof raw.date !== "string" || !DATE.test(raw.date)) err("date", "date 是评估的日期 YYYY-MM-DD");
@@ -596,6 +599,11 @@ export function checkRecord(ctx: AssessContext, f: AssessFile, product: string, 
   const info = productInfo(ctx.manifest, product);
   if (!ar || !info) return out;
   const r = f.raw;
+  if (r.dayEventIds !== undefined) {
+    const problem = triggerLinkProblem(r, ctx.dayEvents);
+    if (problem) err("dayEventIds", problem);
+    if (info.age !== "a65" && personAge(ctx, r.date) !== "a65") err("dayEventIds", "摔倒和病后报告关联只用于 65 岁以上");
+  }
   // 周期末测的和段末一样（同一批测试项）
   const timing = asEntry ? "入门" : r.kind === "段末" || r.kind === "周期末" ? "段末" : null;
   const tests = (r.tests ?? []) as Obj[];

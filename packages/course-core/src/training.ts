@@ -217,7 +217,7 @@ function masteryOf(ctx: AssessContext, seg: Seg, e: SegmentEntry): Mastery {
 }
 
 function weekSymptoms(ctx: AssessContext, e: SegmentEntry): boolean {
-  if (adverseDays(ctx.dayEvents).some(x => x.date >= e.start && x.date <= addDays(e.start, 6))) return true;
+  if (adverseDays(ctx.dayEvents, ctx.assessments).some(x => x.date >= e.start && x.date <= addDays(e.start, 6))) return true;
   const rv = ctx.reviewData[reviewDataName(e)];
   if (ctx.profile.segments?.at(-1)?.start === e.start) {
     const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
@@ -361,7 +361,7 @@ function lastFeels(ctx: AssessContext, start: string, end: string): Record<strin
   for (const r of recs) {
     const d = dateInZone(new Date(r.startedAt), tz);
     if (d < start || d > end) continue;
-    for (const it of (r.items ?? []) as Obj[]) if (typeof it.feel === "string") out[it.exercise] = it.feel;
+    for (const it of (r.items ?? []) as Obj[]) if (it.skipped !== true && it.setsDone !== 0 && typeof it.feel === "string") out[it.exercise] = it.feel;
   }
   return out;
 }

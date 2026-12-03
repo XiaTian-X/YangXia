@@ -240,16 +240,24 @@ describe("几部分只算一次", () => {
     const sess = (c: Course, h: number) => ({
       name: `打卡/${c.id}.json`,
       raw: { schema: SESSION_FORMAT, course: { id: c.id, name: c.name, source: c.source }, startedAt: `${day(29)}T0${h}:00:00.000Z`, endedAt: `${day(29)}T0${h}:30:00.000Z`,
-        feeling: "正好", items: [], symptoms: { pain: false, dizzy: false, chest: false } },
+        feeling: "正好", items: [{ exercise: c.blocks[0].items[0].exercise, setsPlanned: 1, setsDone: 1 }], symptoms: { pain: false, dizzy: false, chest: false }
+      },
     });
     // 今天只练了第 1 部分就重新发布这一天：轮换不往前走，后面几部分照样用同一个选择
     const halfDay = exportProfileCourse({ ...bundle, sessions: [sess(parts[0], 1)] as never }, t, { week: 3, day: d, now });
     expect(halfDay.courses!.map((c) => JSON.stringify(c.blocks))).toEqual(parts.map((c) => JSON.stringify(c.blocks)));
-    const withSessions = { ...bundle, sessions: parts.map((c, i) => sess(c, i + 1)) as never };
+    const withSessions = { ...bundle, sessions: parts.map((c, i) => sess(c, i + 1)) };
     const rf = reviewForm(withSessions, t, { now: noon(day(34)) });
     if ("error" in rf) throw new Error(rf.error);
     expect(rf.minTrainings).toBe(1);
     expect(rf.sessions.length).toBe(parts.length);
+    const skipped = withSessions.sessions.map(s => ({ ...s, raw: { ...s.raw, items: [{ exercise: "squat", setsPlanned: 1, setsDone: 0, skipped: true }] } }));
+    const onlyLast = reviewForm({ ...bundle, sessions: [...skipped.slice(0, -1), withSessions.sessions.at(-1)!] }, t, { now: noon(day(34)) });
+    if ("error" in onlyLast) throw new Error(onlyLast.error);
+    expect(onlyLast.minTrainings).toBe(1);
+    const none = reviewForm({ ...bundle, sessions: skipped }, t, { now: noon(day(34)) });
+    if ("error" in none) throw new Error(none.error);
+    expect(none.minTrainings).toBe(0);
     // 计划单写明保留讲解、建议找谁、拆成几部分
     const sheet = buildSheet(ctx).text ?? "";
     expect(sheet).toMatch(/第 1 周练了 3 遍还没掌握/);
