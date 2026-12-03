@@ -28,6 +28,7 @@ data class CourseSourceDto(
     val phase: String? = null,
     val picks: Map<String, String>? = null,
     val half: Boolean? = null,
+    val variant: String? = null,
 )
 
 @Serializable

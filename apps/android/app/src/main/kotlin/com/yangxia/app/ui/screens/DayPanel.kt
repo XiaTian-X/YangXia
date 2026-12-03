@@ -1,0 +1,414 @@
+package com.yangxia.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yangxia.app.day.*
+import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.storage.CachedProfileEntity
+import com.yangxia.app.ui.theme.YangXiaColors as C
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/** 题目答案仅在 Compose 内存中使用。传给业务层的是瞬时判定输入，重启/换人后重问。 */
+class DayActions(
+    val screen: DayScreen,
+    val rules: DayRules,
+    val save: (DayView, DayEvent) -> Unit,
+    val hit: (DayView, Set<String>, String?, String) -> Unit,
+    val open: (CachedCourseEntity, DayAnswers) -> Unit,
+    val sync: () -> Unit,
+    val prepare: (CachedCourseEntity) -> Unit = {},
+    val offline: Boolean = false,
+    val append: (DayView, DayEvent, () -> Unit) -> Unit = { v,e,done -> save(v,e); done() },
+)
+
+@Composable
+private fun Panel(title: String, warning: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(if (warning) C.WarnSoft else androidx.compose.ui.graphics.Color.White,
+        RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = if (warning) C.WarnInk else C.Ink)
+        body()
+    }
+}
+
+@Composable
+private fun Action(label: String, enabled: Boolean = true, tag: String = "", run: () -> Unit) {
+    Button(onClick = run, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag),
+        colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text(label) }
+}
+
+@Composable
+private fun Pick(label: String, selected: Boolean, enabled: Boolean = true, tag: String = "", action: () -> Unit) {
+    FilterChip(selected, action, label = { Text(label, lineHeight = 22.sp, modifier = Modifier.padding(vertical = 6.dp)) },
+        enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(tag))
+}
+
+@Composable
+internal fun DayPanel(
+    actions: DayActions, profile: CachedProfileEntity, courses: List<CachedCourseEntity>, focusId: String?, busy: Boolean,
+) {
+    val v = actions.screen.view?.takeIf { it.profileId == profile.profileId && it.spec.age == profile.age }
+    if (v == null) {
+        Panel("暂时不能开练", true) { Text(actions.screen.problem.ifBlank { REFRESH_DAY }) }
+        return
+    }
+    val s = v.state
+    val time = Instant.ofEpochMilli(v.cache.syncedAt).atZone(ZoneId.of(v.cache.timezone)).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+    Panel("今天 · ${v.date}") {
+        Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）")
+        Text("断网时看不到其他设备的新限制。今天只用这一台，联网同步后再换设备。", color = C.WarnInk)
+        if (v.queued > 0) OutlinedButton(actions.sync, enabled = !busy) { Text("还有 ${v.queued} 条当天记录待传，点此同步") }
+    }
+    val rows = courses.filter { it.profileId == profile.profileId && it.status == "active" }
+    val batches = rows.groupBy { it.batchId }
+    val bound = s.starts.firstOrNull()?.batchId
+    var chosen by remember(v.identity, focusId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(focusId, rows) {
+        if (chosen == null && focusId != null) chosen = rows.find { it.courseRecordId == focusId }?.batchId
+    }
+    val batch = bound ?: chosen?.takeIf { it in batches } ?: batches.keys.firstOrNull()
+    if (bound == null && batches.size > 1 && !s.blocked) {
+        Panel("今天练哪一课") {
+            for ((id, group) in batches) {
+                val c = group.first()
+                Pick("第 ${c.week} 周 ${c.day} 日" + if (c.half) " · 半量" else "", batch == id, !busy) { chosen = id }
+            }
+        }
+    }
+    val group = batches[batch].orEmpty()
+    val next = s.completedStartIds.size + 1
+    // 安全信号会让服务端主动撤课。保留当前界面已选的提醒，让本人继续补齐其它情况。
+    key(v.identity, chosen, next) {
+        Questions(v, group, profile, actions, busy, next)
+        var other by remember { mutableStateOf(false) }
+        OutlinedButton({ other = !other }, Modifier.fillMaxWidth().testTag("day-other")) { Text(if (other) "收起其他运动" else "记其他运动") }
+        if (other) OtherSport(v, actions, busy)
+    }
+    Text("未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。", color = C.Ink2, modifier = Modifier.testTag("today-disclaimer"))
+}
+
+@Composable
+private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfileEntity, a: DayActions, busy: Boolean, next: Int) {
+    val s = v.state
+    val spec = v.spec
+    val day = rows.firstOrNull()?.day.orEmpty()
+    val continuation = next > 1
+    var yes by remember { mutableStateOf(emptySet<String>()) }
+    var fall by remember { mutableStateOf<String?>(null) }
+    var checked by remember { mutableStateOf(false) }
+    var extrasChecked by remember { mutableStateOf(false) }
+    var recovery by remember(s.recoveries) { mutableStateOf(emptySet<String>()) }
+    val answer = remember(yes, day) { mutableStateOf<Decision?>(null) }
+    LaunchedEffect(yes, day) { answer.value = runCatching { a.rules.decide(v.cache.spec, yes, day) }.getOrNull() }
+    val result = answer.value
+    val hasStop = s.cannotStart
+    if (hasStop || s.pendingIds.isNotEmpty()) Panel(when {
+        v.restoreReview -> "备份恢复后有未核对的限制"
+        s.conflict -> "请先在网页复盘核对"
+        s.pendingIds.isNotEmpty() -> "已停练，继续补完安全问题"
+        s.fallIds.isNotEmpty() -> "摔倒后先告诉家人，问医生并完成触发评估"
+        else -> if (s.blocked) s.decision else "请先完成病后复核"
+    }, true) {
+        if (v.restoreReview) Text("请核对备份后的记录，照实补记遗漏的安全情况，再联网刷新。在核对完成前保留本机已有的限制。")
+        Text("不能换一节课继续。若有其他情况，请一并核对。")
+        if (s.medicalIds.isNotEmpty()) Text("先问医生，并在网页排课或复盘里核对本次医生同意。不能只换成半量课。")
+        if (s.symptoms.any) Text("已记下不适。停止训练，按《安全须知》处理，必要时就医。")
+        for (id in s.fallIds) Text("摔倒报告 · ${id.takeLast(8)}")
+        for (r in s.recoveries.filter { it.kind == "senior" }) Text("病后报告 · ${r.id.takeLast(8)}")
+        if (s.fallIds.isNotEmpty() || s.recoveries.any { it.kind == "senior" })
+            Text("到网页「评估与复盘」选择对应编号的报告，按实际发生日填写触发评估。")
+        if (s.recoveries.isNotEmpty()) Text(spec.recovery)
+        if (spec.moveDay.isNotBlank()) Text(spec.moveDay)
+    }
+    if (s.pendingIds.isNotEmpty()) {
+        result?.notices?.distinct()?.forEach { Text(it, color = C.WarnInk) }
+        key(s.pendingIds) { PriorSafety(v,a,busy) }
+        return
+    }
+    Panel(if (continuation) "再核对一次安全情况" else "今天适合练吗？") {
+        Text("选出所有符合的情况。逐题答案只在本机临时使用。停止信号会立即锁定，今天不能改回。")
+        fun mark(id: String) {
+            yes = yes + id
+            checked = false
+            extrasChecked = false
+            a.hit(v, yes, fall, day)
+        }
+        if (spec.age == "a65") {
+            for ((value,label) in listOf("near" to "上次练完后差点摔倒", "fall" to "上次练完后摔倒过")) {
+                Pick(label, fall == value, !busy && fall != "fall" && fall != value, "day-$value") {
+                    fall = value
+                    checked = false
+                    a.hit(v, yes, fall, day)
+                }
+            }
+        }
+        for (q in spec.questions.filter { it.safety }) {
+            Pick(q.text, q.id in yes, !busy && q.id !in yes, "day-${q.id}") { mark(q.id) }
+            if (q.id in yes) Text(q.notice, color = C.WarnInk)
+        }
+        if (fall != null) Text("先告诉家人，问医生。照《安全须知》处理。", color = C.WarnInk)
+        val positive = fall != null || spec.questions.any { it.safety && it.id in yes }
+        Action(if (checked) "安全项已核对" else if (positive) "安全项已全部核对，保留已有情况" else "以上都没有",
+            !busy && !checked && result != null, "day-safe") {
+            checked = true
+        }
+        if (p.trainingWeek == 1) Text(when (spec.age) {
+            "a65" -> "停练不算练过。培训周至少练两次，再按掌握评估决定下一周。"
+            "a13" -> "这一练跳过后可能需要重练培训周，按掌握评估决定。"
+            else -> "这次不算练过。本周没能按计划练全，可能需要重练培训周。"
+        })
+        if (checked && !continuation && (!hasStop || s.decision == "按非训练日过") && result != null) {
+            val more = spec.questions.filterNot { it.safety }
+            if (more.isNotEmpty()) {
+                Text("还有这些情况吗？可多选。选中后只会收紧今天的安排。", fontWeight = FontWeight.Bold)
+                for (q in more) Pick(q.text, q.id in yes, !busy && q.id !in yes && !extrasChecked, "day-${q.id}") {
+                    yes = yes + q.id
+                    extrasChecked = false
+                    if (q.outcome == "按非训练日过") a.hit(v, yes, fall, day)
+                }
+                Action(if (extrasChecked) "已核对今天的安排" else if (more.none { it.id in yes }) "其余都没有" else "按所选情况安排",
+                    !busy && !extrasChecked, "day-arrange") {
+                    // 先收齐非停止选项，再一次取交集。考试周和体育课后同时命中可能改变允许的版本。
+                    if (yes.isNotEmpty() && !s.blocked) a.hit(v, yes, fall, day)
+                    extrasChecked = true
+                }
+            }
+        }
+    }
+    if (result == null) { Text("正在核对规则。若一直无法继续，请联网刷新。"); return }
+    result.notices.distinct().forEach { Text(it, color = C.WarnInk) }
+    if (s.recoveries.isNotEmpty() && !hasStop) Panel("病后第一次只用半量", true) {
+        for (kind in s.recoveries.map { it.kind }.distinct()) {
+            val ids = s.recoveries.filter { it.kind == kind }.map { it.id }
+            val label = when (kind) {
+                "adult" -> "病已好。如曾发烧，已退烧满 48 小时"
+                "teen" -> "精神和胃口已恢复，又等满了 2 天"
+                else -> "请在网页完成病后复核"
+            }
+            Pick(label, recovery.containsAll(ids), !busy && kind != "senior", "day-recover-$kind") {
+                recovery = if (recovery.containsAll(ids)) recovery - ids.toSet() else recovery + ids
+            }
+        }
+    }
+    val ready = checked && (extrasChecked || continuation || spec.questions.all { it.safety }) && s.pendingIds.isEmpty()
+    val newStop = result.symptoms.any || result.recovery != null || result.medical || fall != null ||
+        result.decision in setOf("今天不练","生病停练")
+    if (ready && !hasStop && !newStop) {
+        if (rows.isEmpty()) {
+            Text("还没有可播放的课。仅文字日也可在这里记录当天状态。")
+            if (s.recoveries.isNotEmpty()) Text("请先在网页发布半量课，再刷新。")
+            else if (result.decision == "照常") Action("记录今天照常（不计为训练）", !busy, "day-text") {
+                a.save(v, DayEvent(v.date, decision = "照常"))
+            }
+        }
+        else CourseChoice(v, rows, p, result, DayAnswers(v.identity, yes, true, fall = fall, recovered = recovery), next, a, busy)
+    }
+    if (!newStop && !s.cannotRelax && spec.age != "a65" && !continuation) {
+        val permitted = spec.relax.filter { it.id in result.relax }
+        if (ready && result.optionalRest && !s.blocked) {
+            val postpone = spec.age == "a13" && "pe" in yes
+            OutlinedButton({
+                a.save(v, DayEvent(v.date, decision = if (postpone) "今天不练" else "按非训练日过"))
+            }, enabled = !busy) {
+                Text(if (postpone) "今天不练，按成品挪到明天或跳过" else "改按非训练日过，今天不再开课")
+            }
+            if (postpone) Text(spec.moveDay)
+        }
+        if (s.decision == "按非训练日过") {
+            Text(spec.moveDay)
+            if (permitted.isEmpty()) Text("请重新选出本次适用的情况，按原文查看安排。不会清除今天的停练限制。")
+            if (permitted.isNotEmpty()) RelaxPanel(v, permitted, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy)
+        } else if (!s.blocked && yes.isEmpty()) {
+            var show by remember { mutableStateOf(false) }
+            OutlinedButton({ show = !show }) { Text(if (show) "收起放松说明" else "非训练日 · 查看放松说明") }
+            if (show) RelaxPanel(v, spec.relax, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, false, a, busy)
+        }
+    }
+}
+
+@Composable
+private fun CourseChoice(
+    v: DayView, rows: List<CachedCourseEntity>, p: CachedProfileEntity, result: Decision, answers: DayAnswers,
+    part: Int, a: DayActions, busy: Boolean,
+) {
+    val s = v.state
+    val bound = s.starts.firstOrNull()
+    if (bound != null && s.starts.any { it.id in s.closedStartIds && it.id !in s.completedStartIds }) {
+        Text("今天已结束，剩下的部分不再练。")
+        return
+    }
+    if (bound != null && part > bound.parts) { Text("今天已练完，不再开第二次。"); return }
+    if (dayGroups(rows).any { groupIncomplete(it) }) {
+        Text("这一天的几部分不全，请先刷新。", modifier = Modifier.testTag("today-parts-incomplete"))
+        return
+    }
+    val choices = rows.filter { c ->
+        c.part == part && (bound == null || c.batchId == bound.batchId && bound.variant == c.variant && c.half == bound.half) &&
+            (if (part > 1) answers.yes.isEmpty() else c.variant in result.variants) &&
+            (s.allowedVariants == null || c.variant in s.allowedVariants) &&
+            (s.recoveries.isEmpty() || c.half)
+    }
+    if (choices.isEmpty()) {
+        Text("没有符合这些条件的可播放版本。按成品原文处理，不能改用强度更高的课。", color = C.WarnInk)
+        Text(v.spec.moveDay)
+        return
+    }
+    var id by remember(choices.map { it.courseRecordId }) { mutableStateOf(choices.singleOrNull()?.courseRecordId) }
+    if (choices.size > 1) Panel("选择这一次的课") {
+        for (c in choices) Pick(v.spec.label(c.variant), id == c.courseRecordId, !busy, "day-version-${c.variant}") { id = c.courseRecordId }
+    }
+    val c = choices.firstOrNull { it.courseRecordId == id } ?: return
+    val env = runCatching { checkEnvelope(c, rows) }.getOrNull()
+    if (env == null) { Text("课程不完整或版本不兼容，请更新并重新取课。"); return }
+    key(c.courseRecordId, c.snapshotHash) {
+        val group = rows.filter { it.sameGroup(c) }.sortedBy { it.part }
+        LaunchedEffect(c.courseRecordId, c.snapshotHash) { a.prepare(c) }
+        val checks = env.checks.filter { it.kind == "condition" }
+        val conditions = remember { mutableStateMapOf<Int, Boolean>() }
+        val ok = checks.withIndex().all { (i,q) -> conditions[i] != null && !q.blocks(conditions[i]) }
+        val recovered = answers.recovered == s.recoveries.map { it.id }.toSet()
+        val minutes = group.map(::partMinutesOf)
+        CourseHead(c, env, minutes.filterNotNull().takeIf { it.size == group.size }?.sum(), trainingTag(env,c,p), group.size > 1)
+        trainingLine(env,c,p)?.let { TrainingLineCard(it) }
+        Text(when (decisionOf(c.variant)) {
+            "精简版" -> "计入训练和进阶次数。这一次不能作为加量依据。"
+            "最低可行" -> "只计入训练下限，不计进阶次数。这一次不能作为加量依据。"
+            else -> if (c.half) "本次是半量课，沿用半量周限制。" else v.spec.label(c.variant)
+        })
+        if (group.size > 1) PartsCard(group, minutes,
+            s.done, part - 1, false, false)
+        if (checks.isNotEmpty()) ChecksCard(checks, conditions) { i,value -> conditions[i] = value }
+        if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
+        if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
+        if (c.day == "D" && c.variant.isEmpty() && v.spec.variants.any { it.id == "grip" })
+            Text("握力累了请先暂停。开练后只能结束本次播放并照原文换动作，不能沿用划船的报数。", color = C.WarnInk)
+        Action(when {
+            !ok -> "先核对练前条件"
+            !recovered -> "先核对病后恢复要求"
+            c.part > 1 -> "接着练第 ${c.part} 部分"
+            c.parts > 1 -> "开始第 1 部分"
+            else -> "核对完毕，开始跟练"
+        }, !busy && ok && recovered, "day-start") { a.open(c, answers.copy(conditions = conditions.toMap())) }
+    }
+}
+
+@Composable
+private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean) {
+    val context = LocalContext.current
+    val timer by RelaxTimerService.timer.collectAsState()
+    var done by remember(choices) { mutableStateOf(emptySet<String>()) }
+    Panel(if (record) "按非训练日过" else "放松说明") {
+        Text(if (record) "不算训练。只勾选实际做过的项目，计时不会自动记录。" else "这里只查看和计时，不记为放松日。")
+        if (timer != null) {
+            timer?.let { Text("%02d:%02d  %s".format(it.left / 60, it.left % 60, it.phase), fontSize = 28.sp) }
+            OutlinedButton({ RelaxTimerService.stop(context) }) { Text("结束计时") }
+        }
+        for (r in choices) {
+            Text(r.label, fontWeight = FontWeight.Bold)
+            Text(r.text)
+            val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
+            if (sec != null && r.kind in listOf("walk","breathe")) {
+                Text(if (r.kind == "walk") "可以把手机收起来。到点会有提示音或振动。" else "单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
+                OutlinedButton({ RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds) }, enabled = timer == null) {
+                    Text("计时 ${sec / 60} 分钟")
+                }
+            }
+            if (record) Pick("做了${r.label}", r.kind in done, !busy) {
+                done = if (r.kind in done) done - r.kind else done + r.kind
+            }
+        }
+        if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy, "day-relax-save") {
+            a.save(v, DayEvent(v.date, decision = "按非训练日过", relax = done.sorted()))
+            done = emptySet()
+        }
+    }
+}
+
+@Composable
+private fun OtherSport(v: DayView, a: DayActions, busy: Boolean) {
+    var kind by remember { mutableStateOf("") }
+    var minutes by remember { mutableStateOf("") }
+    var symptoms by remember { mutableStateOf(Symptoms()) }
+    val s = v.state
+    val limited = s.cannotStart || s.pendingIds.isNotEmpty() || s.recoveries.isNotEmpty()
+    val kinds = if (limited) listOf("散步","太极和广场舞") else activities
+    var confirm by remember { mutableStateOf(false) }
+    Panel("记其他运动") {
+        Text("这是你自己的活动，养夏没有给出处方。单独汇总，不能抵计划训练或作为加量依据。不适会用于安全判断。")
+        if (limited) Text("当前有限制，只能记录允许的活动。这张表只记实际情况。", color = C.WarnInk)
+        val n = minutes.toIntOrNull() ?: 0
+        if (!confirm) {
+            for (k in kinds) Pick(k, kind == k, !busy) { kind = k }
+            OutlinedTextField(minutes, { if (it.length <= 4 && it.all(Char::isDigit)) minutes = it }, label = { Text("大约几分钟") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.testTag("day-minutes"))
+            Action("核对类别和分钟，继续", kind in kinds && n in 1..1440 && !busy, "day-other-next") { confirm = true }
+            return@Panel
+        }
+        Text("$kind · 约 $n 分钟")
+        Text("出现不适请停止，按《安全须知》处理。选中第一项时立即保存并停练，还可以继续补充其他不适。")
+        fun mark(x: Symptoms) {
+            val first = !symptoms.any
+            symptoms += x
+            if (first) a.save(v, DayEvent(v.date, symptoms, schema = ACTIVITY_FORMAT, category = kind, minutes = n))
+            else a.save(v, DayEvent(v.date, symptoms, decision = "今天不练"))
+        }
+        Pick("疼痛", symptoms.pain, !busy && !symptoms.pain) { mark(Symptoms(pain = true)) }
+        Pick("头晕", symptoms.dizzy, !busy && !symptoms.dizzy) { mark(Symptoms(dizzy = true)) }
+        Pick("胸闷", symptoms.chest, !busy && !symptoms.chest) { mark(Symptoms(chest = true)) }
+        Action(if (symptoms.any) "已核对全部不适" else "没有这些情况，保存", !busy, "day-other-save") {
+            if (!symptoms.any) a.save(v, DayEvent(v.date, schema = ACTIVITY_FORMAT, category = kind, minutes = n))
+            kind = ""
+            minutes = ""
+            symptoms = Symptoms()
+            confirm = false
+        }
+        if (!symptoms.any) OutlinedButton({ confirm = false }) { Text("返回修改") }
+    }
+}
+
+/** 历史未答项单独逐项核对。只引用这一屏显示的编号，不能用今天的否定答案清掉。 */
+@Composable
+private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean) {
+    val ids = v.state.pendingIds
+    val questions = v.spec.questions.filter { it.safety }.toMutableList()
+    if (v.spec.age == "a65") {
+        questions += Question("fall","摔倒过吗？","今天不练","先告诉家人，问医生并完成触发评估。")
+        questions += Question("near","差点摔倒过吗？","今天不练","先告诉家人，问医生。")
+    }
+    val answers = remember { mutableStateMapOf<String,Boolean>() }
+    fun event(q: Question) = DayEvent(v.date,
+        Symptoms(q.symptom == "pain",q.symptom == "dizzy",q.symptom == "chest"),
+        decision = "今天不练", recovery = q.recovery, medical = true.takeIf { q.medical },
+        fall = q.id.takeIf { it == "fall" || it == "near" })
+    Panel("补完之前的安全核对",true) {
+        Text("请本人回想这 ${ids.size} 次没答完的时候。除了已经记下的情况，当时还有下面这些情况吗？任一次有就选有。想不起来请先不提交。")
+        Text("新增限制从今天起保留。逐题答案只在本机临时使用。补完后还要核对今天的状态。")
+        for (q in questions) {
+            Text(q.text)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(answers[q.id] == true, {
+                    a.append(v,event(q)) { answers[q.id] = true }
+                }, label = { Text("当时有") }, enabled = !busy && answers[q.id] != true, modifier = Modifier.testTag("prior-yes-${q.id}"))
+                FilterChip(answers[q.id] == false, { answers[q.id] = false }, label = { Text("当时没有") },
+                    enabled = !busy && answers[q.id] != true, modifier = Modifier.testTag("prior-no-${q.id}"))
+            }
+            if (answers[q.id] == true) Text(q.notice)
+        }
+        Action("已逐项核对当时的情况", !busy && questions.all { it.id in answers }, "prior-done") {
+            a.save(v,DayEvent(v.date,decision="照常",checkedIds=ids))
+        }
+    }
+}

@@ -19,6 +19,7 @@ data class ConsentItemDto(
     val needInPerson: Boolean = false,
     val why: String? = null,
     val have: ConsentHaveDto? = null,
+    val needsHealthUpdate: Boolean = false,
 )
 
 @Serializable

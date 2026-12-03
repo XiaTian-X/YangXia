@@ -69,6 +69,11 @@
             android:stateNotNeeded="true"
             android:windowSoftInputMode="stateAlwaysHidden" />
 
+        <service
+            android:name=".service.RelaxTimerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- targetSdk=35 合规前台跟练语音播报服务（锁屏持 PARTIAL_WAKE_LOCK 与单调时钟） -->
         <service
             android:name=".service.WorkoutPlaybackService"

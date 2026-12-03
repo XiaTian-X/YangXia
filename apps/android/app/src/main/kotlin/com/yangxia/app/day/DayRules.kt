@@ -1,0 +1,222 @@
+package com.yangxia.app.day
+
+import com.yangxia.app.player.DeliveryEnvelopeDto
+import com.yangxia.app.player.QuickJsTimelineProvider
+import com.yangxia.app.storage.*
+import java.time.Instant
+import java.time.ZoneId
+import java.util.UUID
+import kotlin.math.abs
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+
+@OptIn(ExperimentalSerializationApi::class)
+internal val dayJson = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
+
+internal const val DAY_FORMAT = "yangxia.day/1"
+internal const val ACTIVITY_FORMAT = "yangxia.activity/1"
+
+@Serializable
+data class Symptoms(val pain: Boolean = false, val dizzy: Boolean = false, val chest: Boolean = false) {
+    val any get() = pain || dizzy || chest
+    operator fun plus(b: Symptoms) = Symptoms(pain || b.pain, dizzy || b.dizzy, chest || b.chest)
+}
+
+@Serializable
+data class Question(val id: String, val text: String, val outcome: String, val notice: String, val symptom: String? = null, val recovery: String? = null, val medical: Boolean = false) {
+    val safety get() = medical || symptom != null || recovery != null || outcome in listOf("今天不练", "生病停练")
+}
+
+@Serializable data class Variant(val id: String, val label: String, val evidence: List<String> = emptyList())
+@Serializable data class Relax(val id: String, val label: String, val text: String, val seconds: Int? = null, val week3Seconds: Int? = null, val inhaleSeconds: Int = 0, val exhaleSeconds: Int = 0) {
+    val kind get() = if (id in listOf("walk30","stroll","slow","mindful")) "walk" else id
+    fun duration(week: Int) = if (week >= 3) week3Seconds ?: seconds else seconds
+}
+
+@Serializable
+data class Readiness(
+    val age: String, val venue: String, val questions: List<Question>, val variants: List<Variant>,
+    val relax: List<Relax>, val moveDay: String = "", val recovery: String = "", val version: Int = 0, val week: Int? = null,
+) {
+    fun checkSupported() {
+        require(version == 1)
+        require(age in setOf("a13","a18","a40","a65"))
+        require(questions.map { it.id }.containsAll(listOf("pain","calf","dizzy","chest","ill")))
+        require(questions.map { it.id }.distinct().size == questions.size)
+        require(questions.all { it.text.isNotBlank() && it.outcome in decisions && it.symptom in listOf(null,"pain","chest","dizzy") && it.recovery in listOf(null,"adult","teen","senior") })
+        require(variants.all { it.id in variantIds })
+    }
+
+    fun label(id: String) = variants.firstOrNull { it.id == id }?.label ?: if (id.isEmpty()) "原课" else "暂不可用"
+}
+
+internal val decisions = setOf("今天不练","生病停练","按非训练日过","最低可行","精简版","照常")
+internal val variantIds = setOf("short","pe","lower","minimum-push","minimum-squat","grip")
+internal val activities = listOf("球类","跑步","游泳","骑车","跳绳","太极和广场舞","徒步","散步","其他")
+internal fun decisionOf(variant: String) = when (variant) {
+    "", "grip" -> "照常"
+    "minimum-push","minimum-squat" -> "最低可行"
+    "short","pe","lower" -> "精简版"
+    else -> error("课程版本不兼容，请更新并刷新")
+}
+
+@Serializable
+data class Decision(
+    val decision: String, val symptoms: Symptoms, val recovery: String? = null, val variants: List<String>,
+    val relax: List<String>, val notices: List<String>, val optionalRest: Boolean, val medical: Boolean = false,
+)
+
+@Serializable data class Recovery(val id: String, val date: String, val kind: String)
+@Serializable data class Start(val id: String, val courseRecordId: String, val batchId: String, val variant: String, val half: Boolean, val part: Int, val parts: Int)
+@Serializable
+data class DayState(
+    val date: String, val decision: String, val symptoms: Symptoms, val blocked: Boolean,
+    val pendingIds: List<String>, val recoveries: List<Recovery>, val starts: List<Start>,
+    val completedStartIds: List<String> = emptyList(), val closedStartIds: List<String> = emptyList(),
+    val fallIds: List<String> = emptyList(), val medicalIds: List<String> = emptyList(), val conflict: Boolean = false,
+    val allowedVariants: List<String>? = null,
+) {
+    val requiresReview get() = medicalIds.isNotEmpty() || fallIds.isNotEmpty() || recoveries.any { it.kind == "senior" }
+    val cannotStart get() = blocked || conflict || symptoms.any || requiresReview || recoveries.any { it.date >= date }
+    val cannotRelax get() = conflict || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
+        pendingIds.isNotEmpty() || decision in setOf("今天不练","生病停练")
+    val done get() = starts.filter { it.id in completedStartIds }.map { it.courseRecordId }.toSet()
+    fun active(id: String, course: String) = !cannotStart && pendingIds.isEmpty() &&
+        id !in closedStartIds && id !in completedStartIds && starts.any {
+            it.id == id && it.courseRecordId == course && (allowedVariants == null || it.variant in allowedVariants) &&
+                (recoveries.isEmpty() || it.half && recoveries.all { r -> r.kind != "senior" && r.date < date })
+        }
+}
+
+// 严格列出可落盘字段。逐题选项、放松缘由、恢复时间、备注只要没列在这里就不能进队列。
+@Serializable
+data class DayEvent(
+    val date: String,
+    val symptoms: Symptoms = Symptoms(),
+    val id: String = UUID.randomUUID().toString(),
+    val schema: String = DAY_FORMAT,
+    val decision: String? = null,
+    val fall: String? = null,
+    val medical: Boolean? = null,
+    val recovery: String? = null,
+    val pending: Boolean? = null,
+    val checkedIds: List<String>? = null,
+    val allowedVariants: List<String>? = null,
+    val recoveredIds: List<String>? = null,
+    val relax: List<String>? = null,
+    val category: String? = null,
+    val minutes: Int? = null,
+    val courseRecordId: String? = null,
+    val batchId: String? = null,
+    val variant: String? = null,
+    val half: Boolean? = null,
+    val part: Int? = null,
+    val parts: Int? = null,
+) {
+    fun wire() = dayJson.encodeToJsonElement(this).jsonObject
+}
+
+data class DayView(
+    val cache: DayCache,
+    val spec: Readiness,
+    val state: DayState,
+    val queued: Int,
+    val restoreReview: Boolean = false,
+) {
+    val profileId get() = cache.profileId
+    val date get() = state.date
+    val identity get() = listOf(cache.owner, profileId, date, cache.timezone, cache.spec)
+}
+
+/** 使用服务端时刻 + 单调时钟，手机时区不影响档案日期。重启或明显改钟后先重新校准。 */
+internal fun DayCache.profileDate(wallMs: Long, elapsedMs: Long): String {
+    val delta = elapsedMs - elapsedAtSync
+    val now = syncedAt + delta
+    if (deviceZone != ZoneId.systemDefault().id || delta < 0 || abs(wallMs - now) > 5 * 60_000)
+        throw DayUnavailable("请核对手机时间并联网刷新")
+    return Instant.ofEpochMilli(now).atZone(ZoneId.of(timezone)).toLocalDate().toString()
+}
+
+internal fun CachedCourseEntity.sameGroup(c: CachedCourseEntity) =
+    profileId == c.profileId && batchId == c.batchId && variant == c.variant && half == c.half &&
+        segment == c.segment && week == c.week && day == c.day
+
+internal fun checkEnvelope(c: CachedCourseEntity, all: List<CachedCourseEntity>): DeliveryEnvelopeDto {
+    val parts = all.filter { it.status == "active" && it.sameGroup(c) }.sortedBy { it.part }
+    check(c.batchId.isNotBlank() && c.snapshotHash.isNotBlank() && c in parts && parts.size == c.parts &&
+        parts.withIndex().all { (i,p) -> p.part == i + 1 && p.parts == c.parts }) { "课程不全或已换版，请刷新后再练" }
+    val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(c.envelopeJson)
+    check((env.profileId.isEmpty() || env.profileId == c.profileId) &&
+        (env.snapshotHash.isEmpty() || env.snapshotHash == c.snapshotHash)) { "课的归属或快照不一致，请重新取课" }
+    check(env.checks.count { it.kind == "readiness" } == 1 && env.checks.all { it.kind in setOf("condition","fall","readiness") } &&
+        env.course.source.variant.orEmpty() == c.variant && env.course.id == c.courseId) { "这份课缺少新版练前检查，请更新并重新取课" }
+    return env
+}
+
+/** 核心库是判定依据。只调用固定函数，外部文本一律作为 JSON 数据。 */
+class DayRules(private val js: QuickJsTimelineProvider) {
+    private suspend fun call(fn: String, vararg args: JsonElement): JsonElement {
+        val params = args.joinToString(",") { "JSON.parse(${QuickJsTimelineProvider.lit(it.toString())})" }
+        return try {
+            dayJson.parseToJsonElement(js.evalRawJson("globalThis.__yxToJniSafeJson(globalThis.YangXiaPlayer.$fn($params))"))
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { error("当天规则不兼容，请更新并联网刷新") }
+    }
+
+    suspend fun decide(spec: String, yes: Set<String>, day: String): Decision =
+        dayJson.decodeFromJsonElement(call("decideReadiness", dayJson.parseToJsonElement(spec), dayJson.encodeToJsonElement(yes), JsonPrimitive(day)))
+
+    suspend fun check(state: DayState, event: DayEvent) {
+        val raw = event.wire()
+        check(call("validateDayEvent", raw).jsonArray.isEmpty()) { "这条记录不符合当天规则，请重新核对" }
+        val why = call("dayEventBlock", dayJson.encodeToJsonElement(state), raw).jsonPrimitive.contentOrNull
+        check(why == null) { why.orEmpty() }
+    }
+
+    /** 先叠加未传的限制，再合并本机已练的事实。迟到回应不能消除这些限制。 */
+    suspend fun view(cache: DayCache, date: String, pending: List<PendingDay>, sessions: List<PendingSessionEntity>): DayView {
+        if (cache.blocked != null) throw DayUnavailable(cache.blocked)
+        val spec = dayJson.decodeFromString<Readiness>(cache.spec).also { it.checkSupported() }
+        val rows = pending.filter { it.profileId == cache.profileId && it.owner == cache.owner }
+        val base = dayJson.decodeFromString<DayState>(cache.state)
+        // 迟到或跨日的练习不适也交给同一个核心合并，胸部不适的就医义务不能在午夜消失。
+        val mine = sessions.filter { it.profileId == cache.profileId && it.owner == cache.owner }
+        fun localDate(m: PendingSessionEntity) = Instant.parse(m.startedAt).atZone(ZoneId.of(cache.timezone)).toLocalDate().toString()
+        val safety = mine.mapNotNull { m ->
+            val raw = dayJson.parseToJsonElement(m.sessionJson).jsonObject.getValue("symptoms")
+            val sx = dayJson.decodeFromJsonElement<Symptoms>(raw)
+            if (!sx.any) null else DayEvent(localDate(m),sx,id=m.idempotencyKey,decision="今天不练").wire()
+        }
+        val merged = call("foldDay", JsonPrimitive(date), JsonArray(rows.map { dayJson.parseToJsonElement(it.event) } + safety), dayJson.parseToJsonElement(cache.state))
+        val s = dayJson.decodeFromJsonElement<DayState>(merged)
+        check(s.date == date && s.decision in decisions && s.recoveries.all { it.kind in setOf("adult","teen","senior") })
+        val starts = s.starts.map { it.id }.toSet()
+        val otherStart = mine.any { localDate(it) == date && it.startEventId !in starts }
+        val review = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { !coversAfterRestore(s, it) }
+        val state = s.copy(
+            blocked = s.blocked || s.symptoms.any || otherStart,
+            conflict = s.conflict || base.conflict || review,
+            closedStartIds = (s.closedStartIds + base.closedStartIds + mine.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
+            completedStartIds = (s.completedStartIds + base.completedStartIds + mine.filter { it.completed == true }.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
+        )
+        return DayView(cache, spec, state, rows.size, review)
+    }
+}
+
+/** 只用于确认备份回退后限制仍有依据。补记可生成新编号，核对同类限制是否仍在。
+ * 尚未覆盖的日内限制到次日失效；医疗、恢复、待核等继续保留。 */
+internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
+    if (now.date < before.date) return false
+    if (before.conflict && !now.conflict) return false
+    if (before.medicalIds.isNotEmpty() && now.medicalIds.isEmpty()) return false
+    if (before.fallIds.isNotEmpty() && now.fallIds.isEmpty()) return false
+    if (before.pendingIds.isNotEmpty() && now.pendingIds.isEmpty()) return false
+    if (before.recoveries.any { old -> now.recoveries.none { it.kind == old.kind && it.date >= old.date } }) return false
+    if (now.date > before.date) return true
+    if (before.blocked && !now.blocked || before.symptoms + now.symptoms != now.symptoms) return false
+    if (before.starts.any { it !in now.starts } || !now.closedStartIds.containsAll(before.closedStartIds)) return false
+    if (now.completedStartIds.any { it in before.closedStartIds && it !in before.completedStartIds }) return false
+    if (now.blocked) return true
+    if (decisions.indexOf(now.decision) > decisions.indexOf(before.decision)) return false
+    return before.allowedVariants == null || now.allowedVariants?.all { it in before.allowedVariants } == true
+}

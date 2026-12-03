@@ -6,8 +6,8 @@ import com.yangxia.app.player.ReminderDto
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.ui.screens.dayGroups
 import com.yangxia.app.ui.screens.groupIncomplete
-import com.yangxia.app.ui.screens.partsToday
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 阶段 9：讲解一屏照进度走到哪一项、呼吸节奏原文怎么分步；今天页把一天的几部分归在一起。 */
@@ -69,12 +69,11 @@ class ExplainMathTest {
     }
 
     @Test
-    fun partsTodayReadsDoneAndStoppedForToday() {
-        val p = partsToday(setOf("a1|2026-12-01", "a2|2026-12-01|stop", "b1|2026-11-30", "bad"), "2026-12-01")
-        assertEquals(setOf("a1", "a2"), p.done)
-        assertEquals(setOf("a2"), p.stopped)
-        // 过了零点：昨天的不算
-        assertEquals(setOf("b1"), partsToday(setOf("a1|2026-12-01", "b1|2026-11-30"), "2026-11-30").done)
+    fun sameDayReissueAndVariantsNeverShareParts() {
+        val a = course("a", "A", 1, 2).copy(batchId = "batch")
+        val groups = dayGroups(listOf(a, a.copy(variant = "short"), a.copy(batchId = "new"), a.copy(profileId = "other")))
+        assertEquals(4, groups.size)
+        assertTrue(groups.all(::groupIncomplete))
     }
 
     @Test

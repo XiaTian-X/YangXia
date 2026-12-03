@@ -73,7 +73,8 @@ class MainActivity : ComponentActivity() {
                 val creds by vm.creds.collectAsState()
                 val profiles by vm.profiles.collectAsState()
                 val courses by vm.courses.collectAsState()
-                val partsToday by vm.partsToday.collectAsState()
+                val day by vm.dayScreen.collectAsState()
+                val offline by vm.repo.offline.collectAsState()
                 val pendingSessions by vm.pendingSessions.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
@@ -154,11 +155,9 @@ class MainActivity : ComponentActivity() {
                             onSelectProfile = { vm.switchProfile(it) },
                             onRefresh = { vm.refreshAll() },
                             onSyncPending = { vm.syncPendingNow() },
-                            onStartCourse = { vm.startCourse(it) },
-                            onCourseShown = { vm.prepareCourse(it) },
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
-                            partsToday = partsToday,
+                            dayActions = com.yangxia.app.ui.screens.DayActions(day, vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse, activeProfile?.profileId in offline, vm::appendSafety),
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
                             onOpenConsent = { vm.openConsent() },
@@ -186,6 +185,9 @@ class MainActivity : ComponentActivity() {
                                     profileCode = workoutState.profileCode,
                                     course = c,
                                     initialSetsDone = summarySets,
+                                    stopReason = workoutState.stopReason,
+                                    gripText = workoutState.gripText,
+                                    onSymptom = vm::recordSymptom,
                                     busy = busy,
                                     elapsedSec = workoutState.plan?.timeline?.let { com.yangxia.app.player.LiveViewMath.playedSeconds(it, workoutState.playedEventIndices) } ?: 0.0,
                                     revertible = revertibleItems,
@@ -195,7 +197,7 @@ class MainActivity : ComponentActivity() {
                                         vm.backToToday()
                                     },
                                     nextPartMinutes = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
-                                    endedEarly = workoutState.plan?.timeline?.let { workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
+                                    endedEarly = workoutState.plan?.timeline?.let { workoutState.early || workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
                                     nextPartAsks = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
                                     onSubmitAndContinue = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true) },
                                 )
@@ -208,7 +210,7 @@ class MainActivity : ComponentActivity() {
                             serverUrl = vm.repo.tokenStore.getServerUrl(),
                             profileCode = activeProfile?.code,
                             profilePlaybackJson = activeProfile?.playbackJson,
-                            pendingSessionCount = pendingSessions.size,
+                            pendingSessionCount = pendingSessions.size + (day.view?.takeIf { it.profileId == activeProfile?.profileId }?.queued ?: 0),
                             allowTailscale = vm.repo.tokenStore.isAllowTailscaleCleartext(),
                             devicePrefs = devicePrefs,
                             busy = busy,
@@ -291,6 +293,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) { runOnUiThread { vm.reconnect() } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        connectivity.registerDefaultNetworkCallback(network)
+    }
+
+    override fun onStop() {
+        connectivity.unregisterNetworkCallback(network)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -137,7 +137,6 @@ fun PreviewSeniorToday() {
             onSelectProfile = {},
             onRefresh = {},
             onSyncPending = {},
-            onStartCourse = {},
             onOpenSettings = {},
         )
     }
@@ -160,7 +159,6 @@ fun PreviewMi6SeniorToday() {
             onSelectProfile = {},
             onRefresh = {},
             onSyncPending = {},
-            onStartCourse = {},
             onOpenSettings = {},
         )
     }
@@ -216,7 +214,6 @@ fun PreviewMi6Today() {
             onSelectProfile = {},
             onRefresh = {},
             onSyncPending = {},
-            onStartCourse = {},
             onOpenSettings = {},
         )
     }

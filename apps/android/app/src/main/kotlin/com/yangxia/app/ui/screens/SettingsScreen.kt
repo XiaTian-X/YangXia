@@ -253,7 +253,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmLogoutOpen = false },
             title = { Text("存在未同步的离线练习记录") },
-            text = { Text("当前本机还有 $totalPending 条未上传的练习记录。退出登录将清空本机缓存与待传队列，建议先联网补传后再退出。") },
+            text = { Text("当前本机还有 $totalPending 条未上传的记录。退出登录将清空本机缓存与待传队列，建议先联网补传后再退出。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogoutOpen = false

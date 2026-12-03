@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import com.yangxia.app.day.sameGroup
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -71,7 +72,6 @@ private fun minutesOf(course: CachedCourseEntity): Int? {
     return if (total > 0) kotlin.math.ceil(total / 60.0).toInt() else null
 }
 
-private val SAFETY_STOP = "练的时候疼、头晕、胸闷，马上停下。"
 
 @Composable
 fun TodayScreen(
@@ -87,14 +87,9 @@ fun TodayScreen(
     onSelectProfile: (String) -> Unit,
     onRefresh: () -> Unit,
     onSyncPending: () -> Unit,
-    onStartCourse: (CachedCourseEntity) -> Unit,
     onOpenSettings: () -> Unit,
     /** 外部链接指到的课：先选中它，练前确认照样要答。 */
     focusCourseId: String? = null,
-    /** 选中的课显示出来了：后台先把时间轴算好，开练不用等。 */
-    onCourseShown: (CachedCourseEntity) -> Unit = {},
-    /** 阶段 9：拆成几部分的课，本机日期今天练完了哪几部分、哪一部分练的时候不舒服。 */
-    partsToday: PartsToday = PartsToday(),
     /** 安全与适配 S1d：缺确认、本人撤回了的状态（null 是没拦），换了服务商要不要提示重新看。 */
     consentRequired: com.yangxia.app.consent.ConsentStatusDto? = null,
     suggestConsent: Boolean = false,
@@ -105,49 +100,17 @@ fun TodayScreen(
     orphanPending: Int = 0,
     onClearOrphans: () -> Unit = {},
     onKeepOrphans: () -> Unit = {},
+    dayActions: DayActions? = null,
 ) {
     val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
-    val donePartsToday = partsToday.done
-    val activeCourses = courses.filter { it.status == "active" }
-    val invalidatedCourses = courses.filter { it.status != "active" }
-    // 阶段 9：一天拆成几部分的按天归在一起（选天，不选部分）；几部分按顺序练，练完前一部分才开后一部分
-    val groups = remember(activeCourses) { dayGroups(activeCourses) }
-    var selectedId by remember(focusCourseId) { mutableStateOf(focusCourseId) }
-    val group = groups.firstOrNull { g -> g.any { it.courseRecordId == selectedId } } ?: groups.firstOrNull()
-    val isParted = group != null && (group.size > 1 || group.first().parts > 1)
-    // 几部分不全（有一部分作废了、或只同步到一部分）：不能开练，免得跳过一部分
-    val incomplete = group != null && groupIncomplete(group)
-    // 有一部分练的时候疼痛、头晕、胸闷：这一天剩下的部分不练
-    val stoppedToday = isParted && group!!.any { it.courseRecordId in partsToday.stopped }
-    val nextIdx = if (stoppedToday || incomplete) -1 else group?.indexOfFirst { it.courseRecordId !in donePartsToday } ?: -1
-    val allPartsDone = isParted && !stoppedToday && !incomplete && nextIdx < 0
-    val selected = group?.let { g -> if (isParted) g.getOrNull(nextIdx) ?: g.last() else g.first() }
-    val env = remember(selected?.courseRecordId, selected?.envelopeJson) {
-        selected?.let { c -> runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson) }.getOrNull() }
-    }
-    androidx.compose.runtime.LaunchedEffect(selected?.courseRecordId, selected?.envelopeJson) {
-        selected?.let(onCourseShown)
-    }
-    val minutes = remember(selected?.courseRecordId, selected?.precomputedPlanJson, env?.minutes) { env?.minutes ?: selected?.let(::minutesOf) }
-    // 练前确认的回答只用来决定能不能开练，不存、不传
-    val answers = remember(selected?.courseRecordId, selected?.snapshotHash) { mutableStateMapOf<Int, Boolean>() }
-    // 65 岁以上一律每次问摔倒：信封里没带的（迁移之前发的课）用同一句兜底
-    val a65 = env?.course?.age == "a65" || activeProfile?.age == "a65"
-    // 练前确认每一部分开练前都问（用户 2026-12-01 定：上午练完第 1 部分、中午差点摔倒，晚上开第 2 部分也要问到）
-    val checks = env?.checks.orEmpty().let { cs ->
-        if (a65 && cs.none { it.kind == "fall" }) listOf(PreSessionCheckDto.FALL_FALLBACK) + cs else cs
-    }
-    val stopCheck = checks.withIndex().firstOrNull { (i, c) -> c.blocks(answers[i]) }?.value
-    val unanswered = checks.indices.any { answers[it] == null }
-    val unreadable = selected != null && env == null
-    val canWorkout = activeProfile?.supportedForWorkout != false && gate == com.yangxia.app.consent.TodayGate.OPEN
+    val invalidatedCourses = courses.filter { it.profileId == activeProfile?.profileId && it.status != "active" }
 
     Box(modifier = Modifier.fillMaxSize().background(YangXiaColors.Ground)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = if (selected != null && canWorkout) 104.dp else 18.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             TodayHeader(activeProfile = activeProfile, busy = busy, onRefresh = onRefresh, onOpenSettings = onOpenSettings)
@@ -206,58 +169,8 @@ fun TodayScreen(
                 gate != com.yangxia.app.consent.TodayGate.OPEN && consentRequired != null -> ConsentGateCard(
                     gate = gate, status = consentRequired, profileCode = activeProfile?.code.orEmpty(), busy = busy, onOpen = onOpenConsent, onRefresh = onRefresh,
                 )
-                selected == null -> InfoCard(
-                    title = "还没有发布的课",
-                    body = "在网页上的「排课」发布这一周的课，再点右上角的「刷新」。",
-                )
-            }
-
-            if (selected != null && canWorkout) {
-                // 同时发了几天的课：先选练哪一天
-                if (groups.size > 1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        groups.forEach { g ->
-                            val c = g.first()
-                            FilterChip(
-                                selected = g === group,
-                                onClick = { selectedId = c.courseRecordId },
-                                label = { Text("第 ${c.week} 周 ${c.day} 日${if (c.half) " 半量" else ""}${if (g.size > 1) " · ${g.size} 部分" else ""}") },
-                            )
-                        }
-                    }
-                }
-
-                val partMinutes = remember(group) { if (isParted) group!!.map { c -> partMinutesOf(c) } else emptyList() }
-                CourseHead(
-                    course = selected,
-                    env = env,
-                    minutes = if (isParted) partMinutes.filterNotNull().takeIf { it.size == group!!.size }?.sum() else minutes,
-                    trainingTag = trainingTag(env, selected, activeProfile),
-                    totalLabel = isParted,
-                )
-                trainingLine(env, selected, activeProfile)?.let { TrainingLineCard(it) }
-                if (isParted) PartsCard(parts = group!!, minutes = partMinutes, done = donePartsToday, nextIdx = nextIdx, stopped = stoppedToday, incomplete = incomplete)
-
-                if (checks.isNotEmpty() && !allPartsDone && !stoppedToday && !incomplete) {
-                    ChecksCard(checks = checks, answers = answers, onAnswer = { i, v -> answers[i] = v })
-                }
-
-                if (!allPartsDone && !stoppedToday) env?.course?.blocks?.takeIf { it.isNotEmpty() }?.let { MovesSection(blocks = it) }
-
-                val followItems = env?.followItems().orEmpty()
-                val notes = env?.noteLines().orEmpty()
-                if (followItems.isNotEmpty() || notes.isNotEmpty()) FollowCard(followItems = followItems, notes = notes)
-
-                Text(
-                    "${(env?.declaration ?: "未经专业审核，不是医学建议，不能替代医生的判断").trimEnd('。')}。$SAFETY_STOP",
-                    fontSize = 13.sp,
-                    lineHeight = 21.sp,
-                    color = YangXiaColors.Ink2,
-                    modifier = Modifier.testTag("today-disclaimer"),
-                )
+                dayActions != null && activeProfile != null -> DayPanel(dayActions, activeProfile, courses, focusCourseId, busy)
+                else -> InfoCard("还不能开练", "请先选择档案并联网刷新")
             }
 
             // 服务端作废了的课：锁住、写原因
@@ -273,24 +186,6 @@ fun TodayScreen(
             }
         }
 
-        if (selected != null && canWorkout) {
-            StartBar(
-                modifier = Modifier.align(Alignment.BottomCenter),
-                enabled = !busy && !unreadable && !unanswered && stopCheck == null && !allPartsDone && !stoppedToday && !incomplete,
-                label = when {
-                    unreadable -> "这节课读不出来：点「刷新」重新同步"
-                    incomplete -> "这一天的几部分不全：先点「刷新」"
-                    stoppedToday -> "今天先停下，剩下的部分不练"
-                    allPartsDone -> "今天这几部分都练完了"
-                    stopCheck != null -> "今天先不跟练"
-                    unanswered -> "先回答上面的练前确认"
-                    isParted && (selected.part) > 1 -> "接着练第 ${selected.part} 部分"
-                    isParted -> "开始第 1 部分"
-                    else -> "开始跟练"
-                },
-                onClick = { onStartCourse(selected) },
-            )
-        }
     }
 }
 
@@ -322,7 +217,7 @@ private fun TodayHeader(activeProfile: CachedProfileEntity?, busy: Boolean, onRe
 }
 
 @Composable
-private fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, minutes: Int?, trainingTag: Pair<String, Boolean>? = null, totalLabel: Boolean = false) {
+internal fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, minutes: Int?, trainingTag: Pair<String, Boolean>? = null, totalLabel: Boolean = false) {
     val src = env?.course?.source
     val items = env?.course?.allItems().orEmpty()
     val sets = env?.course?.blocks.orEmpty().filter { it.kind != "circuit" }.flatMap { b -> b.items.map { it.sets ?: 1 } }.distinct()
@@ -366,7 +261,7 @@ private fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, mi
 }
 
 @Composable
-private fun ChecksCard(checks: List<PreSessionCheckDto>, answers: Map<Int, Boolean>, onAnswer: (Int, Boolean) -> Unit) {
+internal fun ChecksCard(checks: List<PreSessionCheckDto>, answers: Map<Int, Boolean>, onAnswer: (Int, Boolean) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -477,7 +372,7 @@ private fun beatsOf(item: CourseItemDto): List<Pair<String, Beat>> {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MovesSection(blocks: List<CourseBlockDto>) {
+internal fun MovesSection(blocks: List<CourseBlockDto>) {
     val rows = remember(blocks) { moveRows(blocks) }
     val open = remember(blocks) { mutableStateMapOf<Int, Boolean>() }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -544,7 +439,7 @@ private fun BeatPill(label: String, kind: Beat) {
 }
 
 @Composable
-private fun FollowCard(followItems: List<Pair<String, String>>, notes: List<String>) {
+internal fun FollowCard(followItems: List<Pair<String, String>>, notes: List<String>) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -602,49 +497,14 @@ private fun InfoCard(title: String, body: String) {
     }
 }
 
-@Composable
-private fun StartBar(modifier: Modifier, enabled: Boolean, label: String, onClick: () -> Unit) {
-    Column(modifier = modifier.fillMaxWidth().testTag("today-startbar").background(YangXiaColors.Ground)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(YangXiaColors.Line))
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 18.dp).fillMaxWidth().height(60.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = YangXiaColors.Accent,
-                contentColor = Color.White,
-                disabledContainerColor = YangXiaColors.Surface2,
-                disabledContentColor = YangXiaColors.Ink2,
-            ),
-        ) {
-            Text(if (enabled) "▶  $label" else label, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-// ---------------- 阶段 9：培训期标记、拆成几部分 ----------------
-
-/** 一天拆成几部分的归成一组（同一段、同一周、同一天、半量与否），组里按第几部分排；不拆的一节一组。 */
+/** 一天拆成几部分的归成一组（同档案、同一次发布、同版本），组里按第几部分排；不拆的一节一组。 */
 internal fun dayGroups(active: List<CachedCourseEntity>): List<List<CachedCourseEntity>> {
     val out = mutableListOf<MutableList<CachedCourseEntity>>()
     for (c in active) {
-        val g = if (c.parts > 1) out.firstOrNull { x -> x.first().let { it.parts > 1 && it.segment == c.segment && it.week == c.week && it.day == c.day && it.half == c.half } } else null
+        val g = if (c.parts > 1) out.firstOrNull { x -> x.first().let { it.parts > 1 && it.sameGroup(c) } } else null
         if (g != null) g.add(c) else out.add(mutableListOf(c))
     }
     return out.map { g -> g.sortedBy { it.part } }
-}
-
-/** 阶段 9：本机记的今天练完了哪几部分（课程记录 id）、哪几部分练的时候不舒服（这一天剩下的不练）。 */
-data class PartsToday(val done: Set<String> = emptySet(), val stopped: Set<String> = emptySet())
-
-/** 本机记录"课程记录 id|日期"或"课程记录 id|日期|stop"，只取 `today` 这一天的。 */
-internal fun partsToday(entries: Set<String>, today: String): PartsToday {
-    val todays = entries.map { it.split('|') }.filter { it.getOrNull(1) == today && it[0].isNotBlank() }
-    return PartsToday(
-        done = todays.map { it[0] }.toSet(),
-        stopped = todays.filter { it.getOrNull(2) == "stop" }.map { it[0] }.toSet(),
-    )
 }
 
 /** 一天拆成几部分的这一组不全（部分号不是 1 到 parts）：有一部分作废了，或者只同步到一部分。 */
@@ -653,11 +513,11 @@ internal fun groupIncomplete(g: List<CachedCourseEntity>): Boolean {
     return of > 1 && g.map { it.part } != (1..of).toList()
 }
 
-private fun partMinutesOf(c: CachedCourseEntity): Int? =
+internal fun partMinutesOf(c: CachedCourseEntity): Int? =
     runCatching { todayJson.decodeFromString(DeliveryEnvelopeDto.serializer(), c.envelopeJson).minutes }.getOrNull() ?: minutesOf(c)
 
 /** 培训期的课标"培训期 · 第 N 遍"（第几遍照服务端给的这一周）；用完次数以后保留提示的周标"保留培训期提示"。第二个值：实心绿。 */
-private fun trainingTag(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: CachedProfileEntity?): Pair<String, Boolean>? {
+internal fun trainingTag(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: CachedProfileEntity?): Pair<String, Boolean>? {
     if (env?.course?.coaching?.training != true) return null
     val now = p?.trainingAttempt?.takeIf { p.trainingSegment == c.segment && p.trainingWeek == c.week }
     return when {
@@ -668,7 +528,7 @@ private fun trainingTag(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: Cac
     }
 }
 
-private fun trainingLine(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: CachedProfileEntity?): String? {
+internal fun trainingLine(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: CachedProfileEntity?): String? {
     val co = env?.course?.coaching ?: return null
     if (co.training != true) return null
     val b = co.breathing
@@ -682,7 +542,7 @@ private fun trainingLine(env: DeliveryEnvelopeDto?, c: CachedCourseEntity, p: Ca
 }
 
 @Composable
-private fun TrainingLineCard(text: String) {
+internal fun TrainingLineCard(text: String) {
     Row(
         modifier = Modifier.fillMaxWidth().testTag("today-training-line").background(YangXiaColors.InhaleSoft, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -692,7 +552,7 @@ private fun TrainingLineCard(text: String) {
 }
 
 @Composable
-private fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done: Set<String>, nextIdx: Int, stopped: Boolean = false, incomplete: Boolean = false) {
+internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, done: Set<String>, nextIdx: Int, stopped: Boolean = false, incomplete: Boolean = false) {
     Column(
         modifier = Modifier
             .fillMaxWidth()

@@ -1,5 +1,9 @@
 package com.yangxia.app.service
 
+import com.yangxia.app.data.YangXiaRepository
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withContext
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -56,6 +60,10 @@ data class WorkoutSessionState(
     val narrationOn: Boolean = false,
     /** 这一刻系统语音正在念讲解、呼吸练习的原文（念完、暂停以后是 false：界面不再写"正在念"）。 */
     val narrating: Boolean = false,
+    val startEventId: String = "",
+    val early: Boolean = false,
+    val gripText: String? = null,
+    val stopReason: String? = null,
 )
 
 object WorkoutPlaybackBus {
@@ -78,6 +86,8 @@ object WorkoutPlaybackBus {
         val deviceSoundStyle: String = "woodblock",
         val forceOfflineVoice: Boolean,
         val vibrate: Boolean,
+        val startEventId: String,
+        val gripText: String? = null,
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -138,6 +148,8 @@ object WorkoutPlaybackBus {
  */
 class WorkoutPlaybackService : Service() {
 
+    private val repo by lazy { YangXiaRepository(this) }
+    private var permissionJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var tickerJob: Job? = null
     /** 开练前等系统语音初始化的那一小会儿：时间轴还没开始走（这时暂停、跳段不把等的时间算成练过的）。 */
@@ -215,6 +227,8 @@ class WorkoutPlaybackService : Service() {
         WorkoutPlaybackBus.update {
             WorkoutSessionState(
                 status = WorkoutPhaseStatus.PLAYING,
+                startEventId = payload.startEventId,
+                gripText = payload.gripText,
                 profileId = payload.profileId,
                 profileCode = payload.profileCode,
                 courseRecordId = payload.courseRecordId,
@@ -242,6 +256,26 @@ class WorkoutPlaybackService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         acquireWakeLock()
+        permissionJob?.cancel()
+        permissionJob = scope.launch {
+            var first = true
+            combine(repo.dayScreen(payload.profileId), repo.db.courseDao().observeByProfile(payload.profileId)) { day, courses ->
+                day.view?.state?.active(payload.startEventId, payload.courseRecordId) == true &&
+                    courses.any { it.courseRecordId == payload.courseRecordId && it.status == "active" && it.snapshotHash == payload.courseSnapshotHash }
+            }.collect { allowed ->
+                withContext(Dispatchers.Main.immediate) {
+                    val st = WorkoutPlaybackBus.state.value
+                    if (st.startEventId != payload.startEventId || st.status == WorkoutPhaseStatus.COMPLETED) return@withContext
+                    if (!allowed) finishSession("档案、日期或可练范围有变化。请回到今天页核对。")
+                    else if (first && st.status == WorkoutPhaseStatus.PLAYING) beginAudio(payload, enforcedSettings)
+                    first = false
+                }
+            }
+        }
+    }
+
+    private fun beginAudio(payload: WorkoutPlaybackBus.StartPayload, enforcedSettings: PlaybackSettingsDto) {
+        baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         // 阶段 9：课里有要念的原文（呼吸练习、讲解）、本机用系统语音的，先等系统语音初始化（最多 2.5 秒）再开始计时，
         // 不然开头 0.08 秒那一拍的原文赶不上、整段只显示
         val needVoice = payload.plan.timeline.events.any { !it.narration.isNullOrBlank() } &&
@@ -272,11 +306,18 @@ class WorkoutPlaybackService : Service() {
             }
             updateNotification("已暂停 · ${st.course?.name.orEmpty()}", "点击返回继续跟练")
         } else if (st.status == WorkoutPhaseStatus.PAUSED) {
-            baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
-            WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PLAYING) }
-            acquireWakeLock()
-            startTicker()
-            updateNotification("${st.profileCode} · ${st.course?.name.orEmpty()}", "正在跟练（息屏持续语音播报中）")
+            // 通知栏、横竖屏共用这个入口。恢复前重新读取持久限制。
+            scope.launch(Dispatchers.Main.immediate) {
+                val allowed = runCatching { repo.stillPlayable(st.profileId, st.courseRecordId, st.courseSnapshotHash, st.startEventId) }.getOrDefault(false)
+                val current = WorkoutPlaybackBus.state.value
+                if (current.startEventId != st.startEventId || current.status != WorkoutPhaseStatus.PAUSED) return@launch
+                if (!allowed) { finishSession("当前不能继续，请重新核对今天的课。"); return@launch }
+                baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PLAYING) }
+                acquireWakeLock()
+                startTicker()
+                updateNotification("${st.profileCode} · ${st.course?.name.orEmpty()}", "正在跟练（息屏持续语音播报中）")
+            }
         }
     }
 
@@ -293,7 +334,8 @@ class WorkoutPlaybackService : Service() {
         WorkoutPlaybackBus.update { it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx) }
     }
 
-    private fun finishSession() {
+    private fun finishSession(reason: String? = null) {
+        permissionJob?.cancel()
         val st = WorkoutPlaybackBus.state.value
         val finalElapsed = if (st.status == WorkoutPhaseStatus.PLAYING) currentElapsedSec() else st.elapsedSec
         tickerJob?.cancel()
@@ -303,6 +345,8 @@ class WorkoutPlaybackService : Service() {
             it.copy(
                 status = WorkoutPhaseStatus.COMPLETED,
                 elapsedSec = finalElapsed,
+                early = true,
+                stopReason = reason,
                 playedEventIndices = playedIndices.toList(),
             )
         }
@@ -476,6 +520,7 @@ class WorkoutPlaybackService : Service() {
     override fun onDestroy() {
         tickerJob?.cancel()
         releaseWakeLock()
+        repo.quickJsProvider.close()
         audioEngine.close()
         scope.cancel()
         super.onDestroy()

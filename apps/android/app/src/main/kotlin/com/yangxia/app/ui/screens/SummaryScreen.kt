@@ -85,10 +85,13 @@ fun SummaryScreen(
     /** 阶段 9：拆成几部分的课，这是第几部分（不是最后一部分时能"接着练下一部分"）。 */
     nextPartMinutes: Int? = null,
     onSubmitAndContinue: ((symptoms: List<String>, feel: String, note: String, perItem: Map<Int, ItemNote>) -> Unit)? = null,
-    /** 点了"结束"、没播完：拆成几部分的这一部分不算练完（不给"接着练"，今天要练从这一部分重新开始）。 */
+    /** 点了"结束"、没播完：拆成几部分的这一部分不算练完（不给"接着练"，今天不能再开）。 */
     endedEarly: Boolean = false,
     /** 下一部分开练前有练前确认要答：接着练先回今天页答完再开始。 */
     nextPartAsks: Boolean = false,
+    stopReason: String? = null,
+    gripText: String? = null,
+    onSymptom: ((String) -> Unit)? = null,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
@@ -113,7 +116,7 @@ fun SummaryScreen(
                     Text("✓", color = YangXiaColors.Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
                 Column {
-                    Text(if (part != null && endedEarly) "第 ${part.n} 部分提前结束了" else if (part != null && more) "第 ${part.n} 部分练完了" else "练完了", fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
+                    Text(if (endedEarly && part == null) "本次提前结束" else if (part != null && endedEarly) "第 ${part.n} 部分提前结束了" else if (part != null && more) "第 ${part.n} 部分练完了" else "练完了", fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
                     Text(
                         if (part != null) "第 ${course.source.week} 周 · ${course.source.day} 日 · 一共 ${part.of} 部分" else "$profileCode · ${course.name}",
                         fontSize = 14.sp,
@@ -130,11 +133,18 @@ fun SummaryScreen(
                 Stat("${items.size}", "个动作", Modifier.weight(1f))
             }
 
+            stopReason?.let { Text(it, color = YangXiaColors.Danger) }
+            if (endedEarly && gripText != null && symptoms.isEmpty()) {
+                Text("若因握力累而暂停，余下照成品做。只保存实际跟练的部分。\n$gripText")
+            }
             Section("练的时候有没有这些情况") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SYMPTOM_OPTIONS.forEach { s ->
                         val on = s in symptoms
-                        Toggle(s, on, danger = true, modifier = Modifier.weight(1f)) { if (on) symptoms.remove(s) else symptoms.add(s) }
+                        Toggle(s, on, danger = true, modifier = Modifier.weight(1f)) {
+                            if (!on) { symptoms.add(s); onSymptom?.invoke(s) }
+                            else if (onSymptom == null) symptoms.remove(s)
+                        }
                     }
                 }
                 if (symptoms.isNotEmpty()) {
@@ -226,7 +236,7 @@ fun SummaryScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (part != null && endedEarly && symptoms.isEmpty()) {
-                Text("这一部分没练完，不算练完：今天还要练的话，从第 ${part.n} 部分重新开始。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
+                Text("这一部分提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
             }
             if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
                 // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
@@ -270,7 +280,7 @@ fun SummaryScreen(
             }
             Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(if (part != null) "每部分各存一条练习记录，没网时先存在手机上" else "没网时先存在手机上，连上家里的服务器自动传", fontSize = 12.sp, color = YangXiaColors.Ink2, modifier = Modifier.weight(1f))
-                Text("不保存", fontSize = 14.sp, color = YangXiaColors.Danger, modifier = Modifier.clickable(role = Role.Button) { onDiscard() }.padding(8.dp))
+                if (symptoms.isEmpty()) Text("不保存", fontSize = 14.sp, color = YangXiaColors.Danger, modifier = Modifier.clickable(role = Role.Button) { onDiscard() }.padding(8.dp))
             }
         }
     }

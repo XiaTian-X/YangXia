@@ -28,6 +28,14 @@ internal class ProfileResponseOrder {
 
         fun current() = !forgotten && started == generation && number >= latestRestriction && (!today || number >= latestToday)
 
+        // 只有从发出到落地都没被另一份清单插队的 today 可以确认服务端确实回退。
+        fun canRebase() = today && current() && number == serial && initialRevision == courseRevision
+        fun rebase() {
+            check(canRebase())
+            invalidate()
+            started = generation
+        }
+
         fun acceptToday(): Boolean {
             if (!current()) return false
             latestToday = number
