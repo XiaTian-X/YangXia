@@ -163,6 +163,16 @@
       "type": "string",
       "format": "date"
     },
+    "dayEventIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "description": "本人核对后关联的摔倒或病后报告编号。实际发生日按 eventDate 或 eventDates 记录，可以早于报告日。"
+    },
     "eventDate": {
       "type": "string",
       "format": "date",
@@ -567,6 +577,17 @@
   },
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": { "required": ["dayEventIds"] },
+      "then": {
+        "required": ["kind", "reasons", "eventDate", "doctorCleared", "doctorDate"],
+        "properties": {
+          "kind": { "const": "触发" },
+          "reasons": { "contains": { "enum": ["摔倒", "生病住院"] } },
+          "doctorCleared": { "const": true }
+        }
+      }
+    },
     {
       "if": {
         "properties": {

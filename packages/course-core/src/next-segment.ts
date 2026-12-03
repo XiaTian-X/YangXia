@@ -12,7 +12,8 @@ import {
   productInfo,
   segmentEnd,
 } from "./assess.ts";
-import { isRecoveryTrigger, profileDayState } from "./day-profile.ts";
+import { linkedTrigger } from "./trigger-links.ts";
+import { profileDayState } from "./day-profile.ts";
 import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
 import { auditProfileBundle, buildAssessContext, type ProfileBundle, reviewNamesOf, type TemplateBundle } from "./engine.ts";
 import { GOAL_REVERT } from "./goals.ts";
@@ -150,9 +151,12 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   const sick = state.recoveries.filter(x => x.kind === "senior");
   if (info.age === "a65" && sick.length) {
     const first = ss.find(s => s.n === segment)!;
-    const trigger = bundle.assessments.filter(a => a.raw?.date >= first.start &&
-      sick.every(e => isRecoveryTrigger(a.raw, "生病住院", e.date, day))).sort((a, b) => String(b.raw.date).localeCompare(a.raw.date))[0];
-    if (!trigger) return empty("doctor", "生病后先问医生，照实完成生病住院触发评估、医生同意和跌倒自查", { segment });
+    // 多次病后报告可以分别有对应评估。重开依据用最后完成的那份，先逐条核对全部限制。
+    const triggers = sick.map(e => bundle.assessments
+      .filter(a => linkedTrigger(a.raw, bundle.dayEvents ?? [], e.id, "生病住院", day))
+      .sort((a, b) => String(b.raw.date).localeCompare(a.raw.date))[0]);
+    if (triggers.some(a => !a)) return empty("doctor", "生病后先问医生，照实完成生病住院触发评估、医生同意和跌倒自查。请逐条核对并关联报告。", { segment });
+    const trigger = triggers.sort((a, b) => String(b.raw.date).localeCompare(a.raw.date))[0];
     const product = familyProduct(templates, info.code, "起始");
     if (!product) return empty("blocked", "找不到同一年龄和场地的起始期成品", { segment });
     const earliest = later(addDays(last.start, 7), String(trigger.raw.date), day);

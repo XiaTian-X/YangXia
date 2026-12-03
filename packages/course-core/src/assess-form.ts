@@ -158,6 +158,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
 
   if (kind === "触发") {
     lines.push(`原因（reasons）：跨段 / 满一年 / 身体变化 / 生病住院 / 生病 / 摔倒 / 换场地 / 中断 / 看完医生回来 / 回起始期（稳定期的人自己要求）；摔倒、生病住院写那天 eventDate；医生建议从头来的加 doctorRestart: true`);
+    if (info.age === "a65") lines.push("已有摔倒或病后报告的，核对后把对应编号列在 dayEventIds。eventDate 写实际发生日，可以早于报告。旧评估补关联也要本人核对，不能按日期自动匹配。");
     lines.push(`跨段、换场地：product 写新成品，带上新成品入门的项目（加 --product <新成品名> 列出来）${opts.product ? "" : `；下面列的是「${product}」的`}`);
     const at = ageAt(profile, today, ar.assess);
     if (at.age && at.age !== info.age) lines.push(`现在推算是${at.stage}（${at.age}），「${product}」是 ${info.age}：跨段要换到 ${at.age} 的成品，用 --product 列它的项目`);

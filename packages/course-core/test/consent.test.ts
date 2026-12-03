@@ -232,12 +232,12 @@ describe("告知文字", () => {
     review: {
       cardioMinutes: [ADULT, "有氧分钟数"], checkinDays: [ALL, "打卡天数"], dizzy: ["a65", "头晕几次"], falls: ["a65", "每周摔倒"], habits: [ALL, "每项习惯做到几天"],
       nearFalls: ["a65", "差点摔倒"], note: [ALL, "备注"], sickDays: ["a06", "生病几天"], sickOrMeds: ["a65", "生病、换药"], steadyCheck: [ADULT, "稳态自查"],
-      symptoms: [ALL, "疼痛、头晕、胸闷"], tired: [ADULT, "没力气"], trainings: [TRAIN, "训练次数"], weight: [ADULT, "每周体重"], weightDrop: ["a65", "体重有没有明显下降"],
+      symptoms: [ALL, "疼痛、头晕、胸闷"], tired: [ADULT, "没力气"], trainings: [TRAIN, "训练次数"], minimumTrainings: [TRAIN, "最低可行次数"], weight: [ADULT, "每周体重"], weightDrop: ["a65", "体重有没有明显下降"],
     },
     assessment: {
       wallSitWithoutHypertension: [ADULT, "保留原来明确没有高血压的记录"],
       base: ["a13 a18 a40", "每周几天力量练习"], body: [ADULT, "身高"], companion: ["a65", "家人在不在场"], doctorCleared: [ALL, "医生同意"], doctorDate: [ALL, "医生同意的日期"],
-      doctorRestart: [ALL, "医生意见"], eatingCheck: [ADULT, "进食困扰"], eventDate: [ALL, "触发评估的原因"], eventDates: [ALL, "和日期"], fallAssessDone: ["a65", "正式跌倒风险评估"],
+      dayEventIds: ["a65", "报告编号"], doctorRestart: [ALL, "医生意见"], eatingCheck: [ADULT, "进食困扰"], eventDate: [ALL, "触发评估的原因"], eventDates: [ALL, "和日期"], fallAssessDone: ["a65", "正式跌倒风险评估"],
       fallRisk: ["a65", "跌倒风险自查"], fallRiskSeen: ["a65", "跌倒风险自查"], goal: [ADULT, "选的目标"], goalConsent: [ADULT, "医生或营养师同意的日期"], note: [ALL, "备注"],
       official: ["a65", "医生说的等级"], prereqs: ["a40", "体检"], reasons: [ALL, "触发评估的原因"], tests: ["a18 a40 a65", "评估里成品要的测量"], weightDrop: ["a65", "体重有没有明显下降"],
     },

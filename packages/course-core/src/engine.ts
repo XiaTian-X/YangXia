@@ -281,7 +281,7 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   const reviews = reviewNamesOf(bundle);
   const ctx = buildAssessContext(bundle, templates, { now });
-  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents)];
+  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments)];
   if (templates.plans && templates.rules) {
     out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));
@@ -362,7 +362,7 @@ export function collectCourseIssues(bundle: ProfileBundle, templates: TemplateBu
       const hit = earlier.find((e) => !checkCourse(c.raw, checkCtx({ ...bundle.profile, progress: e.progress })).some((i) => i.level === "error"));
       const downAfter = hit && (bundle.profile.progressLog ?? []).some((e: any) => e?.date > hit.day && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, hit.day, now, tz)?.[e.move]?.[e.field] ?? Infinity))));
-      const sickAfter = hit && (adverseDays(bundle.dayEvents).some(e => e.date >= hit.day) || bundle.sessions.some((s) => {
+      const sickAfter = hit && (adverseDays(bundle.dayEvents, bundle.assessments).some(e => e.date >= hit.day) || bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);
         return !Number.isNaN(st) && dateInZone(new Date(st), tz) >= hit.day
           && !!(s.raw?.symptoms?.pain || s.raw?.symptoms?.dizzy || s.raw?.symptoms?.chest);
@@ -674,7 +674,7 @@ export function detectInvalidatedCourses(
       const downAfter = (bundle.profile.progressLog ?? []).some((e: any, i: number) =>
         !(e?.date === baseDate && i < (c.publishedProgressCount ?? 0)) && e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, addDays(baseDate, -1), now, tz)?.[e.move]?.[e.field] ?? Infinity))));
-      const sickAfter = adverseDays(bundle.dayEvents).some(e => e.date > baseDate) || bundle.sessions.some((s) => {
+      const sickAfter = adverseDays(bundle.dayEvents, bundle.assessments).some(e => e.date > baseDate) || bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);
         if (Number.isNaN(st)) return false;
         const isSick = !!(s.raw?.symptoms?.pain || s.raw?.symptoms?.dizzy || s.raw?.symptoms?.chest);

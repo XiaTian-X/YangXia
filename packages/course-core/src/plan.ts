@@ -802,11 +802,17 @@ export function partLessonKey(raw: Obj, date: string): string | null {
   return part ? `${date}|${src.product}|${src.segment}|${src.type ?? "标准"}|${src.week}|${src.day ?? ""}|${src.half === true ? "half" : ""}|${src.variant ?? ""}` : null;
 }
 
+/** 只排除明确没练的记录。早期记录缺少动作或组数字段时沿用原口径。不适和当天占用另查。 */
+export function hasTraining(raw: Obj): boolean {
+  return !Array.isArray(raw?.items) || raw.items.some((it: Obj) => it && it.skipped !== true && it.setsDone !== 0);
+}
+
 /** 一批练习记录算几次训练：同一天同一节课的几部分算一次。 */
 export function trainingCount(items: { raw: Obj; date: string }[]): number {
   const seen = new Set<string>();
   let n = 0;
   for (const it of items) {
+    if (!hasTraining(it.raw)) continue;
     const k = partLessonKey(it.raw, it.date);
     if (k && seen.has(k)) continue;
     if (k) seen.add(k);

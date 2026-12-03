@@ -340,17 +340,17 @@ describe("reviewForm：周复盘要填什么、下一周怎么走", () => {
   }
   const keysOf = (f: ReturnType<typeof reviewForm>, id: string) => ("error" in f ? [] : (f.sections.find((s) => s.id === id)?.fields ?? []).map((x) => x.key));
 
-  it("记录里有头晕：有不适锁定、不能推到下一周；训练次数不少于记录数；组装的复盘数据格式合格", async () => {
+  it("记录里有头晕：有不适锁定、不能推到下一周；零完成保留记录但不计次数；组装的复盘数据格式合格", async () => {
     const s = await setup("18-39岁-居家版", {}, { habitTargets: undefined }, [
       session("2026-11-03T10:00:00+08:00", true, [{ exercise: "pushup", setsPlanned: 3, setsDone: 3, skipped: false, feel: "正好" }]),
-      session("2026-11-05T10:00:00+08:00"),
-      session("2026-11-10T10:00:00+08:00"), // 下一周的，不算
+      session("2026-11-05T10:00:00+08:00", false, [{ exercise: "pushup", setsPlanned: 3, setsDone: 0, skipped: true }]),
+      session("2026-11-10T10:00:00+08:00", false, [{ exercise: "pushup", setsPlanned: 3, setsDone: 2 }]), // 下一周的，不算
     ]);
     if (!s) return;
     const f = reviewForm(s.bundle, s.t);
     if ("error" in f) throw new Error(f.error);
     expect(f.sessions.length).toBe(2);
-    expect(f.minTrainings).toBe(2);
+    expect(f.minTrainings).toBe(1);
     expect(f.symptomsLocked).toBe(true);
     expect(f.next.find((x) => x.value === "advance")).toMatchObject({ allowed: false });
     expect(f.next.find((x) => x.value === "repeat")).toMatchObject({ allowed: true });

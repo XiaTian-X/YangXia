@@ -1,3 +1,4 @@
+import { dayContext } from "../src/day-context.ts";
 import { describe, expect, it } from "vitest";
 import * as coreIndex from "../src/index.ts";
 import {
@@ -256,5 +257,36 @@ describe("engine.ts 存储无关核心引擎", () => {
     const invNext = detectInvalidatedCourses(nextWkBundle, t, active, { now: new Date("2026-11-09T03:00:00Z") });
     expect(invNext).toHaveLength(1);
     expect(invNext[0].reason).toContain("第 1 段第 2 周");
+  });
+});
+
+describe("零完成仍保留安全依据", () => {
+  it("全跳过、空清单和零组不算训练，旧记录缺字段沿用原口径", () => {
+    const raw = [{ items: [] }, { items: [{ setsDone: 0 }] }, { items: [{ skipped: true }] }, { items: [{ setsDone: 0 }, { setsDone: 1 }] }, { items: [{}] }, {}];
+    expect(raw.map(coreIndex.hasTraining)).toEqual([false, false, false, true, true, true]);
+    expect(coreIndex.trainingCount(raw.map(r => ({ raw: r, date: "2026-11-02" })))).toBe(3);
+  });
+
+  it("最低可行和精简版全跳过也不遮盖中断、不推进轮换，胸闷仍占当天并跨日拦住 CLI", () => {
+    const t = fixtureTemplates(), date = "2026-11-02", next = "2026-11-03";
+    const profile = baseProfile(t.manifest);
+    const sessions = ["minimum-push", "short"].map((variant, i) => ({
+      name: "记录" + i, raw: {
+        startedAt: date + "T08:00:00Z", course: { source: { day: "A", segment: 1, week: 1, variant } },
+        items: [{ setsDone: 0, skipped: true }], symptoms: { pain: false, dizzy: false, chest: true }
+      }
+    }));
+    const b: ProfileBundle = { profile, sessions, reviewData: {}, assessments: [], courses: [], docs: [] };
+    expect(coreIndex.trainingDates([], sessions, {}, next, "UTC")).toEqual([]);
+    expect(coreIndex.weekDaySummary(b, date)).toMatchObject({ minimumTrainings: 0, shortTrainings: 0, symptoms: { chest: true } });
+    expect(coreIndex.profileDayState(b, t, date).blocked).toBe(true);
+    expect(coreIndex.profileDayState(b, t, next).medicalIds).toEqual(["legacy-chest-" + date]);
+    expect(coreIndex.preExportErrors(b, t, { now: new Date(next) }).some(e => e.message.includes("本次限制"))).toBe(true);
+    expect(coreIndex.profileDayState({ ...b, clearedMedicalIds: [] }, t, next).medicalIds).toEqual([]);
+    const form = coreIndex.reviewForm(b, t, { now: new Date(next) });
+    if ("error" in form) throw Error(form.error);
+    expect(form.minTrainings).toBe(0);
+    expect(form.symptomsLocked).toBe(true);
+    expect(dayContext(coreIndex.buildAssessContext(b, t, { now: new Date(next) }), 1, "A").sessionsDone).toBe(0);
   });
 });

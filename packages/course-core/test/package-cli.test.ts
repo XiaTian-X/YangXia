@@ -369,7 +369,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
     delete (w1.source as Record<string, unknown>).half;
     const started1 = new Date(Date.now() - 6 * 86_400_000);
     const rec1 = buildSession(w1 as Course, { startedAt: started1, endedAt: new Date(started1.getTime() + 600_000), feeling: "正好",
-      symptoms: { pain: false, dizzy: false, chest: false }, setsDone: {} });
+      symptoms: { pain: false, dizzy: false, chest: false }, setsDone: { 0: 1 } });
     const f1 = join(root, "late-w1.json");
     writeFileSync(f1, JSON.stringify(rec1));
     const late = run({}, "profile", "import", d, f1);
