@@ -1,0 +1,235 @@
+{
+  "declaration": "> 本计划由养夏计划模板生成，未经专业审核，不是医学建议，不能替代医生的判断。",
+  "normal": {
+    "schema": "yangxia.course/1",
+    "id": "c_12sklzz",
+    "name": "18-39 纯徒手 · 第 2 周 · D 日",
+    "age": "a18",
+    "source": {
+      "product": "18-39岁-纯徒手版",
+      "templates": "v1.0.0",
+      "week": 2,
+      "day": "D",
+      "plan": "yangxia.plans/1",
+      "segment": 1,
+      "type": "标准",
+      "phase": "起始"
+    },
+    "blocks": [
+      {
+        "kind": "circuit",
+        "rounds": 3,
+        "restBetweenRounds": 90,
+        "items": [
+          {
+            "exercise": "squat",
+            "name": "徒手深蹲",
+            "mode": "reps",
+            "reps": 15,
+            "rest": 0,
+            "quote": [
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒",
+              "徒手深蹲 × 15"
+            ],
+            "figure": "squat",
+            "tempo": {
+              "start": "down",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "pushup",
+            "name": "俯卧撑",
+            "mode": "reps",
+            "reps": 10,
+            "rest": 0,
+            "quote": [
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒",
+              "俯卧撑（你的当前难度级）× 10"
+            ],
+            "figure": "pushup-ladder#1",
+            "tempo": {
+              "start": "down",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "table-row",
+            "name": "桌下反向划船",
+            "mode": "reps",
+            "reps": 10,
+            "rest": 0,
+            "quote": [
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒",
+              "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）"
+            ],
+            "figure": "table-row-levels#1",
+            "tempo": {
+              "start": "up",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "glute-bridge",
+            "name": "臀桥",
+            "mode": "reps",
+            "reps": 20,
+            "rest": 0,
+            "quote": [
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒",
+              "臀桥 × 20"
+            ],
+            "figure": "glute-bridge",
+            "tempo": {
+              "start": "up",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "plank",
+            "name": "平板支撑",
+            "mode": "timed",
+            "duration": 30,
+            "rest": 0,
+            "quote": [
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒",
+              "平板支撑 × 30 秒"
+            ],
+            "figure": "plank"
+          }
+        ]
+      }
+    ],
+    "coaching": {
+      "timedFloor": "pluck"
+    }
+  },
+  "grip": {
+    "schema": "yangxia.course/1",
+    "id": "c_0b63ing",
+    "name": "18-39 纯徒手 · 第 2 周 · D 日 · D 日握力累了换超人式",
+    "age": "a18",
+    "source": {
+      "product": "18-39岁-纯徒手版",
+      "templates": "v1.0.0",
+      "week": 2,
+      "day": "D",
+      "plan": "yangxia.plans/1",
+      "segment": 1,
+      "type": "标准",
+      "phase": "起始",
+      "variant": "grip"
+    },
+    "blocks": [
+      {
+        "kind": "circuit",
+        "rounds": 3,
+        "restBetweenRounds": 90,
+        "items": [
+          {
+            "exercise": "squat",
+            "name": "徒手深蹲",
+            "mode": "reps",
+            "reps": 15,
+            "rest": 0,
+            "quote": [
+              "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+              "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。",
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒"
+            ],
+            "figure": "squat",
+            "tempo": {
+              "start": "down",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "pushup",
+            "name": "俯卧撑",
+            "mode": "reps",
+            "reps": 10,
+            "rest": 0,
+            "quote": [
+              "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+              "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。",
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒"
+            ],
+            "figure": "pushup-ladder#1",
+            "tempo": {
+              "start": "down",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "superman",
+            "name": "超人式",
+            "mode": "reps",
+            "reps": 15,
+            "rest": 0,
+            "quote": [
+              "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+              "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。",
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒"
+            ],
+            "figure": "superman",
+            "tempo": {
+              "start": "up",
+              "up": 1,
+              "down": 1
+            }
+          },
+          {
+            "exercise": "glute-bridge",
+            "name": "臀桥",
+            "mode": "reps",
+            "reps": 20,
+            "rest": 0,
+            "quote": [
+              "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+              "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。",
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒"
+            ],
+            "figure": "glute-bridge",
+            "tempo": {
+              "start": "up",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "plank",
+            "name": "平板支撑",
+            "mode": "timed",
+            "duration": 30,
+            "rest": 0,
+            "quote": [
+              "背部主力划船（桌下或门框）× 10（握力累了就换成超人式 × 15）",
+              "换成超人式时：呼气，抬起约 1 秒 → 吸气，放下约 1 秒。",
+              "第 1–2 周做 3 轮，第 3–4 周做 2 轮",
+              "连着做完算一轮，中间不休息，一轮结束休息 90 秒"
+            ],
+            "figure": "plank"
+          }
+        ]
+      }
+    ],
+    "coaching": {
+      "timedFloor": "pluck"
+    }
+  }
+}

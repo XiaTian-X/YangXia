@@ -293,8 +293,8 @@ private fun CourseChoice(
         if (checks.isNotEmpty()) ChecksCard(checks, conditions) { i,value -> conditions[i] = value }
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
         if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
-        if (c.day == "D" && c.variant.isEmpty() && v.spec.variants.any { it.id == "grip" })
-            Text("握力累了请先暂停。开练后只能结束本次播放并照原文换动作，不能沿用划船的报数。", color = C.WarnInk)
+        if (v.spec.gripNotice(env.course) != null)
+            Text("握力累了请先暂停。结束播放后查看本次安排的替换说明，不沿用划船报数。", color = C.WarnInk)
         Action(when {
             !ok -> "先核对练前条件"
             !recovered -> "先核对病后恢复要求"

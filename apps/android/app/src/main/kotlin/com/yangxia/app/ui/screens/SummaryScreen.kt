@@ -135,7 +135,7 @@ fun SummaryScreen(
 
             stopReason?.let { Text(it, color = YangXiaColors.Danger) }
             if (endedEarly && gripText != null && symptoms.isEmpty()) {
-                Text("若因握力累而暂停，余下照成品做。只保存实际跟练的部分。\n$gripText")
+                Text("若因握力累而停播，请核对以下说明。只保存实际跟练的部分。\n$gripText")
             }
             Section("练的时候有没有这些情况") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

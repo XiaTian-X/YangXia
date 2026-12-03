@@ -1,5 +1,6 @@
 package com.yangxia.app.day
 
+import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.storage.*
@@ -49,6 +50,21 @@ data class Readiness(
 
     fun label(id: String) = variants.firstOrNull { it.id == id }?.label ?: if (id.isEmpty()) "原课" else "暂不可用"
 }
+
+private val gripRows = setOf("table-row", "door-row")
+
+/** 仅对成人徒手 D 日含划船的部分提示。不能把原课的完整安排套在半量或精简版上。 */
+internal fun Readiness.gripNotice(course: CourseDto): String? {
+    if (age !in setOf("a18", "a40") || course.source.day != "D" ||
+        course.source.variant == "grip" || course.allItems().none { it.exercise in gripRows }) return null
+    val rule = variants.firstOrNull { it.id == "grip" } ?: return null
+    if (course.source.half == true || !course.source.variant.isNullOrEmpty()) {
+        return "请停止播放，查看成品 D 日握力替换和本次减量安排。不要改练全量课。原文没有明确替换量时，先不做剩下的划船。"
+    }
+    return rule.evidence.joinToString("\n").takeIf { it.isNotBlank() }
+}
+
+internal fun CourseDto.isGripRow(itemIndex: Int) = allItems().getOrNull(itemIndex)?.exercise in gripRows
 
 internal val decisions = setOf("今天不练","生病停练","按非训练日过","最低可行","精简版","照常")
 internal val variantIds = setOf("short","pe","lower","minimum-push","minimum-squat","grip")
