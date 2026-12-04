@@ -34,6 +34,11 @@ import { Today } from "./Today.tsx";
 
 type View = "today" | "settings" | "more";
 const READY_TEXT = "点\"开始跟练\"，或导出音频、字幕、视频";
+const EQUIPMENT_WARNING = "这节课需要每次核对器材和场地。请在新版安卓端选课，离线编排器不能播放或导出。";
+function requiresEquipmentCheck(course: Course): boolean {
+  return course.source.variant === "low-bar" || course.source.variant?.startsWith("swap-") || course.blocks.some(b =>
+    b.items.some(it => it.exercise === "a13-bar-row" || it.exercise === "low-bar-row"));
+}
 /** 普通编排器的标题（课程包打开时换成课程名） */
 const PLAIN_TITLE = typeof document !== "undefined" ? document.title : "养夏 · 跟练编排器";
 /** 课程里有没有从训练单导出的动作示意。 */
@@ -221,6 +226,10 @@ export function App() {
       setNotice(`${from}不是合格的课程，见下面的错误。`);
       return false;
     }
+    if (requiresEquipmentCheck(c)) {
+      setNotice(EQUIPMENT_WARNING + (course ? "仍显示原先的课。" : ""));
+      return false;
+    }
     setCourse(c);
     // 默认 ← 课程的 presentation ← 本机偏好 ← 档案里的播放偏好（档案优先于本机，方案第十节第 14 条）；下限在 eff 里套
     setSettings(mergeSettings(c, { ...loadPrefs(), ...normalizeSettings(c.coaching?.prefs) }));
@@ -288,6 +297,7 @@ export function App() {
   const start = async () => {
     // 跟练中不能再开一次（会把这次结束掉、记录作废）
     if (!timeline || !course || busy || player.current?.running) return;
+    if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
     // 在点按钮的这一刻解锁系统语音、屏幕常亮（有的浏览器只在用户操作里放行）
     unlockTts();
     void keepAwake.current.start();
@@ -381,6 +391,7 @@ export function App() {
 
   const runExport = async (kind: "wav" | "srt" | "webm") => {
     if (!timeline || !course) return;
+    if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
     await stop();
     setBusy(kind);
     setProgress(0);
@@ -503,6 +514,9 @@ export function App() {
             onClick={() => previewStage(st.id)}>{st.label}</button>
         ))}
       </div>
+      {course.blocks.flatMap(b => b.items).filter(it => it.alternate).map(it =>
+        <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。语音报总数，不念左右。</p>)}
+      {course.coaching?.manualAlternate && <p class="note">音频、视频和字幕只含自动播放部分。平板肩点请按手动卡另做。</p>}
       <div class="export-menu">
         <button class="btn" disabled={!!busy} onClick={() => void runExport("webm")} data-export="webm">导出视频 WebM（带画面和声音）</button>
         <button class="btn" disabled={!!busy} onClick={() => void runExport("wav")} data-export="wav">导出音频 WAV</button>
@@ -530,6 +544,10 @@ export function App() {
           {issues.map((i, k) => <p key={k} class={`issue ${i.level}`}>{i.path || "课程"}：{i.message}</p>)}
           <Editor course={course} playingItem={-1} onChange={(c) => {
             const r = validateCourse(c);
+            if (r.course && requiresEquipmentCheck(r.course)) {
+              setIssues([{ level: "error", path: "", message: EQUIPMENT_WARNING }]);
+              return;
+            }
             setIssues(r.issues);
             setEdited(true);
             if (r.course) setCourse(r.course);

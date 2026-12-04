@@ -243,6 +243,9 @@ html.living, html.living body { overscroll-behavior: none; overflow: hidden; }
 .live-head .sub { font-size: 13px; color: var(--ink-2); }
 .live-head .title { font-size: 20px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .head-tools { display: flex; align-items: center; gap: 4px; flex: none; }
+.manual-open { min-height: 44px; padding: 0 8px; color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: 12px; }
+.manual-card { width: min(410px, 92vw); max-height: 90dvh; overflow: auto; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 18px; }
+.manual-card::backdrop { background: rgb(0 0 0 / 60%); }
 .head-tools .paused { font-size: 13px; font-weight: 700; color: var(--accent-ink); background: var(--exhale); padding: 3px 10px; border-radius: 999px; margin-right: 4px; white-space: nowrap; }
 .head-tools .tool { width: 44px; height: 44px; border-radius: 12px; background: none; border: 0; color: var(--ink-2); display: flex; align-items: center; justify-content: center; }
 .head-tools .end { min-width: 56px; height: 44px; padding: 0 12px; border-radius: 12px; background: none; border: 1px solid #4A2E29; color: var(--danger); font-size: 15px; white-space: nowrap; }

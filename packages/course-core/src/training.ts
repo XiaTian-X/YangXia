@@ -5,7 +5,7 @@ import { adverseDays } from "./day-profile.ts";
 import type { AssessContext, AssessFile } from "./assess.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import { productCode, type Manifest } from "./manifest.ts";
-import { dayRows, type PlansData, type RulesData, type TrainingExport } from "./plan.ts";
+import { dayRows, planDays, type PlansData, type RulesData, type TrainingExport } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
 import type { Issue } from "./types.ts";
 
@@ -113,7 +113,7 @@ export function trainingText(tr: TrainingRules, code: string): string | null {
 function week1HasCourse(ctx: AssessContext, seg: Seg): boolean {
   const plan = ctx.plans?.products[seg.product];
   if (!plan || !ctx.rules) return false;
-  const days = [...new Set(plan.rows.map((r) => r.day))];
+  const days = planDays(plan, seg.entries[0].type, 1);
   return days.some((d) => dayRows(plan, ctx.rules!, ctx.profile, seg.entries[0].type, 1, d).some((r) => (r as Obj).export?.ok));
 }
 

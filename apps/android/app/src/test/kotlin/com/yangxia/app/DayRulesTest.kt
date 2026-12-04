@@ -3,6 +3,7 @@ package com.yangxia.app
 import com.yangxia.app.day.*
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.player.*
+import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.*
 import java.io.File
@@ -153,6 +154,80 @@ class DayRulesTest {
         // 同日已锁，核对冲突仍不能开第二练。
         assertFalse(coversAfterRestore(state.copy(proofIds=before.conflictIds),before.copy(blocked=true)))
         assertTrue(coversAfterRestore(state.copy(blocked=true,proofIds=before.conflictIds),before.copy(blocked=true)))
+    }
+
+    private fun cached(course: CourseDto, id: String): CachedCourseEntity {
+        val env = DeliveryEnvelopeDto(profileId="p", week=2, day="D", snapshotHash=id, course=course,
+            checks=listOf(PreSessionCheckDto(kind="readiness")))
+        return CachedCourseEntity(id,"p",course.id,course.name,1,2,"D",false,id,dayJson.encodeToString(env),
+            null,"active",null,"t",batchId="batch",variant=course.source.variant.orEmpty())
+    }
+
+    @Test fun stretchFollowsEachCompletedActivePartAndStopsOnLaterRestrictions() = exercise {
+        val guide = StretchSequence("整理", emptyList(), listOf(StretchStep("动作","做法","呼吸",false)))
+        val rules = dayJson.decodeFromString(Readiness.serializer(),spec).copy(stretches = mapOf("D" to guide))
+        val rows = (1..2).map { cached(CourseDto(id = "lesson"),"c$it").copy(part = it, parts = 2) }
+        val opened = rows.map { Start("start${it.part}",it.courseRecordId,it.batchId,it.variant,it.half,it.part,it.parts) }
+        val finished = opened.map { it.id }
+        val complete = state.copy(starts = opened, completedStartIds = finished, closedStartIds = finished, allowedVariants = listOf(""))
+        val day = DayView(cache,rules,complete,0)
+        assertEquals(guide,day.afterPractice(rows))
+        val firstOnly = complete.copy(starts = opened.take(1), completedStartIds = finished.take(1), closedStartIds = finished.take(1))
+        assertEquals(guide,day.copy(state = firstOnly).afterPractice(rows))
+        assertNull(day.copy(state = firstOnly.copy(completedStartIds = emptyList())).afterPractice(rows))
+        assertNull(day.copy(state = complete.copy(completedStartIds = finished.take(1))).afterPractice(rows))
+        assertNull(day.afterPractice(rows.take(1)))
+        assertNull(day.afterPractice(listOf(rows.first(),rows.last().copy(status = "invalidated"))))
+        assertNull(day.copy(state = complete.copy(allowedVariants = listOf("short"))).afterPractice(rows))
+        // 离线补入“按非训练日过”后仍可看适用的放松项目，不能重开原训练日整理。
+        val base = cache.copy(state = dayJson.encodeToString(complete))
+        val later = view(base,date,listOf(pending(DayEvent(date,decision = "按非训练日过"))),emptyList())
+        assertFalse(later.state.cannotRelax)
+        assertTrue(later.state.blocked)
+        assertNull(later.copy(spec = rules).afterPractice(rows))
+    }
+
+    @Test fun staleAlternatingCacheCannotPlayWithTheWrongCountOrStartingSide() {
+        val course = dayJson.decodeFromString(CourseDto.serializer(),File("../../../contracts/fixtures/courses/alternating.json").readText())
+        fun allowed(c: CourseDto) = runCatching { val row = cached(c,"test"); checkEnvelope(row,listOf(row)) }.isSuccess
+        assertTrue(allowed(course))
+        assertFalse(allowed(course.copy(age="a13")))
+        val item = course.allItems().first()
+        for (bad in listOf(item.copy(perSide=true),item.copy(alternate=null),item.copy(mode="reps"),item.copy(exercise="shoulder-tap"))) {
+            assertFalse(allowed(course.copy(blocks=listOf(CourseBlockDto(items=listOf(bad))))))
+        }
+    }
+
+    @Test fun realGripTimelineKeepsOnlyUntouchedRowsAndCountsOnlyFinishedOriginalSets() = runBlocking {
+        val pair = dayJson.parseToJsonElement(File("src/androidTest/assets/grip-pair.json").readText()).jsonObject
+        fun course(name: String) = dayJson.decodeFromJsonElement(CourseDto.serializer(),pair.getValue(name))
+        val c = course("normal")
+        val rows = listOf(cached(c,"normal"),cached(course("grip"),"grip"))
+        val rules = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText()).jsonObject
+            .getValue("readiness").jsonObject.getValue("byProduct").jsonObject.getValue(c.source.product)
+        val r = dayJson.decodeFromJsonElement(Readiness.serializer(),rules)
+        val opened = state.copy(starts=listOf(Start("start","normal","batch","",false,1,1)),allowedVariants=listOf(""))
+        val day = DayView(cache,r,opened,0)
+        QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { player ->
+            val json = pair.getValue("normal").toString()
+            val plan = player.buildPlayerPlan(json,"{}",null)
+            val e = plan.timeline.events
+            fun stopped(t: Double) = WorkoutSessionState(status=WorkoutPhaseStatus.COMPLETED,profileId="p",
+                courseRecordId="normal",courseSnapshotHash="normal",course=c,plan=plan,elapsedSec=t,
+                playedEventIndices=e.indices.takeWhile { e[it].time <= t },startEventId="start",early=true,gripText=r.gripNotice(c))
+            val rowEnd = e.last { it.phaseGroup == "ex-2-set-1" && it.cueType == "rep" }
+            val mid = stopped(rowEnd.time + rowEnd.beatDur / 2)
+            val guide = checkNotNull(gripRemainder(mid,day,rows))
+            assertTrue(guide.interrupted)
+            assertEquals(listOf("glute-bridge","plank"),guide.rounds.first().map { it.exercise })
+            assertEquals("superman",guide.rounds[1][2].exercise)
+            assertEquals(0,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),mid.finishedBeforeSwitch())[2])
+            val rest = stopped(e.first { it.state == "rest" }.time)
+            assertTrue(checkNotNull(gripRemainder(rest,day,rows)).startsNewRound)
+            assertEquals(1,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),rest.finishedBeforeSwitch())[2])
+            val last = stopped(e.first { it.phaseGroup == "ex-2-set-3" && it.state == "action" }.time)
+            assertNull(gripRemainder(last,day,rows))
+        }
     }
 
     @Test fun gripPromptOnlyAppearsWhileTheOriginalDRowRemains() {

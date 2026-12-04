@@ -1,0 +1,156 @@
+package com.yangxia.app.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.yangxia.app.service.WorkoutPlaybackBus
+import com.yangxia.app.service.WorkoutPhaseStatus
+import com.yangxia.app.service.WorkoutSessionState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.yangxia.app.day.DayView
+import com.yangxia.app.player.PreSessionCheckDto
+import com.yangxia.app.storage.DevicePrefsStore
+import kotlinx.coroutines.launch
+
+private val kinds = linkedMapOf("none" to "没有或不确定", "low" to "低杠", "high" to "高杠", "both" to "两种都有")
+
+/** 本机代号只帮助找器材。选过的地点也不带入任何现场回答。 */
+@Composable
+internal fun Places(v: DayView, selected: String, onChange: (String) -> Unit) {
+    val ctx = LocalContext.current.applicationContext
+    val prefs = remember(ctx) { DevicePrefsStore(ctx) }
+    val owner = v.cache.owner
+    val id = v.profileId
+    val places by remember(owner,id) { prefs.places(id,owner) }.collectAsState(emptyMap())
+    val scope = rememberCoroutineScope()
+    var alias by remember { mutableStateOf("") }
+    var edit by remember { mutableStateOf(false) }
+    Text("这里有什么杠？按你实际能使用的高度区分。高杠不能代替低杠。")
+    for ((name, kind) in places.toSortedMap()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { alias = name; onChange(kind) }, modifier = Modifier.weight(1f)) {
+                Text("$name · ${kinds[kind].orEmpty()}")
+            }
+            TextButton(onClick = {
+                if (alias == name) { alias = ""; onChange("none") }
+                scope.launch { prefs.savePlace(id,owner,name,null) }
+            }) { Text("删除") }
+        }
+    }
+    if (alias.isNotEmpty()) Text("场地代号 · $alias")
+    for ((kind, label) in kinds) {
+        FilterChip(selected == kind, { onChange(kind) }, label = { Text(label) },
+            modifier = Modifier.fillMaxWidth().testTag("bar-$kind"))
+    }
+    TextButton(onClick = { edit = !edit }) { Text(if (edit) "收起" else "保存或修改常用场地") }
+    if (edit) {
+        OutlinedTextField(alias, { alias = it; onChange(selected) }, singleLine = true, label = { Text("场地代号") })
+        Text("只在本机保存代号和杠型。可用 1–12 个汉字、字母、数字、短横线或下划线。不要填姓名、地址或身体数据。同名会更新。")
+        Button(enabled = alias.matches(Regex("[\\p{L}0-9_-]{1,12}")), onClick = {
+            val name = alias
+            val kind = selected
+            scope.launch { prefs.savePlace(id,owner,name,kind); edit = false }
+        }) { Text("保存场地") }
+    }
+}
+
+/** 换场地、离开界面或重新回答时，之前交给异步开练操作的凭据立即失效。 */
+internal class FieldChecks {
+    var kind by mutableStateOf("none")
+    private var accepted by mutableStateOf(emptySet<String>())
+    private var revision = 0L
+    fun clear() { revision++; accepted = emptySet() }
+    fun has(q: String) = q in accepted
+    fun answer(q: String, yes: Boolean) {
+        revision++
+        accepted = if (yes) accepted + q else accepted - q
+    }
+    fun confirmed(questions: List<String>): (() -> List<String>)? {
+        if (questions.isEmpty() || !questions.all(::has)) return null
+        val token = revision
+        return { if (revision == token) questions else emptyList() }
+    }
+}
+
+@Composable
+internal fun FieldQuestions(questions: List<String>, state: FieldChecks, isBar: Boolean, view: DayView? = null) {
+    DisposableEffect(state) { onDispose { state.clear() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.clear() }
+    Text("每次按现场情况核对", fontWeight = FontWeight.Bold)
+    if (isBar && view != null) {
+        Places(view,state.kind) { state.clear(); state.kind = it }
+        if (state.kind !in setOf("low","both")) {
+            Text("这里没有合适的低杠，请返回选择符合条件的无杠安排。高杠动作暂只供查阅。")
+            return
+        }
+    }
+    Text("换地方要重新核对。有一项不确定就不用这一版。")
+    for ((i,q) in questions.withIndex()) {
+        FilterChip(state.has(q), { state.answer(q,!state.has(q)) },
+            label = { Text((if (state.has(q)) "已核对 · " else "") + q, modifier = Modifier.padding(vertical=6.dp)) },
+            modifier = Modifier.fillMaxWidth().testTag("gear-$i"))
+    }
+}
+
+@Composable
+internal fun LevelCards(v: DayView, cards: List<PreSessionCheckDto>) {
+    if (cards.isEmpty()) return
+    val ctx = LocalContext.current.applicationContext
+    val prefs = remember(ctx) { DevicePrefsStore(ctx) }
+    val id = v.profileId
+    val owner = v.cache.owner
+    val seen by remember(owner,id) { prefs.seenLevels(id,owner) }.collectAsState(null)
+    val scope = rememberCoroutineScope()
+    for (card in cards) {
+        val hash = remember(card) { DevicePrefsStore.digest(listOf(card.condition,card.ask,card.hint).joinToString("\u0000")) }
+        key(hash) {
+            val read = seen?.contains(hash) == true
+            var show by remember { mutableStateOf(false) }
+            Text(card.ask, fontWeight = FontWeight.Bold)
+            if (!read || show) {
+                Text(card.hint.orEmpty())
+                TextButton(onClick = {
+                    show = false
+                    if (!read) scope.launch { prefs.markLevel(id,owner,hash) }
+                }) { Text(if (read) "收起要领" else "看过了，下次收起") }
+            } else TextButton(onClick = { show = true }) { Text("再看要领") }
+        }
+    }
+}
+
+@Composable
+internal fun equipmentToggle(st: WorkoutSessionState): () -> Unit {
+    val ctx = LocalContext.current
+    var open by remember(st.startEventId,st.status) { mutableStateOf(false) }
+    val needsCheck = st.status == WorkoutPhaseStatus.PAUSED && st.gear.isNotEmpty()
+    if (open && needsCheck) {
+        val fields = remember { FieldChecks() }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("继续前核对器材") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    FieldQuestions(st.gear,fields,false)
+                }
+            },
+            confirmButton = {
+                Button(enabled = fields.confirmed(st.gear) != null, onClick = {
+                    if (fields.confirmed(st.gear) != null) {
+                        open = false
+                        WorkoutPlaybackBus.togglePause(ctx,st.startEventId)
+                    }
+                }) { Text("继续跟练") }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("保持暂停") } },
+        )
+    }
+    return { if (needsCheck) open = true else WorkoutPlaybackBus.togglePause(ctx) }
+}

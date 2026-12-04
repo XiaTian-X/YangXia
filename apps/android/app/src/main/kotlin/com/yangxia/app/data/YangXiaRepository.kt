@@ -361,6 +361,7 @@ class YangXiaRepository(context: Context) {
         days.cancel(id)
         days.block(id, REFRESH_DAY)
         prefsStore.setWithdrawn(id, true)
+        prefsStore.forgetGuidance(setOf(id))
         val s = status ?: ConsentStatusDto(profileId = id, withdrawRequestedAt = Instant.now().toString())
         setConsent(id) { ProfileConsent(required = s) }
         db.courseDao().deleteAllActiveForProfile(id)
@@ -552,15 +553,17 @@ class YangXiaRepository(context: Context) {
             check(pending == null || pending.offline) { report.lastError ?: "先同步待传记录，再开练" }
             val view = checkedDay(id, creds)
             check(view.identity == answers.identity && view.canPlay(course, event.id)) { "今天的限制已变化，请刷新核对" }
-            checkEnvelope(course, db.courseDao().listByProfile(id))
+            val envelope = checkEnvelope(course, db.courseDao().listByProfile(id))
             val ticket = days.ticket(id)
             check(ticket != null && ticket.owner == owner && ticket.event == event.wire().toString()) { "请重新核对今天的安排" }
             val changed = "页面或档案已切换，请回到原档案重新核对"
-            check(stillSelected()) { changed }
+            val required = envelope.checks.filter { it.kind == "gear" }.map { it.ask }
+            fun readyHere() = required.isEmpty() || answers.equipment?.invoke() == required
+            check(stillSelected() && readyHere()) { changed }
             // 删除预约也会挂起。只在确定还没交给播放器时恢复原编号，重试仍走全部核对。
             try {
                 days.cancel(id)
-                check(stillSelected()) { changed }
+                check(stillSelected() && readyHere()) { changed }
             } catch (e: Exception) {
                 withContext(NonCancellable) { days.reserve(ticket) }
                 throw e
@@ -926,6 +929,7 @@ class YangXiaRepository(context: Context) {
         setsDoneOverride: List<Int> = emptyList(),
         startEventId: String? = null,
         completed: Boolean = false,
+        adjusted: Boolean = false,
     ): SyncReport {
         val prefs = prefsStore.prefsFlow.first()
         val provider: TimelineProvider = if (prefs.useServerPrecomputed) {
@@ -937,6 +941,7 @@ class YangXiaRepository(context: Context) {
             provider.buildSessionWithSetsDoneJson(
                 courseJson = courseJson,
                 setsDone = setsDoneOverride,
+                edited = adjusted,
                 startedAtIso = startedAtIso,
                 endedAtIso = endedAtIso,
                 symptoms = symptoms,
@@ -949,6 +954,7 @@ class YangXiaRepository(context: Context) {
                 courseJson = courseJson,
                 timelineJson = timelineJson,
                 playedIndices = playedIndices,
+                edited = adjusted,
                 startedAtIso = startedAtIso,
                 endedAtIso = endedAtIso,
                 symptoms = symptoms,
@@ -969,7 +975,7 @@ class YangXiaRepository(context: Context) {
             sessionJson = finalSessionJson,
             owner = tokenStore.loadCredentials()?.owner() ?: prefsStore.lostOwnerFlow.first(),
             startEventId = startEventId,
-            completed = startEventId?.let { completed && symptoms.isEmpty() },
+            completed = startEventId?.let { completed && !adjusted && symptoms.isEmpty() },
             lastErrorCode = null,
             lastErrorMessage = null,
             retryCount = 0,

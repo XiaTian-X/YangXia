@@ -7,7 +7,22 @@ import type { ProfileSummary, ScheduleResponse, TabId } from "../types.ts";
 
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
 
-const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换" } as Record<string, string>)[id] ?? "其他版本";
+const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "替换坐姿划船" } as Record<string, string>)[id] ?? "其他版本";
+
+function CourseChecks({ checks }: { checks: import("@yangxia/course-core").CourseDeliveryEnvelope["checks"] }) {
+  const required = checks.filter(k => k.kind !== "level");
+  return <>
+    {required.length > 0 && <div class="muted">
+      <strong>每次练之前确认（手机上逐部分核对）</strong>
+      {required.map(k => <div key={k.ask}>{k.ask}
+        {k.kind === "condition" && (k.requiresYes ? " · " + k.hint : " · 档案记的是" + (k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"))}
+      </div>)}
+    </div>}
+    {checks.map(k => k.kind === "level" && <details key={k.condition}>
+      <summary>要领 · {k.ask}</summary><div style={{whiteSpace:"pre-line"}}>{k.hint}</div>
+    </details>)}
+  </>;
+}
 
 export function SchedulePage({
   profile,
@@ -400,18 +415,7 @@ export function SchedulePage({
                           .join("；")}
                       </div>
                     )}
-                    {(c.envelope.checks ?? []).length > 0 && (
-                      <div class="muted">
-                        <strong>每次练之前确认（手机上开练前问）：</strong>
-                        {(c.envelope.checks ?? [])
-                          .map((k) =>
-                            k.kind !== "condition"
-                              ? `${k.ask}？`
-                              : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`,
-                          )
-                          .join("；")}
-                      </div>
-                    )}
+                    <CourseChecks checks={c.envelope.checks ?? []} />
                     {c.envelope.notes.length > 0 && (
                       <div class="muted">
                         <strong>注意事项：</strong>
@@ -463,19 +467,14 @@ export function SchedulePage({
                         <span class="part-n num">{r.part}</span>
                         <span style={{ flex: "1 1 260px" }}>{r.envelope.course.name}</span>
                         <span class="muted" style={{ fontSize: "13px" }}>{r.envelope.course.blocks.flatMap((b) => b.items.map((it) => it.name)).join("、")}</span>
+                        <CourseChecks checks={(r.envelope.checks ?? []).filter(k => k.kind === "level")} />
                         {r.envelope.follow.length > 0 && (
                           <span class="muted" style={{ flexBasis: "100%", fontSize: "13px" }}>练完这一部分照成品做：{r.envelope.follow.map((f: any) => (typeof f === "string" ? f : f?.name)).filter(Boolean).join("、")}</span>
                         )}
                       </div>
                     ))}
                     <div class="part-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
-                      {/* 每次练之前确认、注意事项几部分一样，列一次 */}
-                      {(c.envelope.checks ?? []).length > 0 && (
-                        <div class="muted">
-                          <strong>每次练之前确认（手机上开第 1 部分前问）：</strong>
-                          {(c.envelope.checks ?? []).map((k) => (k.kind !== "condition" ? `${k.ask}？` : `${k.ask}？档案记的是${k.recorded === null ? "没确认（按保守版本）" : k.recorded ? "是" : "否"}`)).join("；")}
-                        </div>
-                      )}
+                      <CourseChecks checks={(c.envelope.checks ?? []).filter(k => k.kind !== "level")} />
                       {c.envelope.notes.length > 0 && (
                         <div class="muted"><strong>注意事项：</strong>{c.envelope.notes.map((item: any) => (typeof item === "string" ? item : item?.name)).filter(Boolean).join("；")}</div>
                       )}
@@ -540,7 +539,7 @@ export function SchedulePage({
                     <td><code>{s.course_id}</code></td>
                     <td class="row">
                       {s.has_symptoms === 1 ? <span class="tag danger">记录了不适</span> : <span class="tag ok">无不适</span>}
-                      {s.edited === 1 && <span class="tag warn">手工改动</span>}
+                      {s.edited === 1 && <span class="tag warn">已调整，不作加量依据</span>}
                       {s.stale_course === 1 && <span class="tag warn">基于旧版课</span>}
                     </td>
                   </tr>

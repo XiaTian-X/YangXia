@@ -29,6 +29,7 @@ export interface ProfileRowMeta {
   has_conflict: number;
   conflict_json: string | null;
   /** 本人在手机上撤回了同意、还没删的（S1b）：停课、停助手，等网页上删。 */
+  adult_pending?: number;
   withdraw_requested_at: string | null;
   updated_at: string;
   created_at: string;

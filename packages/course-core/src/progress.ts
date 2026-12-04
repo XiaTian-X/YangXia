@@ -418,16 +418,16 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
         if (!v || wk(ss[si]) < v.min || wk(ss[si]) > v.max) return `依据的练习记录要在${weeksRule === "找级周" ? "找级" : "调重量"}的那几周里`;
       }
       if (isVariantSession(sess) && (before === undefined || to > before)) return "这次练的是当天调整版，不当加量依据";
-      if (sess.raw?.edited) return "依据的练习记录练的是手改过的课程（edited），不按它调";
+      if (sess.raw?.edited) return "依据的练习记录来自调整过的课程（edited），不按它调";
       if (sess.raw?.course?.source?.half === true) return "依据的练习记录练的是半量课（中断、生病回来的第一次），不当加量依据";
       const it = itemOf(sess.raw);
       if (!it || !(it.setsDone > 0)) return "依据的练习记录里这个动作没练（完成 0 组）";
       return null;
     };
-    // 只有当天调整版的动作不作证据。混合周可以用同动作普通课的独立完成记录。
+    // 练中换成手动引导仍保留原课来源，只有 edited 标记。混合周需有同动作普通课的独立完成记录。
     const ordinaryEvidence = (index: number, rv: Obj) => {
       const records = sessions.filter(s => sessionPeriod(s) === index);
-      if (!records.some(s => isVariantSession(s) && hasTraining(s.raw)) && !(rv.minimumTrainings > 0)) return true;
+      if (!records.some(s => s.raw.edited || (isVariantSession(s) && hasTraining(s.raw))) && !(rv.minimumTrainings > 0)) return true;
       const needed = rv.moves?.find((x: Obj) => x.move === e.move)?.easyTwice ? 2 : 1;
       return new Set(records.filter(s => !isVariantSession(s) && !s.raw.edited && !s.raw.course?.source?.half &&
         itemOf(s.raw)?.setsDone > 0 && itemOf(s.raw).setsDone === itemOf(s.raw).setsPlanned && !itemOf(s.raw).skipped).map(sessionDate)).size >= needed;
@@ -441,7 +441,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (!rv) return { error: `依据的复盘数据 复盘/${want} 不存在` };
       if (rv.symptoms === true) return { error: "依据的那一周有疼痛、头晕或胸闷：不加、不升（可以降）" };
       if (rv.half === true) return { error: "依据的那一周练过半量课（中断、生病回来），这一周的复盘不当加量依据" };
-      if (!ordinaryEvidence(pi - 1, rv)) return { error: "上周有当天调整版，缺少这个动作普通课的独立加量依据" };
+      if (!ordinaryEvidence(pi - 1, rv)) return { error: "上周有调整过的课，缺少这个动作普通课的独立加量依据" };
       return { rv, start: ss[pi - 1].start, m: (rv.moves ?? []).find((x: Obj) => x.move === e.move) };
     };
     const weeksOf = (rule: string) => ruleValue(rules, p.code, rule);
@@ -481,7 +481,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (rv.symptoms === true) return { error: "依据的那一周有疼痛、头晕或胸闷：不加、不升（可以降）" };
       if (rv.half === true) return { error: "依据的那一周练过半量课（中断、生病回来），这一周的复盘不当加量依据" };
       const index = ss.findIndex(x => reviewDataName(x) === key);
-      if (!ordinaryEvidence(index, rv)) return { error: "上一轮有当天调整版，缺少这个动作普通课的独立加量依据" };
+      if (!ordinaryEvidence(index, rv)) return { error: "上一轮有调整过的课，缺少这个动作普通课的独立加量依据" };
       return { rv, start: ss[index]?.start ?? "", m: (rv.moves ?? []).find((x: Obj) => x.move === e.move) };
     };
     // 周期末"习惯没达标"：下一周期的第一轮不升级（健身房：头 4 周不加次数、不加一档）

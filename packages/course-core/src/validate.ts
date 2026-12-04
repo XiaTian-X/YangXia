@@ -5,12 +5,16 @@ import { SAFETY_SETTINGS, SETTING_CHECKS } from "./settings.ts";
 import type { Course, Issue } from "./types.ts";
 
 const AGES = ["a13", "a18", "a40", "a65"];
-const ITEM_KEYS = ["exercise", "name", "mode", "sets", "reps", "duration", "perSide", "tempo", "rest", "quote", "figure", "cues"];
+const ITEM_KEYS = ["exercise", "name", "mode", "alternate", "sets", "reps", "duration", "perSide", "tempo", "rest", "quote", "figure", "cues"];
 const CUE_KEYS = ["how", "points", "errors", "force", "breath"];
 const isText = (v: unknown, max: number) => typeof v === "string" && v.length >= 1 && v.length <= max;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const validCues = (v: unknown) => isObj(v) && ["how", "points", "errors", "force"].every(k => isText(v[k], 400)) &&
+  (v.breath === undefined || isText(v.breath, 400)) && Object.keys(v).every(k => CUE_KEYS.includes(k));
+const validQuotes = (v: unknown) => Array.isArray(v) && v.length >= 1 && v.length <= 4 &&
+  v.every(q => typeof q === "string" && q.length >= 2 && q.length <= 200);
 const isInt = (v: unknown, lo: number, hi: number) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
 const isHalf = (v: unknown, lo: number, hi: number) =>
   typeof v === "number" && v >= lo && v <= hi && Number.isInteger(v * 2);
@@ -98,6 +102,16 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
       if (co.floor !== undefined && co.floor !== "pluck") err("coaching.floor", 'floor 只能是 "pluck"（领完以后至少响提示音）');
       if (co.timedFloor !== undefined && co.timedFloor !== "pluck") err("coaching.timedFloor", 'timedFloor 只能是 "pluck"（按秒数的动作领完以后至少响提示音）');
       if (co.training !== undefined && co.training !== true) err("coaching.training", "training 只能是 true（这节课带培训期的内容）");
+      if (co.manualAlternate !== undefined) {
+        const m = co.manualAlternate;
+        const n = Array.isArray(raw.blocks) ? raw.blocks.reduce((total, b) => total + (Array.isArray(b?.items) ? b.items.length : 0), 0) : 0;
+        if (raw.age === "a65" || !isObj(m) || m.exercise !== "shoulder-tap" || !isInt(m.at, 0, n) || !isText(m.name, 40) ||
+            !isInt(m.level, 1, 3) || !isInt(m.sets, 1, 10) || !isInt(m.reps, 1, 60) || !isInt(m.rest, 0, 300) ||
+            !isObj(m.cues) || !validCues(m.cues) || !m.cues.breath || !validQuotes(m.quote) ||
+            Object.keys(m).some(k => !["exercise", "at", "name", "level", "sets", "reps", "rest", "cues", "quote"].includes(k))) {
+          err("coaching.manualAlternate", "手动交替卡要写对应位置、难度级、组数、每侧次数、休息、要领和出处");
+        }
+      }
       if (co.breathing !== undefined) {
         const b = co.breathing;
         if (!isObj(b) || !isText(b.text, 400) || !isInt(b.inhale, 1, 20) || !isInt(b.exhale, 1, 20) || !isInt(b.count, 1, 30) || !isText(b.posture, 60)
@@ -148,17 +162,32 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
         }
         for (const k of Object.keys(it)) if (!ITEM_KEYS.includes(k)) warn(`${p}.${k}`, "不认识的字段（读的一方会忽略）");
         if (typeof it.exercise !== "string" || !/^[a-z0-9-]+$/.test(it.exercise)) err(`${p}.exercise`, "exercise 要是动作索引里的 ID");
+        if (it.exercise === "shoulder-tap") err(`${p}.exercise`, "平板肩点的碰肩停顿未写秒数，只能用手动卡");
         if (typeof it.name !== "string" || it.name.length < 1 || it.name.length > 24) err(`${p}.name`, "name 要 1–24 个字");
-        if (it.mode !== "reps" && it.mode !== "timed") err(`${p}.mode`, 'mode 只能是 "reps" 或 "timed"');
+        if (it.mode !== "reps" && it.mode !== "timed" && it.mode !== "alternating") err(`${p}.mode`, 'mode 只能是 "reps"、"timed" 或 "alternating"');
+        if (it.mode === "alternating") {
+          if (it.exercise !== "dead-bug") err(`${p}.exercise`, "目前只有死虫式支持交替报数");
+          if (!isObj(it.alternate) || Object.keys(it.alternate).length !== 1 ||
+              (it.alternate.first !== "leftLeg" && it.alternate.first !== "rightLeg")) {
+            err(`${p}.alternate`, "交替动作须指定先伸哪条腿（first 为 leftLeg 或 rightLeg）");
+          } else if (raw.age === "a65" || it.alternate.first !== (raw.age === "a13" ? "leftLeg" : "rightLeg")) {
+            err(`${p}.alternate`, "死虫式的适用年龄或起始侧与成品不符");
+          }
+          for (const k of ["perSide", "duration", "figure"]) {
+            if (it[k] !== undefined) err(`${p}.${k}`, `交替动作不能写 ${k}`);
+          }
+        } else {
+          if (it.alternate !== undefined) err(`${p}.alternate`, "只有交替动作能写 alternate");
+          if (it.exercise === "dead-bug") err(`${p}.mode`, "死虫式要按左右交替报数");
+        }
         if (it.sets !== undefined && !isInt(it.sets, 1, 10)) err(`${p}.sets`, "sets 要是 1–10 的整数");
         if (b.kind === "circuit" && it.sets !== undefined && it.sets !== 1) err(`${p}.sets`, "循环里每个动作每轮做 1 组，sets 只能是 1（轮数写在 rounds）");
         if (it.perSide !== undefined && typeof it.perSide !== "boolean") err(`${p}.perSide`, "perSide 要是 true / false");
         if (!isInt(it.rest, 0, 300)) err(`${p}.rest`, "rest 要是 0–300 的整数秒");
-        if (!Array.isArray(it.quote) || it.quote.length < 1 || it.quote.length > 4 ||
-            !it.quote.every((q) => typeof q === "string" && q.length >= 2 && q.length <= 200)) {
+        if (!validQuotes(it.quote)) {
           err(`${p}.quote`, "quote 要有 1–4 段成品原文，每段 2–200 个字");
         }
-        if (it.mode === "reps") {
+        if (it.mode === "reps" || it.mode === "alternating") {
           if (!isInt(it.reps, 1, 60)) err(`${p}.reps`, "按次计数的动作要写 reps（1–60）");
           const tp = it.tempo;
           if (!isObj(tp)) err(`${p}.tempo`, "按次计数的动作要写 tempo（发力、下放各几秒）");
@@ -171,13 +200,7 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
           }
         }
         if (it.figure !== undefined && (typeof it.figure !== "string" || !/^[a-z0-9-]+(#[0-9]+)?$/.test(it.figure))) err(`${p}.figure`, "figure 是动图片段号（小写字母、数字、-，分级片段后面带 #级）");
-        if (it.cues !== undefined) {
-          const c = it.cues;
-          if (!isObj(c) || !["how", "points", "errors", "force"].every((k) => isText(c[k], 400)) || (c.breath !== undefined && !isText(c.breath, 400))
-              || Object.keys(c).some((k) => !CUE_KEYS.includes(k))) {
-            err(`${p}.cues`, "cues 是要领卡 { how, points, errors, force, breath? }（模板原文，每项 1–400 个字）");
-          }
-        }
+        if (it.cues !== undefined && !validCues(it.cues)) err(`${p}.cues`, "cues 是要领卡 { how, points, errors, force, breath? }（模板原文，每项 1–400 个字）");
         if (it.mode === "timed" && !isInt(it.duration, 5, 600)) err(`${p}.duration`, "计时动作要写 duration（5–600 秒）");
       });
     });

@@ -28,16 +28,25 @@ data class Question(val id: String, val text: String, val outcome: String, val n
     val safety get() = medical || symptom != null || recovery != null || outcome in listOf("今天不练", "生病停练")
 }
 
-@Serializable data class Variant(val id: String, val label: String, val evidence: List<String> = emptyList())
+@Serializable data class Variant(
+    val id: String, val label: String, val evidence: List<String> = emptyList(),
+    val day: String? = null, val move: String? = null, val reps: Int? = null, val breathing: String? = null,
+    val order: Int? = null,
+)
 @Serializable data class Relax(val id: String, val label: String, val text: String, val seconds: Int? = null, val week3Seconds: Int? = null, val inhaleSeconds: Int = 0, val exhaleSeconds: Int = 0) {
     val kind get() = if (id in listOf("walk30","stroll","slow","mindful")) "walk" else id
     fun duration(week: Int) = if (week >= 3) week3Seconds ?: seconds else seconds
 }
 
 @Serializable
+data class BarRule(val move: String, val kind: String, val checks: List<String>, val source: String)
+
+@Serializable
 data class Readiness(
     val age: String, val venue: String, val questions: List<Question>, val variants: List<Variant>,
     val relax: List<Relax>, val moveDay: String = "", val recovery: String = "", val version: Int = 0, val week: Int? = null,
+    val stretches: Map<String,StretchSequence> = emptyMap(),
+    val bars: List<BarRule> = emptyList(),
 ) {
     fun checkSupported() {
         require(version == 1)
@@ -67,10 +76,11 @@ internal fun Readiness.gripNotice(course: CourseDto): String? {
 internal fun CourseDto.isGripRow(itemIndex: Int) = allItems().getOrNull(itemIndex)?.exercise in gripRows
 
 internal val decisions = setOf("今天不练","生病停练","按非训练日过","最低可行","精简版","照常")
-internal val variantIds = setOf("short","pe","lower","minimum-push","minimum-squat","grip")
+internal val equipmentVariants = setOf("low-bar","swap-smith","swap-leg","swap-press","swap-row")
+internal val variantIds = equipmentVariants + setOf("short","pe","lower","minimum-push","minimum-squat","grip")
 internal val activities = listOf("球类","跑步","游泳","骑车","跳绳","太极和广场舞","徒步","散步","其他")
 internal fun decisionOf(variant: String) = when (variant) {
-    "", "grip" -> "照常"
+    "", "grip", in equipmentVariants -> "照常"
     "minimum-push","minimum-squat" -> "最低可行"
     "short","pe","lower" -> "精简版"
     else -> error("课程版本不兼容，请更新并刷新")
@@ -124,6 +134,7 @@ data class DayEvent(
     val relax: List<String>? = null,
     val category: String? = null,
     val minutes: Int? = null,
+    val equipmentChecked: Boolean? = null,
     val courseRecordId: String? = null,
     val batchId: String? = null,
     val variant: String? = null,
@@ -166,8 +177,29 @@ internal fun checkEnvelope(c: CachedCourseEntity, all: List<CachedCourseEntity>)
     val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(c.envelopeJson)
     check((env.profileId.isEmpty() || env.profileId == c.profileId) &&
         (env.snapshotHash.isEmpty() || env.snapshotHash == c.snapshotHash)) { "课的归属或快照不一致，请重新取课" }
-    check(env.checks.count { it.kind == "readiness" } == 1 && env.checks.all { it.kind in setOf("condition","fall","readiness") } &&
+    check(env.checks.count { it.kind == "readiness" } == 1 && env.checks.all { it.kind in setOf("condition","fall","readiness","gear","level") } &&
         env.course.source.variant.orEmpty() == c.variant && env.course.id == c.courseId) { "这份课缺少新版练前检查，请更新并重新取课" }
+    val gear = env.checks.filter { it.kind == "gear" }
+    val items = env.course.allItems()
+    val first = when (env.course.age) { "a13" -> "leftLeg"; "a18", "a40" -> "rightLeg"; else -> null }
+    check(items.all { item ->
+        when (item.exercise) {
+            "shoulder-tap" -> false
+            "dead-bug" -> first != null && item.mode == "alternating" && item.alternate?.first == first &&
+                !item.perSide && item.figure == null && (item.reps ?: 0) in 1..60 && item.tempo != null
+            else -> item.mode != "alternating" && item.alternate == null
+        }
+    }) { "交替报数与这份课不符，请重新取课" }
+    env.course.coaching?.manualAlternate?.let { m ->
+        check(first != null && m.exercise == "shoulder-tap" && m.at in 0..items.size && m.level in 1..3 &&
+            m.sets in 1..10 && m.reps in 1..60 && m.rest in 0..300 && !m.cues.breath.isNullOrBlank() && m.quote.isNotEmpty()) {
+            "手动交替卡不完整，请重新取课"
+        }
+    }
+    val bar = items.any { it.exercise in setOf("low-bar-row","a13-bar-row") }
+    check(!bar || c.variant == "low-bar") { "旧单杠课程须重新发布" }
+    check((c.variant in equipmentVariants) == gear.isNotEmpty() &&
+        gear.all { it.ask.isNotBlank() && it.condition == (if (c.variant == "low-bar") "low" else "swap") }) { "缺少本次器材核对，请重新发布" }
     return env
 }
 

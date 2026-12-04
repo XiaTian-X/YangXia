@@ -14,6 +14,9 @@ export interface AuthMeResponse {
 }
 
 export interface ProfileSummary {
+  graduateWithoutBirth?: boolean;
+  adultPending?: boolean;
+  canPairForChange?: boolean;
   id: string;
   code: string;
   ownerUserId: string;
@@ -119,6 +122,7 @@ export interface AssessmentFormResponse {
 }
 
 export interface ReviewFormResponse {
+  version: number;
   declaration: string;
   form: ReviewForm;
 }

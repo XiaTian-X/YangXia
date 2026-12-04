@@ -32,6 +32,18 @@ import java.net.SocketAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
+@Serializable
+data class ChangeNeedDto(
+    val kind: String, val by: String, val canConfirm: Boolean,
+    val notice: com.yangxia.app.consent.ConsentNoticeDto? = null,
+)
+
+@Serializable
+data class ChangeNoticeDto(
+    val profileId: String, val version: Int, val products: List<String>,
+    val product: String? = null, val age: String? = null, val need: ChangeNeedDto? = null,
+)
+
 class ApiHttpException(
     val status: Int,
     val code: String,
@@ -267,7 +279,7 @@ class YangXiaApiClient(
     ): String = withContext(Dispatchers.IO) {
         val url = buildUrl(serverUrl, pathSegments, query)
         // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
-        val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode")
+        val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "2")
         if (!token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
         }
@@ -371,6 +383,25 @@ class YangXiaApiClient(
         }.toString()
         val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), method = "POST", token = token, bodyJson = body)
         return json.decodeFromString(MobileConsentResponse.serializer(), raw)
+    }
+
+    suspend fun changeNotice(serverUrl: String, token: String, profileId: String, product: String?, confirm: ChangeNoticeDto?): ChangeNoticeDto {
+        val path = listOf("api", "mobile", "change-notice")
+        val raw = if (confirm == null) {
+            executeJson(serverUrl, path, query = profileQuery(profileId) + (product?.let { mapOf("product" to it) } ?: emptyMap()), token = token)
+        } else {
+            val need = requireNotNull(confirm.need)
+            require(confirm.profileId == profileId && product != null && confirm.product == product && need.by == "本人" && need.canConfirm)
+            val body = buildJsonObject {
+                put("profileId",profileId)
+                put("product",product)
+                put("expectedVersion",confirm.version)
+                put("kind",need.kind)
+                put("seenVersion",requireNotNull(need.notice).version)
+            }
+            executeJson(serverUrl,path,method = "POST",token = token,bodyJson = body.toString())
+        }
+        return json.decodeFromString(ChangeNoticeDto.serializer(), raw)
     }
 
     /** 本人撤回同意：立即停课、停助手；删档案在网页上做。 */

@@ -53,6 +53,15 @@ class PreSessionCheckTest {
     }
 
     @Test
+    fun 现场支撑不能从档案推定() {
+        val c = PreSessionCheckDto(condition = "本次划船支撑", requiresYes = true, hint = "按原文改做")
+        assertTrue(c.blocks(null))
+        assertTrue(c.blocks(false))
+        assertFalse(c.blocks(true))
+        assertEquals("按原文改做", c.conditionHint())
+    }
+
+    @Test
     fun fallFallbackUsesTheSameWordsAsCore() {
         // 和核心库 engine.ts 的 FALL_CHECK 同一句（旧课兜底）；Gradle test 工作目录在 apps/android/app
         val engine = listOf(

@@ -1,0 +1,69 @@
+import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import type { Course } from "@yangxia/course-core";
+import { APP, liveButton, loadCourse, openMore, startLive } from "./ui.ts";
+
+const sample = (): Course => JSON.parse(readFileSync(new URL("../../../contracts/fixtures/courses/alternating.json", import.meta.url), "utf8"));
+
+test("器材专属课程和旧低杠动作只在能现场核对的手机上开练", async ({ page }) => {
+  await page.goto(APP);
+  for (const [id, variant] of [["a13-bar-row"], ["low-bar-row"], ["squat", "low-bar"], ["squat", "swap-row"]]) {
+    const c = sample();
+    c.blocks[0].items[0] = { exercise: id, name: "测试", mode: "reps", reps: 2, rest: 60, tempo: { start: "up", up: 1, down: 2 }, quote: ["样例"] };
+    if (variant) c.source.variant = variant;
+    await loadCourse(page, c);
+    await expect(page.getByText(/请在新版安卓端选课/)).toBeVisible();
+    await expect(page.locator("[data-start]")).toHaveCount(0);
+  }
+});
+
+test("交替预览与导出说明，暂停时用手动卡按组计数", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto(APP);
+  const c = sample();
+  addCard(c, 0);
+  await loadCourse(page, c, c.name);
+  await expect(page.getByText(/每侧 12 次，共 24 次/)).toBeVisible();
+  await openMore(page, "export");
+  await expect(page.getByText(/先右腿配左手。语音报总数/)).toBeVisible();
+  await expect(page.getByText(/平板肩点请按手动卡另做/)).toBeVisible();
+  await startLive(page);
+  await liveButton(page, "[data-pause]").click();
+  await page.getByRole("button", { name: "肩点卡" }).click();
+  const card = page.getByRole("dialog", { name: "手动换侧" });
+  const done = card.getByRole("button", { name: "这组做完了" });
+  await expect(card.getByText("本次已做 0 / 2 组")).toBeVisible();
+  await done.press("Space");
+  await expect(card.getByText("本次已做 1 / 2 组")).toBeVisible();
+  await done.click();
+  await expect(done).toBeDisabled();
+  await card.getByRole("button", { name: "撤销上一组" }).click();
+  await card.getByRole("button", { name: "关闭，保持暂停" }).click();
+  await expect(liveButton(page, "[data-resume]")).toBeVisible();
+  await page.getByRole("button", { name: "肩点卡" }).click();
+  await expect(card.getByText("本次已做 1 / 2 组")).toBeVisible();
+});
+
+function addCard(c: Course, at: number) {
+  c.coaching = { manualAlternate: {
+    exercise: "shoulder-tap", at, name: "平板肩点·跪姿", level: 1, sets: 2, reps: 10, rest: 60,
+    cues: { how: "测试做法", points: "测试要点", errors: "测试纠正", force: "测试发力", breath: "碰到停一下，把气呼完" },
+    quote: ["测试原文"],
+  } };
+}
+
+test("末尾肩点在正常结束后可查，报告不适立即收起", async ({ page }) => {
+  await page.goto(APP);
+  const c = sample();
+  addCard(c, 1);
+  Object.assign(c.blocks[0].items[0], { sets: 1, reps: 1 });
+  await loadCourse(page, c, c.name);
+  await startLive(page);
+  const open = page.getByRole("button", { name: "肩点卡" });
+  await expect(open).toBeVisible({ timeout: 25000 });
+  await open.click();
+  await expect(page.getByText("本次已做 0 / 2 组")).toBeVisible();
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.locator('[data-symptom="pain"]').click();
+  await expect(open).toHaveCount(0);
+});

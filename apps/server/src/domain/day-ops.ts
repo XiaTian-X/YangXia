@@ -12,7 +12,7 @@ import { isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data
 import { AppError, withProfileLock } from "../db/lock.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { sha256Hex } from "../crypto/tokens.ts";
-import { assertConsent, assertNotWithdrawn } from "./consent-ops.ts";
+import { assertHandoverReview, assertConsent, assertNotWithdrawn } from "./consent-ops.ts";
 import { invalidateAffectedCoursesInTx, invalidateCourseDayInTx } from "./profile-ops.ts";
 
 export function productOf(bundle: ProfileBundle) {
@@ -27,9 +27,9 @@ export function pendingMedical(bundle: ProfileBundle, t: TemplatesSnapshot, date
 
 export function recordMedicalDate(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
   version: number, key: string, doctorDate: string, now: Date) {
-  assertProfileAccess(db, actor, profileId, "manage");
+  assertHandoverReview(db,t,assertProfileAccess(db,actor,profileId,"manage",true));
   return withProfileLock(db, profileId, version, meta => {
-    assertConsent(db, t, meta, "收记录");
+    if (!meta.adult_pending) assertConsent(db, t, meta, "收记录");
     const { bundle } = loadProfileState(db, profileId);
     const today = dateInZone(now, bundle.timeZone);
     const pending = pendingMedical(bundle, t, today);
@@ -158,7 +158,7 @@ export function dayConflicts(db: DatabaseSync, profileId: string, version: numbe
 
 export function resolveDayConflict(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
   expectedVersion: number, key: string, keep: string[], now: Date) {
-  assertProfileAccess(db, actor, profileId, "manage");
+  assertHandoverReview(db,t,assertProfileAccess(db,actor,profileId,"manage",true));
   return withProfileLock(db, profileId, expectedVersion, meta => {
     assertNotWithdrawn(meta);
     const issue = dayConflicts(db, profileId, meta.version, meta.timezone).find(c => c.key === key);

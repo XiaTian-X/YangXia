@@ -56,9 +56,11 @@ fun SettingsScreen(
     onSyncProfilePlayback: (breathLead: JsonElement?, breathAfter: String?, countTiming: String?) -> Unit,
     onTestOfflineVoice: () -> Unit,
     onOpenReminders: () -> Unit,
+    placeView: com.yangxia.app.day.DayView? = null,
     onLogout: () -> Unit,
     /** 安全与适配 S1d：这份档案的确认（取不到是 null，不显示）。 */
     consent: com.yangxia.app.consent.ConsentStatusDto? = null,
+    changeNotice: @Composable () -> Unit = {},
     onReadConsent: () -> Unit = {},
     onMenuConsent: () -> Unit = {},
     onWithdraw: () -> Unit = {},
@@ -215,6 +217,8 @@ fun SettingsScreen(
 
         if (orphanPending > 0) OrphanCard(count = orphanPending, busy = busy, onClear = onClearOrphans, onKeep = null)
 
+        changeNotice()
+
         // 网络与后台保活设置
         Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -223,6 +227,19 @@ fun SettingsScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("允许 Tailscale (100.64/10) 明文", fontSize = 13.sp)
                     Switch(checked = allowTailscale, onCheckedChange = onToggleTailscale)
+                }
+                placeView?.let { v ->
+                    androidx.compose.runtime.key(v.identity) {
+                        var show by remember { mutableStateOf(false) }
+                        var kind by remember { mutableStateOf("none") }
+                        OutlinedButton({ show = !show }, Modifier.fillMaxWidth()) {
+                            Text(if (show) "收起常用场地" else "常用场地与单杠")
+                        }
+                        if (show) {
+                            Text("这里只记场地代号和器材。高杠暂不安排跟练。每次开练仍需现场核对。")
+                            Places(v,kind) { kind = it }
+                        }
+                    }
                 }
                 OutlinedButton(onClick = onOpenReminders, modifier = Modifier.fillMaxWidth()) {
                     Text("通知、闹钟与省电设置")

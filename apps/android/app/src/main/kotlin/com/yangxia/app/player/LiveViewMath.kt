@@ -100,6 +100,7 @@ object LiveViewMath {
     private fun tempoText(item: CourseItemDto): String {
         val tp = item.tempo
         if (item.mode == "timed" || tp == null) return "${item.duration ?: ""} 秒"
+        if (item.mode == "alternating") return "交替每侧 ${item.reps} 次 · 伸 ${tp.up} 秒、收 ${tp.down} 秒"
         val parts = if (tp.start == "down") {
             listOfNotNull("下 ${tp.down} 秒", tp.bottom?.takeIf { it > 0 }?.let { "停 $it 秒" }, "起 ${tp.up} 秒")
         } else {
@@ -230,7 +231,8 @@ object LiveViewMath {
             else -> {
                 val r = ev.view.rep?.n ?: 0
                 val n = ev.view.rep?.of ?: (item?.reps ?: 0)
-                sub = "$head · 第 ${info.set} / $total $unit${if (side != null) " · $side" else ""}"
+                val group = "$head · 第 ${info.set} / $total $unit"
+                sub = if (item?.alternate != null && side != null) "$side · $group" else group + (side?.let { " · $it" } ?: "")
                 big = r.toString()
                 small = "/ $n"
                 ring = if (n > 0) min(1.0, r.toDouble() / n.toDouble()) else 0.0

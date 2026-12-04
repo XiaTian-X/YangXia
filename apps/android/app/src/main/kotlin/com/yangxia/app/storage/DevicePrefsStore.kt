@@ -146,6 +146,7 @@ class DevicePrefsStore(private val context: Context) {
 
     /** 档案删了（或者看不到了）：清掉本机记的"哪几部分练过""看过哪一版"。 */
     suspend fun forget(courseRecordIds: Set<String>, profileIds: Set<String>) {
+        forgetGuidance(profileIds)
         context.yangXiaDataStore.edit { p ->
             p[KEY_DONE_PARTS] = (p[KEY_DONE_PARTS] ?: emptySet()).filter { it.substringBefore('|') !in courseRecordIds }.toSet()
             p[KEY_SEEN_NOTICES] = (p[KEY_SEEN_NOTICES] ?: emptySet()).filter { it.substringBefore('|') !in profileIds }.toSet()
@@ -154,9 +155,43 @@ class DevicePrefsStore(private val context: Context) {
         }
     }
 
+    // 每个档案、服务端归属分开。只存自选代号、器材类型和已读卡的摘要，不存现场回答。
+    private fun guideKey(profile: String, owner: String, kind: String) =
+        stringSetPreferencesKey("guide/$profile/" + digest(owner) + "/" + kind)
+
+    fun places(profile: String, owner: String) = context.yangXiaDataStore.data.map { p ->
+        p[guideKey(profile,owner,"places")].orEmpty().associate { it.substringBefore('|') to it.substringAfter('|') }
+    }
+
+    suspend fun savePlace(profile: String, owner: String, alias: String, kind: String?) {
+        require(alias.matches(Regex("[\\p{L}0-9_-]{1,12}")))
+        require(kind == null || kind in setOf("none","low","high","both"))
+        val key = guideKey(profile,owner,"places")
+        context.yangXiaDataStore.edit { p ->
+            val keep = p[key].orEmpty().filterNot { it.substringBefore('|') == alias }.toSet()
+            p[key] = if (kind == null) keep else keep + "$alias|$kind"
+        }
+    }
+
+    fun seenLevels(profile: String, owner: String) = context.yangXiaDataStore.data.map {
+        it[guideKey(profile,owner,"levels")].orEmpty()
+    }
+
+    suspend fun markLevel(profile: String, owner: String, hash: String) {
+        val key = guideKey(profile,owner,"levels")
+        context.yangXiaDataStore.edit { p -> p[key] = p[key].orEmpty() + hash }
+    }
+
+    suspend fun forgetGuidance(ids: Set<String>) {
+        context.yangXiaDataStore.edit { p ->
+            p.asMap().keys.filter { key -> ids.any { key.name.startsWith("guide/$it/") } }.forEach { p.remove(it) }
+        }
+    }
+
     /** 退出登录：本机记的这几样全清（家里共用的手机）。 */
     suspend fun forgetAll() {
         context.yangXiaDataStore.edit { p ->
+            p.asMap().keys.filter { it.name.startsWith("guide/") }.forEach { p.remove(it) }
             p.remove(KEY_DONE_PARTS)
             p.remove(KEY_SEEN_NOTICES)
             p.remove(KEY_LOOK_OK)
@@ -167,6 +202,8 @@ class DevicePrefsStore(private val context: Context) {
     }
 
     companion object {
+        internal fun digest(text: String) = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
         private val KEY_REMINDER_SEEN = booleanPreferencesKey("reminder_setup_seen")
         private val KEY_NOTIFICATION_ASKED = booleanPreferencesKey("notification_asked")
         private val KEY_SEEN_NOTICES = stringSetPreferencesKey("seen_notices")

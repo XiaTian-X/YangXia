@@ -2,7 +2,7 @@
 // 选项不预选、本人要答的培训期一问必答、开了以后能发第 2 段第 1 周的课（带培训期）；65 岁以上"先看医生"不给任何选项。
 // 前面几周用接口走（表单由服务端给、记录照核心库组装），开段这一步在网页上点。
 import { expect, test, type Page } from "@playwright/test";
-import { buildAssessmentRecord, buildReviewRecord, DECLARATION, fieldVisible } from "@yangxia/course-core";
+import { ASSESS_FORMAT, buildAssessmentRecord, buildReviewRecord, DECLARATION, fieldVisible, PROFILE_FORMAT } from "@yangxia/course-core";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi } from "./wizard.ts";
 
@@ -66,29 +66,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
   const srv = await startLiveTestServer();
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(srv.baseUrl);
-    await page.locator('input[name="setupCode"]').fill(srv.setupCode);
-    await page.locator('input[name="password"]').fill(PASS);
-    await page.locator('input[name="confirmPassword"]').fill(PASS);
-    await page.getByRole("button", { name: "创建管理员并进入" }).click();
-    await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
-    const rules = await api(page, "/api/intake/form", { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" });
-    expect(rules.form.training).toBeTruthy();
-
-    // 居家版、有基础（入门评估 base 2）：第 1 段没问培训期、按不要；4 周每周练 4 次
-    const home = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },
-      { code: "开段甲", birth: "1995-05", body: "不记", choices: ["table-row"] });
-    const created = await createByApi(page, api, "/api/profiles/from-intake", {
-      input: home,
-      initialAssessment: { schema: "yangxia.assessment" + "/1", date: day(0), kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 2, value: 8 }] },
-    });
-    const pid = created.id as string;
-    for (let w = 1; w <= 4; w++) {
-      await at(page, srv, `${day(7 * w)}T02:00:00.000Z`);
-      await review(page, pid, w, w < 4 ? "advance" : "end", { trainings: 4 });
-    }
-    await assess(page, pid, "段末", day(28));
-
+    const pid = await homeThroughEnd(page, srv);
     await page.reload();
     // 档案页提示能开下一段，点过去
     await page.getByRole("button", { name: "家庭与档案" }).click();
@@ -159,4 +137,136 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
   } finally {
     await srv.close();
   }
+});
+
+async function homeThroughEnd(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
+  await page.goto(srv.baseUrl);
+  await page.locator('input[name="setupCode"]').fill(srv.setupCode);
+  await page.locator('input[name="password"]').fill(PASS);
+  await page.locator('input[name="confirmPassword"]').fill(PASS);
+  await page.getByRole("button", { name: "创建管理员并进入" }).click();
+  await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+  const rules = await api(page, "/api/intake/form", { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" });
+  expect(rules.form.training).toBeTruthy();
+
+  // 居家版、有基础（入门评估 base 2）：第 1 段没问培训期、按不要；4 周每周练 4 次
+  const home = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },
+    { code: "开段甲", birth: "1995-05", body: "不记", choices: ["table-row"] });
+  const created = await createByApi(page, api, "/api/profiles/from-intake", {
+    input: home,
+    initialAssessment: { schema: ASSESS_FORMAT, date: day(0), kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 2, value: 8 }] },
+  });
+  const pid = created.id as string;
+  for (let w = 1; w <= 4; w++) {
+    await at(page, srv, `${day(7 * w)}T02:00:00.000Z`);
+    await review(page, pid, w, w < 4 ? "advance" : "end", { trainings: 4 });
+  }
+  await assess(page, pid, "段末", day(28));
+
+  return pid;
+}
+
+test("窄屏可登记减重同意，查看段末目标并换场地", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const pid = await homeThroughEnd(page, srv);
+    await page.reload();
+    await page.getByRole("button", { name: "档案", exact: true }).click();
+    await page.getByRole("button", { name: "重新筛查", exact: true }).click();
+    await page.getByLabel(/逐项重新核对全部答案/).check();
+    await page.getByRole("button", { name: "保存本次筛查" }).click();
+    await expect.poll(async () => (await api(page, "/api/profiles/" + pid)).profile.screening.date).toBe(day(28));
+    const mgmt = page.getByRole("button", { name: "减重同意和专业饮食方案" });
+    await mgmt.click();
+    await page.getByLabel("要登记哪一项").selectOption("weightClear");
+    await page.getByLabel("实际日期", { exact: true }).fill(day(28));
+    await page.getByRole("button", { name: "追加记录" }).click();
+    await expect.poll(async () => (await api(page, "/api/profiles/" + pid)).profile.weightClear).toEqual([{ date: day(28) }]);
+    await page.getByRole("button", { name: "评估复盘", exact: true }).click();
+    await page.getByRole("tab", { name: "评估", exact: true }).click();
+    await page.getByRole("tab", { name: "段末" }).click();
+    await expect(page.getByText("进入稳定期时的目标", { exact: true }).first()).toBeVisible();
+    const button = page.getByRole("button", { name: "换场地或年龄段", exact: true });
+    const panel = page.locator("section").filter({ has: button }).last();
+    await button.click();
+    const product = "18-39岁-纯徒手版";
+    await panel.getByLabel("准备换到哪份起始期成品").selectOption(product);
+    await expect(panel.getByText("核对新成品条件").or(panel.getByRole("button", { name: "确认这一条" }))).toBeVisible();
+    if (await panel.getByRole("button", { name: "确认这一条" }).count()) {
+      await panel.locator(".consent-text").evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await panel.getByRole("checkbox").check();
+      await panel.getByRole("button", { name: "确认这一条" }).click();
+    }
+    await panel.getByLabel("平时起床时间").fill("07:00");
+    await panel.getByRole("button", { name: "核对条件并查看评估项" }).click();
+    const preview = panel.getByRole("button", { name: "预览换版" });
+    await expect(preview).toBeVisible();
+    for (const input of await panel.locator('input[type="number"]').all()) await input.fill("8");
+    for (const select of await panel.locator("fieldset select").all()) await select.selectOption({ index: 1 });
+    await preview.click();
+    const choice = panel.getByLabel("本人要培训期吗");
+    const commit = panel.getByRole("button", { name: "确认换版并开段" });
+    await expect(commit).toBeVisible();
+    if (await choice.count()) await choice.selectOption("false");
+    await commit.click();
+    await expect.poll(async () => (await api(page, "/api/profiles/" + pid)).profile.product).toBe(product);
+  } finally { await srv.close(); }
+});
+
+test("成年交接双方分别操作，空账号能接收，换版前本人可以撤回", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.goto(srv.baseUrl);
+    await page.locator('input[name="setupCode"]').fill(srv.setupCode);
+    await page.locator('input[name="password"]').fill(PASS);
+    await page.locator('input[name="confirmPassword"]').fill(PASS);
+    await page.getByRole("button", { name: "创建管理员并进入" }).click();
+    await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+    for (const username of ["guardian", "adult"]) await api(page, "/api/admin/users", { username, password: PASS, role: "member" });
+    const login = async (username: string, password = PASS) => {
+      await api(page, "/api/auth/login", { username, password, kind: "web" });
+      await page.reload();
+    };
+    const when = (i: number) => new Date(Date.UTC(2026, 7, 4 + i)).toISOString().slice(0, 10);
+    srv.setNow(new Date(when(0) + "T03:00Z"));
+    await login("guardian");
+    const product = "13-17岁-纯徒手版";
+    const f = await api(page, "/api/intake/form", { stage: "高中", venue: "bw", product });
+    const profile = {
+      schema: PROFILE_FORMAT, code: "毕业甲", age: "a13", stage: "高中", school: { stage: "高中", entry: 2023 }, venue: "bw", product,
+      timezone: "Asia/Shanghai", startDate: when(0), segments: [{ n: 1, week: 1, start: when(0), type: "标准", product }],
+      screening: { date: when(0), answers: f.form.screening.items.map((item: string) => ({ item, answer: "否" })), doctorCleared: false }, progress: {}, progressLog: []
+    };
+    const { id } = await createByApi(page, api, "/api/profiles", { profile, initialAssessment: { schema: ASSESS_FORMAT, date: when(0), kind: "入门", base: 2, tests: [] } });
+    for (let week = 1; week <= 4; week++) {
+      srv.setNow(new Date(when(week * 7) + "T03:00Z"));
+      await login("guardian");
+      if (week < 4) await review(page, id, week, "advance", { trainings: 3 });
+    }
+    const section = page.locator("details").filter({ has: page.getByText("成年交接", { exact: true }) });
+    const open = async (name: string) => {
+      await page.getByRole("button", { name: "家庭与档案", exact: true }).click();
+      await section.locator("summary").click();
+      await section.getByRole("button", { name }).click();
+      await section.getByLabel("档案代号", { exact: true }).fill("毕业甲");
+      for (const check of await section.getByRole("checkbox").all()) await check.check();
+    };
+    await open("发起或取消交接");
+    await section.getByLabel("接收人的普通账号").fill("adult");
+    await section.getByRole("button", { name: "生成交接编号" }).click();
+    const invitation = await section.locator("strong").innerText();
+    await login("adult");
+    await open("本人接收档案");
+    await section.getByLabel("当面取得的交接编号").fill(invitation);
+    const password = "NewPrivatePass123!";
+    await section.getByLabel(/本人单独设置新密码/).fill(password);
+    await section.getByRole("button", { name: "确认接收并退出登录" }).click();
+    await expect(page.locator('input[name="username"]')).toBeVisible();
+    await login("adult", password);
+    await page.getByRole("button", { name: "家庭与档案", exact: true }).click();
+    await expect(page.getByRole("button", { name: "去换版" })).toBeVisible();
+    await page.getByRole("button", { name: "撤回并删除…" }).click();
+    await expect(page.locator("#wd-code")).toBeVisible();
+  } finally { await srv.close(); }
 });

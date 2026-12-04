@@ -4,6 +4,7 @@ import { ConsentHint } from "../components/ConsentHint.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary, TabId } from "../types.ts";
 import { AssessPanel } from "./AssessPanel.tsx";
+import { ChangePlanPanel } from "./ChangePlanPanel.tsx";
 import { NextSegmentCard } from "./NextSegmentCard.tsx";
 import { ReviewPanel } from "./ReviewPanel.tsx";
 
@@ -22,6 +23,7 @@ export function AssessReviewPage({
   /** 开下一段以后去排课中心发课、开不了时打开助手。 */
   onNavigate?: (tab: TabId) => void;
 }) {
+  const [handoverReady,setHandoverReady] = useState(false);
   const [part, setPart] = useState<"review" | "assess">("review");
   const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | "培训" | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -56,6 +58,16 @@ export function AssessReviewPage({
     );
   }
 
+  if (profile.adultPending) return <div class="stack">
+    <p>档案已交给本人。请重新阅读成人告知，核对筛查与评估，完成换版后再出课。</p>
+    <ChangePlanPanel key={profile.id+":"+nsKey} id={profile.id} onSaved={opened} onReady={setHandoverReady}/>
+    {handoverReady && <details class="section">
+      <summary>核对交接前的停练、补传、复盘和评估</summary>
+      <p>旧段有缺项时先补齐。每次保存后，重新选择成人版以核对最新记录。</p>
+      <ReviewPanel profile={profile} onChanged={()=>{setHandoverReady(false);changed();}} onGoAssess={setAssessKind}/>
+      <AssessPanel profile={profile} isAdmin={isAdmin} initialKind={assessKind ?? "触发"} onChanged={()=>{setHandoverReady(false);changed();}}/>
+    </details>}
+  </div>;
   const prevN = (profile.currentSegment?.n ?? 1) - 1;
   const archivePrev = async () => {
     if (prevN < 1 || !window.confirm(`把第 ${prevN} 段的记录归档？归档以后这一段的课程、复盘只读。`)) return;
@@ -87,7 +99,10 @@ export function AssessReviewPage({
       {onNavigate && <ConsentHint profile={profile} onNavigate={onNavigate} />}
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
-      <NextSegmentCard profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); setShowDoneReview(false); }}
+      {!profile.withdrawRequestedAt && <ChangePlanPanel key={profile.id + ":" + nsKey + ":" + openKey} id={profile.id} onSaved={(preliminary) => {
+        setNotice(preliminary ? "已补跨段评估。这一轮结束时再换版。" : "已换成新的起始期成品。请重新排课并同步手机。"); setNsKey(k=>k+1); opened();
+      }} />}
+      <NextSegmentCard key={profile.id} profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); setShowDoneReview(false); }}
         onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} />
       {part === "review" && segmentDone && !showDoneReview ? (
         <div class="notice plain row-between">
@@ -95,9 +110,9 @@ export function AssessReviewPage({
           <button type="button" class="btn small" onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>
         </div>
       ) : part === "review" ? (
-        <ReviewPanel key={openKey} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
+        <ReviewPanel key={profile.id + ":" + openKey} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
       ) : (
-        <AssessPanel key={openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => setPart("review")} />
+        <AssessPanel key={profile.id + ":" + openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => setPart("review")} />
       )}
     </div>
   );

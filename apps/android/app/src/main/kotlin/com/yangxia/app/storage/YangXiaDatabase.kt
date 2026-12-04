@@ -238,7 +238,7 @@ interface PendingSessionDao {
         CachedMotionEntity::class,
         PendingSessionEntity::class, DayCache::class, DayHold::class, StartTicket::class, PendingDay::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class YangXiaDatabase : RoomDatabase() {
@@ -272,7 +272,7 @@ abstract class YangXiaDatabase : RoomDatabase() {
         /** 打开（测试用别的文件名）。清表重建只留给降级和没有迁移的版本，往上走的版本都要有迁移。 */
         fun build(context: Context, name: String = NAME): YangXiaDatabase =
             Room.databaseBuilder(context.applicationContext, YangXiaDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
 

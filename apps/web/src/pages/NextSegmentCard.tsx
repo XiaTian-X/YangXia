@@ -2,7 +2,7 @@
 // 段末、周期末评估之后照结论列出能怎么开；每一种都已经由服务端拼进档案跑过整档核对，被拒的照样列出来、写原因和下一步。
 // 本人要答的"这一段第 1 周要不要培训期"必答；提交时服务端在档案锁里再算一遍，不信这里拼的。
 import type { NextSegmentOption } from "@yangxia/course-core";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { NextSegmentResponse, OpenNextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
 
@@ -62,7 +62,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   /** 复盘、评估存好以后加一，重新算。 */
   refreshKey: number;
   onOpened: () => void;
-  onGoAssess: (kind: "段末" | "周期末") => void;
+  onGoAssess: (kind: "段末" | "周期末" | "触发") => void;
   onNavigate?: (tab: TabId) => void;
   /** 一段练完、这张卡是这一页主要的事时告诉页面（页面把这一段最后一周的复盘收起来）。 */
   onStatus?: (status: NextSegmentResponse["status"] | "opened" | null) => void;
@@ -78,15 +78,19 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   const [done, setDone] = useState<{ opened: OpenNextSegmentResponse; start: string; training: boolean; today: string } | null>(null);
   useEffect(() => { onStatus?.(done || data?.undoable ? "opened" : data?.status ?? null); }, [data?.status, !!done, !!data?.undoable]);
 
+  const pending = useRef(0);
   const load = async (day?: string) => {
+    const request = ++pending.current;
     try {
       const r = await apiRequest<NextSegmentResponse>(`/api/profiles/${profile.id}/next-segment${day ? `?start=${day}` : ""}`);
+      if (pending.current !== request) return;
       setData(r);
       setLoadError(null);
       if (!day) setStart(r.start?.suggested ?? "");
       // 重算以后选过的那一种不在了、或者被拒了：清掉
       setOptionId((cur) => (r.options.some((o) => o.id === cur && !o.rejected) ? cur : ""));
     } catch (e) {
+      if (pending.current !== request) return;
       setData(null);
       setLoadError(formatApiError(e));
     }
@@ -98,6 +102,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
     setTraining(null);
     setError(null);
     void load();
+    return () => { pending.current++; };
   }, [profile.id, refreshKey]);
 
   const pickDate = (d: string) => {
@@ -190,6 +195,9 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
     );
   }
 
+  if (data.options.some(o => o.id === "switch-product")) {
+    return <div class="notice plain">要换成品，请展开“换场地或年龄段”，按新成品核对告知、评估和开段条件。</div>;
+  }
   switch (data.status) {
     case "notFinished":
     case "needReview":
@@ -198,7 +206,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
       return (
         <StateCard tone="warn" label="先做评估" path={icon.check}>
           <div class="ns-state-msg">{data.message}</div>
-          <div><button type="button" class="btn primary" onClick={() => onGoAssess(data.message.includes("周期末") ? "周期末" : "段末")}>去做{data.message.includes("周期末") ? "周期末" : "段末"}评估</button></div>
+          <div><button type="button" class="btn primary" onClick={() => onGoAssess(data.message.includes("触发") ? "触发" : data.message.includes("周期末") ? "周期末" : "段末")}>去做{data.message.includes("触发") ? "触发" : data.message.includes("周期末") ? "周期末" : "段末"}评估</button></div>
         </StateCard>
       );
     case "wait":

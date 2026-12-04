@@ -22,8 +22,18 @@ export function dayContext(ctx: AssessContext, week: number, day: string) {
   };
   const todayParts = dated.filter((x) => x.date === todayLocal && (partOf(x)?.of ?? 1) > 1);
   const halfDone = todayParts.length > 0 && new Set(todayParts.map((x) => partOf(x)!.n)).size < Math.max(...todayParts.map((x) => partOf(x)!.of));
-  const sessionsDone = trainingCount(halfDone ? dated.filter((x) => !todayParts.includes(x)) : dated);
+  const previous = halfDone ? dated.filter((x) => !todayParts.includes(x)) : dated;
+  const sessionsDone = trainingCount(previous);
+  const lastRotation: Record<string, string> = {};
+  // 首周两项都做，不带轮换选择。跳过这项、只练了其他动作或今天拆课还没练完，都不推进。
+  for (const { raw } of [...previous].sort((a,b) => Date.parse(a.raw.startedAt) - Date.parse(b.raw.startedAt))) {
+    if (raw.edited || !Array.isArray(raw.items)) continue;
+    for (const [group,move] of Object.entries(raw.course?.source?.picks ?? {})) {
+      if (typeof move === "string" && raw.items.some((i: any) => i.exercise === move && !i.skipped && i.setsDone > 0))
+        lastRotation[group] = move;
+    }
+  }
   const wkStart = ctx.profile.segments.filter((s: { n: number; week: number }) => s.n === seg.n && s.week === week).at(-1)?.start;
   const addOns = typeof wkStart === "string" ? currentAddOns(ctx, wkStart) : undefined;
-  return { sessionsDone, addOns, training: trainingExportFor(ctx, week) };
+  return { sessionsDone, lastRotation, addOns, training: trainingExportFor(ctx, week) };
 }

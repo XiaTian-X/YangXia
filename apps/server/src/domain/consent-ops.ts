@@ -88,6 +88,15 @@ export function assertConsent(db: DatabaseSync, templates: TemplatesSnapshot, me
   throw new AppError(409, "CONSENT_REQUIRED", `${said.join("；")}。请看完告知、自己确认`, { gaps, issues });
 }
 
+/** 交接后按本人刚确认的成人版核对补录。原青少年课保持停用。 */
+export function assertHandoverReview(db:DatabaseSync,t:TemplatesSnapshot,meta:ProfileRowMeta) {
+  if (!meta.adult_pending) return;
+  const row=db.prepare("SELECT product FROM consents WHERE profile_id=? AND kind='风险告知' AND scope='训练' AND by_whom='本人' AND withdrawn_at IS NULL ORDER BY rowid DESC LIMIT 1").get(meta.id);
+  const product=t.manifest.products.find(p=>p.age==="a18" && p.name===row?.product)?.name;
+  if (!product) throw new AppError(409,"ADULT_CHANGE_REQUIRED","请先从换版入口阅读并确认成人告知，再核对旧段记录。");
+  assertConsent(db,t,{...meta,age:"a18",product,profile_json:JSON.stringify({product})},"出课");
+}
+
 /** 界面上的名字（网页、手机、报错同一个）。 */
 const noticeName = (kind: ConsentKind, scope: ConsentScope) => (kind === "健康信息" ? "健康信息" : scope === "菜单" ? "菜单的安全须知" : "安全须知");
 
@@ -148,6 +157,7 @@ export interface ConfirmInput {
 
 /** 在已有事务里写一条确认（建档、确认接口共用）。 */
 export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, input: ConfirmInput, now: Date): { version: string; by: ConsentBy; via: ConsentVia } {
+  if (meta.adult_pending && meta.age !== "a18") throw new AppError(409,"ADULT_CHANGE_REQUIRED","已交接，请由本人从换版入口确认成人告知");
   const scope: ConsentScope = input.kind === "健康信息" ? "训练" : (input.scope ?? "训练");
   if (!requiredConsents(String(meta.age), { managed: meta.is_managed === 1 }).some((n) => n.kind === input.kind && n.by === input.by)) {
     throw new AppError(400, "CONSENT_NOT_NEEDED", `这份档案不需要${input.by}的「${input.kind}」确认`);

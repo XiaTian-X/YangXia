@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseDto
+import com.yangxia.app.day.GripPrompt
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -91,7 +92,11 @@ fun SummaryScreen(
     nextPartAsks: Boolean = false,
     stopReason: String? = null,
     gripText: String? = null,
+    gripPrompt: GripPrompt? = null,
+    onAdvanceGrip: (GripPrompt) -> Unit = {},
+    onCloseGrip: () -> Unit = {},
     onSymptom: ((String) -> Unit)? = null,
+    manualSets: androidx.compose.runtime.MutableIntState? = null,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
@@ -116,7 +121,14 @@ fun SummaryScreen(
                     Text("✓", color = YangXiaColors.Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
                 Column {
-                    Text(if (endedEarly && part == null) "本次提前结束" else if (part != null && endedEarly) "第 ${part.n} 部分提前结束了" else if (part != null && more) "第 ${part.n} 部分练完了" else "练完了", fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
+                    val title = when {
+                        endedEarly && part == null -> "本次提前结束"
+                        part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
+                        course.coaching?.manualAlternate != null -> "自动跟练已结束"
+                        part != null && more -> "第 ${part.n} 部分练完了"
+                        else -> "练完了"
+                    }
+                    Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
                     Text(
                         if (part != null) "第 ${course.source.week} 周 · ${course.source.day} 日 · 一共 ${part.of} 部分" else "$profileCode · ${course.name}",
                         fontSize = 14.sp,
@@ -133,10 +145,8 @@ fun SummaryScreen(
                 Stat("${items.size}", "个动作", Modifier.weight(1f))
             }
 
+            if (course.coaching?.manualAlternate != null) Text("这里只统计自动跟练部分。肩点手动组数不写进记录，已做过的不用重复。")
             stopReason?.let { Text(it, color = YangXiaColors.Danger) }
-            if (endedEarly && gripText != null && symptoms.isEmpty()) {
-                Text("若因握力累而停播，请核对以下说明。只保存实际跟练的部分。\n$gripText")
-            }
             Section("练的时候有没有这些情况") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SYMPTOM_OPTIONS.forEach { s ->
@@ -156,6 +166,20 @@ fun SummaryScreen(
                         lineHeight = 21.sp,
                     )
                 }
+            }
+
+            if (course.coaching?.manualAlternate?.at == items.size && manualSets != null &&
+                !endedEarly && stopReason == null && symptoms.isEmpty()) {
+                val show = manualAlternateAction(course, course.id, !busy, manualSets, atEnd = true)
+                OutlinedButton(onClick = { show?.invoke() }, enabled = show != null,
+                    modifier = Modifier.testTag("summary-manual-card")) {
+                    Text("最后一项 · 肩点卡（已做 ${manualSets.intValue} 组）")
+                }
+            }
+
+            if (endedEarly && gripText != null && symptoms.isEmpty() && stopReason == null) {
+                if (gripPrompt != null) GripCard(gripPrompt, busy, onAdvanceGrip, onCloseGrip)
+                else Text("当前无法确认剩余整组，先停下。仅握力累时可核对成品 D 日说明和本次安排，不沿用划船报数。")
             }
 
             Section("整体感受") {

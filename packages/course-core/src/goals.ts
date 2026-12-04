@@ -1,7 +1,7 @@
 // 成人稳定期的目标（v4 阶段 4）：保持、减脂、增肌。
 // 参数来自模板 rules.json 的 goals（content/rules/目标.md）；这里管：谁能选、减脂这一周的有氧台阶、中途退回、周期末下一周期能选什么、
 // 计划单上的基础代谢两栏。目标只改有氧、吃和周期末，力量课程不变；有氧不导出，只写在计划单和导出提示里。
-import { type AssessContext, type AssessFile, ageAt, assessRules, bmiOf, cardioMode, doctorEvents, entryHeight, productInfo } from "./assess.ts";
+import { type AssessContext, type AssessFile, ageAt, assessRules, bmiOf, cardioMode, doctorEvents, entryHeight, lastEndRecord, productInfo } from "./assess.ts";
 import { addDays, daysBetween } from "./date.ts";
 import { type RulesData, stableParam } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
@@ -82,8 +82,8 @@ export function validateGoalRecord(raw: Obj): Issue[] {
   if (raw.eatingCheck !== undefined && !EATING.includes(raw.eatingCheck)) err("eatingCheck", "eatingCheck 只能是 问过（答了没有）/ 只能保持（答了有，不记答案）");
   if (raw.goal !== undefined && raw.goal !== "保持" && raw.eatingCheck === undefined) err("eatingCheck", "选减脂、增肌之前要照第八章开头的原话问一次进食困扰：写 eatingCheck");
   if (raw.eatingCheck === "只能保持" && raw.goal !== undefined && raw.goal !== "保持") err("goal", "进食困扰那一问答了有：这个周期只能选保持");
-  if (raw.goalConsent !== undefined && !(isObj(raw.goalConsent) && typeof raw.goalConsent.date === "string" && DATE.test(raw.goalConsent.date) && Object.keys(raw.goalConsent).length === 1)) {
-    err("goalConsent", "goalConsent 是 { date }：BMI 不到 18.5 的人选增肌，医生或营养师同意的那天");
+  if (raw.goalConsent !== undefined && !(isObj(raw.goalConsent) && typeof raw.goalConsent.date === "string" && DATE.test(raw.goalConsent.date) && addDays(raw.goalConsent.date,0)===raw.goalConsent.date && raw.goalConsent.date<=raw.date && Object.keys(raw.goalConsent).length === 1)) {
+    err("goalConsent", "goalConsent 是 { date }：BMI 不到 18.5 的人选增肌，医生或营养师同意的那天，不能晚于评估日期");
   }
   return out;
 }
@@ -162,7 +162,7 @@ function openingRecord(ctx: AssessContext, index: number): AssessFile | null {
   if (k === 0) return ctx.assessments.find((a) => a.raw?.kind === "入门") ?? null;
   const prev = all[k - 1];
   const kind = stable(prev) ? "周期末" : "段末";
-  return ctx.assessments.filter((a) => a.raw?.kind === kind && a.raw.segment === prev.n).pop() ?? null;
+  return lastEndRecord(ctx.assessments,kind,prev.n) ?? null;
 }
 
 /** 体重（公斤）按固定的身高算 BMI（身高一律用最早那份，不用记录里自己写的）。 */

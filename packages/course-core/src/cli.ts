@@ -53,7 +53,8 @@ import { loadTemplates, PACKAGE_FORMAT, packageInfo, packCourse, requirePlans, s
 import { currentSegment, stableParam } from "./plan.ts";
 import { DECLARATION, PROFILE_FORMAT, SESSION_FORMAT } from "./profile.ts";
 import { REVIEW_FORMAT, type SessionFile } from "./progress.ts";
-import { nextSegmentOptions, openNextSegment } from "./next-segment.ts";
+import { annualFrom } from "./assess.ts";
+import { nextSegmentOptions, openNextSegment, preserveSwitchScreening } from "./next-segment.ts";
 import { trainingExportFor } from "./training.ts";
 import { failedRedlineCases } from "./redlines.ts";
 import { currentAddOns } from "./senior.ts";
@@ -605,8 +606,9 @@ async function screenCmd(dir: string, args: string[]): Promise<number> {
   if (today() !== date || readFileSync(path, "utf8") !== original || cliConsentBlock(dir, t, profile, "收筛查").length) {
     console.log("日期、档案或确认有变化，请重新核对。未修改。"); return 1;
   }
+  preserveSwitchScreening(profile,t);
   const previousDate = profile.screening?.doctorDate;
-  profile.screening = { answers, date, doctorCleared: false, ...(previousDate ? {doctorDate:previousDate} : {}) };
+  profile.screening = { answers, date, annualFrom:annualFrom(profile,t.manifest,t.rules,date), doctorCleared: false, ...(previousDate ? {doctorDate:previousDate} : {}) };
   writeFileSync(path, JSON.stringify(profile, null, 2) + "\n");
   console.log("已更新筛查。请核对仍适用的条件、医生同意和旧课。孕期、产后 6 个月内不出计划。");
   return profileCheck(dir);

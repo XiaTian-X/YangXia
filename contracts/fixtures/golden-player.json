@@ -27057,6 +27057,1520 @@
           }
         ]
       }
+    },
+    {
+      "id": "alternate-legs",
+      "description": "左右交替，收回后报总次数，最后一侧收回后才完成本组",
+      "course": {
+        "schema": "yangxia.course/1",
+        "id": "c_altfixture",
+        "name": "交替报数格式样例（仅测试）",
+        "age": "a18",
+        "source": {
+          "product": "18-39岁-纯徒手版",
+          "week": 1,
+          "day": "A",
+          "plan": "yangxia.plans/1"
+        },
+        "blocks": [
+          {
+            "kind": "sets",
+            "items": [
+              {
+                "exercise": "dead-bug",
+                "name": "死虫式",
+                "mode": "alternating",
+                "alternate": {
+                  "first": "rightLeg"
+                },
+                "sets": 2,
+                "reps": 12,
+                "rest": 60,
+                "quote": [
+                  "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+                  "每侧 12 次",
+                  "大动作（深蹲、分腿蹲、俯卧撑、派克俯卧撑、划船）休息 90 秒，小动作 45–60 秒",
+                  "慢慢伸直右腿同时左手向头顶伸 → 收回 → 换边"
+                ],
+                "tempo": {
+                  "start": "up",
+                  "up": 2,
+                  "down": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "userPatch": {
+        "countTiming": "on-rep"
+      },
+      "expected": {
+        "floor": null,
+        "effectiveSettings": {
+          "bpm": 60,
+          "sound": "woodblock",
+          "preCountdown": true,
+          "lastThreeBoost": true,
+          "breathLead": 2,
+          "breathAfter": "pluck",
+          "breathVolume": 65,
+          "countTiming": "on-rep",
+          "voiceTimbre": "female",
+          "voiceEngine": "tts",
+          "voiceVolume": 92,
+          "voiceBake": true,
+          "music": "groove",
+          "musicVolume": 45,
+          "duckDepth": 76,
+          "duckSubBeats": false,
+          "background": "dark",
+          "layout": "overlay",
+          "motionFigure": true
+        },
+        "units": [
+          "组"
+        ],
+        "totalDuration": 265.31,
+        "eventCount": 262,
+        "stageCount": 4,
+        "sampleEvents": [
+          {
+            "index": 0,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 0,
+              "time": 0.08,
+              "beatDur": 1,
+              "cueType": "intro-cue",
+              "state": "prep",
+              "display": "PREP",
+              "tag": "死虫式 (第 1/2 组准备)",
+              "label": "即将开始：死虫式 (2组 · 每组左右交替，每侧 12 次，共 24 次 · 先右腿配左手)",
+              "breathText": "🌬️ 自然呼吸",
+              "srtText": "【死虫式】调整起始姿势 · 即将开始第 1/2 组 (2组 · 每组左右交替，每侧 12 次，共 24 次 · 先右腿配左手)",
+              "voice": "准备",
+              "voiceVolScale": 1,
+              "voiceOffset": 0.005,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": true,
+              "dotIdx": 0,
+              "totalDots": 4,
+              "barProgress": 18,
+              "phaseGroup": "ex-0-prep",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": null,
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": null,
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": null
+              },
+              "voiceTokens": [
+                "准备"
+              ]
+            }
+          },
+          {
+            "index": 1,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 1,
+              "time": 1.53,
+              "beatDur": 1,
+              "cueType": "count-321",
+              "state": "prep",
+              "display": "3",
+              "tag": "死虫式 (倒计时)",
+              "label": "收紧核心，倒计时准备",
+              "breathText": "🌬️ 吸气准备",
+              "srtText": "⏳ 死虫式 · 倒计时 3",
+              "voice": "3",
+              "voiceVolScale": 1,
+              "voiceOffset": -0.01,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": true,
+              "dotIdx": 0,
+              "totalDots": 4,
+              "barProgress": 25,
+              "phaseGroup": "ex-0-prep",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": null,
+                "secLeft": null,
+                "restTotal": null,
+                "count": 3,
+                "side": null,
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "inhale"
+              },
+              "voiceTokens": [
+                "3"
+              ]
+            }
+          },
+          {
+            "index": 2,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 1,
+              "time": 2.6100000000000003,
+              "beatDur": 1,
+              "cueType": "count-321",
+              "state": "prep",
+              "display": "2",
+              "tag": "死虫式 (倒计时)",
+              "label": "收紧核心，倒计时准备",
+              "breathText": "⚡ 准备开始",
+              "srtText": "⏳ 死虫式 · 倒计时 2",
+              "voice": "2",
+              "voiceVolScale": 1,
+              "voiceOffset": -0.01,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": true,
+              "dotIdx": 1,
+              "totalDots": 4,
+              "barProgress": 50,
+              "phaseGroup": "ex-0-prep",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": null,
+                "secLeft": null,
+                "restTotal": null,
+                "count": 2,
+                "side": null,
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": null
+              },
+              "voiceTokens": [
+                "2"
+              ]
+            }
+          },
+          {
+            "index": 3,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 1,
+              "time": 3.6900000000000004,
+              "beatDur": 1,
+              "cueType": "count-321",
+              "state": "prep",
+              "display": "1",
+              "tag": "死虫式 (倒计时)",
+              "label": "收紧核心，倒计时准备",
+              "breathText": "⚡ 准备开始",
+              "srtText": "⏳ 死虫式 · 倒计时 1",
+              "voice": "1",
+              "voiceVolScale": 1,
+              "voiceOffset": -0.01,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": true,
+              "dotIdx": 2,
+              "totalDots": 4,
+              "barProgress": 75,
+              "phaseGroup": "ex-0-prep",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": null,
+                "secLeft": null,
+                "restTotal": null,
+                "count": 1,
+                "side": null,
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": null
+              },
+              "voiceTokens": [
+                "1"
+              ]
+            }
+          },
+          {
+            "index": 6,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 2,
+              "time": 6.37,
+              "beatDur": 1,
+              "cueType": "up",
+              "state": "action",
+              "display": "0 / 24",
+              "tag": "死虫式 (第 1/2 组 · 右腿配左手)",
+              "label": "伸出",
+              "breathText": "🗣️ 领呼\"呼\"",
+              "srtText": "【死虫式 · 第1/2组】第 1/24 次 · 右腿配左手 · 伸出呼气",
+              "voice": "呼",
+              "voiceVolScale": 0.6174999999999999,
+              "voiceOffset": -0.015,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 0,
+              "totalDots": 4,
+              "barProgress": 100,
+              "actionBeatIdx": 0,
+              "phaseGroup": "ex-0-set-1",
+              "itemIndex": 0,
+              "view": {
+                "lead": true,
+                "tempo": "up",
+                "rep": {
+                  "n": 0,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": "右腿配左手",
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "exhale"
+              },
+              "voiceTokens": [
+                "呼"
+              ]
+            }
+          },
+          {
+            "index": 10,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 4,
+              "time": 10.370000000000001,
+              "beatDur": 1,
+              "cueType": "up",
+              "state": "action",
+              "display": "1 / 24",
+              "tag": "死虫式 (第 1/2 组 · 左腿配右手)",
+              "label": "伸出",
+              "breathText": "🗣️ 领呼\"呼\"",
+              "srtText": "【死虫式 · 第1/2组】第 2/24 次 · 左腿配右手 · 伸出呼气",
+              "voice": "1，呼",
+              "voiceVolScale": 1,
+              "voiceOffset": -0.015,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": true,
+              "dotIdx": 0,
+              "totalDots": 4,
+              "barProgress": 100,
+              "actionBeatIdx": 4,
+              "phaseGroup": "ex-0-set-1",
+              "itemIndex": 0,
+              "view": {
+                "lead": true,
+                "tempo": "up",
+                "rep": {
+                  "n": 1,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": "左腿配右手",
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "exhale"
+              },
+              "voiceTokens": [
+                "1",
+                "呼"
+              ]
+            }
+          },
+          {
+            "index": 52,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 20,
+              "time": 52.370000000000005,
+              "beatDur": 1,
+              "cueType": "sub",
+              "state": "action",
+              "display": "11 / 24",
+              "tag": "死虫式 (第 1/2 组 · 左腿配右手)",
+              "label": "收回",
+              "breathText": "收回吸气",
+              "srtText": "【死虫式 · 第1/2组】第 12/24 次 · 左腿配右手 · 收回吸气",
+              "voice": null,
+              "voiceVolScale": 0.6174999999999999,
+              "voiceOffset": -0.015,
+              "breathPluck": {
+                "direction": "inhale",
+                "isRestPhase": false
+              },
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 2,
+              "totalDots": 4,
+              "barProgress": 55,
+              "actionBeatIdx": 46,
+              "phaseGroup": "ex-0-set-1",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": "down",
+                "rep": {
+                  "n": 11,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": "左腿配右手",
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "inhale"
+              },
+              "voiceTokens": null
+            }
+          },
+          {
+            "index": 102,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 39,
+              "time": 102.37,
+              "beatDur": 1.95,
+              "cueType": "rep",
+              "state": "action",
+              "display": "24 / 24",
+              "tag": "【死虫式 · 第1/2组】",
+              "label": "本组完成",
+              "breathText": "自然呼吸",
+              "srtText": "【死虫式 · 第1/2组】两侧各 12 次，本组完成",
+              "voice": "24，本组完成",
+              "voiceVolScale": 1,
+              "voiceOffset": 0,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": true,
+              "isCountJumpBeat": true,
+              "dotIdx": 0,
+              "totalDots": 1,
+              "barProgress": 100,
+              "phaseGroup": "ex-0-set-1",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": {
+                  "n": 24,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": null,
+                "sideSwitch": false,
+                "done": true,
+                "practice": null,
+                "explain": null,
+                "breath": null
+              },
+              "voiceTokens": [
+                "2",
+                "10_short",
+                "4",
+                "本组完成"
+              ]
+            }
+          },
+          {
+            "index": 104,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 40,
+              "time": 105.32000000000001,
+              "beatDur": 1,
+              "cueType": "rest-tick",
+              "state": "rest",
+              "display": "59s",
+              "tag": "☕ 休息 · 接下来 死虫式 第 2/2 组",
+              "label": "休息 (59秒)",
+              "breathText": "🌬️ 均匀呼吸",
+              "srtText": "☕ 组间休息 59s · 🌬️ 均匀呼吸",
+              "voice": null,
+              "voiceVolScale": 0.65,
+              "voiceOffset": -0.01,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 1,
+              "totalDots": 4,
+              "barProgress": 98,
+              "phaseGroup": "ex-0-rest-1",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": null,
+                "secLeft": 59,
+                "restTotal": 60,
+                "count": null,
+                "side": null,
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": null
+              },
+              "voiceTokens": null
+            }
+          },
+          {
+            "index": 131,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 50,
+              "time": 132.32,
+              "beatDur": 1,
+              "cueType": "rest-tick",
+              "state": "rest",
+              "display": "32s",
+              "tag": "☕ 休息 · 接下来 死虫式 第 2/2 组",
+              "label": "休息 (32秒)",
+              "breathText": "💨 慢呼气 2 秒",
+              "srtText": "☕ 组间休息 32s · 💨 慢呼气 2 秒",
+              "voice": "慢呼气",
+              "voiceVolScale": 0.65,
+              "voiceOffset": -0.01,
+              "breathPluck": {
+                "direction": "exhale",
+                "isRestPhase": true
+              },
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 0,
+              "totalDots": 4,
+              "barProgress": 53,
+              "phaseGroup": "ex-0-rest-1",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": null,
+                "secLeft": 32,
+                "restTotal": 60,
+                "count": null,
+                "side": null,
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "exhale"
+              },
+              "voiceTokens": [
+                "慢呼气"
+              ]
+            }
+          },
+          {
+            "index": 196,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 75,
+              "time": 197.16000000000003,
+              "beatDur": 1,
+              "cueType": "rep",
+              "state": "action",
+              "display": "7 / 24",
+              "tag": "死虫式 (第 2/2 组 · 左腿配右手)",
+              "label": "收回",
+              "breathText": "收回吸气",
+              "srtText": "【死虫式 · 第2/2组】第 8/24 次 · 左腿配右手 · 收回吸气",
+              "voice": null,
+              "voiceVolScale": 0.6174999999999999,
+              "voiceOffset": -0.015,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 3,
+              "totalDots": 4,
+              "barProgress": 12,
+              "actionBeatIdx": 127,
+              "phaseGroup": "ex-0-set-2",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": "down",
+                "rep": {
+                  "n": 7,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": "左腿配右手",
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "inhale"
+              },
+              "voiceTokens": null
+            }
+          },
+          {
+            "index": 259,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 99,
+              "time": 260.16,
+              "beatDur": 1,
+              "cueType": "sub",
+              "state": "action",
+              "display": "23 / 24",
+              "tag": "死虫式 (第 2/2 组 · 左腿配右手)",
+              "label": "收回",
+              "breathText": "收回吸气",
+              "srtText": "【死虫式 · 第2/2组】第 24/24 次 · 左腿配右手 · 收回吸气",
+              "voice": null,
+              "voiceVolScale": 0.6174999999999999,
+              "voiceOffset": -0.015,
+              "breathPluck": {
+                "direction": "inhale",
+                "isRestPhase": false
+              },
+              "isLastThree": true,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 2,
+              "totalDots": 4,
+              "barProgress": 55,
+              "actionBeatIdx": 190,
+              "phaseGroup": "ex-0-set-2",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": "down",
+                "rep": {
+                  "n": 23,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": "左腿配右手",
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "inhale"
+              },
+              "voiceTokens": null
+            }
+          },
+          {
+            "index": 260,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 99,
+              "time": 261.16,
+              "beatDur": 1,
+              "cueType": "rep",
+              "state": "action",
+              "display": "23 / 24",
+              "tag": "死虫式 (第 2/2 组 · 左腿配右手)",
+              "label": "收回",
+              "breathText": "收回吸气",
+              "srtText": "【死虫式 · 第2/2组】第 24/24 次 · 左腿配右手 · 收回吸气",
+              "voice": null,
+              "voiceVolScale": 0.6174999999999999,
+              "voiceOffset": -0.015,
+              "breathPluck": null,
+              "isLastThree": true,
+              "isSetFinalRep": false,
+              "isCountJumpBeat": false,
+              "dotIdx": 3,
+              "totalDots": 4,
+              "barProgress": 12,
+              "actionBeatIdx": 191,
+              "phaseGroup": "ex-0-set-2",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": "down",
+                "rep": {
+                  "n": 23,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": "左腿配右手",
+                "sideSwitch": false,
+                "done": false,
+                "practice": null,
+                "explain": null,
+                "breath": "inhale"
+              },
+              "voiceTokens": null
+            }
+          },
+          {
+            "index": 261,
+            "event": {
+              "style": "woodblock",
+              "bpm": 60,
+              "setProgress": 99,
+              "time": 262.16,
+              "beatDur": 1.95,
+              "cueType": "rep",
+              "state": "action",
+              "display": "24 / 24",
+              "tag": "【死虫式 · 第2/2组】",
+              "label": "全部完成",
+              "breathText": "自然呼吸",
+              "srtText": "【死虫式 · 第2/2组】两侧各 12 次，全部完成",
+              "voice": "24，全部完成",
+              "voiceVolScale": 1,
+              "voiceOffset": 0,
+              "breathPluck": null,
+              "isLastThree": false,
+              "isSetFinalRep": true,
+              "isCountJumpBeat": true,
+              "dotIdx": 0,
+              "totalDots": 1,
+              "barProgress": 100,
+              "phaseGroup": "ex-0-set-2",
+              "itemIndex": 0,
+              "view": {
+                "lead": false,
+                "tempo": null,
+                "rep": {
+                  "n": 24,
+                  "of": 24
+                },
+                "secLeft": null,
+                "restTotal": null,
+                "count": null,
+                "side": null,
+                "sideSwitch": false,
+                "done": true,
+                "practice": null,
+                "explain": null,
+                "breath": null
+              },
+              "voiceTokens": [
+                "2",
+                "10_short",
+                "4",
+                "全部完成"
+              ]
+            }
+          }
+        ],
+        "frameSamples": [
+          {
+            "idx": 0,
+            "t": 0.53,
+            "frame": {
+              "mode": "prep",
+              "title": "死虫式",
+              "sub": "1 / 1 · 准备",
+              "big": "",
+              "small": "",
+              "over": "准备",
+              "ring": 0,
+              "breath": null,
+              "phase": "即将开始：死虫式 (2组 · 每组左右交替，每侧 12 次，共 24 次 · 先右腿配左手)",
+              "phaseSec": "",
+              "next": "死虫式 · 第 1 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 0,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 98,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 1,
+            "t": 1.98,
+            "frame": {
+              "mode": "prep",
+              "title": "死虫式",
+              "sub": "1 / 1 · 准备",
+              "big": "3",
+              "small": "",
+              "over": "",
+              "ring": 0,
+              "breath": "inhale",
+              "phase": "收紧核心，倒计时准备",
+              "phaseSec": "",
+              "next": "死虫式 · 第 1 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 0,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 98,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 2,
+            "t": 3.06,
+            "frame": {
+              "mode": "prep",
+              "title": "死虫式",
+              "sub": "1 / 1 · 准备",
+              "big": "2",
+              "small": "",
+              "over": "",
+              "ring": 0,
+              "breath": null,
+              "phase": "收紧核心，倒计时准备",
+              "phaseSec": "",
+              "next": "死虫式 · 第 1 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 0,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 98,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 3,
+            "t": 4.14,
+            "frame": {
+              "mode": "prep",
+              "title": "死虫式",
+              "sub": "1 / 1 · 准备",
+              "big": "1",
+              "small": "",
+              "over": "",
+              "ring": 0,
+              "breath": null,
+              "phase": "收紧核心，倒计时准备",
+              "phaseSec": "",
+              "next": "死虫式 · 第 1 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 0,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 98,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 6,
+            "t": 6.82,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "右腿配左手 · 1 / 1 · 第 1 / 2 组",
+              "big": "0",
+              "small": "/ 24",
+              "over": "",
+              "ring": 0,
+              "breath": "exhale",
+              "phase": "伸出 · 呼气",
+              "phaseSec": "2 秒",
+              "next": "休息 60 秒，然后第 2 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 1,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0.004594180704441043,
+                  "seconds": 98,
+                  "now": true,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 10,
+            "t": 10.82,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "左腿配右手 · 1 / 1 · 第 1 / 2 组",
+              "big": "1",
+              "small": "/ 24",
+              "over": "",
+              "ring": 0.041666666666666664,
+              "breath": "exhale",
+              "phase": "伸出 · 呼气",
+              "phaseSec": "2 秒",
+              "next": "休息 60 秒，然后第 2 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 1,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0.04543134252169474,
+                  "seconds": 98,
+                  "now": true,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 52,
+            "t": 52.82,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "左腿配右手 · 1 / 1 · 第 1 / 2 组",
+              "big": "11",
+              "small": "/ 24",
+              "over": "",
+              "ring": 0.4583333333333333,
+              "breath": "inhale",
+              "phase": "收回 · 吸气",
+              "phaseSec": "2 秒",
+              "next": "休息 60 秒，然后第 2 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 1,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0.4742215416028586,
+                  "seconds": 98,
+                  "now": true,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 102,
+            "t": 102.82,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "1 / 1 · 第 1 / 2 组",
+              "big": "24",
+              "small": "/ 24",
+              "over": "",
+              "ring": 1,
+              "breath": null,
+              "phase": "本组完成",
+              "phaseSec": "",
+              "next": "休息 60 秒，然后第 2 组",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 1,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 0.9846860643185297,
+                  "seconds": 98,
+                  "now": true,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0,
+                  "seconds": 60,
+                  "now": false,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 104,
+            "t": 105.77,
+            "frame": {
+              "mode": "rest",
+              "title": "组间休息",
+              "sub": "1 / 1 · 第 1 组做完了",
+              "big": "59",
+              "small": "秒，共 60 秒",
+              "over": "还剩",
+              "ring": 0.9758333333333336,
+              "breath": null,
+              "phase": "均匀呼吸",
+              "phaseSec": "",
+              "next": "第 2 组",
+              "nextItem": {
+                "name": "死虫式",
+                "detail": "交替每侧 12 次 · 伸 2 秒、收 2 秒",
+                "set": "第 2 / 2 组",
+                "itemIndex": 0
+              },
+              "itemIndex": 0,
+              "stageIndex": 2,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 1,
+                  "seconds": 98,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0.023447606727037325,
+                  "seconds": 60,
+                  "now": true,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 131,
+            "t": 132.77,
+            "frame": {
+              "mode": "rest",
+              "title": "组间休息",
+              "sub": "1 / 1 · 第 1 组做完了",
+              "big": "32",
+              "small": "秒，共 60 秒",
+              "over": "还剩",
+              "ring": 0.525833333333333,
+              "breath": "exhale",
+              "phase": "慢呼气 2 秒",
+              "phaseSec": "",
+              "next": "第 2 组",
+              "nextItem": {
+                "name": "死虫式",
+                "detail": "交替每侧 12 次 · 伸 2 秒、收 2 秒",
+                "set": "第 2 / 2 组",
+                "itemIndex": 0
+              },
+              "itemIndex": 0,
+              "stageIndex": 2,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 1,
+                  "seconds": 98,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 0.460058214747736,
+                  "seconds": 60,
+                  "now": true,
+                  "past": false
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0,
+                  "seconds": 99,
+                  "now": false,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 196,
+            "t": 197.61,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "左腿配右手 · 1 / 1 · 第 2 / 2 组",
+              "big": "7",
+              "small": "/ 24",
+              "over": "",
+              "ring": 0.2916666666666667,
+              "breath": "inhale",
+              "phase": "收回 · 吸气",
+              "phaseSec": "2 秒",
+              "next": "最后一段，做完就练完了",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 3,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 1,
+                  "seconds": 98,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 1,
+                  "seconds": 60,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0.31719616742309625,
+                  "seconds": 99,
+                  "now": true,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 259,
+            "t": 260.61,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "左腿配右手 · 1 / 1 · 第 2 / 2 组",
+              "big": "23",
+              "small": "/ 24",
+              "over": "",
+              "ring": 0.9583333333333334,
+              "breath": "inhale",
+              "phase": "收回 · 吸气",
+              "phaseSec": "2 秒",
+              "next": "最后一段，做完就练完了",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 3,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 1,
+                  "seconds": 98,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 1,
+                  "seconds": 60,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0.9525970751386789,
+                  "seconds": 99,
+                  "now": true,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 260,
+            "t": 261.61,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "左腿配右手 · 1 / 1 · 第 2 / 2 组",
+              "big": "23",
+              "small": "/ 24",
+              "over": "",
+              "ring": 0.9583333333333334,
+              "breath": "inhale",
+              "phase": "收回 · 吸气",
+              "phaseSec": "2 秒",
+              "next": "最后一段，做完就练完了",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 3,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 1,
+                  "seconds": 98,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 1,
+                  "seconds": 60,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0.962682803832577,
+                  "seconds": 99,
+                  "now": true,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          },
+          {
+            "idx": 261,
+            "t": 262.16,
+            "frame": {
+              "mode": "action",
+              "title": "死虫式",
+              "sub": "1 / 1 · 第 2 / 2 组",
+              "big": "24",
+              "small": "/ 24",
+              "over": "",
+              "ring": 1,
+              "breath": null,
+              "phase": "全部完成",
+              "phaseSec": "",
+              "next": "最后一段，做完就练完了",
+              "nextItem": null,
+              "itemIndex": 0,
+              "stageIndex": 3,
+              "segs": [
+                {
+                  "id": "ex-0-set-1",
+                  "label": "第1组",
+                  "rest": false,
+                  "fill": 1,
+                  "seconds": 98,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-rest-1",
+                  "label": "休1",
+                  "rest": true,
+                  "fill": 1,
+                  "seconds": 60,
+                  "now": false,
+                  "past": true
+                },
+                {
+                  "id": "ex-0-set-2",
+                  "label": "第2组",
+                  "rest": false,
+                  "fill": 0.9682299546142211,
+                  "seconds": 99,
+                  "now": true,
+                  "past": false
+                }
+              ]
+            },
+            "motion": null
+          }
+        ],
+        "sessionCheck": {
+          "playedIndices": [
+            102
+          ],
+          "startedAt": "2026-11-24T01:00:00.000Z",
+          "endedAt": "2026-11-24T01:15:00.000Z",
+          "feeling": "正好",
+          "symptoms": {
+            "pain": false,
+            "dizzy": false,
+            "chest": false
+          },
+          "expectedSession": {
+            "schema": "yangxia.session/1",
+            "course": {
+              "id": "c_altfixture",
+              "name": "交替报数格式样例（仅测试）",
+              "source": {
+                "product": "18-39岁-纯徒手版",
+                "week": 1,
+                "day": "A",
+                "plan": "yangxia.plans/1"
+              }
+            },
+            "startedAt": "2026-11-24T01:00:00.000Z",
+            "endedAt": "2026-11-24T01:15:00.000Z",
+            "items": [
+              {
+                "exercise": "dead-bug",
+                "setsPlanned": 2,
+                "setsDone": 1,
+                "skipped": false
+              }
+            ],
+            "feeling": "正好",
+            "symptoms": {
+              "pain": false,
+              "dizzy": false,
+              "chest": false
+            }
+          }
+        }
+      }
     }
   ]
 }

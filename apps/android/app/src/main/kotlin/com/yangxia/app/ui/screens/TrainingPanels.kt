@@ -78,6 +78,7 @@ data class TrainingChrome(
     val onFinish: () -> Unit,
     /** 这一刻正在念（念完、暂停以后不再写"正在念"）。 */
     val narrating: Boolean = false,
+    val manual: (() -> Unit)? = null,
 )
 
 @Composable
@@ -101,7 +102,7 @@ private fun PanelHeader(chip: String, sub: String, title: String, chrome: Traini
             }
             Text(title, color = YangXiaColors.WorkoutInk, fontSize = titleSp.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        LeftClock(chrome.leftText)
+        LeftClock(chrome.leftText, chrome.manual)
         Spacer(Modifier.width(8.dp))
         EndButton(chrome.onFinish)
     }
@@ -120,7 +121,7 @@ private fun Controls(chrome: TrainingChrome, compact: Boolean) {
 private fun LandscapeControls(chrome: TrainingChrome) {
     Column(modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            LeftClock(chrome.leftText)
+            LeftClock(chrome.leftText, chrome.manual)
             EndButton(chrome.onFinish)
         }
         Spacer(Modifier.weight(1f))

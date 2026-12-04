@@ -63,6 +63,12 @@ function block(html: string): { open: number; openEnd: number; close: number; ta
  * 用下标切片拼接，不用 String.replace（避免 $&、$' 被当成替换模式）。
  */
 export function packCourse(html: string, course: unknown, exportedAt: string): { html: string | null; error?: string } {
+  const candidate = course as { source?: { variant?: string }; blocks?: { items?: { exercise?: string }[] }[] } | null;
+  if (candidate?.source?.variant === "low-bar" || candidate?.source?.variant?.startsWith?.("swap-") ||
+      (Array.isArray(candidate?.blocks) && candidate.blocks.some(b => Array.isArray(b?.items) &&
+        b.items.some(i => ["low-bar-row", "a13-bar-row"].includes(i?.exercise ?? ""))))) {
+    return { html: null, error: "这节课需要在现场核对器材，请用新版手机跟练。" };
+  }
   const p = packageInfo(html);
   if (!p.info) return { html: null, error: p.error };
   if (p.info.format !== PACKAGE_FORMAT) return { html: null, error: `编排器的打包格式是「${p.info.format}」，这里只认 ${PACKAGE_FORMAT}` };

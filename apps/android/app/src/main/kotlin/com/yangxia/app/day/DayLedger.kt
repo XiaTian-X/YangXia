@@ -129,6 +129,8 @@ data class DayAnswers(
     val conditions: Map<Int, Boolean> = emptyMap(),
     val fall: String? = null,
     val recovered: Set<String> = emptySet(),
+    // 仅这次界面有效。切换场地、退出页面或取消任一条件后，等待中的开练也失效。
+    val equipment: (() -> List<String>)? = null,
 )
 
 internal suspend fun DayRules.openEvent(
@@ -136,6 +138,13 @@ internal suspend fun DayRules.openEvent(
 ): DayEvent {
     check(view.identity == a.identity && view.profileId == course.profileId && a.safetyChecked) { "请重新核对当天情况" }
     val env = checkEnvelope(course, rows)
+    val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
+    if (course.variant == "low-bar") {
+        val move = if (view.spec.age == "a13") "a13-bar-row" else "low-bar-row"
+        val rule = view.spec.bars.singleOrNull { it.kind == "low" && it.move == move }
+        check(rule != null && rule.source.isNotBlank() && rule.checks == gear) { "低杠条件已变化，请刷新" }
+    }
+    check(gear.isEmpty() || a.equipment?.invoke() == gear) { "请逐项核对本次器材" }
     val conditions = env.checks.filter { it.kind == "condition" }
     check(conditions.withIndex().all { (i,q) -> a.conditions[i] != null && !q.blocks(a.conditions[i]) }) { "先核对每项练前条件" }
     check(a.fall == null) { "今天先不练" }
@@ -148,6 +157,7 @@ internal suspend fun DayRules.openEvent(
     check(state.pendingIds.isEmpty()) { "还有安全问题待补完" }
     check(state.recoveries.map { it.id }.toSet() == a.recovered) { "请重新核对病后恢复要求" }
     return DayEvent(view.date, decision = decisionOf(course.variant), recoveredIds = a.recovered.toList().ifEmpty { null },
+        equipmentChecked = true.takeIf { gear.isNotEmpty() },
         courseRecordId = course.courseRecordId, batchId = course.batchId, variant = course.variant, half = course.half,
         part = course.part, parts = course.parts).also { check(state, it) }
 }

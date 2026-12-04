@@ -4,7 +4,7 @@
 // 排除已知互斥组合：不设直接进入的成品没有稳定期第 1 轮；减量段第 1 轮只在跨年龄段换版、
 // 上一个年龄段能得出减量结论时才有。
 import type { ExportInput, PlansData, PlanRow, ProductPlan, RulesData } from "../src/plan.ts";
-import { addOnDefs, allowedLevels, dayRows, maxWeek, stableParam, startLevel } from "../src/plan.ts";
+import { addOnDefs, allowedLevels, dayRows, maxWeek, mayOmitRow, planDays, stableParam, startLevel } from "../src/plan.ts";
 import { checkCourse } from "../src/check.ts";
 import type { exportCourse } from "../src/plan.ts";
 import type { Manifest } from "../src/manifest.ts";
@@ -101,7 +101,8 @@ export function expectsCourse(c: SweepCase): boolean {
   const plan = plans.products[c.product];
   const rows = dayRows(plan, rules, profile, c.type, week, day);
   return rows.some((row) => {
-    if (!row.export.ok || row.trim.kind === "skip" || row.trim.kind === "add-if-time") return false;
+    if (row.trim.kind === "skip" || row.trim.kind === "add-if-time") return false;
+    if (!row.export.ok && !(row.alternate && row.export.reason === "需交替报数")) return false;
     if (row.trim.kind === "rotate") {
       const { group, unit } = row.trim;
       const members = rows.filter((x) => x.trim.kind === "rotate" && x.trim.group === group);
@@ -109,8 +110,9 @@ export function expectsCourse(c: SweepCase): boolean {
       const selected = c.input.picks?.[group] ?? members[turn % members.length].moves[0];
       if (row.moves[0] !== selected) return false;
     }
-    const move = (profile.choices as string[]).find((m) => row.moves.includes(m)) ?? row.moves[0];
-    if (move.startsWith("（")) return false;
+    const move = (profile.choices as string[]).find((m) => row.moves.includes(m) ||
+      (m === "no-row-support" && mayOmitRow(plan, row))) ?? row.moves[0];
+    if (move === "no-row-support" || move === "a13-bar-row" || move.startsWith("（")) return false;
     const ladder = row.levels && plan.ladders[move];
     if (!ladder) return true;
     const level = profile.progress?.[move]?.level ?? startLevel(ladder);
@@ -157,7 +159,7 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
         if (type === "减量" && round === 1 && !reducedFirstRound(rules, p.age)) continue;
         const canTrain = trained && !stable && p.rows.some((r) => r.segments.includes(type) && r.weeks.includes(1) && r.export.ok);
         for (let week = 1; week <= last; week++) {
-          for (const day of p.segments[type].days) {
+          for (const day of planDays(p, type, week)) {
             for (const side of [true, false]) {
               const key = `${name}|${type}|第${round}轮|第${week}周|${day}日|${side ? "正文一边" : "另一边"}`;
               const base = () => makeProfile(src, name, p, type, round, week, side);
@@ -187,7 +189,10 @@ export function* sweepCases(src: SweepSource): Generator<SweepCase> {
               // 从起始期升上来的稳定期（第 2 轮）：起始期过了培训期的人照"培训期之后"的播放设置；直接进入的人没有过培训期
               if (stable && trained && round === 2) yield one("培训期之后", base(), { training: { keep: false, group: "after" } });
               if (rows.some((r) => r.trim.kind === "rotate" && r.trim.unit === "session")) yield one("轮换第 2 次", base(), { sessionsDone: 1 });
-              const here = options.filter((o) => rows.some((r) => r.trim.kind === "choose" && r.moves.includes(o)));
+              // 低杠单独核对。旧档低杠回退由专项测试覆盖。只在当天真有划船时试无支撑选项。
+              const here = options.filter((o) => o !== "a13-bar-row" &&
+                rows.some((r) => r.trim.kind === "choose" && r.moves.includes(o)));
+              if (rows.some((r) => mayOmitRow(p, r))) here.push("no-row-support");
               for (const o of here) yield one(`选项 ${o}`, { ...base(), choices: [o, ...options.filter((x) => x !== o)] });
               const seen = new Set<string>();
               for (const r of rows) {

@@ -4,6 +4,7 @@ import { FEELS, type Course, type ItemNote } from "@yangxia/course-core";
 import { useEffect, useRef } from "preact/hooks";
 import { unitsOf } from "../live/view.ts";
 import { download, sessionRecord, type Feeling } from "../export/exporters.ts";
+import { ManualCounter } from "./ManualAlternate.tsx";
 import { Check, Share, Warn } from "./icons.tsx";
 
 /** 一次跟练：练的是哪份课程（开始时的快照）、开始结束时间、有没有练完、每个动作实际完成了几组（核心库 setsDoneFromPlayed 算）。 */
@@ -79,7 +80,10 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
           <Check size={28} color="var(--accent)" />
         </div>
         <div>
-          <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{session.completed ? "练完了" : "这次先练到这里"}</h1>
+          <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{session.completed ? (session.course.coaching?.manualAlternate ? "自动跟练已结束" : "练完了") : "这次先练到这里"}</h1>
+          {session.course.coaching?.manualAlternate && <p>这里只统计自动跟练部分。手动肩点不写进记录，做过的不用重复。</p>}
+          {session.completed && !anySymptom && session.course.coaching?.manualAlternate?.at === rows.length &&
+            <ManualCounter course={session.course} paused={false} finished />}
           <div class="eyebrow" style={{ fontSize: 14, marginTop: 2 }}>{src.day ? `第 ${src.week} 周 · ${src.day} 日` : session.course.name}</div>
         </div>
         <div class="stats">

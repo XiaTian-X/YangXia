@@ -11,6 +11,7 @@ import { createAuthMiddleware } from "./auth/middleware.ts";
 import type { AuthActor } from "./auth/permissions.ts";
 import type { ServerContext } from "./context.ts";
 import { AppError } from "./db/lock.ts";
+import { registerHandoverRoutes } from "./routes/handover.ts";
 import { registerAgentRoutes } from "./routes/agent.ts";
 import { registerProtectedAuthRoutes, registerPublicAuthRoutes } from "./routes/auth.ts";
 import { registerMobileRoutes } from "./routes/mobile.ts";
@@ -131,6 +132,7 @@ export function createApp(ctx: ServerContext): Hono {
 
   registerProtectedAuthRoutes(dynamicAuthed, ctx);
   registerProfileRoutes(dynamicAuthed, ctx);
+  registerHandoverRoutes(dynamicAuthed, ctx);
   registerMobileRoutes(dynamicAuthed, ctx);
   registerTemplateRoutes(dynamicAuthed, ctx);
   registerOpsRoutes(dynamicAuthed, ctx);

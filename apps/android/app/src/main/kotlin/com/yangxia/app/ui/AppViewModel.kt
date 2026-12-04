@@ -42,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -82,6 +83,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun navigate(next: AppScreen) {
         if (_screen.value != next) visit++
+        if (next != AppScreen.SUMMARY) _gripPrompt.value = null
         _screen.value = next
     }
 
@@ -114,6 +116,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _summarySetsDone = MutableStateFlow<List<Int>>(emptyList())
     val summarySetsDone: StateFlow<List<Int>> = _summarySetsDone.asStateFlow()
+    private var gripStopId: String? = null
+    private val _gripPrompt = MutableStateFlow<GripPrompt?>(null)
+    val gripPrompt = _gripPrompt.asStateFlow()
 
     /** 这节课练完页能标"当场退回"的动作（服务端给的；null 是没给）。 */
     private val _revertibleItems = MutableStateFlow<Set<Int>?>(null)
@@ -222,6 +227,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun recordSymptom(label: String) {
+        _gripPrompt.value = null
         val v = dayScreen.value.view?.takeIf { it.profileId == workoutState.value.profileId } ?: return
         val symptom = Symptoms(label == "疼痛", label == "头晕", label == "胸闷")
         saveDay(v, DayEvent(v.date, symptom, decision = "今天不练"))
@@ -273,6 +279,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     showUpgrade(min)
                 }
             }
+        }
+        viewModelScope.launch {
+            combine(dayScreen, courses, gripPrompt) { day, rows, prompt -> Triple(day.view, rows, prompt) }
+                .collectLatest { (view, rows, prompt) ->
+                    if (prompt == null) return@collectLatest
+                    if (view == null || gripRemainder(workoutState.value, view, rows) != prompt.guide) {
+                        _gripPrompt.compareAndSet(prompt, null)
+                        return@collectLatest
+                    }
+                    while (true) {
+                        val date = runCatching {
+                            view.cache.profileDate(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+                        }.getOrNull()
+                        if (date != view.date) {
+                            _gripPrompt.compareAndSet(prompt, null)
+                            break
+                        }
+                        delay(1_000)
+                    }
+                }
         }
         viewModelScope.launch {
             workoutState.collect { st ->
@@ -802,7 +828,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         !switchingProfile && _creds.value != null && !pendingLost && _screen.value == AppScreen.TODAY && !inWorkout()
                 }) { id ->
                     RelaxTimerService.stop(getApplication())
-                    WorkoutPlaybackBus.startWorkout(getApplication(), payload.copy(startEventId = id, gripText = grip))
+                    WorkoutPlaybackBus.startWorkout(getApplication(), payload.copy(startEventId = id, gripText = grip, gear = envelope.checks.filter { it.kind == "gear" }.map { it.ask }))
                     navigate(AppScreen.WORKOUT)
                 }
             }.onFailure { e ->
@@ -827,6 +853,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         WorkoutPlaybackBus.stopAndFinish(getApplication())
     }
 
+    fun stopForGrip() {
+        val st = workoutState.value
+        if (st.status != WorkoutPhaseStatus.PAUSED || st.startEventId.isBlank() || st.remainingGripText() == null) return
+        gripStopId = st.startEventId
+        finishWorkoutEarly()
+    }
+
+    private suspend fun currentGrip(): GripRemainder? {
+        val st = workoutState.value
+        if (gripStopId != st.startEventId || pendingLost || pendingUpgrade != null) return null
+        return runCatching {
+            if (storedPid() != st.profileId) return null
+            val rows = repo.db.courseDao().listByProfile(st.profileId)
+            gripRemainder(st, repo.requireDay(st.profileId), rows)
+        }.getOrNull()
+    }
+
+    fun closeGrip() { _gripPrompt.value = null }
+
+    /** 每轮开始前重读日期、有效课程和当天限制。网络补回或切页期间不能恢复已关闭的卡。 */
+    fun advanceGrip(prompt: GripPrompt) {
+        viewModelScope.launch {
+            val valid = currentGrip() == prompt.guide
+            if (_gripPrompt.value != prompt || _screen.value != AppScreen.SUMMARY) return@launch
+            _gripPrompt.value = if (valid && prompt.index < prompt.guide.rounds.size) prompt.copy(index = prompt.index + 1) else null
+        }
+    }
+
     private suspend fun prepareSummaryAndShow() {
         val st = workoutState.value
         val course = st.course ?: return
@@ -834,10 +888,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val sets = runCatching {
             val cJson = st.courseJson.ifBlank { repo.json.encodeToString(CourseDto.serializer(), course) }
             val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
-            repo.quickJsProvider.computeSetsDone(cJson, tJson, st.playedEventIndices)
+            repo.quickJsProvider.computeSetsDone(cJson, tJson,
+                if (gripStopId == st.startEventId) st.finishedBeforeSwitch() else st.playedEventIndices)
         }.getOrElse { course.allItems().map { 0 } }
         _summarySetsDone.value = sets
+        val guide = currentGrip()
+        if (_screen.value != AppScreen.WORKOUT || workoutState.value.startEventId != st.startEventId) return
         navigate(AppScreen.SUMMARY)
+        _gripPrompt.value = guide?.let { GripPrompt(it) }
     }
 
     /** 练完保存：完成组数照实际播放过的算（不手改）；perItem 是每个动作的感受、还能做几下、当场退回。 */
@@ -856,7 +914,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val cJson = st.courseJson.ifBlank { repo.json.encodeToString(CourseDto.serializer(), course) }
                 val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
-                val completed = !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && symptoms.isEmpty() &&
+                val adjusted = gripStopId == st.startEventId
+                val completed = !adjusted && !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && symptoms.isEmpty() &&
                     _summarySetsDone.value == course.plannedPerItem().map { it.first }
                 val report = repo.enqueueAndSyncSession(
                     startEventId = st.startEventId.takeIf { it.isNotBlank() },
@@ -866,7 +925,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     courseSnapshotHash = st.courseSnapshotHash,
                     courseJson = cJson,
                     timelineJson = tJson,
-                    playedIndices = st.playedEventIndices,
+                    playedIndices = if (adjusted) st.finishedBeforeSwitch() else st.playedEventIndices,
+                    adjusted = adjusted,
                     startedAtIso = st.startedAtIso.ifBlank { Instant.now().toString() },
                     endedAtIso = Instant.now().toString(),
                     symptoms = symptoms,

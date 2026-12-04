@@ -38,6 +38,8 @@ const MOBILE_BOUND_WHITELIST: { method: string; pattern: RegExp }[] = [
   { method: "POST", pattern: /^\/api\/mobile\/day-events$/ },
   { method: "PATCH", pattern: /^\/api\/mobile\/playback$/ },
   // 有记录的确认、撤回（S1b）：只能是本人那一份，由 consentActor 按会话认
+  { method: "GET", pattern: /^\/api\/mobile\/change-notice$/ },
+  { method: "POST", pattern: /^\/api\/mobile\/change-notice$/ },
   { method: "GET", pattern: /^\/api\/mobile\/consents$/ },
   { method: "POST", pattern: /^\/api\/mobile\/consents$/ },
   { method: "POST", pattern: /^\/api\/mobile\/withdraw$/ },
@@ -92,12 +94,17 @@ export function assertProfileAccess(
   actor: AuthActor,
   profileId: string,
   action: ProfileAction,
+  duringHandover = false,
 ): ProfileRowMeta {
   const row = db.prepare("SELECT * FROM profiles WHERE id = ?").get(profileId) as ProfileRowMeta | undefined;
   if (!row || !canPerformOnProfile(actor, row, action)) {
     // 对无权访问的独立档案不泄露存在性（统一 403/404，这里对越权返回 403 便于明确区分权限）
     if (!row) throw new AppError(404, "PROFILE_NOT_FOUND", "找不到对应档案");
     throw new AppError(403, "FORBIDDEN", "没有权限对该档案执行此操作");
+  }
+  if (row.adult_pending && actor.sessionKind!=="web") throw new AppError(409,"ADULT_CHANGE_REQUIRED","请先在网页完成成年换版或撤回");
+  if (row.adult_pending && !duringHandover && action !== "read_basic" && action !== "read_detail") {
+    throw new AppError(409,"ADULT_CHANGE_REQUIRED","交接已完成。请先在评估与复盘中由本人完成成人换版。");
   }
   return row;
 }

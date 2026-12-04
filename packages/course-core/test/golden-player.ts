@@ -382,6 +382,15 @@ export function buildGoldenFixture(): GoldenFixtureFile {
       userPatch: { voiceBake: false },
       extraSampleIdx: stateIdx,
     }),
+    buildCase("alternate-legs", "左右交替，收回后报总次数，最后一侧收回后才完成本组", loadCourseFixture("alternating.json"), clips, {
+      userPatch: { countTiming: "on-rep" },
+      extraSampleIdx: ({ timeline: t }) => [
+        t.events.findIndex(e => e.view.side === "右腿配左手"),
+        t.events.findIndex(e => e.view.side === "左腿配右手"),
+        t.events.findIndex(e => e.isSetFinalRep),
+      ],
+      sessionInput: { playedIndices: ({ timeline: t }) => [t.events.findIndex(e => e.isSetFinalRep)] },
+    }),
   ];
 
   return {

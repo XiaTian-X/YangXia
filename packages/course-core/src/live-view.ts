@@ -78,6 +78,7 @@ function tempoSeconds(item: CourseItem | undefined, tempo: TimelineEvent["view"]
 function tempoText(item: CourseItem): string {
   const tp = item.tempo;
   if (item.mode === "timed" || !tp) return `${item.duration ?? ""} 秒`;
+  if (item.mode === "alternating") return `交替每侧 ${item.reps} 次 · 伸 ${tp.up} 秒、收 ${tp.down} 秒`;
   const parts = tp.start === "down" ? [`下 ${tp.down} 秒`, tp.bottom ? `停 ${tp.bottom} 秒` : "", `起 ${tp.up} 秒`] : [`起 ${tp.up} 秒`, tp.top ? `停 ${tp.top} 秒` : "", `下 ${tp.down} 秒`];
   return `${item.reps ?? ""} 次 · ${parts.filter(Boolean).join("、")}`;
 }
@@ -192,7 +193,8 @@ export function liveFrame(course: Course, tl: Timeline, idx: number, t: number):
   } else {
     const r = ev.view.rep?.n ?? 0;
     const n = ev.view.rep?.of ?? item?.reps ?? 0;
-    frame.sub = `${head} · 第 ${info.set} / ${total} ${unit}${side ? ` · ${side}` : ""}`;
+    const group = `${head} · 第 ${info.set} / ${total} ${unit}`;
+    frame.sub = item?.alternate && side ? `${side} · ${group}` : group + (side ? ` · ${side}` : "");
     frame.big = String(r);
     frame.small = `/ ${n}`;
     frame.ring = n ? Math.min(1, r / n) : 0;

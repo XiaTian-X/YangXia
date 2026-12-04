@@ -533,7 +533,9 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                           <button key={o.value} type="button" class="opt" style={{ minHeight: "64px", flexDirection: "row", alignItems: "center", gap: "12px" }} aria-pressed={idx >= 0}
                             onClick={() => setChoices((cur) => (idx >= 0 ? cur.filter((x) => x !== o.value) : [...cur, o.value]))}>
                             <span class={idx >= 0 ? "badge" : "tag"}>{idx >= 0 ? `第 ${idx + 1} 选` : "未选"}</span>
-                            <span class="stack" style={{ gap: "0" }}><span class="t">{o.name}</span><span class="s">{o.exportable ? "能导出成跟练" : "不能导出成跟练，照成品原文做"}</span></span>
+                            <span class="stack" style={{ gap: "0" }}><span class="t">{o.name}</span><span class="s">{o.value === "no-row-support" ? "其余项目照常，不补量" :
+                              o.value === "a13-bar-row" ? "只在新版手机逐次核对后可选。原课按无杠安排" :
+                              o.exportable ? "能导出成跟练" : "不能导出成跟练，照成品原文做"}</span></span>
                           </button>
                         );
                       })}

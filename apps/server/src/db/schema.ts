@@ -355,4 +355,16 @@ CREATE UNIQUE INDEX idx_session_start_event ON workout_sessions(profile_id, star
   WHERE start_event_id IS NOT NULL;
 `,
   },
+  {
+    version: 8,
+    name: "008_adult_handover",
+    sql: `
+ALTER TABLE profiles ADD COLUMN adult_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_threads ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE ownership_receipts (id TEXT PRIMARY KEY, profile_id TEXT UNIQUE, former TEXT, owner TEXT);
+CREATE TRIGGER forget_deleted_owner AFTER DELETE ON profiles BEGIN
+  UPDATE ownership_receipts SET profile_id=NULL,former=NULL,owner=NULL WHERE profile_id=OLD.id;
+END;
+`,
+  },
 ];

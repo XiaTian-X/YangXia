@@ -34,7 +34,7 @@ const noon = (d: string) => new Date(`${d}T04:00:00.000Z`); // 上海时间中�
 
 const FAM: Record<string, Obj> = {
   home: { stage: "18–39 岁", age: "a18", venue: "home", product: "18-39岁-居家版", birth: "1995-05", body: "不记", conditions: { 高血压: false, 没地方跳: false }, choices: ["table-row"], habits: { 散步: 5, 冥想: 5 } },
-  a40: { stage: "40–64 岁", age: "a40", venue: "home", product: "40-64岁-居家版", birth: "1975-05", body: "不记", conditions: { 高血压: false, 没地方跳: false }, choices: ["table-row"], habits: { 散步: 5, 冥想: 5 } },
+  a40: { entry: { "prereqs.checkup": true, "prereqs.bpOk": true }, stage: "40–64 岁", age: "a40", venue: "home", product: "40-64岁-居家版", birth: "1975-05", body: "不记", conditions: { 高血压: false, 没地方跳: false }, choices: ["table-row"], habits: { 散步: 5, 冥想: 5 } },
   gym: { stage: "18–39 岁", age: "a18", venue: "gym", product: "18-39岁-健身房版", birth: "1995-05", body: "不记", conditions: { 高血压: false }, habits: { 散步: 5, 冥想: 5 } },
   a13: { stage: "初中", age: "a13", venue: "bw", product: "13-17岁-纯徒手版", school: { stage: "初中", entry: 2024 }, conditions: { 家长在旁边: true }, choices: ["table-row"], habits: { 动够60分钟: 5, 按时上床: 5 } },
   a06: { stage: "小学", age: "a06", venue: "play", product: "6-12岁-户外与游戏版（家长版）", school: { stage: "小学", entry: 2022 }, habits: { 动够60分钟: 5, 按时上床: 5, 视屏少于2小时: 5 }, rv: { sickDays: 0 } },
@@ -280,26 +280,32 @@ describe("开下一段：前提、被拒、日期", () => {
   });
 });
 
-describe("开下一段：第一版不支持的", () => {
+describe("开下一段：触发换版和病后重来", () => {
   it("真实模板：段末之后做了换场地的触发评估 → 换成品；稳定期断了超过 56 天 → 回起始期；满一年复筛照常开", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
     const { bundle, now, endDate } = flow(t, "home");
     const sw = { name: `评估/${endDate}-触发.json`, raw: { schema: ASSESS_FORMAT, date: endDate, kind: "触发", reasons: ["换场地"], product: "18-39岁-健身房版", conclusion: {} } };
     const r = nextSegmentOptions({ ...bundle, assessments: [...bundle.assessments, sw] }, t, { now });
-    expect(r.status).toBe("unsupported");
-    expect(r.unsupported?.kind).toBe("换成品");
+    expect(r.options[0].id).toBe("switch-product");
+    expect(r.options[0].entry.product).toBe(sw.raw.product);
     const back = { name: `评估/${endDate}-触发.json`, raw: { schema: ASSESS_FORMAT, date: endDate, kind: "触发", reasons: ["回起始期"], conclusion: {} } };
-    expect(nextSegmentOptions({ ...bundle, assessments: [...bundle.assessments, back] }, t, { now }).unsupported?.kind).toBe("回起始期的触发");
+    const returned = nextSegmentOptions({...bundle,assessments:[...bundle.assessments,back]},t,{now});
+    expect(returned.options.some(o=>o.id==="trigger-return")).toBe(false);
     const yearly = { name: `评估/${endDate}-触发.json`, raw: { schema: ASSESS_FORMAT, date: endDate, kind: "触发", reasons: ["满一年"], conclusion: {} } };
     expect(nextSegmentOptions({ ...bundle, assessments: [...bundle.assessments, yearly] }, t, { now }).unsupported).toBeNull();
     const st = flow(t, "home", { stable: true });
     const gone = nextSegmentOptions(st.bundle, t, { now: noon(day(84 + 70)) });
-    expect(gone.status).toBe("unsupported");
-    expect(gone.unsupported?.reason).toMatch(/断了/);
+    expect(gone.status).toBe("needAssessment");
+    expect(gone.message).toMatch(/断了/);
+    const comeback = day(84 + 70);
+    st.bundle.assessments.push({name:`评估/${comeback}-触发.json`,raw:{schema:ASSESS_FORMAT,date:comeback,kind:"触发",reasons:["中断"],conclusion:{}}});
+    const opened = openNextSegment(st.bundle,t,{now:noon(comeback),start:comeback,optionId:"trigger-return"});
+    if ("error" in opened) throw new Error(opened.error);
+    expect(opened.profile.segments.at(-1)).toMatchObject({week:1,product:FAM.home.product,type:"标准"});
   });
 
-  it("真实模板：6–12 岁段末照常给再跑一段；生病超过 7 天（不评重来）不支持", async () => {
+  it("真实模板：6–12 岁段末照常给再跑一段；生病超过 7 天（不评重来）需触发评估", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
     const f = flow(t, "a06");
@@ -310,10 +316,15 @@ describe("开下一段：第一版不支持的", () => {
     const w = openNextSegment(f.bundle, t, { optionId: "repeat-standard", start: day(28), now: f.now });
     if ("error" in w) throw new Error(w.error);
     expect(errs({ ...f.bundle, profile: w.profile }, t, f.now)).toEqual([]);
-    const sick = flow(t, "a06", { review: (k) => (k === 2 ? { sickDays: 8 } : {}) });
+    const sick = flow(t, "a06", { review: (k) => (k <= 2 ? { sickDays: 4 } : {}) });
     const r2 = nextSegmentOptions(sick.bundle, t, { now: sick.now });
     expect(r2.basis?.result).toBe("不评重来");
-    expect(r2.status).toBe("unsupported");
+    expect(r2.status).toBe("needAssessment");
+    sick.bundle.assessments.push({name:`评估/${sick.endDate}-触发.json`,raw:{schema:ASSESS_FORMAT,date:sick.endDate,kind:"触发",reasons:["生病"],conclusion:{}}});
+    const opened = openNextSegment(sick.bundle,t,{now:sick.now,start:day(28),optionId:"child-restart"});
+    if ("error" in opened) throw new Error(opened.error);
+    expect(opened.profile.segments.at(-1).restart).toContain("触发");
+    expect(errs({...sick.bundle,profile:opened.profile},t,sick.now)).toEqual([]);
   });
 });
 
@@ -493,4 +504,30 @@ describe("当天状态影响开段", () => {
       expect(profileDayState({ ...bundle, assessments: [candidate] }, t, day(13)).fallIds).toContain("first");
     }
   });
+});
+
+it("成人首次进稳定期由段末表单记录目标，进食困扰只能保持时不记录细节",async()=>{
+  if (!(await templatesDir())) return;
+  const t=await loadTemplates();
+  const {bundle,now,endDate}=flow(t,"home",{extra:{body:"记",bodyLog:[{date:day(0),body:"记"}]}});
+  bundle.assessments[0]=record(bundle,t,"入门",day(0),{base:0,"body.height":170,"body.weight":73,"body.waist":90});
+  for (const eatingCheck of ["问过","只能保持"]) {
+    bundle.assessments[1]=record(bundle,t,"段末",endDate,{goal:"减脂",eatingCheck,"body.weight":73,"body.waist":90});
+    expect(bundle.assessments[1].raw).toMatchObject({eatingCheck,goal:eatingCheck==="问过"?"减脂":"保持"});
+    const opened=openNextSegment(bundle,t,{optionId:"enter-stable",start:day(28),now});
+    if ("error" in opened) throw new Error(JSON.stringify(opened.issues));
+    expect(opened.profile.segments.at(-1).goal??"保持").toBe(eatingCheck==="问过"?"减脂":"保持");
+  }
+});
+
+it("同一年龄段初中升高中，新段重算上床时间并保留入学资料",async()=>{
+  if (!(await templatesDir())) return;
+  const t=await loadTemplates();
+  const off=Math.round((Date.parse("2026-08-04")-Date.parse(day(0)))/86400000);
+  const {bundle,now}=flow(t,"a13",{off,extra:{school:{stage:"初中",entry:2023},wake:"07:00"}});
+  const opened=openNextSegment(bundle,t,{optionId:"repeat-standard",start:day(off+28),now});
+  if ("error" in opened) throw new Error(JSON.stringify(opened));
+  expect(opened.profile.stage).toBe("高中");
+  expect(opened.profile.bedtime).toMatch(/^\d\d:\d\d$/);
+  expect(opened.profile.school).toEqual(bundle.profile.school);
 });

@@ -83,7 +83,7 @@ describe("培训期判定（模板 training.order 五条）", () => {
 });
 
 describe("快照之外的互斥档案反例", () => {
-  it("健身房减量首周无课不能开培训，青少年和长者首周不能凭空使用培训后的提示", async () => {
+  it("健身房减量首周按已有培训经历可选择培训，青少年和长者首周不能凭空使用培训后的提示", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
     for (const age of ["18-39", "40-64"]) {
@@ -91,8 +91,8 @@ describe("快照之外的互斥档案反例", () => {
       const segs = [1, 2, 3, 4].map((week) => ({ n: 1, type: "标准", week, start: day(7 * (week - 1)), product, training: false }));
       segs.push({ n: 2, type: "减量", week: 1, start: day(28), product, training: true });
       const ctx = ctxOf(t, profile(segs, { venue: "gym", age: age === "18-39" ? "a18" : "a40" }), { assessments: [entry(2)] });
-      expect(trainingRule(ctx, 1).result).toBe("none");
-      expect(trainingIssues(ctx).some((i) => i.path.includes("segments[4]") && i.message.includes("没有培训期"))).toBe(true);
+      expect(trainingRule(ctx, 1).result).toBe("choose");
+      expect(trainingIssues(ctx).some((i) => i.path.includes("segments[4]") && i.message.includes("没有培训期"))).toBe(false);
     }
     for (const product of [CHAIR, "13-17岁-纯徒手版"]) {
       const p = profile([{ n: 1, type: "标准", week: 1, start: day(0), product, training: true }]);

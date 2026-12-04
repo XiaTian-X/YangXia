@@ -23,6 +23,10 @@ const exerciseIds = new Set(courses.flatMap((c) => c.blocks.flatMap((b) => b.ite
 for (const name of PLAN_PRODUCTS) {
   const p = plans.products[name];
   for (const r of p.rows) r.moves.forEach((mv) => exerciseIds.add(mv));
+  for (const v of rules.readiness?.byProduct[name]?.variants ?? []) {
+    if (v.move) exerciseIds.add(v.move);
+    if (v.to) exerciseIds.add(v.to);
+  }
   for (const l of Object.values(p.ladders).flat()) exerciseIds.add(l.exercise);
 }
 const planQuotes = (name: string) => (PLAN_PRODUCTS.includes(name) ? plans.products[name].rows.flatMap((r) =>

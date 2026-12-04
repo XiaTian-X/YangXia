@@ -12,10 +12,16 @@ export interface Tempo {
   bottom?: number;
 }
 
+/** 每侧做 reps 次，每做完一侧就换边。按伸出去的腿标记先后。 */
+export interface Alternate {
+  first: "leftLeg" | "rightLeg";
+}
+
 export interface CourseItem {
   exercise: string;
   name: string;
-  mode: "reps" | "timed";
+  mode: "reps" | "timed" | "alternating";
+  alternate?: Alternate;
   sets?: number;
   reps?: number;
   duration?: number;
@@ -87,7 +93,22 @@ export interface Course {
 /** 呼吸提示的下限："pluck" = 领完以后至少响提示音（"全程"也算满足）。 */
 export type BreathFloor = "pluck";
 
+export interface ManualAlternate {
+  exercise: "shoulder-tap";
+  /** 本部分有多少个自动播放的动作排在手动卡之前。 */
+  at: number;
+  name: string;
+  level: number;
+  sets: number;
+  reps: number;
+  rest: number;
+  cues: CourseCues;
+  quote: string[];
+}
+
 export interface Coaching {
+  /** 本人掌握停顿和换侧。单独提示，不进入播放时间轴或自动完成组数。 */
+  manualAlternate?: ManualAlternate;
   floor?: BreathFloor;
   /** 档案里本人的播放偏好（只记选择）；编排器里优先于本机偏好。培训期的课照模板 breathCue.training 写。 */
   prefs?: Partial<Pick<PlaybackSettings, "breathLead" | "breathAfter" | "countTiming">>;

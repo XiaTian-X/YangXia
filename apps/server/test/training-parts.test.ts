@@ -295,17 +295,17 @@ describe("推进前的证据和已生成的计划单", () => {
     await relogin();
     week = 2;
     const sched = await ok(await call(base + "/schedule"), 200);
-    expect(JSON.stringify(sched.dayPreview.A)).toContain("死虫");
+    expect(JSON.stringify(sched.dayPreview.A)).toContain("平板");
     const sheet = await ok(await call(base + "/plan-sheet", "POST", {}), 201);
-    expect(sheet.contentMd.split("### B 日")[0]).toContain("死虫");
+    expect(sheet.contentMd.split("### B 日")[0]).toContain("平板");
     const second = await ok(await publish(), 201);
-    expect(second.envelope.course.source.picks.A6A7).toBe("dead-bug");
-    const picks = { A6A7: "plank" };
+    expect(second.envelope.course.source.picks.A6A7).toBe("plank");
+    const picks = { A6A7: "dead-bug" };
     const custom = await ok(await call(base + "/schedule/preview", "POST", { day: "A", picks }), 200);
-    expect(JSON.stringify(custom.preview)).toContain("平板");
+    expect(JSON.stringify(custom.preview)).toContain("死虫");
     const selected = await ok(await publish({ picks }), 201);
     expect(selected.envelope.course.source.picks).toEqual(picks);
-    // 自动轮换此刻会选死虫，取课复核仍应保留手选的平板。
+    // 自动轮换此刻会选平板，取课复核仍应保留手选的死虫。
     const today = await ok(await call(`/api/mobile/today?profileId=${created.id}`), 200);
     expect(today.activeCourses).toContainEqual(expect.objectContaining({ id: selected.id }));
   });

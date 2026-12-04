@@ -215,7 +215,7 @@ test("旧档补筛没有默认答案，其他运动只进周汇总，按成品�
     await save.click();
     await expect(save).toHaveCount(0);
     const status = await page.evaluate(async ({ profileId, schema }) => (await fetch("/api/mobile/day-events", {
-      method: "POST", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1", "X-YangXia-Client": "android/3" },
+      method: "POST", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1", "X-YangXia-Client": "android/3", "X-YangXia-Course": "2" },
       body: JSON.stringify({
         profileId, event: {
           schema, id: "swim", date: "2026-11-02",

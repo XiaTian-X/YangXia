@@ -85,7 +85,7 @@ export function progressForm(bundle: ProfileBundle, t: TemplateBundle, opts: { n
     .filter((s) => typeof s.raw?.startedAt === "string")
     .sort((a, b) => (a.raw.startedAt < b.raw.startedAt ? 1 : -1))
     .slice(0, 30)
-    .map((s) => ({ value: s.name, label: `${localDate(new Date(s.raw.startedAt), bundle.timeZone)} · ${s.raw.course?.name ?? "练习记录"}${s.raw.course?.source?.variant ? "（不当加量依据）" : ""}` }));
+    .map((s) => ({ value: s.name, label: `${localDate(new Date(s.raw.startedAt), bundle.timeZone)} · ${s.raw.course?.name ?? "练习记录"}${s.raw.edited || s.raw.course?.source?.variant ? "（不当加量依据）" : ""}` }));
   const reviews = (ss as { n: number; start: string; week: number }[]).filter((x) => bundle.reviewData[reviewDataName(x)])
     .map((x) => ({ value: `复盘/${reviewDataName(x)}`, label: `第 ${x.n} 段第 ${x.week} 周（${x.start} 起）的复盘` }))
     .reverse();

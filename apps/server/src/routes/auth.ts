@@ -161,7 +161,8 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
       | { id: string; username: string; password_hash: string; role: "admin" | "member"; disabled_at: string | null }
       | undefined;
 
-    if (!user || user.disabled_at || !(await verifyPassword(body.password, user.password_hash))) {
+    if (!user || user.disabled_at || !(await verifyPassword(body.password, user.password_hash)) ||
+        ctx.getDb()!==db || !db.prepare("SELECT 1 FROM users WHERE id=? AND password_hash=? AND disabled_at IS NULL").get(user.id,user.password_hash)) {
       ctx.authLimiter.fail(`ip:${ip}`, nowMs);
       ctx.authLimiter.fail(userKey, nowMs);
       throw new AppError(401, "INVALID_CREDENTIALS", "用户名或密码错误");

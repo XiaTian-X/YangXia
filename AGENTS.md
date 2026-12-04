@@ -124,7 +124,7 @@ npm run build:player                                  # 打包核心库 ES2020 �
 npm run build:web                                     # 构建自托管网页排课管理端（apps/web/dist/）
 npm run server                                        # 启动自托管服务端（apps/server/src/index.ts）
 npm run e2e -w @yangxia/web                           # 网页管理端 Playwright E2E（桌面 + 平板，断言 0 外部请求）
-./apps/android/gradlew -p apps/android testDebugUnitTest assembleDebug   # 安卓端 JVM 单测（含 10 组黄金跨端一致性）与 Debug APK 构建
+./apps/android/gradlew -p apps/android testDebugUnitTest assembleDebug   # 安卓端 JVM 单测（含黄金样例跨端一致性）与 Debug APK 构建
 python3 "$(node scripts/templates-path.mjs)/tpl.py" all  # 改了模板后构建和校验
 ```
 
@@ -156,6 +156,6 @@ docs/                  数据约定、编排器功能清单、重构方案、全
 
 离线版停在 `v1.0.0`。当前开发自托管版，保留离线编排器和命令行。自托管阶段 1–6、新手培训期、S0 和 S1 已实施。升级前看[配套版本和迁移说明](docs/双仓独立复审修复方案.md#升级说明)。
 
-- 当天状态、课程变体、其他运动、审核和动作扩充的范围见[安全与适配方案](<docs/安全与适配方案（风险告知、当天状态、库外动作）.md>)第十一节。专业审核依赖实际审核人。单杠只登记为候选，不开放跟练。
+- 当天状态、课程变体、其他运动、审核和动作扩充的范围见[安全与适配方案](<docs/安全与适配方案（风险告知、当天状态、库外动作）.md>)第十一节。AI 可辅助核对，不是专业审核人。低杠和器材替代只在成品允许且手机逐次核对通过时开放，高杠仍为候选。见[动作库扩充方案](docs/动作库扩充方案.md)。
 - 模板工作在独立仓库新开分支。界面改动先出设计稿，安卓真机使用 K60。按本轮要求，复用现有依赖，不启动虚拟机或模拟器，真机测试集中在最后。合并、发版和版本号由用户决定，许可证由用户处理。
 - 涉及旧阶段时，按 v4 方案第九、十一节核对验收条件和需用户决定的事项。设计依据从 [README 文档索引](README.md#文档) 查。当前数据规则见[数据约定](docs/数据约定.md)。

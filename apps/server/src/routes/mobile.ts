@@ -10,6 +10,7 @@ import type { ServerContext } from "../context.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
 import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
 import { AppError } from "../db/lock.ts";
+import { ChangeTarget, changeNotice, confirmChange } from "../domain/change-plan.ts";
 import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
 import { withdrawalsPath } from "../domain/withdraw.ts";
 import { courseRowToEnvelope, submitMobileSessionOp, trainingWeekNow, updatePlaybackOp } from "../domain/profile-ops.ts";
@@ -88,7 +89,7 @@ export function registerMobileRoutes(
   app.get("/api/mobile/profiles", (c) => {
     const actor = c.get("actor");
     const db = ctx.getDb();
-    const rows = listAccessibleProfiles(db, actor);
+    const rows = listAccessibleProfiles(db, actor).filter(p=>!p.adult_pending);
     return c.json({
       profiles: rows.map((r) => {
         const parsed = JSON.parse(r.profile_json) as Record<string, unknown>;
@@ -107,6 +108,20 @@ export function registerMobileRoutes(
         };
       }),
     });
+  });
+
+  // 换版前读取目标成品的告知。手机只能写本人这一条，管理者账号不能在手机代填。
+  app.get("/api/mobile/change-notice", c => {
+    const actor = c.get("actor"), db = ctx.getDb();
+    const meta = assertProfileAccess(db,actor,resolveTargetProfileId(actor,c.req.query("profileId")),"read_basic");
+    return c.json(changeNotice(db,ctx.templates.current(),actor,meta,ctx.now(),c.req.query("product")));
+  });
+  app.post("/api/mobile/change-notice", async c => {
+    const data = ChangeTarget.extend({profileId:z.string().uuid(),kind:z.enum(["健康信息","风险告知"]),seenVersion:z.string().min(1).max(80)}).strict().parse(await c.req.json());
+    const actor = c.get("actor"), db = ctx.getDb(), id = resolveTargetProfileId(actor,data.profileId);
+    assertProfileAccess(db,actor,id,"read_basic");
+    return c.json(confirmChange(db,ctx.templates.current(),actor,id,ctx.now(),data.expectedVersion,data.product,
+      {kind:data.kind,by:"本人",seenVersion:data.seenVersion}));
   });
 
   // 有记录的确认（S1b）：要哪几条、告知全文；在手机上确认本人那一份
@@ -309,9 +324,9 @@ export function registerMobileRoutes(
   });
 
   app.post("/api/mobile/day-events", async (c) => {
-    requireClientVersion(c);
     const actor = c.get("actor");
     const body = z.object({ profileId: z.string().uuid().optional(), event: z.unknown(), offline: z.boolean().default(false) }).strict().parse(await c.req.json());
+    requireClientVersion(c, body.offline);
     const id = resolveTargetProfileId(actor, body.profileId);
     const db = ctx.getDb();
     assertProfileAccess(db, actor, id, "submit_session");

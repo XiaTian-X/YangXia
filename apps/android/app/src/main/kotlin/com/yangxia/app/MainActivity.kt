@@ -16,16 +16,19 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import com.yangxia.app.ui.screens.ReminderDialog
+import com.yangxia.app.ui.screens.equipmentToggle
 import androidx.compose.ui.Modifier
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.yangxia.app.service.WorkoutPlaybackBus
+import com.yangxia.app.day.canPlay
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConnectScreen
@@ -74,9 +77,11 @@ class MainActivity : ComponentActivity() {
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
                 val workoutState by vm.workoutState.collectAsState()
+                val manualSets = rememberSaveable(workoutState.startEventId) { mutableIntStateOf(0) }
                 val motionRawMap by vm.motionRawMap.collectAsState()
                 val motionMetaMap by vm.motionMetaMap.collectAsState()
                 val summarySets by vm.summarySetsDone.collectAsState()
+                val gripPrompt by vm.gripPrompt.collectAsState()
                 val busy by vm.busy.collectAsState()
                 val error by vm.error.collectAsState()
                 val message by vm.message.collectAsState()
@@ -171,7 +176,7 @@ class MainActivity : ComponentActivity() {
                             onSyncPending = { vm.syncPendingNow() },
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
-                            dayActions = com.yangxia.app.ui.screens.DayActions(day, vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse, activeProfile?.profileId in offline, vm::appendSafety),
+                            dayActions = com.yangxia.app.ui.screens.DayActions(day, vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse, activeProfile?.profileId in offline, vm::appendSafety, vm.repo::requireDay),
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
                             onOpenConsent = { vm.openConsent() },
@@ -186,10 +191,12 @@ class MainActivity : ComponentActivity() {
                             state = workoutState,
                             motionRawMap = motionRawMap,
                             motionMetaMap = motionMetaMap,
-                            onTogglePause = { WorkoutPlaybackBus.togglePause(this@MainActivity) },
+                            onTogglePause = equipmentToggle(workoutState),
                             onPrevStage = { WorkoutPlaybackBus.jumpStage(this@MainActivity, -1) },
                             onNextStage = { WorkoutPlaybackBus.jumpStage(this@MainActivity, +1) },
                             onFinish = { vm.finishWorkoutEarly() },
+                            onGripStop = vm::stopForGrip,
+                            manualSets = manualSets,
                         )
 
                         AppScreen.SUMMARY -> {
@@ -199,8 +206,19 @@ class MainActivity : ComponentActivity() {
                                     profileCode = workoutState.profileCode,
                                     course = c,
                                     initialSetsDone = summarySets,
+                                    manualSets = manualSets.takeIf {
+                                        day.view?.profileId == workoutState.profileId && courses.any { row ->
+                                            row.profileId == workoutState.profileId && row.status == "active" &&
+                                                row.courseRecordId == workoutState.courseRecordId &&
+                                                row.snapshotHash == workoutState.courseSnapshotHash &&
+                                                day.view?.canPlay(row, workoutState.startEventId) == true
+                                        }
+                                    },
                                     stopReason = workoutState.stopReason,
                                     gripText = workoutState.remainingGripText(),
+                                    gripPrompt = gripPrompt,
+                                    onAdvanceGrip = vm::advanceGrip,
+                                    onCloseGrip = vm::closeGrip,
                                     onSymptom = vm::recordSymptom,
                                     busy = busy,
                                     elapsedSec = workoutState.plan?.timeline?.let { com.yangxia.app.player.LiveViewMath.playedSeconds(it, workoutState.playedEventIndices) } ?: 0.0,
@@ -221,6 +239,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.SETTINGS -> SettingsScreen(
+                            placeView = day.view?.takeIf { it.profileId == activeProfile?.profileId && it.spec.age in setOf("a13","a18","a40") },
                             serverUrl = vm.repo.tokenStore.getServerUrl(),
                             profileCode = activeProfile?.code,
                             profilePlaybackJson = activeProfile?.playbackJson,
@@ -238,6 +257,13 @@ class MainActivity : ComponentActivity() {
                             onOpenReminders = { openReminders = true },
                             onLogout = { vm.logout() },
                             consent = settingsConsent?.takeIf { it.profileId == activeProfile?.profileId },
+                            changeNotice = {
+                                val account = creds
+                                val target = activeProfile
+                                if (account != null && target != null) {
+                                    com.yangxia.app.ui.screens.ChangeNoticeButton(vm.repo, account, target.profileId, target.code)
+                                }
+                            },
                             onReadConsent = { vm.readConsent() },
                             onMenuConsent = { vm.openMenuConsent() },
                             onWithdraw = { vm.withdraw() },

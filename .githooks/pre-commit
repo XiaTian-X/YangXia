@@ -29,6 +29,7 @@ BLOCK_PATH = [
     (re.compile(r"\.ics$"), "日历文件（训练安排属于个人数据）"),
     (re.compile(r"^data/"), "自托管服务端运行数据目录 data/"),
     (re.compile(r"(^|/)[^/]*-第\d+段-第\d+周-[^/]+日[^/]*\.html$"), "带档案代号的个人课程包"),
+    (re.compile(r"(^|/)ownership/"), "成年档案交接凭据"),
     (re.compile(r"(^|/)(setup-code\.txt|withdrawals\.jsonl|yangxia_backup_passphrase)$"), "初始化口令、撤回记录或备份口令"),
     (re.compile(r"\.(?:(?:sqlite3?|db)(?:-wal|-shm|-journal)?|yxbackup|pre-restore-[^/]+\.bak|restore-[^/]+\.tmp)$"), "数据库、备份或恢复文件"),
     (re.compile(r"^apps/android/(?:.*/)?(?:key|keystore)\.properties$"), "Android 本地签名配置"),

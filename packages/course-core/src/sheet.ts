@@ -7,7 +7,7 @@ import { addDays } from "./date.ts";
 import { bodySheetLines, goalSheetLines, severeObese } from "./goals.ts";
 import { dayContext } from "./day-context.ts";
 import { addOnSheetLines } from "./senior.ts";
-import { currentSegment, exportCourse, maxWeek, planType, ROUND_WEEKS, roundWeek } from "./plan.ts";
+import { currentSegment, exportCourse, maxWeek, planDays, planType, ROUND_WEEKS, roundWeek } from "./plan.ts";
 import { DECLARATION } from "./profile.ts";
 import { progressOn } from "./progress.ts";
 import { followOfPart } from "./split.ts";
@@ -80,7 +80,7 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
     const cardioText = cm ? `这一周做**${cm.mode}**${cm.mode === "稳态" && cm.interval ? "，不做间歇" : ""}${cm.duration ? `，**${cm.duration}**` : ""}（${cm.why}）${cm.duration ? "" : "；时长照成品这一周的写法"}` : "";
     if (p.rows.some(r => r.trim.kind === "rotate")) lines.push("轮换动作按生成时的练习记录和周次列出。新增练习或另选动作后，以重新排的课为准。", "");
     let cardioShown = false;
-    for (const day of p.segments[planType(seg)]?.days ?? []) {
+    for (const day of planDays(p, planType(seg), w)) {
       const r = exportCourse({ plans, rules, manifest, profile, week: w, day, ...dayContext(ctx, w, day) });
       for (const i of r.issues.filter((x) => x.level === "error")) issues.push({ ...i, path: `${day} 日 ${i.path}` });
       lines.push(`### ${day} 日`, "");

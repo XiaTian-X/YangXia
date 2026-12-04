@@ -1,5 +1,7 @@
 // 按训练单导出课程、按训练单和档案进度核对课程。只用 contracts/fixtures/（训练单是离线样例节选），模板仓库不在也会跑。
 import { describe, expect, it } from "vitest";
+import { validateCourse } from "../src/validate.ts";
+import { cardsOfPart, followOfPart } from "../src/split.ts";
 import { buildSheet } from "../src/sheet.ts";
 import { checkCourse } from "../src/check.ts";
 import { baseTempo, checkPlanCourse, exportCourse, isStartCourse } from "../src/plan.ts";
@@ -55,12 +57,14 @@ describe("每份成品、每周每天都能导出，导出的课程按训练单�
 });
 
 describe("导出的内容照训练单", () => {
-  it("18–39 纯徒手第 1 周 A 日：组数、次数下限、休息、起始级；交替动作照成品做", () => {
+  it("18–39 纯徒手第 1 周 A 日：组数、次数下限、休息、起始级和交替顺序", () => {
     const r = ex("18-39岁-纯徒手版", 1, "A");
     const items = r.course!.blocks[0].items;
     expect(items.slice(0, 3).map((i) => [i.exercise, i.sets, i.reps ?? i.duration, i.rest])).toEqual([
       ["squat", 2, 15, 90], ["split-squat", 2, 10, 90], ["glute-bridge", 2, 20, 60]]);
-    expect(r.follow.map((f) => f.name)).toEqual(expect.arrayContaining(["dead-bug"]));
+    expect(items.find(i => i.exercise === "dead-bug")).toMatchObject({
+      mode: "alternating", alternate: { first: "rightLeg" }, reps: 12, sets: 2, rest: 60,
+    });
     // 单腿罗马尼亚硬拉的起始级是"屈髋练习"，照成品做
     expect(r.follow.some((f) => f.name.startsWith("sl-rdl"))).toBe(true);
   });
@@ -95,7 +99,7 @@ describe("条件、器材、轮换、减量段", () => {
     expect(by.plank).toBe(30);
     const b = ex("18-39岁-纯徒手版", 2, "B", { conditions: { 高血压: true } });
     expect(b.course!.blocks[0].items.map((i) => i.exercise)).not.toContain("pike-pushup");
-    expect(b.follow.some((f) => /手撑得高一点/.test(f.reason))).toBe(true);
+    expect(b.follow.some((f) => /手撑得更高/.test(f.reason) && /多做 1 组俯卧撑/.test(f.reason))).toBe(true);
     const c = ex("18-39岁-纯徒手版", 2, "C", { conditions: { 高血压: true } });
     expect(c.notes.join()).toMatch(/本周不做：towel-curl/);
   });
@@ -111,11 +115,64 @@ describe("条件、器材、轮换、减量段", () => {
     const r = ex("13-17岁-纯徒手版", 1, "C", { conditions: { 家长在旁边: false }, choices: ["table-row", "door-row"] });
     expect(r.course!.blocks[0].items[0].exercise).toBe("door-row");
   });
-  it("每周轮换：13–17 岁核心第 1 周平板、第 2 周死虫式（交替动作照成品做）", () => {
+  it("每周轮换：13–17 岁核心第 1 周平板、第 2 周死虫式，先伸左腿", () => {
     expect(ex("13-17岁-纯徒手版", 1, "A").course!.blocks[0].items.map((i) => i.exercise)).toContain("plank");
     const w2 = ex("13-17岁-纯徒手版", 2, "A");
     expect(w2.course!.blocks[0].items.map((i) => i.exercise)).not.toContain("plank");
-    expect(w2.follow.map((f) => f.name)).toContain("dead-bug");
+    const bug = w2.course!.blocks[0].items.find(i => i.exercise === "dead-bug")!;
+    expect(bug).toMatchObject({ mode: "alternating", alternate: { first: "leftLeg" }, reps: 10 });
+    expect(bug.quote.join("")).toContain("右手往头后方、左腿往前");
+  });
+  it("交替动作不套用下放放慢或选做停顿；半量只减组数，改首侧会被拦", () => {
+    const product = "13-17岁-纯徒手版";
+    const r = ex(product, 4, "A", {}, { half: true });
+    const bug = r.course!.blocks[0].items.find(i => i.exercise === "dead-bug")!;
+    expect(bug).toMatchObject({ sets: 2, reps: 10, tempo: { start: "up", up: 2, down: 2 } });
+    expect(bug.tempo!.top).toBeUndefined();
+    bug.alternate!.first = "rightLeg";
+    expect(errors(r.course!, profile(product, 4)).join(" ")).toContain("起始侧");
+  });
+  it("平板肩点按难度和半量给手动卡，不在时间轴动作中。改卡或漏卡都拒绝", () => {
+    const product = "18-39岁-纯徒手版";
+    const r = ex(product, 1, "B", {}, { half: true });
+    const c = r.course!;
+    expect(c.blocks.flatMap(b => b.items).some(i => i.exercise === "shoulder-tap")).toBe(false);
+    const m = c.coaching!.manualAlternate!;
+    expect(m).toMatchObject({ level: 1, name: "平板肩点·跪姿", sets: 1, reps: 10, rest: 60 });
+    expect(m.cues.breath).toContain("停一下");
+    expect(c.blocks[0].items[m.at].exercise).toBe("side-plank");
+    expect(validateCourse(c).course).not.toBeNull();
+    const invalid = clone(c);
+    invalid.coaching!.manualAlternate!.at = 99;
+    expect(validateCourse(invalid).course).toBeNull();
+    m.reps++;
+    expect(errors(c, profile(product)).join(" ")).toContain("手动交替");
+    delete c.coaching!.manualAlternate;
+    expect(errors(c, profile(product)).join(" ")).toContain("手动交替");
+  });
+  it("培训拆课只在肩点所在部分保留手动卡，并按该部分重算位置", () => {
+    const product = "18-39岁-纯徒手版";
+    const local = clone(rules);
+    const code = plans.products[product].code;
+    (local as any).training.byProduct[code].split = { maxMinutes: 1 };
+    const r = ex(product, 1, "B", {}, { rules: local, training: { keep: true, group: "training" } });
+    const withCard = r.parts!.filter(p => p.coaching?.manualAlternate);
+    expect(withCard).toHaveLength(1);
+    const i = r.parts!.indexOf(withCard[0]);
+    expect(r.parts![i + 1].blocks[0].items[0].exercise).toBe("side-plank");
+    expect(withCard[0].coaching!.manualAlternate!.at).toBe(1);
+    expect(followOfPart(r.follow, r.parts!, i).some(x => x.name === "shoulder-tap")).toBe(true);
+    const boundary = { at: r.course!.coaching!.manualAlternate!.at };
+    expect(cardsOfPart([boundary], r.parts!, i + 1)).toEqual([boundary]);
+    expect(followOfPart([{ at: 0 }], r.parts!, 0)).toHaveLength(1);
+    for (const part of r.parts!) expect(validateCourse(part).issues.filter(i => i.level === "error")).toEqual([]);
+  });
+  it.each([["A", "dead-bug"], ["B", "shoulder-tap"]])("降一级少一组的 %s 日不沿用原交替项", (day, move) => {
+    const result = ex("13-17岁-纯徒手版", 2, day, {}, { variant: "lower" });
+    expect(result.issues.filter(i => i.level === "error")).toEqual([]);
+    expect(result.follow.find(f => f.name === move)?.reason).toContain("没有可以确定的降级或组数");
+    expect(result.course?.blocks.flatMap(b => b.items).some(i => i.exercise === move)).not.toBe(true);
+    expect(result.course?.coaching?.manualAlternate).toBeUndefined();
   });
   it("每次轮换：健身房 A6、A7 按这一段练过几次轮流；课程里记下选了哪个", () => {
     const one = ex("18-39岁-健身房版", 2, "A", {}, { sessionsDone: 0 });
@@ -123,14 +180,17 @@ describe("条件、器材、轮换、减量段", () => {
     expect(one.course!.source.picks).toEqual({ A6A7: "plank" });
     expect(two.course!.source.picks).toEqual({ A6A7: "dead-bug" });
   });
-  it.each(["18-39岁-纯徒手版", "40-64岁-纯徒手版"])("%s 减量 B+C 仅文字也要按条件替换并写清数量", product => {
+  it.each(["18-39岁-纯徒手版", "40-64岁-纯徒手版"])("%s 减量 B+C 首周按递进表并保留高血压替换", product => {
     for (const value of [true, false, undefined]) {
       const p = profile(product, 1, { conditions: value === undefined ? {} : { 高血压: value } });
       p.segments[0].type = "减量";
       const r = exportCourse({ plans, rules, manifest, profile: p, week: 1, day: "B+C" });
-      expect(r.course).toBeNull();
       expect(r.issues.filter(i => i.level === "error")).toEqual([]);
-      expect(r.follow.some(f => f.name === "pike-pushup")).toBe(value === false);
+      const items = r.course!.blocks.flatMap(b => b.items);
+      expect(items.find(x => x.exercise === "pushup")?.sets).toBe(2);
+      expect(items.find(x => x.exercise === "table-row")?.sets).toBe(3);
+      expect(items.find(x => x.exercise === "plank")?.sets).toBe(2);
+      expect(items.some(x => x.exercise === "pike-pushup")).toBe(value === false);
       expect(r.follow.some(f => /多做 1 组俯卧撑/.test(f.reason))).toBe(value !== false);
       const sheet = buildSheet({ plans, rules, manifest, profile: p, assessments: [], sessions: [], reviewData: {} });
       expect(sheet.text?.includes("多做 1 组俯卧撑")).toBe(value !== false);
@@ -147,13 +207,17 @@ describe("条件、器材、轮换、减量段", () => {
     expect(r.issues.some(i => i.level === "error" && /更新模板/.test(i.message))).toBe(true);
     expect(r.follow.some(f => f.name === "pike-pushup")).toBe(false);
   });
-  it("减量段原文有歧义的那天：不出课程，整天照成品做", () => {
-    const p = profile("18-39岁-纯徒手版", 1);
-    p.segments[0].type = "减量";
-    const r = exportCourse({ plans, rules, manifest, profile: p, week: 1, day: "B+C" });
-    expect(r.course).toBeNull();
-    expect(r.follow.length).toBeGreaterThan(0);
-    expect(r.issues.every((i) => i.level === "warning")).toBe(true);
+  it.each(["18-39岁-健身房版","40-64岁-健身房版"])("%s 减量每周只允许三天，重复周不改变排法", product => {
+    for (const [i,days] of ["ABC","DAB","CDA","BCD"].entries()) {
+      const week = i + 1;
+      const p = profile(product,week);
+      p.segments.forEach((s: Record<string,unknown>) => { s.type = "减量"; });
+      for (const day of "ABCD") {
+        const r = exportCourse({plans,rules,manifest,profile:p,week,day});
+        expect(!!r.course).toBe(days.includes(day));
+        if (!days.includes(day)) expect(r.issues.some(x => x.path === "day")).toBe(true);
+      }
+    }
   });
 });
 
