@@ -3,6 +3,7 @@ package com.yangxia.app.day
 import android.os.SystemClock
 import com.yangxia.app.network.MobileTodayResponse
 import com.yangxia.app.network.SessionSyncResponse
+import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.storage.*
 import java.time.Instant
@@ -126,27 +127,34 @@ data class DayAnswers(
     val identity: List<String>,
     val yes: Set<String> = emptySet(),
     val safetyChecked: Boolean = false,
-    val conditions: Map<Int, Boolean> = emptyMap(),
+    val conditions: () -> Map<Int, Boolean> = { emptyMap() },
     val fall: String? = null,
     val recovered: Set<String> = emptySet(),
     // 仅这次界面有效。切换场地、退出页面或取消任一条件后，等待中的开练也失效。
     val equipment: (() -> List<String>)? = null,
 )
 
+internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto) {
+    val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
+    check(gear.isEmpty() || equipment?.invoke() == gear) { "请逐项核对本次器材" }
+    val answers = conditions()
+    val questions = env.checks.filter { it.kind == "condition" }
+    check(questions.withIndex().all { (i,q) -> answers[i] != null && !q.blocks(answers[i]) }) {
+        "请重新核对每项练前条件"
+    }
+}
+
 internal suspend fun DayRules.openEvent(
-    view: DayView, course: CachedCourseEntity, rows: List<CachedCourseEntity>, a: DayAnswers,
+    view: DayView, course: CachedCourseEntity, env: DeliveryEnvelopeDto, a: DayAnswers,
 ): DayEvent {
     check(view.identity == a.identity && view.profileId == course.profileId && a.safetyChecked) { "请重新核对当天情况" }
-    val env = checkEnvelope(course, rows)
+    a.checkSite(env)
     val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
     if (course.variant == "low-bar") {
         val move = if (view.spec.age == "a13") "a13-bar-row" else "low-bar-row"
         val rule = view.spec.bars.singleOrNull { it.kind == "low" && it.move == move }
         check(rule != null && rule.source.isNotBlank() && rule.checks == gear) { "低杠条件已变化，请刷新" }
     }
-    check(gear.isEmpty() || a.equipment?.invoke() == gear) { "请逐项核对本次器材" }
-    val conditions = env.checks.filter { it.kind == "condition" }
-    check(conditions.withIndex().all { (i,q) -> a.conditions[i] != null && !q.blocks(a.conditions[i]) }) { "先核对每项练前条件" }
     check(a.fall == null) { "今天先不练" }
     val result = decide(view.cache.spec, a.yes, course.day)
     val ok = if (course.part == 1) course.variant in result.variants

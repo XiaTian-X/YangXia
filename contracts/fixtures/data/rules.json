@@ -1301,7 +1301,7 @@
     },
     {
      "section": "下一轮的方向",
-     "text": "加装备：一根门上单杠"
+     "text": "可以开始添装备了"
     },
     {
      "section": "下一轮的方向",
@@ -1454,7 +1454,12 @@
    "upward": true,
    "next": "标准",
    "targets": [],
-   "quotes": [],
+   "quotes": [
+    {
+     "section": "下一轮的方向",
+     "text": "减量段四周完成至少 9 练，且没有不适，下一段回标准段"
+    }
+   ],
    "note": "设计值 REDUCED_END_ADULT：减量段达到它的成功线，下一段回到标准段"
   },
   {
@@ -1482,7 +1487,12 @@
    "upward": false,
    "next": "减量",
    "targets": [],
-   "quotes": [],
+   "quotes": [
+    {
+     "section": "下一轮的方向",
+     "text": "不到 9 练就再来一段减量段"
+    }
+   ],
    "note": "设计值 REDUCED_END_ADULT：没达到，再来一段减量段"
   },
   {
@@ -1612,7 +1622,7 @@
    "quotes": [
     {
      "section": "下一轮的方向",
-     "text": "四周 ≥6 练算训练这条成功"
+     "text": "减量段四周完成至少 6 练，且没有不适，下一段回标准段"
     }
    ],
    "note": "设计值 REDUCED_END_YOUTH：达到减量段的成功线，下一段回到标准段"
@@ -1637,7 +1647,12 @@
    "upward": false,
    "next": "减量",
    "targets": [],
-   "quotes": [],
+   "quotes": [
+    {
+     "section": "下一轮的方向",
+     "text": "不到 6 练就再来一段减量段"
+    }
+   ],
    "note": "设计值 REDUCED_END_YOUTH：没达到，再来一段减量段"
   },
   {

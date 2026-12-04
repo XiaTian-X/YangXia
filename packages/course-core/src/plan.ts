@@ -447,6 +447,20 @@ export function mayOmitRow(p: ProductPlan, r: PlanRow): boolean {
     && (r.moves.includes("door-row") || r.moves.includes("（门框划船）"));
 }
 
+/** 器材按档案里的优先次序选。无支撑也是一个明确选择，不能越过它去找第二项。 */
+function rowChoice(p: ProductPlan, row: PlanRow, profile: Obj): string | undefined {
+  const choices: string[] = Array.isArray(profile.choices) ? profile.choices : [];
+  return choices.find(c => row.moves.includes(c) || (c === "no-row-support" && mayOmitRow(p, row)));
+}
+
+/** 复盘和调进度只列普通课实际选用的动作。低杠独立核对，不能从旧档选择推定。 */
+export function ordinaryChoice(p: ProductPlan, row: PlanRow, profile: Obj, rules: RulesData): string | undefined {
+  if (row.condition && conditionValue(rules, profile, row.condition.name) !== row.condition.value) return;
+  if (row.trim.kind !== "choose") return row.moves[0];
+  const chosen = rowChoice(p, row, profile);
+  return chosen === "a13-bar-row" || chosen === "no-row-support" ? undefined : chosen;
+}
+
 /** 派生只改模板有明确依据的行。计入前几项时保留纯文字位置，不能自动用后面的动作凑数。 */
 function variantRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: string, input: ExportInput): PlanRow[] | null {
   const { profile, rules, week, day } = input;
@@ -486,8 +500,7 @@ function variantRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: stri
   if (v.id === "grip") {
     if (!v.move || !v.reps || !v.breathing || !baseTempo(v.breathing)) return null;
     const target = active.find(r => r.block === "circuit" && r.order === v.order && r.moves.some(m => m === "table-row" || m === "door-row"));
-    if (!target || !target.moves.some(m => profile.choices?.includes(m)) ||
-        profile.choices?.find((m: string) => target.moves.includes(m) || m === "no-row-support") === "no-row-support") return null;
+    if (!target || !ordinaryChoice(p, target, profile, rules)) return null;
     const replacement: PlanRow = {
       ...target, moves: [v.move], levels: null, trim: { kind: "keep" }, reps: { min: v.reps, max: v.reps, unit: "reps" },
       reps_from: "week", breathing: v.breathing, export: { ok: true }
@@ -572,7 +585,6 @@ export function exportCourse(input: ExportInput): ExportResult {
   // 阶段 9：培训期的内容（模板有 training、breathCue 和这一家族的规则才出）
   const tb = trainingBits(rules, plans, p.code);
   const keep = !!(input.training?.keep && tb && seg.phase !== "稳定");
-  const choices: string[] = Array.isArray(profile.choices) ? profile.choices : [];
   const progress: Obj = profile.progress ?? {};
   const picks: Record<string, string> = {};
   const blocks: Block[] = [];
@@ -607,8 +619,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       if (move !== pick) continue;
     }
     if (r.trim.kind === "choose") {
-      const optionalSupport = mayOmitRow(p, r);
-      const hit = choices.find((c) => r.moves.includes(c) || (optionalSupport && c === "no-row-support"));
+      const hit = rowChoice(p, r, profile);
       if (hit === "no-row-support") {
         follow({ name: "本次略过划船", reason: "没有适用的桌子或门框。只做其余允许的项目，不补量，不记作完成划船。只有本版提供低杠选项时，才能在手机上另选并核对。" });
         continue;

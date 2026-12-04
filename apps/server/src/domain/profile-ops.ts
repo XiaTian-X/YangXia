@@ -3,8 +3,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   ASSESS_FORMAT,
-  advanceBlockedBy, advanceSchool, annualFrom, preserveSwitchScreening,
-  activeAddOns,
+  advanceBlockedBy, advanceSchool, annualFrom, preserveSwitchScreening, retainProgressConditions,
+  activeAddOns, choiceGroups, uncoveredChoiceGroups, type ChoiceGroup,
   addOnIssues,
   ageAt,
   assessRules,
@@ -82,6 +82,15 @@ function onlyWarnings(issues: Issue[]): Issue[] {
   return issues.filter((i) => i.level === "warning");
 }
 
+/** 只接受当前成品可选的器材。旧档未修改器材时继续按原记录核对。 */
+export function checkEquipmentChoices(groups: ChoiceGroup[], choices: unknown): asserts choices is string[] {
+  const allowed = new Set(groups.flatMap(g => g.options.map(o => o.value)));
+  if (!Array.isArray(choices) || choices.some(c => !allowed.has(c)) || new Set(choices).size !== choices.length ||
+      uncoveredChoiceGroups(groups, choices).length) {
+    throw new AppError(422, "EQUIPMENT_CHOICES_REQUIRED", "请按新场地核对器材，每组至少选一项，不能重复或沿用其他成品的选项");
+  }
+}
+
 function currentWeekStart(profile: Obj): string | null {
   const segs = Array.isArray(profile.segments) ? (profile.segments as Obj[]) : [];
   const last = segs[segs.length - 1];
@@ -91,6 +100,7 @@ function currentWeekStart(profile: Obj): string | null {
 // 只从事务开始时已保存的事实保留历史依据。整档替换和复盘附带的修改也走这里。
 export function retainConditionHistory(bundle: Bundle, before: Obj, t: TemplatesSnapshot, now: Date, save?: (path: string, raw: Obj) => void) {
   const after = bundle.profile;
+  if (t.plans && t.rules) retainProgressConditions(before, after, t.plans, t.rules);
   if (after.screening && typeof after.screening.date==="string") {
     const due=annualFrom(before,t.manifest,t.rules,after.screening.date);
     if (due) after.screening={...after.screening,annualFrom:due};
@@ -548,6 +558,9 @@ export function updateProfileOp(
     const candidate: Obj = input.replaceProfile
       ? { ...input.replaceProfile, schema: PROFILE_FORMAT }
       : { ...before, ...(patch ?? {}), schema: PROFILE_FORMAT };
+    if (patch && "choices" in patch && templates.plans && !sameJson(before.choices, patch.choices)) {
+      checkEquipmentChoices(choiceGroups(templates.plans, templates.manifest, candidate.product), patch.choices);
+    }
     // 培训期截止点只由服务端写（建档、开下一段）：改档案、整份替换都保留原值，不能挪、不能删
     if (before.trainingSince !== undefined) candidate.trainingSince = before.trainingSince;
     else delete candidate.trainingSince;
@@ -614,8 +627,21 @@ export function updateProfileOp(
     // 其余全部规则（格式、条件、医生同意日期结构、进度、文档红线等）仍 100% 强制执行。
     const auditIssues = auditProfileForMutation(state.bundle, templates, now);
     const preparing = !input.replaceProfile && !input.memberUserId && nextTz===meta.timezone &&
-      Object.keys(patch??{}).every(k=>["screening","conditions","wake","bedtime","body","bodyStopDate","household"].includes(k));
-    const errs = onlyErrors(auditIssues).filter(i=>!preparing || !needsFollowup(i));
+      Object.keys(patch??{}).every(k=>["screening","conditions","choices","wake","bedtime","body","bodyStopDate","household"].includes(k));
+    // 收紧条件后可能有几项同时超限。网页一次只能改一项，允许逐项减量，
+    // 本次改的项目必须合规，其他项只能保留原有问题。出课仍查全部限制。
+    const priorLog = before.progressLog ?? [];
+    const appended = Array.isArray(candidate.progressLog) ? candidate.progressLog.slice(priorLog.length) : [];
+    const reducing = !input.replaceProfile && input.memberUserId === undefined && nextTz === meta.timezone &&
+      Object.keys(patch ?? {}).every(k => k === "progress" || k === "progressLog") &&
+      appended.length > 0 && appended.every((e: Obj) => e?.rule === "减量") &&
+      sameJson(priorLog, candidate.progressLog.slice(0, priorLog.length));
+    const errs = onlyErrors(auditIssues).filter(i => {
+      if (needsFollowup(i)) return !preparing && !reducing;
+      if (i.code !== "PROGRESS_RANGE") return true;
+      if (preparing) return false;
+      return !reducing || appended.some((e: Obj) => i.path.endsWith(`progress.${e.move}.${e.field}`));
+    });
     if (errs.length) {
       throw new AppError(422, "PROFILE_VALIDATION_FAILED", "档案更新未通过规则校验", { issues: auditIssues });
     }

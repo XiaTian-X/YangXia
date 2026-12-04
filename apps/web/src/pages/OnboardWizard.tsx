@@ -1,3 +1,4 @@
+import { EquipmentChoices, equipmentOptions } from "../components/EquipmentChoices.tsx";
 // 分步建档（设计稿"网页 · 分步建档"）：每走一步把已答的发给服务端，由核心库 intakeForm 照入口问卷、
 // 规则层、训练单算下一步要问什么；不预选、不预填；档案由服务端组装（/api/profiles/from-intake）。
 import { buildAssessmentRecord, missingFields, uncoveredChoiceGroups, type AssessmentForm, type IntakeAnswers, type IntakeForm } from "@yangxia/course-core";
@@ -184,7 +185,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const trainingAsk = form?.training?.mode === "chooseIfBase2" && entryBase === 2;
   const direct = !!(answers.direct && form?.direct);
   const uncovered = form ? uncoveredChoiceGroups(form.choiceGroups, choices) : [];
-  const options = useMemo(() => (form?.choiceGroups ?? []).flatMap((g) => g.options).filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i), [form]);
+  const options = useMemo(() => equipmentOptions(form?.choiceGroups ?? []), [form]);
 
   const input = () => ({
     answers,
@@ -523,28 +524,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                     </div>
                   );
                 })}
-                {form.choiceGroups.length > 0 && (
-                  <div class="stack">
-                    <div class="h2">能用的器材 <span class="muted">成品写的是"按器材选一个"：勾能用的，先勾的先用</span></div>
-                    <div class="row" style={{ gap: "10px" }}>
-                      {options.map((o) => {
-                        const idx = choices.indexOf(o.value);
-                        return (
-                          <button key={o.value} type="button" class="opt" style={{ minHeight: "64px", flexDirection: "row", alignItems: "center", gap: "12px" }} aria-pressed={idx >= 0}
-                            onClick={() => setChoices((cur) => (idx >= 0 ? cur.filter((x) => x !== o.value) : [...cur, o.value]))}>
-                            <span class={idx >= 0 ? "badge" : "tag"}>{idx >= 0 ? `第 ${idx + 1} 选` : "未选"}</span>
-                            <span class="stack" style={{ gap: "0" }}><span class="t">{o.name}</span><span class="s">{o.value === "no-row-support" ? "其余项目照常，不补量" :
-                              o.value === "a13-bar-row" ? "只在新版手机逐次核对后可选。原课按无杠安排" :
-                              o.exportable ? "能导出成跟练" : "不能导出成跟练，照成品原文做"}</span></span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {uncovered.map((g) => (
-                      <div class="notice warn" key={g.key}>还没选：{g.options.map((o) => o.name).join(" / ")}{g.condition ? `（${g.condition.name}为"${g.condition.value ? "是" : "否"}"时用）` : ""}</div>
-                    ))}
-                  </div>
-                )}
+                <EquipmentChoices groups={form.choiceGroups} choices={choices} onChange={setChoices} />
               </>
             )}
 

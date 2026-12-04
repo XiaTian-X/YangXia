@@ -1,7 +1,8 @@
-// v4 阶段 9（9b）：培训期判定（五条规则）、第 1 周放行表、掌握评估结论、旧档案截止点、建档写培训期。用真实模板（不在时跳过）。
+// v4 阶段 9（9b）：培训期判定、第 1 周放行、掌握评估和旧档兼容。注明真实模板的用例在缺模板时跳过。
 import { describe, expect, it } from "vitest";
 import {
   ASSESS_FORMAT,
+  assessmentForm,
   buildAssessContext,
   checkRecord,
   reviewForm,
@@ -19,6 +20,7 @@ import {
   type TemplateBundle,
 } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
+import { fitAge, fixtureManifest, fixturePlans, fixtureReadProduct, fixtureRules } from "./helpers.ts";
 
 type Obj = Record<string, any>;
 const HOME = "18-39岁-居家版";
@@ -144,6 +146,52 @@ describe("第 1 周放行表（方案 4.2）", () => {
     const off = [{ ...segs[0], training: false }];
     expect(trainingIssues(ctxOf(t, profile(off), { assessments: [entry(0)] })).map((i) => i.message).join("\n")).toMatch(/一定有培训期（规则 firstInFamily）/);
     expect(nextWeekEntry(profile([segs[0]]), "repeat")).not.toHaveProperty("training");
+  });
+});
+
+describe("掌握评估对照本周培训安排", () => {
+  const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules(), readProduct: fixtureReadProduct };
+  function form(product: string, choices: string[], type = "标准", other?: string) {
+    const { age, venue } = t.plans.products[product];
+    const p = profile([{ n: 1, type, week: 1, start: day(0), product, training: true }], {
+      age, venue, choices, stage: age === "a13" ? "初中" : "18–39 岁",
+    });
+    fitAge(p, age);
+    return assessmentForm({ profile: p, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] },
+      t, "培训", { product: other, now: new Date(day(6) + "T12:00:00Z") });
+  }
+
+  it("成人无划船支撑时仍有交替讲解和按顺序插入的手动卡，不列无关器材", () => {
+    const f = form("18-39岁-纯徒手版", ["no-row-support"]);
+    if ("error" in f) throw Error(f.error);
+    const cards = f.mastery!.cards;
+    const ids = cards.map(c => c.exercise);
+    expect(ids).toContain("dead-bug");
+    expect(ids.slice(ids.indexOf("wall-angel"), ids.indexOf("side-plank") + 1))
+      .toEqual(["wall-angel", "shoulder-tap", "side-plank"]);
+    expect(cards.find(c => c.exercise === "shoulder-tap")).toMatchObject({
+      name: "平板肩点·跪姿", points: t.plans.products[f.product].cues!["shoulder-tap"].points,
+    });
+    expect(ids.filter(x => ["table-row", "door-row", "low-bar-row"].includes(x))).toEqual([]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("青少年第 1 周只列本周轮换项和实际选用的门框，不带低杠", () => {
+    const f = form("13-17岁-纯徒手版", ["door-row"]);
+    if ("error" in f) throw Error(f.error);
+    const ids = f.mastery!.cards.map(c => c.exercise);
+    expect(ids).toEqual(expect.arrayContaining(["plank", "door-row", "shoulder-tap"]));
+    expect(ids.filter(x => ["dead-bug", "table-row", "a13-bar-row"].includes(x))).toEqual([]);
+  });
+
+  it("健身房减量首周只取 A、B、C，不能改用别的成品做掌握评估", () => {
+    const product = "18-39岁-健身房版";
+    const f = form(product, [], "减量");
+    if ("error" in f) throw Error(f.error);
+    const ids = f.mastery!.cards.map(c => c.exercise);
+    expect(ids).toEqual(expect.arrayContaining(["gym-smith-squat", "gym-chest-press", "gym-seated-row"]));
+    expect(ids).not.toContain("gym-goblet-squat");
+    expect(form(product, [], "减量", HOME)).toMatchObject({ error: expect.stringContaining("当前培训周") });
   });
 });
 

@@ -211,7 +211,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
                     {s.symptoms.length ? s.symptoms.map((x) => <span key={x} class="tag danger">{x}</span>) : <span class="tag ok">无不适</span>}
                     {s.feeling && <span class="tag">整体：{s.feeling}</span>}
                     {s.half && <span class="tag warn">半量课</span>}
-                    {s.edited && <span class="tag warn">已调整，不作加量依据</span>}
+                    {(s.edited || s.variant) && <span class="tag warn">已调整，不作加量依据</span>}
                   </span>
                 </div>
                 <div class="items">

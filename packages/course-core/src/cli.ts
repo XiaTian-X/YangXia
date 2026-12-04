@@ -7,7 +7,7 @@
 //   npm run course -- cases                                       跑模板 manifest 里的红线校验样例
 //   npm run course -- intake [年龄段]                              入口问卷：问题、阶段和目标睡眠、这个年龄段的筛查项
 //   npm run course -- bedtime <阶段> <起床时间>                    按公式算上床时间（如 初中 06:30）
-//   npm run course -- moves <成品名>                               这份成品能导出的动作：ID、短名、处方原文、呼吸节奏
+//   npm run course -- moves <成品名>                               这份成品的动作索引、处方原文、呼吸节奏
 //   npm run course -- assess <档案目录> <入门|段末|周期末|触发|培训> [记录.json]  评估：列出要问、要测的项；给了记录就重算结论、核对
 //   npm run course -- plan <档案目录>                               生成现在这一周的个人计划单（计划/第N段-第N周.md）
 //   npm run course -- next-segment <档案目录> [<选项> <开始日期> --training 要|不要]  段末、周期末之后开下一段：列选项；给了选项和日期才写
@@ -146,8 +146,12 @@ async function moves(product: string): Promise<number> {
     console.log(`「${product}」没有可以导出的动作（6–12 岁版不用组数次数，全家餐饮、附册没有训练）`);
     return 0;
   }
+  console.log("以下是成品动作索引。当天能否跟练和实际用量，以档案、当周训练单和现场条件为准。");
   for (const e of list) {
     console.log(`\n${e.id} · ${e.short}（${e.mode === "timed" ? "计时" : "按次"}${e.per_side ? "，每侧" : ""}）`);
+    if (e.id === "low-bar-row" || e.id === "a13-bar-row") console.log("  仅限新版安卓按次核对通过后选用。不能按档案器材选择直接导出低杠课。");
+    if (e.id === "shoulder-tap") console.log("  按手动卡自行换侧，不自动报数。");
+    if (e.id === "dead-bug") console.log("  左右交替，每侧次数按训练单，语音报总数。");
     for (const u of e.used_in.filter((x) => x.product === product)) {
       console.log(`  第 ${u.line} 行「${u.title}」${u.prescription ? ` 处方：${u.prescription}` : ""}`);
       if (u.breathing) console.log(`    呼吸节奏：${u.breathing}`);

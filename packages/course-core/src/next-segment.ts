@@ -20,7 +20,7 @@ import { auditProfileBundle, buildAssessContext, type ProfileBundle, reviewNames
 import { GOAL_REVERT } from "./goals.ts";
 import { bedtimeFor } from "./intake.ts";
 import { progressRow, stableParam, startLevel } from "./plan.ts";
-import { reviewDataName, reviewName, type SegmentEntry } from "./progress.ts";
+import { checkProgressLog, reviewDataName, reviewName, type SegmentEntry, validateProgressShape } from "./progress.ts";
 import { segmentsOf, trainingApplies, trainingRule, type TrainingRuleId, trainingRules, trainingText } from "./training.ts";
 import type { Issue } from "./types.ts";
 
@@ -126,6 +126,7 @@ interface Draft {
   label: string;
   entry: Obj;
   productChange: string | null;
+  switchAssessment?: string;
   tell: string[];
 }
 
@@ -207,6 +208,7 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
     const label = swap ? "换到" + product : senior ? "病后回起始期第一周" : child && !stable ? "病后从第一周重来" : "按触发评估回起始期";
     const draft: Draft = { id: swap ? "switch-product" : senior ? "senior-restart" : child ? "child-restart" : "trigger-return",
       label, entry, productChange: product === last.product ? null : product,
+      switchAssessment: swap?.name,
       tell: [`从起始期${entry.type}段第 1 周开始。`, ...(swap ? ["换版后重新核对适用条件、进度和风险告知。"] : [])] };
     const option = evaluateDraft(bundle, templates, ctx, draft, audit, new Set(), last);
     return { ...empty("ready",""), segment, basis: { assessment:t.name,kind:"触发",date:t.raw.date,result:label,quotes:[] }, options:[option],
@@ -400,6 +402,13 @@ function candidateProfile(profile: Obj, d: Draft, templates: TemplateBundle): Ob
   preserveSwitchScreening(out,templates);
   advanceSchool(out, templates, d.entry.start);
   const plan = templates.plans?.products[d.entry.product];
+  const previous = templates.plans?.products[profile.segments.at(-1)?.product];
+  if (d.switchAssessment && previous && plan && previous.code !== plan.code) {
+    // 换家族后由新训练单取起始级和下限。保留历史，不能沿用旧级号或推定器械重量。
+    const evidence = "评估/" + d.switchAssessment.split("/").pop();
+    out.progressLog = [...(profile.progressLog ?? []), { date: d.entry.start, rule: "换版", evidence }];
+    out.progress = {};
+  }
   if (d.entry.restart && plan && templates.rules) {
     for (const [move, v] of Object.entries(profile.progress ?? {}) as [string,Obj][]) {
       const row = progressRow(plan, templates.rules, out, d.entry.type, 1, move);
@@ -433,13 +442,23 @@ function evaluateDraft(bundle: ProfileBundle, templates: TemplateBundle, ctx: As
   const profile = candidateProfile(bundle.profile, { ...d, entry }, templates);
   const issues = audit({ ...bundle, profile });
   const errors = errorsOf(issues);
+  // 新成品会从空进度开始，不能因此掩盖原档案里的手改或缺失日志。
+  if (d.switchAssessment && templates.plans && templates.rules) {
+    const shape = validateProgressShape(bundle.profile);
+    const prior = shape.length ? shape : checkProgressLog(bundle.profile, templates.plans, templates.rules,
+      bundle.sessions, bundle.reviewData, ctx.now, bundle.assessments, ctx.timeZone, bundle.dayEvents);
+    // 当前范围是目标条件下的限制，旧进度不会带入。新段的有效范围已由上方整档核对。
+    errors.push(...errorsOf(prior).filter(i => i.code !== "PROGRESS_RANGE"));
+  }
   const medical = doctorNeed({...ctx,profile});
   if (!medical.ok) errors.push({level:"error",path:"screening",message:`${medical.reason}，先请医生核对能否继续。`});
   const text = tr ? trainingText(tr, code) : null;
   const tell = [
     ...d.tell,
     ...(profile.stage !== bundle.profile.stage ? [`同步改为${profile.stage}，按起床时间重算上床时间${profile.bedtime ?? ""}。`] : []),
-    ...((profile.progressLog ?? []).slice(bundle.profile.progressLog?.length ?? 0).map((x: Obj) => `按重来规则回退${templates.manifest.exercises.find(e=>e.id===x.move)?.short ?? x.move}至${x.field==="level" ? "级别" : "次数"}${x.to}。`)),
+    ...((profile.progressLog ?? []).slice(bundle.profile.progressLog?.length ?? 0).map((x: Obj) => x.rule === "换版"
+      ? "旧进度保留在历史记录中。从新段首日按这份成品的起始级和次数下限练。需要记录的级别、次数或器械重量按新成品重新建档。"
+      : `按重来规则回退${templates.manifest.exercises.find(e=>e.id===x.move)?.short ?? x.move}至${x.field==="level" ? "级别" : "次数"}${x.to}。`)),
     ...(result === "required" && text ? [text] : []),
     ...(result === "choose" && text ? [`这一段第 1 周要不要培训期，要本人答（选了就有，没选按不要；一段开始以后不补、不撤）。${text}`] : []),
   ];
@@ -492,7 +511,9 @@ export function openNextSegment(
     if (typeof input.trainingChoice !== "boolean") return { error: "这一段第 1 周要不要培训期，要本人答（要 / 不要）", code: "TRAINING_CHOICE", issues: [] };
     entry = { ...entry, training: input.trainingChoice };
   }
-  const profile = candidateProfile(bundle.profile, { ...opt, entry }, templates);
+  const profile = candidateProfile(bundle.profile, {
+    ...opt, entry, switchAssessment: opt.id === "switch-product" ? r.basis.assessment : undefined,
+  }, templates);
   const audit = input.audit ?? ((b: ProfileBundle) => auditProfileBundle(b, templates, { now: input.now }));
   const errors = errorsOf(audit({ ...bundle, profile }));
   if (errors.length) return { error: "拼进档案核对不过", code: "AUDIT_FAILED", issues: errors };

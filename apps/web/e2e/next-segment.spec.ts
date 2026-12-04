@@ -199,6 +199,8 @@ test("窄屏可登记减重同意，查看段末目标并换场地", async ({ pa
       await panel.getByRole("button", { name: "确认这一条" }).click();
     }
     await panel.getByLabel("平时起床时间").fill("07:00");
+    await expect(panel.getByRole("button", { name: "核对条件并查看评估项" })).toBeDisabled();
+    await panel.getByRole("button", { name: /没有适用的桌子或门框/ }).click();
     await panel.getByRole("button", { name: "核对条件并查看评估项" }).click();
     const preview = panel.getByRole("button", { name: "预览换版" });
     await expect(preview).toBeVisible();
@@ -210,7 +212,15 @@ test("窄屏可登记减重同意，查看段末目标并换场地", async ({ pa
     await expect(commit).toBeVisible();
     if (await choice.count()) await choice.selectOption("false");
     await commit.click();
-    await expect.poll(async () => (await api(page, "/api/profiles/" + pid)).profile.product).toBe(product);
+    const current = async () => (await api(page, "/api/profiles/" + pid)).profile;
+    await expect.poll(async () => (await current()).product).toBe(product);
+    expect((await current()).choices).toEqual(["no-row-support"]);
+    await page.getByRole("button", { name: "档案", exact: true }).click();
+    const gear = page.getByRole("group", { name: "能用的器材" });
+    await gear.getByRole("button", { name: /没有适用的桌子或门框/ }).click();
+    await gear.getByRole("button", { name: /门框划船.*能导出/ }).click();
+    await page.getByRole("button", { name: "保存设置", exact: true }).click();
+    await expect.poll(async () => (await current()).choices).toEqual(["door-row"]);
   } finally { await srv.close(); }
 });
 

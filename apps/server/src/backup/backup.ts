@@ -16,7 +16,6 @@ import {
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -301,6 +300,28 @@ export async function decryptAndVerifyBackup(
   }
 }
 
+// 断电后主文件可能还缺 WAL 中已提交的记录。先由 SQLite 独占恢复并写回，
+// 确认主文件可单独回滚后才允许改名。不能直接删除原库的日志文件。
+function prepareOriginalForRestore(path: string) {
+  recoverInterruptedRestore(path);
+  const sidecars = ["-wal", "-shm", "-journal"].map(s => path + s);
+  if (!sidecars.some(f => existsSync(f))) return;
+  const stop = () => new AppError(409, "RESTORE_PENDING_LOG", "原数据库仍在使用或有未处理的日志。请先停服，保留原库和日志，核对后重试恢复。");
+  if (!existsSync(path)) throw stop();
+  try {
+    const db = new DatabaseSync(path);
+    try {
+      db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;");
+      if (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0) throw stop();
+    } finally {
+      db.close();
+    }
+  } catch {
+    throw stop();
+  }
+  if (sidecars.some(f => existsSync(f))) throw stop();
+}
+
 /**
  * 原子替换目标 SQLite 文件（同目录随机临时文件 + 原库 .bak 保护 + 原子 renameSync）。
  * 返回清理/回滚句柄，供调用方在重开数据库失败时回滚原库。
@@ -311,6 +332,7 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
 } {
   const dir = dirname(targetDbPath);
   mkdirSync(dir, { recursive: true });
+  prepareOriginalForRestore(targetDbPath);
   const rand = randomBytes(8).toString("hex");
   const tempStage = `${targetDbPath}.restore-${rand}.tmp`;
   const backupOld = `${targetDbPath}.pre-restore-${rand}.bak`;
@@ -327,9 +349,6 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
   try {
     if (hadOriginal) {
       renameSync(targetDbPath, backupOld);
-    }
-    for (const suffix of ["-wal", "-shm"]) {
-      if (existsSync(targetDbPath + suffix)) unlinkSync(targetDbPath + suffix);
     }
     renameSync(tempStage, targetDbPath);
     fsyncDir(dir);
@@ -355,12 +374,13 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
       rmSync(backupOld, { force: true });
     },
     rollback() {
-      for (const suffix of ["", "-wal", "-shm"]) {
+      for (const suffix of ["-wal", "-shm", "-journal", ""]) {
         if (existsSync(targetDbPath + suffix)) rmSync(targetDbPath + suffix, { force: true });
       }
       if (hadOriginal && existsSync(backupOld)) {
         renameSync(backupOld, targetDbPath);
       }
+      fsyncDir(dir);
     },
   };
 }
@@ -385,6 +405,9 @@ function fsyncDir(dir: string): void {
 /** 恢复到一半断电：正式库已经挪成 .bak、新库还没放上去（或者是个空文件）的，把 .bak 放回来，不然会开出一个空库。 */
 export function recoverInterruptedRestore(dbPath: string): boolean {
   if (dbPath === ":memory:" || (existsSync(dbPath) && statSync(dbPath).size > 0)) return false;
+  // 旧版可能在挪走主文件后、删除原日志前中断。此时无法判定日志属于哪份库。
+  if (["-wal", "-journal"].some(s => existsSync(dbPath + s) && statSync(dbPath + s).size > 0))
+    throw new AppError(409, "RESTORE_ORPHAN_LOG", "主数据库缺失或为空，但还有数据库日志。请保留原文件和日志，先核对中断的恢复。");
   const bak = leftovers(dbPath, "pre-restore").filter((f) => statSync(f).size > 0).sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs).at(-1);
   if (!bak) return false;
   for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });

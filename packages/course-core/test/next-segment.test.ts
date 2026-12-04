@@ -281,6 +281,34 @@ describe("开下一段：前提、被拒、日期", () => {
 });
 
 describe("开下一段：触发换版和病后重来", () => {
+  it("同家族进稳定期沿用进度，换场地从新成品起步，预览不掩盖原档手改", () => {
+    const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules(), readProduct: fixtureReadProduct };
+    const log = [{ date: day(0), move: "pushup", field: "level", to: 3, rule: "建档" }];
+    const { bundle, now, endDate } = flow(t, "home", { extra: { progress: { pushup: { level: 3 } }, progressLog: log } });
+    const stable = openNextSegment(bundle, t, { now, optionId: "enter-stable", start: day(28) });
+    if ("error" in stable) throw Error(JSON.stringify(stable));
+    expect(stable.profile.progress).toEqual(bundle.profile.progress);
+    expect(stable.profile.progressLog).toEqual(log);
+
+    const product = "18-39岁-纯徒手版";
+    const form = assessmentForm(bundle, t, "触发", { now, product });
+    if ("error" in form) throw Error(form.error);
+    const values = fill(form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
+    const raw: Obj = buildAssessmentRecord(form, values, endDate, { switched: true });
+    raw.reasons = ["换场地"];
+    const name = `评估/${endDate}-触发.json`;
+    raw.conclusion = evaluateAssessment(bundle, t, "触发", { name, raw }, { now, product }).conclusion ?? {};
+    bundle.assessments.push({ name, raw });
+    const preview = nextSegmentOptions(bundle, t, { now }).options[0];
+    expect(preview.tell.join()).toContain("旧进度保留");
+    expect(bundle.profile.progressLog).toEqual(log);
+    const opened = openNextSegment(bundle, t, { now, optionId: "switch-product", start: day(28) });
+    if ("error" in opened) throw Error(JSON.stringify(opened));
+    expect(opened.profile.progress).toEqual({});
+    expect(opened.profile.progressLog).toEqual([...log, { date: day(28), rule: "换版", evidence: name }]);
+    bundle.profile.progress.pushup.level = 4;
+    expect(nextSegmentOptions(bundle, t, { now }).options[0].rejected?.issues.map(i => i.message).join()).toContain("重放");
+  });
   it("真实模板：段末之后做了换场地的触发评估 → 换成品；稳定期断了超过 56 天 → 回起始期；满一年复筛照常开", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();

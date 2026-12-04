@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { uncoveredChoiceGroups, type ChoiceGroup } from "@yangxia/course-core";
+import { EquipmentChoices, equipmentOptions } from "../components/EquipmentChoices.tsx";
 import { BmiCheck } from "../components/BmiCheck.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -99,6 +101,12 @@ export function FamilyProfilesPage({
   const [editBody, setEditBody] = useState<"记" | "不记" | "停记">("不记");
   // 训练条件：这份成品要问的（规则层原话）；"没确认"不写进档案，按保守版本导出
   const [conds, setConds] = useState<{ name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[]>([]);
+  const [groups, setGroups] = useState<ChoiceGroup[]>([]);
+  // null 表示未编辑，保留旧档中其他成品的器材记录。
+  const [editedChoices, setEditedChoices] = useState<string[] | null>(null);
+  const allowed = new Set(equipmentOptions(groups).map(o => o.value));
+  const choices = editedChoices ?? (profileDetail?.profile?.choices ?? []).filter((v: string) => allowed.has(v));
+  const missingChoices = editedChoices !== null && uncoveredChoiceGroups(groups, choices).length > 0;
   const [editConds, setEditConds] = useState<Record<string, "是" | "否" | "没确认">>({});
   const [editWake, setEditWake] = useState("");
   const [bedtimeHint, setBedtimeHint] = useState("");
@@ -137,10 +145,12 @@ export function FamilyProfilesPage({
       const [det, aud, cs] = await Promise.all([
         apiRequest<any>(`/api/profiles/${selectedProfile.id}`),
         apiRequest<any>(`/api/profiles/${selectedProfile.id}/audit`),
-        apiRequest<{ conditions: { name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[] }>(`/api/profiles/${selectedProfile.id}/conditions`),
+        apiRequest<{ groups?: ChoiceGroup[]; conditions: { name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[] }>(`/api/profiles/${selectedProfile.id}/conditions`),
       ]);
       if (ticket !== request.current) return;
       if (det.id !== selectedProfile.id || !det.canManage) throw new Error("档案已变化，请重新加载");
+      setGroups(cs.groups ?? []);
+      setEditedChoices(null);
       setConds(cs.conditions);
       setEditConds(Object.fromEntries(cs.conditions.map((x) => [x.name, typeof det.profile?.conditions?.[x.name] !== "boolean" ? "没确认" : det.profile.conditions[x.name] ? "是" : "否"])));
       setProfileDetail(det);
@@ -181,7 +191,7 @@ export function FamilyProfilesPage({
 
   const handleSaveEdit = async (e: Event) => {
     e.preventDefault();
-    if (!selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
+    if (missingChoices || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
     const ticket = request.current;
     setBusy(true);
     setError(null);
@@ -191,6 +201,7 @@ export function FamilyProfilesPage({
       if (editWake) patch.wake = editWake;
       if (editBedtime) patch.bedtime = editBedtime;
       patch.household = editHousehold;
+      if (editedChoices !== null) patch.choices = editedChoices;
       if (selectedProfile.age === "a18" || selectedProfile.age === "a40") {
         patch.body = editBody;
         if (editBody === "停记" && profileDetail.profile?.body !== "停记") patch.bodyStopDate = todayIso();
@@ -219,7 +230,7 @@ export function FamilyProfilesPage({
         body: { expectedVersion: profileDetail.version, patch },
       });
       if (ticket !== request.current) return;
-      setNotice("档案设置已保存");
+      setNotice(editedChoices === null ? "档案设置已保存" : "器材已更新。请到排课页核对作废课程，重新发课并同步手机。");
       onRefreshProfiles();
       await loadSelected();
     } catch (err) {
@@ -419,6 +430,7 @@ export function FamilyProfilesPage({
                   </label>
                 )}
 
+                <EquipmentChoices groups={groups} choices={choices} onChange={setEditedChoices} />
                 {conds.length > 0 && (
                   <div class="stack" style={{ gap: "12px" }}>
                     <div class="field2">
@@ -448,7 +460,7 @@ export function FamilyProfilesPage({
                   </div>
                 </div>
 
-                <button class="btn primary big" type="submit" disabled={busy || (editDoctor === "是" && !editDoctorDate)} style={{ alignSelf: "flex-start" }}>
+                <button class="btn primary big" type="submit" disabled={busy || missingChoices || (editDoctor === "是" && !editDoctorDate)} style={{ alignSelf: "flex-start" }}>
                   保存设置
                 </button>
               </form>

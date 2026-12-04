@@ -61,6 +61,56 @@ async function fixture(bw = false) {
 }
 
 describe("当天状态按档案合并，记录与练习分开", () => {
+  it("两个动作同时超过新上限时，先保存限制，再分两次减量，全部合规前不能出课", async () => {
+    const f = await fixture(true);
+    // 只在本例的内存训练单里缩短旧范围，直接从高于新上限的合法下限建档。
+    const plans = f.s.ctx.templates.current().plans!;
+    const original = plans.products[f.profile.product];
+    const plan = plans.products[f.profile.product] = structuredClone(original);
+    const values = { "wall-sit": 46, plank: 31 };
+    try {
+      for (const r of plan.rows) {
+        const min = values[r.moves[0] as keyof typeof values];
+        if (min && r.condition?.name === "高血压" && !r.condition.value && r.reps) r.reps = { ...r.reps, min };
+      }
+      const progress = Object.fromEntries(Object.entries(values).map(([move, reps]) => [move, { reps }]));
+      const progressLog = Object.entries(values).map(([move, to]) => ({ date, move, field: "reps", rule: "建档", to }));
+      const version = async () => (await f.request(f.path)).version;
+      await f.request(f.path, { expectedVersion: await version(), patch: { progress, progressLog } }, 200, "PATCH");
+      await f.request(f.path, { expectedVersion: await version(), patch: { conditions: {} } }, 200, "PATCH");
+      const reduce = async (move: string, to: number, status = 200) => f.request(f.path + "/progress-log", {
+        expectedVersion: await version(), entries: [{ date, move, field: "reps", rule: "减量", to }],
+      }, status);
+      await reduce("plank", 20, 422);
+      await reduce("plank", 30);
+      await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 422);
+      await reduce("wall-sit", 30);
+      await f.publish();
+    } finally { plans.products[f.profile.product] = original; }
+  });
+
+  it("收紧条件保留已发生的派克建档依据，作废旧课，新日志不能伪造旧分支", async () => {
+    const f = await fixture(true);
+    const level = { date, move: "pike-pushup", field: "level", to: 1, rule: "建档" };
+    const patch = async (changes: object, status = 200) => {
+      const { version } = await f.request(f.path);
+      return f.request(f.path, { expectedVersion: version, patch: changes }, status, "PATCH");
+    };
+    await patch({ progressLog: [level], progress: { "pike-pushup": { level: 1 } } });
+    await f.request(f.path + "/courses/publish", { week: 1, day: "B" }, 201);
+    expect((await f.get()).activeCourses.length).toBeGreaterThan(0);
+    await patch({ conditions: {} });
+    const { profile } = await f.request(f.path);
+    expect(profile.progressLog).toEqual([{ ...level, rowCondition: { name: "高血压", value: false } }]);
+    expect((await f.get()).activeCourses).toHaveLength(0);
+    await patch({ conditions: { 高血压: true } });
+    await patch({ progressLog: [{ ...profile.progressLog[0], to: 2 }], progress: { "pike-pushup": { level: 2 } } }, 422);
+    await f.request(f.path + "/courses/publish", { week: 1, day: "B" }, 201);
+    for (const c of (await f.get()).activeCourses) {
+      expect(c.envelope.course.blocks.flatMap((b: any) => b.items).some((x: any) => x.exercise === "pike-pushup")).toBe(false);
+    }
+  });
+
   it("医疗核对只覆盖看到的限制，不能清当天锁或病后要求，迟到不适另核", async () => {
     const f = await fixture();
     await f.post({ ...stop, medical: true, recovery: "adult" });

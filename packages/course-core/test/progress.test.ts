@@ -1,7 +1,7 @@
 // 段序列和个人进度：不复盘不能进下一周；有不适的那一周之后不能加量；进度只能照成品规则改，每条规则都有拦下 / 放行用例。
 // 只用 contracts/fixtures/（训练单是离线样例节选），模板仓库不在也会跑。
 import { describe, expect, it } from "vitest";
-import { checkProgress, checkProgressLog, FEELS, REVIEW_FORMAT, reviewDataName, reviewName, validateReview, validateSegments } from "../src/progress.ts";
+import { checkProgress, checkProgressLog, FEELS, progressOn, retainProgressConditions, REVIEW_FORMAT, reviewDataName, reviewName, validateProgressShape, validateReview, validateSegments } from "../src/progress.ts";
 import { FIX, clone, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
 
 const plans = fixturePlans();
@@ -152,6 +152,63 @@ const rv = (week: number, moves: Record<string, any>[], extra: Record<string, an
 const ev = (week: number) => `复盘/${DATES[week - 1]}-第${week}周.json`;
 
 describe("个人进度：建档", () => {
+  it.each([
+    [BW, "高血压", "pike-pushup", 1],
+    ["40-64岁-居家版", "骨质疏松", "sl-rdl", 3],
+  ] as const)("换版时按原先的%s分支重放，后续变动不能改写历史", (product, key, move, level) => {
+    const before = profile(product, [1]);
+    before.conditions = { [key]: false };
+    before.progressLog = [{ date: DATES[0], move, field: "level", to: level, rule: "建档" }];
+    before.progress = { [move]: { level } };
+    const next: typeof before = { ...before, conditions: { [key]: true } };
+    const check = (p: typeof before) => msgs(checkProgressLog(p, plans, rules, [], {}, NOW));
+    expect(check(before)).toBe("");
+    expect(check(next)).toContain("起步能用的级");
+    retainProgressConditions(before, next, plans, rules);
+    expect(check(next)).toBe("");
+    expect(next.progressLog[0].rowCondition).toEqual({ name: key, value: false });
+    expect(before.progressLog[0].rowCondition).toBeUndefined();
+    const target = product === BW ? HOME : BW40;
+    const evidence = "评估/换场地.json";
+    const old = next.progressLog[0];
+    const switched = { ...next, product: target, progress: {},
+      segments: [...before.segments, { n: 2, type: "标准", week: 1, product: target, start: DATES[1] }],
+      progressLog: [old, { date: DATES[1], rule: "换版", evidence }] };
+    const a = { name: "历史/第1段/" + evidence, raw: { date: DATES[1], kind: "触发", reasons: ["换场地"], product: target } };
+    expect(msgs(checkProgressLog(switched, plans, rules, [], {}, NOW, [a]))).toBe("");
+  });
+  it("跨家族换版从当天另记，保留历史，不带回以前的级、次数和器械重量", () => {
+    const p = profile(HOME, [1, 1, 1], [1, 2, 3]);
+    p.segments[1].product = GYM;
+    const changes = [GYM, HOME].map((product, i) => ({
+      name: `评估/${DATES[i + 1]}-触发.json`,
+      raw: { date: DATES[i + 1], kind: "触发", reasons: ["换场地"], product },
+    }));
+    const switches = changes.map(a => ({ date: a.raw.date, rule: "换版", evidence: a.name }));
+    const level = { date: DATES[0], move: "pushup", field: "level", to: 3, rule: "建档" };
+    const log = [level, { ...level, field: "reps", to: 8 }, switches[0],
+      { ...level, date: DATES[1], move: "gym-smith-squat", field: "weight", to: 12 }, switches[1]];
+    p.progress = {};
+    p.progressLog = log;
+    const errors = () => msgs(checkProgressLog(p, plans, rules, [], reviewsFor(p), NOW, changes));
+    expect(errors()).toBe("");
+    expect(progressOn(p, plans, rules, DATES[0], NOW)).toEqual({ pushup: { level: 3, reps: 8 } });
+    expect(progressOn(p, plans, rules, DATES[1], NOW)).toEqual({ "gym-smith-squat": { weight: 12 } });
+    expect(progressOn(p, plans, rules, DATES[2], NOW)).toEqual({});
+    p.progressLog = [...log, { ...level, date: DATES[2], to: 2 }];
+    p.progress = { pushup: { level: 2 } };
+    expect(errors()).toBe("");
+    const sick = { ...reviewsFor(p), [reviewDataName(p.segments[1])]: { symptoms: true } };
+    expect(msgs(checkProgressLog(p, plans, rules, [], sick, NOW, changes))).toContain("不能借重新建档提高难度");
+    p.progressLog = [...log, switches[1]];
+    expect(errors()).toContain("第一条");
+    p.progressLog = [...log.slice(0, -1), { ...switches[1], evidence: switches[0].evidence }];
+    expect(errors()).toContain("换版依据");
+    p.progressLog = [{ ...switches[0], date: DATES[0] }];
+    expect(errors()).toContain("跨年龄或场地");
+    p.progressLog = [{ ...switches[0], to: 99 }];
+    expect(msgs(validateProgressShape(p))).toContain("换版只记");
+  });
   it("放行：开始那天记起始级、区间下限", () => {
     expect(run(BW, [1], [{ date: "2026-11-09", move: "pushup", field: "level", to: 3, rule: "建档" },
       { date: "2026-11-09", move: "pushup", field: "reps", to: 8, rule: "建档" }], { pushup: { level: 3, reps: 8 } })).toBe("");

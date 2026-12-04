@@ -364,7 +364,7 @@ export function collectCourseIssues(bundle: ProfileBundle, templates: TemplateBu
         return { day, progress: progressOn(bundle.profile, templates.plans!, templates.rules!, day, now, tz) };
       });
       const hit = earlier.find((e) => !checkCourse(c.raw, checkCtx({ ...bundle.profile, progress: e.progress })).some((i) => i.level === "error"));
-      const downAfter = hit && (bundle.profile.progressLog ?? []).some((e: any) => e?.date > hit.day && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
+      const downAfter = hit && (bundle.profile.progressLog ?? []).some((e: any) => e?.date > hit.day && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来" || e.rule === "换版"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, hit.day, now, tz)?.[e.move]?.[e.field] ?? Infinity))));
       const sickAfter = hit && (adverseDays(bundle.dayEvents, bundle.assessments).some(e => e.date >= hit.day) || bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);
@@ -693,7 +693,7 @@ export function detectInvalidatedCourses(
       const baseDate = c.createdDate;
       const baseMs = c.createdAt ? Date.parse(c.createdAt) : Number.NaN;
       const downAfter = (bundle.profile.progressLog ?? []).some((e: any, i: number) =>
-        !(e?.date === baseDate && i < (c.publishedProgressCount ?? 0)) && e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来"
+        !(e?.date === baseDate && i < (c.publishedProgressCount ?? 0)) && e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来" || e.rule === "换版"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, addDays(baseDate, -1), now, tz)?.[e.move]?.[e.field] ?? Infinity))));
       const sickAfter = adverseDays(bundle.dayEvents, bundle.assessments).some(e => e.date > baseDate) || bundle.sessions.some((s) => {
         const st = Date.parse(s.raw?.startedAt);

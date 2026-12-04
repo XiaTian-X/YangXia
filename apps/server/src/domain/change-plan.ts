@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   addDays, ageAt, annualFrom, assessRules, assessmentForm, bedtimeFor, buildAssessmentRecord, buildAssessContext, checkProfileWithTemplates, doctorNeed, profileDayState,
   dateInZone, evaluateAssessment, missingFields, nextSegmentOptions, openNextSegment, productInfo,
-  screeningFor, type AssessmentForm, type ProfileBundle,
+  choiceGroups, screeningFor, type AssessmentForm, type ProfileBundle,
 } from "@yangxia/course-core";
 import type { AuthActor } from "../auth/permissions.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
@@ -13,7 +13,7 @@ import { loadProfileState } from "../db/bundle.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { newId } from "../crypto/tokens.ts";
 import { assertConsent, assertNotWithdrawn, insertConsentInTx, mobileConsent, type ConfirmInput } from "./consent-ops.ts";
-import { auditProfileForMutation, checkBeforeAdvance, invalidateAffectedCoursesInTx, retainConditionHistory, uniqueAssessmentPath } from "./profile-ops.ts";
+import { checkEquipmentChoices, auditProfileForMutation, checkBeforeAdvance, invalidateAffectedCoursesInTx, retainConditionHistory, uniqueAssessmentPath } from "./profile-ops.ts";
 
 type Obj = Record<string, any>;
 function invalid(message: string): never { throw new AppError(422, "CHANGE_PLAN", message); }
@@ -87,6 +87,7 @@ export const ChangeDraft = z.object({
   ...targetKeys, asOf: z.iso.date(), birth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
   wake: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(), walk: z.number().int().positive().optional(),
   answers: z.record(z.string(), z.enum(["是", "否"])), screenDate: z.iso.date().optional(), doctorDate: z.iso.date().optional(),
+  choices: z.array(z.string().max(60)).max(20).optional(),
   conditions: z.record(z.string(), z.boolean()), prereqs: z.record(z.string(), z.boolean()).optional(),
 }).strict();
 export const ChangeSubmit = ChangeDraft.extend({
@@ -105,7 +106,9 @@ export function changeQuestions(db: DatabaseSync, t: TemplatesSnapshot, meta: Pr
   const prereqs = ar.assess.prereqs.filter(x => x.products.includes(code));
   const due = crossing && !preliminary && annualFrom(before, t.manifest, t.rules, today);
   const annual = !!due && !loadProfileState(db, meta.id).bundle.assessments.some(a => a.raw.kind === "触发" && a.raw.reasons?.includes("满一年") && a.raw.date >= due && a.raw.date <= today);
-  return { today, age, crossing, annual, preliminary, prereqs, needsBirth, conditions, items: crossing && !preliminary ? screeningFor(t.manifest, age)?.items ?? [] : [] };
+  if (!t.plans?.products[product]) return invalid("缺少新成品训练单，请先核对模板");
+  const groups = preliminary ? [] : choiceGroups(t.plans, t.manifest, product);
+  return { today, age, crossing, annual, preliminary, prereqs, needsBirth, conditions, groups, items: crossing && !preliminary ? screeningFor(t.manifest, age)?.items ?? [] : [] };
 }
 
 function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, now: Date, d: z.infer<typeof ChangeDraft>) {
@@ -130,7 +133,10 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
   for (const name of ["高血压", "骨质疏松", "重度肥胖"]) {
     if (before.conditions?.[name] === true && p.conditions[name] === undefined && q.conditions.some(x => x.name === name)) p.conditions[name] = true;
   }
-  delete p.choices;
+  const choices = d.choices ?? [];
+  checkEquipmentChoices(q.groups, choices);
+  if (choices.length) p.choices = choices;
+  else delete p.choices;
   if (q.preliminary) {
     p = { ...before };
   } else if (q.crossing) {
@@ -242,7 +248,7 @@ export function changePlan(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthAc
     const invalidated = invalidateAffectedCoursesInTx(db, id, t, now);
     writeAuditLog(db, {
       actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: id, action: "segment.open_next",
-      fields: ["segments", "product", "stage", "conditions", "assessments", ...(q.crossing ? ["age", "screening"] : [])], ruleOrReason: "switch_product", now
+      fields: ["segments", "product", "stage", "conditions", "choices", "progress", "progressLog", "assessments", ...(q.crossing ? ["age", "screening"] : [])], ruleOrReason: "switch_product", now
     });
     return { ...summary, saved: true, version: meta.version + 1, invalidated: invalidated.length };
   });

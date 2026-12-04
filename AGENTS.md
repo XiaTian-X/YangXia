@@ -115,7 +115,7 @@ npm run course -- check <课程.json> --profile <档案.json>   # 检查课程�
 npm run course -- summary <课程.json>                 # 总时长、动作、组数
 npm run course -- intake [年龄段]                     # 入口问卷、成品列表和这个年龄段的筛查项
 npm run course -- bedtime <阶段> <HH:MM>              # 算上床时间（不要心算）
-npm run course -- moves <成品名>                      # 这份成品能导出的动作、处方原文、呼吸节奏
+npm run course -- moves <成品名>                      # 这份成品的动作索引、处方原文、呼吸节奏
 npm run profile -- screen profiles/<代号> [--answer]  # 列缺题；完整重筛由使用者逐题回答
 npm run profile -- check profiles/<代号>              # 档案（和模板核对）、周次推进、个人进度日志、练习记录、课程、课程包、计划单、评估、复盘和菜单的检查
 npm run profile -- import profiles/<代号> <记录.json>… [--dry-run] [--replace]   # 导入练习记录：校验格式、核对是这个档案的课、去重，按格式写进 打卡/

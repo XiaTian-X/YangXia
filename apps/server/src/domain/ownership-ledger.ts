@@ -23,7 +23,10 @@ const receipt = (profile: string, former: string, owner: string) => sha256Hex(JS
 
 export function verifyOwnership(db: DatabaseSync, dataDir: string, remember = true) {
   const dir = join(dataDir, "ownership");
-  const marks = new Set(existsSync(dir) ? readdirSync(dir) : []);
+  // Finder 浏览目录会写入 .DS_Store。仅忽略这个普通文件，其他未知记录仍阻止恢复。
+  const marks = new Set(existsSync(dir) ? readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.name !== ".DS_Store" || !entry.isFile())
+    .map(entry => entry.name) : []);
   const rows = db.prepare("SELECT * FROM ownership_receipts").all() as { id: string; profile_id: string; former: string; owner: string }[];
   const ids = new Set(rows.map(x => x.id));
   const inconsistent = rows.some(r => {

@@ -109,7 +109,7 @@ export function trainingText(tr: TrainingRules, code: string): string | null {
 
 // ---------- 判定（谁有培训期） ----------
 
-/** 第 1 周排的训练日有没有能导出成跟练课程的（健身房减量段整周都没有）。 */
+/** 第 1 周排定的训练日里是否存在可导出的训练行。 */
 function week1HasCourse(ctx: AssessContext, seg: Seg): boolean {
   const plan = ctx.plans?.products[seg.product];
   if (!plan || !ctx.rules) return false;
