@@ -2,6 +2,9 @@ package com.yangxia.app
 
 import com.yangxia.app.data.ProfileResponseOrder
 import com.yangxia.app.data.SaveResult
+import com.yangxia.app.data.samePublication
+import com.yangxia.app.network.MobileActiveCourseDto
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -9,6 +12,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileResponseOrderTest {
+    @Test
+    fun 单部分作废覆盖整批版本和在途清单_不影响重发和其他训练日() {
+        val base = MobileActiveCourseDto("base", day = "C", batchId = "old", envelope = JsonObject(emptyMap()))
+        val cable = base.copy(id = "cable", variant = "swap-cable")
+        val row = base.copy(id = "row", variant = "swap-row")
+        val courses = listOf(base, cable, row, base.copy(id = "new", batchId = "new"),
+            base.copy(id = "other", day = "B", batchId = "other"))
+        for (refused in listOf(base, cable, row)) {
+            val order = ProfileResponseOrder()
+            val request = order.begin(today = true)
+            val all = courses.map { it.id }.toSet()
+            request.acceptCourses(1, all)
+            val late = order.begin(today = true)
+            request.invalidateCourses(courses.filter(refused::samePublication).map { it.id }.toSet())
+            assertEquals(setOf("new", "other"), all.filter(request::stillActive).toSet())
+            assertEquals(setOf("new", "other"), late.acceptCourses(2, all))
+        }
+    }
+
+    @Test
+    fun 缺批号时按段周训练日和半量区分() {
+        val old = MobileActiveCourseDto("base", day = "B", envelope = JsonObject(emptyMap()))
+        val alt = old.copy(id = "alt", variant = "swap-press")
+        assertTrue(old.samePublication(alt))
+        assertFalse(old.samePublication(alt.copy(half = true)))
+        assertFalse(old.samePublication(alt.copy(segment = 2)))
+        assertFalse(old.samePublication(alt.copy(week = 2)))
+        assertFalse(old.samePublication(alt.copy(day = "C")))
+    }
+
     @Test
     fun 同步和今天交叠按档案版本核对_晚到的旧清单不能删新课或恢复旧课() {
         val order = ProfileResponseOrder()

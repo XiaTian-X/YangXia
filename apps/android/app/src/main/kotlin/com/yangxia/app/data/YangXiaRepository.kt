@@ -771,15 +771,17 @@ class YangXiaRepository(context: Context) {
                             throw e
                         }
                         "COURSE_INVALIDATED" -> {
-                            stateLock.withLock {
-                                if (tokenStore.loadCredentials()?.token != creds.token) return
-                                // 服务端整天一起作废。前几部分可能已经算完，最后写入时也要剔除。
-                                val ids = today.activeCourses.filter {
-                                    it.id == c.id || (c.parts > 1 && it.segment == c.segment && it.week == c.week && it.day == c.day && it.half == c.half)
-                                }.map { it.id }
-                                request.invalidateCourses(ids.toSet())
-                                db.courseDao().markInvalidated(ids, e.message, nowIso)
+                            // 立即撤销旧缓存并阻止已经算完的同批版本写回。后续请求可能断网或取消。
+                            val sameLogin = withContext(NonCancellable) {
+                                stateLock.withLock {
+                                    if (tokenStore.loadCredentials()?.token != creds.token) return@withLock false
+                                    val ids = today.activeCourses.filter(c::samePublication).map { it.id }
+                                    request.invalidateCourses(ids.toSet())
+                                    db.courseDao().markInvalidated(ids, e.message, nowIso)
+                                    true
+                                }
                             }
+                            if (!sameLogin) return
                             return@mapNotNull null
                         }
                         else -> null
