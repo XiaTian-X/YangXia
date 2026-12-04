@@ -23,8 +23,23 @@ data class DevicePrefs(
     val useServerPrecomputed: Boolean = false,
 )
 
+data class ReminderSetup(val seen: Boolean, val askedNotifications: Boolean)
+
 /** 设备级偏好存储（仅留本机，不上传服务端；安全下限永远优先于设备偏好）。 */
 class DevicePrefsStore(private val context: Context) {
+
+    // 只记录引导操作。授权状态每次从系统读取，与账号和健康告知无关。
+    val reminderSetup = context.yangXiaDataStore.data.map {
+        ReminderSetup(it[KEY_REMINDER_SEEN] == true, it[KEY_NOTIFICATION_ASKED] == true)
+    }
+
+    suspend fun finishReminderSetup() {
+        context.yangXiaDataStore.edit { it[KEY_REMINDER_SEEN] = true }
+    }
+
+    suspend fun markNotificationAsked() {
+        context.yangXiaDataStore.edit { it[KEY_NOTIFICATION_ASKED] = true }
+    }
 
     val prefsFlow: Flow<DevicePrefs> = context.yangXiaDataStore.data.map { p ->
         DevicePrefs(
@@ -152,6 +167,8 @@ class DevicePrefsStore(private val context: Context) {
     }
 
     companion object {
+        private val KEY_REMINDER_SEEN = booleanPreferencesKey("reminder_setup_seen")
+        private val KEY_NOTIFICATION_ASKED = booleanPreferencesKey("notification_asked")
         private val KEY_SEEN_NOTICES = stringSetPreferencesKey("seen_notices")
         private val KEY_LOST = stringPreferencesKey("binding_lost")
         private val KEY_LOST_OWNER = stringPreferencesKey("binding_lost_owner")

@@ -1,10 +1,5 @@
 package com.yangxia.app.ui.screens
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -316,7 +311,6 @@ private fun CourseChoice(
 private fun WalkReminder(timer: RelaxTimerService.Timer?) {
     val context = LocalContext.current
     var allowed by remember(context) { mutableStateOf(RelaxTimerService.canScheduleEnd(context)) }
-    var settingsUnavailable by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         allowed = RelaxTimerService.canScheduleEnd(context)
     }
@@ -328,19 +322,8 @@ private fun WalkReminder(timer: RelaxTimerService.Timer?) {
         else -> Text("未开启闹钟和提醒，息屏可能延迟。可另用系统计时器。", color = C.WarnInk)
     }
     Text("走路时收好手机，注意看路。")
-    if (!allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        OutlinedButton(onClick = {
-            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
-            settingsUnavailable = try {
-                context.startActivity(intent)
-                false
-            } catch (_: ActivityNotFoundException) {
-                true
-            } catch (_: SecurityException) {
-                true
-            }
-        }) { Text("闹钟和提醒设置") }
-        if (settingsUnavailable) Text("打不开设置，请在系统设置里查找养夏的闹钟和提醒权限。", color = C.WarnInk)
+    if (!allowed) {
+        AlarmSettingsButton()
         if (walking != null) Text("开启后从下次计时生效。")
     }
 }

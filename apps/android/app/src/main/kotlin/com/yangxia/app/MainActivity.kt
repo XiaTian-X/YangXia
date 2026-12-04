@@ -1,14 +1,10 @@
 package com.yangxia.app
 
-import android.Manifest
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
@@ -20,6 +16,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import com.yangxia.app.ui.screens.ReminderDialog
 import androidx.compose.ui.Modifier
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -49,15 +51,8 @@ class MainActivity : ComponentActivity() {
         pendingQrCallback = null
     }
 
-    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Android 13+ 请求前台跟练语音播报通知权限
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
 
         // 仅在首次冷启动时消费 Deep Link，避免横竖屏切换重建重复触发
         if (savedInstanceState == null) {
@@ -117,6 +112,24 @@ class MainActivity : ComponentActivity() {
                     it.profileId == devicePrefs.activeProfileId.ifBlank { creds?.boundProfileId.orEmpty() }
                 } ?: profiles.firstOrNull()
 
+                val prefs = vm.repo.prefsStore
+                val reminder by prefs.reminderSetup.collectAsState(initial = null)
+                var openReminders by rememberSaveable { mutableStateOf(false) }
+                val firstVisit = screen == AppScreen.CONNECT ||
+                    (screen == AppScreen.TODAY && activeConsent.first.required == null && !WorkoutPlaybackBus.isActiveWorkout())
+                val manualVisit = openReminders && (screen == AppScreen.CONNECT || screen == AppScreen.SETTINGS)
+                if (dlDialog == null && withdrawLeft == null &&
+                    (manualVisit || (firstVisit && reminder?.seen == false))) {
+                    ReminderDialog(
+                        askedNotifications = reminder?.askedNotifications == true,
+                        onAsk = { vm.viewModelScope.launch { prefs.markNotificationAsked() } },
+                        onClose = {
+                            openReminders = false
+                            vm.viewModelScope.launch { prefs.finishReminderSetup() }
+                        },
+                    )
+                }
+
                 Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
                     when (screen) {
                         AppScreen.CONNECT -> ConnectScreen(
@@ -126,6 +139,7 @@ class MainActivity : ComponentActivity() {
                             error = error,
                             message = message,
                             onToggleTailscale = { vm.setAllowTailscale(it) },
+                            onOpenReminders = { openReminders = true },
                             onLoginPassword = { url, user, pw -> vm.loginWithPassword(url, user, pw) },
                             onLoginPairCode = { url, code -> vm.loginWithPairCode(url, code) },
                             onRequestQrScan = { cb ->
@@ -221,9 +235,7 @@ class MainActivity : ComponentActivity() {
                             onUpdateDevicePrefs = { vm.updateDevicePrefs(it) },
                             onSyncProfilePlayback = { lead, after, timing -> vm.updateProfilePlayback(lead, after, timing) },
                             onTestOfflineVoice = { vm.testOfflineVoiceSample() },
-                            onOpenBatterySettings = {
-                                runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                            },
+                            onOpenReminders = { openReminders = true },
                             onLogout = { vm.logout() },
                             consent = settingsConsent?.takeIf { it.profileId == activeProfile?.profileId },
                             onReadConsent = { vm.readConsent() },

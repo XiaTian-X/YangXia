@@ -55,7 +55,7 @@ fun SettingsScreen(
     onUpdateDevicePrefs: ((DevicePrefs) -> DevicePrefs) -> Unit,
     onSyncProfilePlayback: (breathLead: JsonElement?, breathAfter: String?, countTiming: String?) -> Unit,
     onTestOfflineVoice: () -> Unit,
-    onOpenBatterySettings: () -> Unit,
+    onOpenReminders: () -> Unit,
     onLogout: () -> Unit,
     /** 安全与适配 S1d：这份档案的确认（取不到是 null，不显示）。 */
     consent: com.yangxia.app.consent.ConsentStatusDto? = null,
@@ -218,14 +218,14 @@ fun SettingsScreen(
         // 网络与后台保活设置
         Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("连接与息屏保活", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("连接与提醒", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text("当前服务端：$serverUrl", fontSize = 12.sp, color = YangXiaColors.Ink2)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("允许 Tailscale (100.64/10) 明文", fontSize = 13.sp)
                     Switch(checked = allowTailscale, onCheckedChange = onToggleTailscale)
                 }
-                OutlinedButton(onClick = onOpenBatterySettings, modifier = Modifier.fillMaxWidth()) {
-                    Text("MIUI / 系统省电白名单设置（防息屏杀后台）")
+                OutlinedButton(onClick = onOpenReminders, modifier = Modifier.fillMaxWidth()) {
+                    Text("通知、闹钟与省电设置")
                 }
                 OutlinedButton(
                     onClick = {

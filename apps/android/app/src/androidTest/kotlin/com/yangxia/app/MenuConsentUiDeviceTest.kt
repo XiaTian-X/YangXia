@@ -108,12 +108,17 @@ class MenuConsentUiDeviceTest {
             repo.prefsStore.setActiveProfileId(id)
             val seen = setOf(ConsentLogic.seenKey(id, "训练旧版"))
             repo.prefsStore.markNoticeSeen(seen.single())
+            repo.prefsStore.finishReminderSetup()
 
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
                 await("夏青")
                 await("刷新")
                 rule.onNodeWithText("设置").performClick()
                 await("看菜单须知")
+                rule.onNodeWithText("通知、闹钟与省电设置").performScrollTo().performClick()
+                await("跟练提醒")
+                rule.onNodeWithText("继续使用").performClick()
+                rule.onNodeWithText("看菜单须知").performScrollTo()
                 rule.onNodeWithText("本人 · 还没确认").assertExists()
                 rule.onNodeWithText("监护人 · 请在网页上确认").assertExists()
                 assertTrue(id in repo.prefsStore.lookOkFlow.first())
