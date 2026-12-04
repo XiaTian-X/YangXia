@@ -17,6 +17,7 @@ import com.yangxia.app.player.*
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.storage.*
 import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.ui.screens.ConditionChecks
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import kotlinx.coroutines.withTimeout
@@ -109,6 +110,51 @@ class DayFlowDeviceTest {
         val wire = repo.db.dayDao().list(owner).single().event
         Assert.assertTrue(wire.contains("equipmentChecked"))
         Assert.assertFalse(wire.contains("承重"))
+    }
+
+    @Test fun changingConditionDuringReceiptRequiresFreshAnswersForSameStart() = runBlocking {
+        val checks = ConditionChecks()
+        var accepted = ""
+        setup { req ->
+            val body = dayJson.parseToJsonElement(req.body).jsonObject
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(), body.getValue("event"))
+            accepted = event.id
+            // 服务端已接受，回执尚未到达。此时发现支撑不合适，随后改回也不能自动开播。
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                checks.answer(0, false)
+                checks.answer(0, true)
+            }
+            val state = blankDay().copy(starts = listOf(Start(accepted, "row", "batch", "", false, 1, 1)))
+            201 to """{"ok":true,"status":"accepted","activeCourseRecordIds":["row"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(course.envelopeJson)
+        val support = PreSessionCheckDto(kind = "condition", condition = "本次划船支撑", requiresYes = true)
+        val row = course.copy(envelopeJson = dayJson.encodeToString(env.copy(checks = env.checks + support)))
+        repo.db.courseDao().upsertAll(listOf(row))
+        val identity = repo.requireDay(id).identity
+        fun capture() = DayAnswers(identity, safetyChecked = true, conditions = checks.capture())
+        var played = ""
+        checks.answer(0, true)
+        val beforeLeaving = capture()
+        checks.clear()
+        checks.answer(0, true)
+        Assert.assertTrue(runCatching { repo.startChecked(row, beforeLeaving) { played = it } }.isFailure)
+        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertEquals("", accepted)
+
+        val pending = capture()
+        Assert.assertTrue(runCatching { repo.startChecked(row, pending) { played = it } }.isFailure)
+        Assert.assertEquals("", played)
+        Assert.assertTrue(accepted.isNotBlank())
+        Assert.assertNotNull(repo.db.dayDao().ticket(id))
+        server!!.close()
+        checks.answer(0, false)
+        Assert.assertTrue(runCatching { repo.startChecked(row, capture()) { played = it } }.isFailure)
+        Assert.assertEquals("", played)
+        checks.answer(0, true)
+        repo.startChecked(row, capture()) { played = it }
+        Assert.assertEquals(accepted, played)
+        Assert.assertNull(repo.db.dayDao().ticket(id))
     }
 
     @Test fun leavingBeforePlaybackKeepsAcceptedStartForCheckedRetryOnly() = runBlocking {

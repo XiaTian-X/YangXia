@@ -2,7 +2,7 @@
 // 有哪些规则、各要什么依据、依据可以选哪几份记录。改不改、改成多少由使用者照规则定；写入后由 checkProgressLog 重放核对，不合规则的拒。
 import type { ProfileBundle, TemplateBundle } from "./engine.ts";
 import { productCode } from "./manifest.ts";
-import { planType, type PlansData, type RulesData } from "./plan.ts";
+import { ordinaryChoice, planType, type PlansData, type RulesData } from "./plan.ts";
 import { localDate, progressOn, reviewDataName, UP_RULES } from "./progress.ts";
 
 type Obj = Record<string, any>;
@@ -67,19 +67,18 @@ export function progressForm(bundle: ProfileBundle, t: TemplateBundle, opts: { n
   const moves = new Map<string, ProgressMove>();
   for (const r of plan.rows) {
     if (!r.segments.includes(type)) continue;
-    const ids = r.trim.kind === "choose" ? r.moves.filter((m) => ((p.choices ?? []) as string[]).includes(m)).slice(0, 1) : [r.moves[0]];
-    for (const m of ids) {
-      if (!t.manifest.exercises.some((x) => x.id === m)) continue;
-      const fields: Field[] = [];
-      if (r.levels && plan.ladders[m]) fields.push("level");
-      if (r.reps_from === "progress") fields.push("reps");
-      if (gym) fields.push("weight");
-      if (!fields.length) continue;
-      const cur = moves.get(m) ?? { move: m, name: name(m), fields: [], current: {}, levels: (plan.ladders[m] ?? []).map((l) => ({ level: l.level, name: l.name })) };
-      for (const f of fields) if (!cur.fields.includes(f)) cur.fields.push(f);
-      for (const f of cur.fields) if (typeof state[m]?.[f] === "number") cur.current[f] = state[m][f];
-      moves.set(m, cur);
-    }
+    const m = ordinaryChoice(plan, r, p, t.rules as RulesData);
+    if (!m) continue;
+    if (!t.manifest.exercises.some((x) => x.id === m)) continue;
+    const fields: Field[] = [];
+    if (r.levels && plan.ladders[m]) fields.push("level");
+    if (r.reps_from === "progress") fields.push("reps");
+    if (gym) fields.push("weight");
+    if (!fields.length) continue;
+    const cur = moves.get(m) ?? { move: m, name: name(m), fields: [], current: {}, levels: (plan.ladders[m] ?? []).map((l) => ({ level: l.level, name: l.name })) };
+    for (const f of fields) if (!cur.fields.includes(f)) cur.fields.push(f);
+    for (const f of cur.fields) if (typeof state[m]?.[f] === "number") cur.current[f] = state[m][f];
+    moves.set(m, cur);
   }
   const sessions = bundle.sessions
     .filter((s) => typeof s.raw?.startedAt === "string")

@@ -23,6 +23,7 @@ import com.yangxia.app.ui.theme.YangXiaColors as C
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 
 /** 题目答案仅在 Compose 内存中使用。传给业务层的是瞬时判定输入，重启/换人后重问。 */
 class DayActions(
@@ -246,6 +247,30 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
     }
 }
 
+/** 预约和收到回执之间可能改答或离开页面。即使改回相同答案，旧请求也不能复用。 */
+internal class ConditionChecks {
+    private val revision = AtomicLong()
+    var answers by mutableStateOf(emptyMap<Int, Boolean>())
+        private set
+
+    fun answer(index: Int, yes: Boolean) {
+        revision.incrementAndGet()
+        answers = answers + (index to yes)
+    }
+
+    fun clear() {
+        revision.incrementAndGet()
+        answers = emptyMap()
+    }
+
+    // 仓库在事务线程也要核对，回调只读版本和不可变快照。
+    fun capture(): () -> Map<Int, Boolean> {
+        val token = revision.get()
+        val snapshot = answers
+        return { if (revision.get() == token) snapshot else emptyMap() }
+    }
+}
+
 @Composable
 private fun CourseChoice(
     v: DayView, rows: List<CachedCourseEntity>, p: CachedProfileEntity, result: Decision, answers: DayAnswers,
@@ -284,9 +309,10 @@ private fun CourseChoice(
         val group = rows.filter { it.sameGroup(c) }.sortedBy { it.part }
         LaunchedEffect(c.courseRecordId, c.snapshotHash) { a.prepare(c) }
         val checks = env.checks.filter { it.kind == "condition" }
-        val conditions = remember { mutableStateMapOf<Int, Boolean>() }
+        val conditions = remember { ConditionChecks() }
+        DisposableEffect(conditions) { onDispose { conditions.clear() } }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { conditions.clear() }
-        val ok = checks.withIndex().all { (i,q) -> conditions[i] != null && !q.blocks(conditions[i]) }
+        val ok = checks.withIndex().all { (i,q) -> conditions.answers[i] != null && !q.blocks(conditions.answers[i]) }
         val recovered = answers.recovered == s.recoveries.map { it.id }.toSet()
         val minutes = group.map(::partMinutesOf)
         CourseHead(c, env, minutes.filterNotNull().takeIf { it.size == group.size }?.sum(), trainingTag(env,c,p), group.size > 1)
@@ -304,7 +330,7 @@ private fun CourseChoice(
         if (gear.isNotEmpty()) FieldQuestions(gear, field, c.variant == "low-bar", v)
         val proof = field.confirmed(gear)
         val here = gear.isEmpty() || proof != null
-        if (checks.isNotEmpty()) ChecksCard(checks, conditions) { i,value -> conditions[i] = value }
+        if (checks.isNotEmpty()) ChecksCard(checks, conditions.answers, conditions::answer)
         ManualAlternatePreview(env.course)
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
         if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
@@ -317,7 +343,7 @@ private fun CourseChoice(
             c.part > 1 -> "接着练第 ${c.part} 部分"
             c.parts > 1 -> "开始第 1 部分"
             else -> "核对完毕，开始跟练"
-        }, !busy && ok && recovered && here, "day-start") { a.open(c, answers.copy(conditions = conditions.toMap(), equipment = proof)) }
+        }, !busy && ok && recovered && here, "day-start") { a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof)) }
     }
 }
 

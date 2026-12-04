@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, assessmentForm, buildAssessmentRecord, buildReviewRecord, REVIEW_FORMAT, SESSION_FORMAT, choiceGroups, evaluateAssessment, exportCourse, intakeForm, missingFields, profileFromIntake, nextWeekEntry, reviewForm, validateReview, uncoveredChoiceGroups, type IntakeTemplates, type PlansData, type RulesData } from "../src/index.ts";
+import { ASSESS_FORMAT, assessmentForm, buildAssessmentRecord, buildReviewRecord, REVIEW_FORMAT, SESSION_FORMAT, progressForm, choiceGroups, evaluateAssessment, exportCourse, intakeForm, missingFields, profileFromIntake, nextWeekEntry, reviewForm, validateReview, uncoveredChoiceGroups, type IntakeTemplates, type PlansData, type RulesData } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
 import { fixtureManifest, fixturePlans, fixtureRules } from "./helpers.ts";
 
@@ -339,6 +339,41 @@ describe("reviewForm：周复盘要填什么、下一周怎么走", () => {
     return { t, bundle: { profile, timeZone: "Asia/Shanghai", sessions, reviewData: {}, courses: [], assessments: [], docs: [] } };
   }
   const keysOf = (f: ReturnType<typeof reviewForm>, id: string) => ("error" in f ? [] : (f.sections.find((s) => s.id === id)?.fields ?? []).map((x) => x.key));
+
+  it.each([
+    ["18-39岁-纯徒手版", ["door-row", "table-row"], ["door-row"]],
+    ["18-39岁-纯徒手版", ["no-row-support", "table-row"], []],
+    ["13-17岁-纯徒手版", ["a13-bar-row", "door-row"], []],
+    ["13-17岁-纯徒手版", ["table-row", "door-row"], ["door-row"]],
+  ] as const)("复盘和进度按普通课实际器材列动作 %s %j", async (product, choices, expected) => {
+    const s = await setup(product, {}, { choices, conditions: { 家长在旁边: false } });
+    if (!s) return;
+    const review = reviewForm(s.bundle, s.t);
+    const progress = progressForm(s.bundle, s.t);
+    if ("error" in review) throw new Error(review.error);
+    if ("error" in progress) throw new Error(progress.error);
+    const rows = ["table-row", "door-row", "a13-bar-row"];
+    expect(rows.filter(m => keysOf(review, "moves").includes("moves." + m + ".spare"))).toEqual(expected);
+    expect(rows.filter(m => progress.moves.some(p => p.move === m))).toEqual(expected);
+  });
+
+  it("复盘与进度隐藏不适用的派克俯卧撑，调整记录只在周记录中展示", async () => {
+    const item = { exercise: "pushup", setsPlanned: 2, setsDone: 2, feel: "轻松", skipped: false };
+    const edited = session("2026-11-03T10:00:00+08:00", false, [item]);
+    Object.assign(edited.raw, { edited: true });
+    const variant = session("2026-11-04T10:00:00+08:00", false, [item]);
+    Object.assign(variant.raw.course.source, { variant: "short" });
+    const s = await setup("18-39岁-纯徒手版", {}, { conditions: {} }, [edited, variant]);
+    if (!s) return;
+    const review = reviewForm(s.bundle, s.t);
+    const progress = progressForm(s.bundle, s.t);
+    if ("error" in review) throw new Error(review.error);
+    if ("error" in progress) throw new Error(progress.error);
+    expect(progress.moves.some(x => x.move === "pike-pushup")).toBe(false);
+    expect(keysOf(review, "moves")).not.toContain("moves.pike-pushup.spare");
+    expect(review.sessions).toMatchObject([{ edited: true }, { variant: true }]);
+    expect(review.sections.flatMap(s => s.fields).find(f => f.key === "moves.pushup.allAtTop")?.note).toContain("普通课记录里没有");
+  });
 
   it("记录里有头晕：有不适锁定、不能推到下一周；零完成保留记录但不计次数；组装的复盘数据格式合格", async () => {
     const s = await setup("18-39岁-居家版", {}, { habitTargets: undefined }, [

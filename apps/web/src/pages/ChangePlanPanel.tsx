@@ -1,5 +1,6 @@
 import { useRef, useState, useLayoutEffect } from "preact/hooks";
-import { missingFields, type AssessmentForm } from "@yangxia/course-core";
+import { EquipmentChoices } from "../components/EquipmentChoices.tsx";
+import { missingFields, uncoveredChoiceGroups, type ChoiceGroup, type AssessmentForm } from "@yangxia/course-core";
 import type { ConsentNotice } from "../types.ts";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import { ConsentReader } from "../components/ConsentReader.tsx";
@@ -8,7 +9,7 @@ import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 type Status = {
   version: number; products: string[]; product?: string; today: string; age?: string;
   need?: { kind: string; by: string; canConfirm: boolean; inPerson: boolean; why?: string; notice: ConsentNotice };
-  questions?: { crossing: boolean; annual: boolean; preliminary: boolean; prereqs: { id: string; ask: string; note: string }[]; needsBirth: boolean; items: string[]; conditions: { name: string; ask: string; note: string }[] };
+  questions?: { groups: ChoiceGroup[]; crossing: boolean; annual: boolean; preliminary: boolean; prereqs: { id: string; ask: string; note: string }[]; needsBirth: boolean; items: string[]; conditions: { name: string; ask: string; note: string }[] };
 };
 type Form = { form: AssessmentForm; stage: string; bedtime: string };
 type Preview = { product: string; start: string; type: string; tell: string[]; training: string; why: string; saved: boolean };
@@ -22,6 +23,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
   const [checked, setChecked] = useState(false);
   const [present, setPresent] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<string[]>([]);
   const [conditions, setConditions] = useState<Record<string, boolean>>({});
   const [prereqs, setPrereqs] = useState<Record<string, boolean>>({});
   const [birth, setBirth] = useState("");
@@ -40,7 +42,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
   const q = status?.questions;
   const target = { product: status?.product, expectedVersion: status?.version };
   const draft = {
-    ...target, asOf: status?.today, wake: q?.preliminary ? undefined : wake, prereqs, answers, conditions, birth: birth || undefined, walk: walk ? Number(walk) : undefined,
+    ...target, choices, asOf: status?.today, wake: q?.preliminary ? undefined : wake, prereqs, answers, conditions, birth: birth || undefined, walk: walk ? Number(walk) : undefined,
     screenDate: screenDate || undefined, doctorDate: doctorDate || undefined
   };
   const post = <T,>(path: string, body: object) => apiRequest<T>(base + path, { method: "POST", body });
@@ -57,7 +59,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
     } finally { if (token === seq.current) setBusy(false); }
   };
   const reset = () => {
-    onReady?.(false); setPrereqs({}); setStatus(null); setChecked(false); setPresent(false); setAnswers({}); setConditions({});
+    onReady?.(false); setPrereqs({}); setStatus(null); setChecked(false); setPresent(false); setAnswers({}); setConditions({}); setChoices([]);
     setBirth(""); setWake(""); setWalk(""); setScreenDate(""); setDoctorDate("");
     setForm(null); setValues({}); setPreview(null); setTraining(undefined); setExam(false);
   };
@@ -127,6 +129,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
             {status?.age === "a65" && <label class="field2">按成品已定的散步分钟<input type="number" min="1" value={walk} onInput={e => setWalk(e.currentTarget.value)} /></label>}
           </>}
           <p>按新场地重新核对，旧器材选择不带入。没确认按保守做法，已有风险不会因留空解除。</p>
+          <EquipmentChoices groups={q.groups} choices={choices} onChange={setChoices} />
           {q.conditions.map(c => <label class="field2" key={c.name}>{c.ask}<span class="hint">{c.note}</span>
             <select value={conditions[c.name] === undefined ? "" : String(conditions[c.name])} onChange={e => {
               const next = { ...conditions }; const value = e.currentTarget.value;
@@ -135,7 +138,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
             }}><option value="">没确认</option><option value="true">是</option><option value="false">否</option></select>
           </label>)}
         </>}
-        <button class="btn primary" onClick={() => void run(() => post<Form>("/form", draft), setForm)}>核对条件并查看评估项</button>
+        <button class="btn primary" disabled={uncoveredChoiceGroups(q.groups, choices).length > 0} onClick={() => void run(() => post<Form>("/form", draft), setForm)}>核对条件并查看评估项</button>
       </fieldset>}
       {form && <fieldset class="stack" disabled={busy}>
         <legend>{q?.preliminary ? "补开工前提" : form.stage + " · 按公式 " + form.bedtime + " 上床"}</legend>

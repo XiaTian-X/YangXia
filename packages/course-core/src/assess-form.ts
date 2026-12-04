@@ -3,10 +3,11 @@
 // lines 是命令行逐行打印的文字（和下沉之前逐字一致），sections 是给网页渲染的结构化字段。
 import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
 import { addDays, dateInZone } from "./date.ts";
+import { dayContext } from "./day-context.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { fallRiskRules, FRAIL, SEVERITY, SKIPPED, UNTESTED } from "./fallrisk.ts";
 import { cycleGoals } from "./goals.ts";
-import { currentSegment, dayRows, planDays, stableParam } from "./plan.ts";
+import { currentSegment, exportCourse, planDays, stableParam } from "./plan.ts";
 import { masteryItems, masteryLocked, masteryRules, trainingWeekOf, week1Decision } from "./training.ts";
 
 type Obj = Record<string, any>;
@@ -72,7 +73,7 @@ export interface AssessmentForm {
   mastery?: MasteryView;
 }
 
-/** 掌握评估的网页视图：被评的那一周、四项、被练习记录锁成否的那一项、这一周讲过的要领卡。 */
+/** 掌握评估的网页视图：被评的那一周、四项、被练习记录锁成否的那一项、本周课程的要领卡。 */
 export interface MasteryView {
   symptoms: boolean;
   attempt: number;
@@ -84,7 +85,7 @@ export interface MasteryView {
   items: { id: string; key: string; text: string }[];
   /** 练习记录里有动作最后一次记的是成品那一句：这一项按否算（网页锁成否、写原因）。 */
   locked: { id: string; key: string; reason: string } | null;
-  /** 这一周跟练课程里讲过的动作的要领卡（成品原文）。 */
+  /** 按当前档案排出的课程要领卡，含手动讲解。实际是否练过由本人核对。 */
   cards: { exercise: string; name: string; points: string; errors: string; force: string }[];
 }
 
@@ -491,6 +492,7 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
   const e = ss[idx];
   const tw = trainingWeekOf(ctx, idx);
   if (!e || !tw.training) return { error: "现在不是培训期的那一周：掌握评估只在有培训期的段第 1 周（含重复的）周末复盘时做" };
+  if (form.product !== e.product) return { error: "掌握评估只能核对当前培训周的成品" };
   const end = addDays(e.start, 6);
   if (today < end) return { error: `培训期这一周到 ${end} 才练完：周末复盘时再做掌握评估` };
   const items = masteryItems(ctx.rules, form.code);
@@ -511,22 +513,27 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
     ] });
   }
   form.sections.push({ id: "mastery", title: "掌握评估：四项自查", notes, fields });
-  // 网页视图：锁成否的那一项、这一周讲过的要领卡（第 1 周排的训练日里能导出成课程的动作，按出现顺序）
+  // 与排课共用条件、器材、轮换和难度选择。原文允许逐项阅读同一份讲解，手动卡也按顺序列出。
   const plan = ctx.plans?.products[form.product];
-  const cueOf = (id: string) => (plan as Obj | undefined)?.cues?.[id] as Obj | undefined;
   const lock = masteryLocked(ctx, form.code, e.start);
   const cards: MasteryView["cards"] = [];
-  if (plan && ctx.rules) {
-    for (const dname of planDays(plan, e.type ?? "标准", 1)) {
-      for (const r of dayRows(plan, ctx.rules, ctx.profile, e.type ?? "标准", 1, dname)) {
-        if (!(r as Obj).export?.ok) continue;
-        for (const mv of r.moves) {
-          const c = cueOf(mv);
-          if (c && !cards.some((x) => x.exercise === mv)) cards.push({ exercise: mv, name: String(c.name ?? mv), points: String(c.points ?? ""), errors: String(c.errors ?? ""), force: String(c.force ?? "") });
-        }
+  if (plan && ctx.plans && ctx.rules) {
+    for (const day of planDays(plan, e.type ?? "标准", 1)) {
+      const { course } = exportCourse({
+        plans: ctx.plans, rules: ctx.rules, manifest: ctx.manifest, profile: ctx.profile,
+        week: 1, day, ...dayContext(ctx, 1, day),
+      });
+      if (!course) continue;
+      const items = course.blocks.flatMap(b => b.items.map(({ exercise, name, cues }) => ({ exercise, name, cues })));
+      const manual = course.coaching?.manualAlternate;
+      if (manual) items.splice(manual.at, 0, manual);
+      for (const { exercise, name, cues } of items) {
+        if (!cues || cards.some(card => card.exercise === exercise)) continue;
+        cards.push({ exercise, name, points: cues.points, errors: cues.errors, force: cues.force });
       }
     }
   }
+  const cardName = (id: string) => cards.find(c => c.exercise === id)?.name ?? plan?.cues?.[id]?.name ?? id;
   form.mastery = {
     attempt: tw.attempt,
     symptoms: d?.symptoms ?? false,
@@ -536,7 +543,7 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
     companion: !!bp?.companion,
     items: items.map((x) => ({ id: x.id, key: `tests.${x.id}.value`, text: x.text })),
     locked: lock && items.some((x) => x.id === lock.item)
-      ? { id: lock.item, key: `tests.${lock.item}.value`, reason: `练习记录里${lock.moves.map((m) => `「${String(cueOf(m)?.name ?? m)}」`).join("")}最后一次的感受是"${lock.feel}"：这一项按否算` }
+      ? { id: lock.item, key: `tests.${lock.item}.value`, reason: `练习记录里${lock.moves.map((m) => `「${cardName(m)}」`).join("")}最后一次的感受是"${lock.feel}"：这一项按否算` }
       : null,
     cards,
   };

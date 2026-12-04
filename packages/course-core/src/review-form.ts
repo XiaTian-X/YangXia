@@ -9,7 +9,7 @@ import { addDays } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
-import { hasTraining, maxWeek, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
+import { hasTraining, maxWeek, ordinaryChoice, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
 import { localDate, REVIEW_FORMAT } from "./progress.ts";
 import { trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
 
@@ -24,6 +24,7 @@ export interface ReviewSessionSummary {
   symptoms: string[];
   feeling: string;
   edited: boolean;
+  variant: boolean;
   items: { exercise: string; name: string; setsDone: number; setsPlanned: number; feel?: string; spare?: number; reverted?: boolean }[];
 }
 
@@ -117,6 +118,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
       symptoms: Object.entries(r.symptoms ?? {}).filter(([, v]) => v === true).map(([k]) => SYMPTOM_NAMES[k] ?? k),
       feeling: String(r.feeling ?? ""),
       edited: r.edited === true,
+      variant: !!r.course?.source?.variant,
       items: ((r.items ?? []) as Obj[]).map((it) => ({
         exercise: it.exercise, name: exerciseName(t.manifest, it.exercise), setsDone: it.setsDone, setsPlanned: it.setsPlanned,
         ...(it.feel ? { feel: it.feel } : {}), ...(Number.isInteger(it.spare) ? { spare: it.spare } : {}), ...(it.reverted ? { reverted: true } : {}),
@@ -203,18 +205,17 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   for (const r of plan?.rows ?? []) {
     if (!r.segments.includes(type) || !r.weeks.includes(e.week)) continue;
     if (!(r.reps_from === "progress" || r.levels)) continue;
-    if (r.trim.kind === "choose") {
-      const pick = ((p.choices ?? []) as string[]).find((c) => r.moves.includes(c));
-      if (pick && t.manifest.exercises.some((x) => x.id === pick)) moves.add(pick);
-    } else if (r.trim.kind !== "skip") moves.add(r.moves[0]);
+    if (r.trim.kind === "skip") continue;
+    const pick = ordinaryChoice(plan, r, p, rules);
+    if (pick && t.manifest.exercises.some(x => x.id === pick)) moves.add(pick);
   }
   if (moves.size) {
     const fields: FormField[] = [];
     for (const m of moves) {
       const name = exerciseName(t.manifest, m);
-      const seen = sessions.flatMap((s) => s.items.filter((it) => it.exercise === m).map((it) =>
+      const seen = sessions.filter(s => !s.edited && !s.variant && !s.half).flatMap((s) => s.items.filter((it) => it.exercise === m).map((it) =>
         `${s.date}：${it.setsDone}/${it.setsPlanned} 组${it.feel ? `，感受"${it.feel}"` : ""}${it.spare !== undefined ? `，还能做 ${it.spare} 下` : ""}${it.reverted ? "，当场退回" : ""}`));
-      const note = seen.length ? `记录里：${seen.join("；")}` : "这一周的记录里没有这个动作";
+      const note = seen.length ? `记录里：${seen.join("；")}` : "这一周的普通课记录里没有这个动作";
       fields.push(
         { key: `moves.${m}.allAtTop`, label: `${name}：每组都做到区间上限了吗`, required: false, input: { type: "yesno" }, note },
         { key: `moves.${m}.spare`, label: `${name}：最后一组还剩几次余力`, required: false, input: { type: "int", min: 0, max: 30 } },
@@ -222,7 +223,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
       );
       if (info.age === "a65") fields.push({ key: `moves.${m}.easyTwice`, label: `${name}：连着两次训练都轻松吗`, required: false, input: { type: "yesno" } });
     }
-    sections.push({ id: "moves", title: "每个动作的表现（升级、加次数照它核对）", notes: ["只按普通课填写，当天调整版不能作加量依据。不确定的可以不填，不填的动作下周不加量"], fields });
+    sections.push({ id: "moves", title: "每个动作的表现（升级、加次数照它核对）", notes: ["只按普通课填写。调整过的课、当天替代版本和半量课不能作加量依据。不确定的可以不填，不填的动作下周不加量"], fields });
   }
 
   // 阶段 9 培训期：第 1 周照放行表（掌握了才进第 2 周，没掌握最多再练 maxRepeats 遍，用完次数照 afterMax）

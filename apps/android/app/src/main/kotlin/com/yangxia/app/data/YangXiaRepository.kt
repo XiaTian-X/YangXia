@@ -526,7 +526,9 @@ class YangXiaRepository(context: Context) {
             val previous = days.ticket(id)?.takeIf { it.owner == owner }?.let { dayJson.decodeFromString<DayEvent>(it.event) }
             val ticket = previous?.takeIf { it.date == now.date && it.courseRecordId == course.courseRecordId }
             val checkView = if (ticket == null) now else now.copy(state = now.state.copy(starts = now.state.starts.filterNot { it.id == ticket.id }))
-            val candidate = dayRules.openEvent(checkView, course, rows, answers)
+            val envelope = checkEnvelope(course, rows)
+            val candidate = dayRules.openEvent(checkView, course, envelope, answers)
+            answers.checkSite(envelope)
             if (ticket != null) {
                 check(ticket == candidate.copy(id = ticket.id) && ticket.id !in now.state.closedStartIds) { "开练条件已变，请先刷新" }
                 ticket
@@ -537,6 +539,8 @@ class YangXiaRepository(context: Context) {
                     if (previous != null && days.list(owner).any { it.id == previous.id && !it.offline }) days.remove(previous.id)
                     days.reserve(StartTicket(id, owner, body))
                     days.add(PendingDay(candidate.id, id, owner, body, System.currentTimeMillis(), false))
+                    // 规则计算和入队都可能挂起。此时已改答就一并撤销这次本地预约。
+                    answers.checkSite(envelope)
                 }
                 candidate
             }
@@ -557,13 +561,13 @@ class YangXiaRepository(context: Context) {
             val ticket = days.ticket(id)
             check(ticket != null && ticket.owner == owner && ticket.event == event.wire().toString()) { "请重新核对今天的安排" }
             val changed = "页面或档案已切换，请回到原档案重新核对"
-            val required = envelope.checks.filter { it.kind == "gear" }.map { it.ask }
-            fun readyHere() = required.isEmpty() || answers.equipment?.invoke() == required
-            check(stillSelected() && readyHere()) { changed }
+            check(stillSelected()) { changed }
+            answers.checkSite(envelope)
             // 删除预约也会挂起。只在确定还没交给播放器时恢复原编号，重试仍走全部核对。
             try {
                 days.cancel(id)
-                check(stillSelected() && readyHere()) { changed }
+                check(stillSelected()) { changed }
+                answers.checkSite(envelope)
             } catch (e: Exception) {
                 withContext(NonCancellable) { days.reserve(ticket) }
                 throw e

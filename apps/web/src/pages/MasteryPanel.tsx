@@ -129,7 +129,7 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
         {m.cards.length > 0 && (
           <section class="section" style={{ gap: "12px" }}>
             <h2 style={{ fontSize: "16px" }}>对照要领卡</h2>
-            <div class="muted" style={{ marginTop: "-6px" }}>这一周跟练课程里讲过的，照成品原文</div>
+            <div class="muted" style={{ marginTop: "-6px" }}>按当前档案列出本周课程和手动卡。实际练过的内容请对照成品核对。</div>
             {m.cards.map((c, i) => (
               <details key={c.exercise} class="ms-card" open={m.locked ? m.locked.reason.includes(`「${c.name}」`) : i === 0}>
                 <summary>{c.name}</summary>

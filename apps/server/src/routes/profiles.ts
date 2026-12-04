@@ -290,7 +290,8 @@ export function registerProfileRoutes(
       const bone=source && intakeConditions(snap.rules,productCode(source),{conditions:booleans,screening}).find(x=>x.name==="骨质疏松");
       if (bone && !list.some(x=>x.name===bone.name)) list.push(bone);
     }
-    return c.json({ conditions: list.map((x) => ({ ...x, recorded: typeof recorded[x.name] === "boolean" ? (recorded[x.name] as boolean) : null })) });
+    const groups = snap.plans ? choiceGroups(snap.plans, snap.manifest, mp.name) : [];
+    return c.json({ groups, conditions: list.map((x) => ({ ...x, recorded: typeof recorded[x.name] === "boolean" ? (recorded[x.name] as boolean) : null })) });
   });
 
   // 建档向导：带上已答的，照入口问卷、规则层、训练单算下一步要问什么（筛查答案走请求体，不进网址）

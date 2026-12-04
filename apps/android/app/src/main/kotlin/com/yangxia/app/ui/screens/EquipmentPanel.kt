@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.yangxia.app.day.DayView
 import com.yangxia.app.player.PreSessionCheckDto
 import com.yangxia.app.storage.DevicePrefsStore
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.launch
 
 private val kinds = linkedMapOf("none" to "没有或不确定", "low" to "低杠", "high" to "高杠", "both" to "两种都有")
@@ -66,17 +67,17 @@ internal fun Places(v: DayView, selected: String, onChange: (String) -> Unit) {
 internal class FieldChecks {
     var kind by mutableStateOf("none")
     private var accepted by mutableStateOf(emptySet<String>())
-    private var revision = 0L
-    fun clear() { revision++; accepted = emptySet() }
+    private val revision = AtomicLong()
+    fun clear() { revision.incrementAndGet(); accepted = emptySet() }
     fun has(q: String) = q in accepted
     fun answer(q: String, yes: Boolean) {
-        revision++
+        revision.incrementAndGet()
         accepted = if (yes) accepted + q else accepted - q
     }
     fun confirmed(questions: List<String>): (() -> List<String>)? {
         if (questions.isEmpty() || !questions.all(::has)) return null
-        val token = revision
-        return { if (revision == token) questions else emptyList() }
+        val token = revision.get()
+        return { if (revision.get() == token) questions else emptyList() }
     }
 }
 

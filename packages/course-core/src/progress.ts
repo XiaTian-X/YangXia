@@ -264,9 +264,20 @@ export function validateProgressShape(p: Obj): Issue[] {
   }
   if (p.progressLog !== undefined && !Array.isArray(p.progressLog)) err("progressLog", "progressLog 是数组");
   else (p.progressLog ?? []).forEach((e: Obj, i: number) => {
+    if (e?.rule === "换版") {
+      if (typeof e.date !== "string" || !DATE.test(e.date) || typeof e.evidence !== "string" ||
+          !/^评估\/[^/]+\.json$/.test(e.evidence) || Object.keys(e).some(k => !["date", "rule", "evidence"].includes(k))) {
+        err(`progressLog[${i}]`, "换版只记新段开始日期、规则和对应的触发评估文件名");
+      }
+      return;
+    }
     if (typeof e !== "object" || e === null || typeof e.date !== "string" || !DATE.test(e.date) || typeof e.move !== "string"
       || !(FIELDS as readonly string[]).includes(e.field) || !(typeof e.to === "number" && e.to > 0) || !(RULES as readonly string[]).includes(e.rule)) {
       err(`progressLog[${i}]`, `每一项要有 date、move、field（level / reps / weight）、to（正数）、rule（${RULES.join(" / ")}），依据写 evidence`);
+    }
+    const branch = e?.rowCondition;
+    if (branch !== undefined && (typeof branch?.name !== "string" || typeof branch.value !== "boolean" || Object.keys(branch).length !== 2)) {
+      err(`progressLog[${i}].rowCondition`, "历史分支只记条件名和训练单所用的是或否");
     }
   });
   if (p.conditions !== undefined && !(typeof p.conditions === "object" && p.conditions !== null && Object.values(p.conditions).every((v) => typeof v === "boolean"))) {
@@ -297,6 +308,30 @@ export function gapBefore(trained: string[], start: string, date: string): numbe
 
 type State = Record<string, Partial<Record<Field, number>> & { product?: Partial<Record<Field, string>> }>;
 
+/** 仅为真实保存过的旧日志保留当时的训练行分支。没确认时记的是保守行，不推断本人答案。 */
+export function retainProgressConditions(before: Obj, after: Obj, plans: PlansData, rules: RulesData): void {
+  if (!Array.isArray(after.progressLog)) return;
+  after.progressLog = after.progressLog.map((entry: Obj, i: number) => {
+    if (!entry || typeof entry !== "object" || entry.rule === "换版") return entry;
+    const copy = { ...entry };
+    delete copy.rowCondition;
+    const old = before.progressLog?.[i];
+    if (!old || ["date", "move", "field", "to", "rule", "evidence"].some(k => old[k] !== entry[k])) return copy;
+    if (old.rowCondition) return { ...copy, rowCondition: old.rowCondition };
+    const seg = before.segments?.[periodIndexForDate(before.segments ?? [], old.date)];
+    const plan = plans.products[seg?.product];
+    if (!plan) return copy;
+    const row = progressRow(plan, rules, before, planType(seg), seg.week, old.move);
+    const condition = row?.condition;
+    if (condition) {
+      const next = progressRow(plan, rules, after, planType(seg), seg.week, old.move)?.condition;
+      if (next?.name !== condition.name || next.value !== condition.value)
+        copy.rowCondition = { name: condition.name, value: condition.value };
+    }
+    return copy;
+  });
+}
+
 /**
  * 重放 progressLog，逐条按规则核对，最后要等于档案的 progress。
  * sessions：档案目录里的练习记录（name 是相对档案目录的路径）；reviewData：复盘数据（键是文件名）。
@@ -306,7 +341,7 @@ type State = Record<string, Partial<Record<Field, number>> & { product?: Partial
  * - 练习记录当依据：日期不晚于这条改动，在规定的周里，不是手改过的课程（edited），这个动作练过（setsDone > 0）；
  * - 复盘数据当依据：必须是紧挨着的上一周的复盘，那一周不能有不适。
  */
-export function checkProgressLog(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now = new Date(), assessments: { raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = []): Issue[] {
+export function checkProgressLog(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now = new Date(), assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = []): Issue[] {
   return replayProgress(profile, plans, rules, sessions, reviewData, now, false, assessments, timeZone, dayEvents).issues;
 }
 
@@ -316,14 +351,14 @@ export function progressOn(profile: Obj, plans: PlansData, rules: RulesData, dat
   return replayProgress(p, plans, rules, [], {}, now, true, [], timeZone).state;
 }
 
-function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now: Date, quiet = false, assessments: { raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = []): { issues: Issue[]; state: Obj } {
+function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now: Date, quiet = false, assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = []): { issues: Issue[]; state: Obj } {
   const tz = resolveTimeZone(timeZone, profile);
   const today = dateInZone(now, tz);
   const tomorrow = addDays(today, 1);
   const out: Issue[] = [];
   const err = (i: number, message: string) => out.push({ level: "error", path: `progressLog[${i}]`, message });
   const ss = profile.segments as SegmentEntry[];
-  const state: State = {};
+  let state: State = {};
   const plainState = () => Object.fromEntries(Object.entries(state).map(([k, v]) => [k, Object.fromEntries(FIELDS.filter((f) => v[f] !== undefined).map((f) => [f, v[f]]))]));
   if (!Array.isArray(ss) || validateSegments(profile, now, tz).some((x) => x.level === "error") || validateProgressShape(profile).length) return { issues: out, state: plainState() };
   if (!quiet) {
@@ -341,6 +376,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
   const upgradeWeeks = new Map<number, string>(); // 40–64 岁"一次只升一样"：这一周已经升过的动作
   // 成品家族：稳定期成品和同一年龄段、场地的起始期成品，进度接着用
   const fam = (name: string) => plans.products[name]?.base ?? name;
+  let lastSwitch = -1;
   const stableOf = (x: SegmentEntry) => x.phase === "稳定";
   const wk = (x: SegmentEntry) => (stableOf(x) ? roundWeek(x.week) : x.week);
   /** 这一项所在的"轮"从哪一项开始：起始期是这一段的第一项，稳定期是这一段里这 4 周的第一项。 */
@@ -379,12 +415,38 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       err(i, `「${period.product}」没有训练单`);
       continue;
     }
+    if (e.rule === "换版") {
+      const prev = ss[pi - 1];
+      if (!prev || prev.n === period.n || period.week !== 1 || stableOf(period) || period.start !== e.date ||
+          fam(prev.product) === fam(period.product) || log.some(x => x.date === e.date && x._i < i)) {
+        err(i, "换版只能是跨年龄或场地开新段当天的第一条进度记录");
+        continue;
+      }
+      const since = ss.find(x => x.n === prev.n)!.start;
+      if (!quiet && !assessments.some(a => {
+        const name = a.name;
+        return typeof name === "string" && (name === e.evidence || name.endsWith("/" + e.evidence)) &&
+          a.raw?.kind === "触发" && a.raw.product === period.product && a.raw.date >= since && a.raw.date <= e.date &&
+          Array.isArray(a.raw.reasons) && a.raw.reasons.some((reason: string) => reason === "换场地" || reason === "跨段");
+      })) err(i, "换版依据必须是上一段开始后、开新段前或当天换到该成品的触发评估");
+      state = {};
+      lastChange.clear();
+      lastTouch.clear();
+      lastSwitch = pi;
+      continue;
+    }
     if (!p.rows.some((r) => r.moves.includes(e.move))) {
       err(i, `「${e.move}」不在${period.product}的训练单里`);
       continue;
     }
     // 加项（65 岁以上稳定期）：这一条记的那天哪几项有效
-    const row = progressRow(p, rules, profile, planType(period), period.week, e.move, addOnsFromLog(profile, e.date));
+    const branch = e.rowCondition;
+    const then = branch ? { ...profile, conditions: { ...profile.conditions, [branch.name]: branch.value } } : profile;
+    const row = progressRow(p, rules, then, planType(period), period.week, e.move, addOnsFromLog(profile, e.date));
+    if (branch && (row?.condition?.name !== branch.name || row?.condition?.value !== branch.value)) {
+      err(i, "历史分支与这份成品当周的动作不符");
+      continue;
+    }
     const ladder = p.ladders[e.move];
     const stable = stableOf(period);
     const kWeek = wk(period);
@@ -399,7 +461,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
     const allowed = allowedLevels(p, row, round, rules);
     // 建档只能用第 1 轮这一周允许的级（换成品重新建档也一样）；以后几轮才放开的级要一级一级"升"上去
     const startAllowed = allowedLevels(p, row, 1, rules);
-    const productStart = ss.findIndex((x, k) => fam(x.product) === fam(period.product) && (k === 0 || fam(ss[k - 1].product) !== fam(period.product)));
+    const productStart = ss.findIndex((x, k) => k >= lastSwitch && fam(x.product) === fam(period.product) && (k === 0 || fam(ss[k - 1].product) !== fam(period.product)));
     if (field === "level" && !ladder) { err(i, `「${e.move}」没有难度阶梯，不记 level`); continue; }
     if (field === "reps" && row && row.reps_from !== "progress") { err(i, `「${e.move}」的次数由当周的表定（周表），不记进度`); continue; }
     if (field === "weight" && p.venue !== "gym") { err(i, "只有健身房版记重量"); continue; }
@@ -434,6 +496,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
     };
     const prevReview = () => {
       if (pi < 1) return { error: "依据要写上一周的复盘数据（evidence 写 复盘/….json），第一周之前没有复盘" };
+      if (pi === lastSwitch) return { error: "换版前的复盘不能作为新成品的加量依据" };
       const want = reviewDataName(ss[pi - 1]);
       const key = ev.replace(/^.*[\\/]/, "");
       if (key !== want) return { error: `依据要写紧挨着的上一周的复盘数据：复盘/${want}` };
@@ -473,6 +536,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (start < 1) return { error: "依据要写上一轮第 3 或第 4 周的复盘数据，这是第一轮" };
       const prevStart = blockStart(start - 1);
       const names: string[] = [];
+      if (prevStart < lastSwitch) return { error: "换版前的复盘不能作为新成品的加量依据" };
       for (let j = prevStart; j < start; j++) if (wk(ss[j]) >= 3) names.push(reviewDataName(ss[j]));
       const key = ev.replace(/^.*[\\/]/, "");
       if (!names.includes(key)) return { error: `依据要写上一轮第 3 或第 4 周的复盘数据（${names.map((x) => `复盘/${x}`).join("、") || "还没有"}）` };
@@ -515,25 +579,28 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (field === "level") lastChange.set(e.move, e.date);
       continue;
     }
+    const sickBefore = () => {
+      const segStart = blockStart(pi);
+      const sickToday = events.some(x => periodIndexForDate(ss, x.date) === pi && x.date <= e.date) || sessions.some(s => {
+        const sd = sessionDate(s);
+        return sessionPeriod(s) === pi && symptomatic(s.raw) && sd !== null && sd <= e.date;
+      });
+      return sickToday || [...sickPeriods].some(k => k === pi - 1 || (k >= segStart && k < pi));
+    };
     if (e.rule === "建档") {
       // 重量：这份成品开始的那一周记；起始期没记下来的，到了稳定期第一周还可以补记（重量是记录，不是处方）
       const okDay = field === "weight" ? pi === productStart || (stable && period.week === 1) : e.date === ss[productStart].start;
       if (from !== undefined) err(i, `「${e.move}」的 ${field} 在这份成品里已经有值，建档只能写一次（降、升按规则写）`);
       else if (!okDay) err(i, field === "weight" ? "起始重量在这份成品开始的那一周里记（起始期没记的，稳定期第 1 周可以补记）" : `建档只能在这份成品开始那天（${ss[productStart].start}）写`);
       else if (field === "level" && !startAllowed.has(to)) err(i, `建档只能用这一周起步能用的级（第 ${[...startAllowed].join("、")} 级），写的是第 ${to} 级`);
+      else if (pi === lastSwitch && field === "level" && ladder && to > startLevel(ladder) && sickBefore()) err(i, "换版前一周或本周有不适，不能借重新建档提高难度");
       else if (field === "reps" && row?.reps && to !== row.reps.min) err(i, `建档时次数取区间下限 ${row.reps.min}，写的是 ${to}`);
     } else if (before === undefined) {
       err(i, field === "weight" ? `「${e.move}」还没记过起始重量：先写一条"建档"` : `「${e.move}」没有起始值`);
       continue;
     } else if (UP.has(e.rule)) {
       // 不适：这一段里出现过（稳定期按轮：这 4 周里出现过），或者上一周有，都不往上加
-      const segStart = blockStart(pi);
-      const sickToday = events.some(x => periodIndexForDate(ss, x.date) === pi && x.date <= e.date) || sessions.some((s) => {
-        const sd = sessionDate(s);
-        return sessionPeriod(s) === pi && symptomatic(s.raw) && sd !== null && sd <= e.date;
-      });
-      const sickBefore = sickToday || [...sickPeriods].some((k) => k === pi - 1 || (k >= segStart && k < pi));
-      if (sickBefore) err(i, `${stable ? "这一轮（4 周）里" : "这一段里"}（或上一周）有疼痛、头晕或胸闷的记录：不加量、不升级（可以降）`);
+      if (sickBefore()) err(i, `${stable ? "这一轮（4 周）里" : "这一段里"}（或上一周）有疼痛、头晕或胸闷的记录：不加量、不升级（可以降）`);
       else if (stable && carryBlocked(pi)) err(i, "上一轮有过疼痛、头晕或胸闷：这一轮要先有一周没有不适的复盘，才接着往上走");
       if (holdRound() && (e.rule === "升级" || gymDouble)) err(i, "上一个周期习惯没达标：这个周期的第一轮（头 4 周）不升级、不加量");
       const k = `${e.move}|${e.date}`;
@@ -718,7 +785,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
         out.push({ level: "warning", path: `progress.${k}.level`, message: `第 ${v.level} 级这一周（第 ${seg.n} 段第 ${seg.week} 周）不能用，导出前要降回能用的级` });
       }
       if (v.reps !== undefined && row.reps && (v.reps < row.reps.min || v.reps > row.reps.max)) {
-        out.push({ level: "error", path: `progress.${k}.reps`, message: `次数 ${v.reps} 不在这一周的区间 ${row.reps.min}–${row.reps.max} 里` });
+        out.push({ level: "error", code: "PROGRESS_RANGE", path: `progress.${k}.reps`, message: `次数 ${v.reps} 不在这一周的区间 ${row.reps.min}–${row.reps.max} 里` });
       }
     }
   }

@@ -1,9 +1,14 @@
-import { unlinkSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fixtureTemplateDir } from "./fixture-templates.ts";
 import { MENU_PRODUCT, safetySection, ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
-import { RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
+import { atomicStageRestoreSqliteFile, exportEncryptedBackup, recoverInterruptedRestore, RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
+import { openDatabase } from "../src/db/database.ts";
+import { openServerDatabase } from "../src/db/open.ts";
 import { TemplatesManager } from "../src/templates/manager.ts";
 import { createZipBuffer } from "../src/migrate/zip.ts";
 import { confirmAll,
@@ -30,6 +35,72 @@ async function initAdmin(s: TestServerHandle) {
   expect(res.status).toBe(201);
   return extractSessionCookie(res);
 }
+
+describe("离线恢复保留原库和交接凭据", () => {
+  it("交接前的备份被拒后，原库仅在 WAL 中的已提交记录仍可打开", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "yangxia-wal-"));
+    const dbPath = join(dataDir, "original.sqlite");
+    const source = join(dataDir, "source.sqlite");
+    const backup = join(dataDir, "before.yxbackup");
+    const mark = "a".repeat(64);
+    const passphrase = "OnlyForFixture123";
+    try {
+      const db = openDatabase(source);
+      try {
+        writeFileSync(backup, (await exportEncryptedBackup(db, passphrase, { scrypt: FAST_SCRYPT })).buffer);
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        // 删档后仍保留摘要。复制尚未关闭的主文件和日志，模拟非正常停服。
+        db.prepare("INSERT INTO ownership_receipts VALUES (?,NULL,NULL,NULL)").run(mark);
+        mkdirSync(join(dataDir, "ownership"));
+        writeFileSync(join(dataDir, "ownership", mark), "");
+        copyFileSync(source, dbPath);
+        copyFileSync(source + "-wal", dbPath + "-wal");
+      } finally { db.close(); }
+      const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const result = spawnSync(process.execPath, [cli, "backup-restore", backup, passphrase], {
+        env: { YANGXIA_DATA_DIR: dataDir, YANGXIA_DB_PATH: dbPath }, encoding: "utf8",
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("交接");
+      const restored = openServerDatabase({ dataDir, dbPath });
+      try {
+        expect(restored.prepare("SELECT id FROM ownership_receipts").get()?.id).toBe(mark);
+      } finally { restored.close(); }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  it("有活动连接或主文件缺失且日志归属不明时停止恢复，不清除原日志", () => {
+    const dir = mkdtempSync(join(tmpdir(), "yangxia-busy-"));
+    const path = join(dir, "live.sqlite");
+    try {
+      const db = openDatabase(path);
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        expect(() => atomicStageRestoreSqliteFile(path, Buffer.from("candidate"))).toThrow(/停服/);
+        expect(existsSync(path + "-wal")).toBe(true);
+        db.exec("ROLLBACK");
+      } finally { db.close(); }
+      const missing = join(dir, "missing.sqlite");
+      writeFileSync(missing + ".pre-restore-old.bak", "old");
+      writeFileSync(missing + "-wal", "unmatched");
+      expect(() => recoverInterruptedRestore(missing)).toThrow(/日志/);
+      expect(readFileSync(missing + "-wal", "utf8")).toBe("unmatched");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("只忽略 Finder 写入的普通 .DS_Store 文件，未知凭据仍阻止打开", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "yangxia-marks-"));
+    const dir = join(dataDir, "ownership");
+    const open = () => openServerDatabase({ dataDir, dbPath: join(dataDir, "test.sqlite") }).close();
+    try {
+      mkdirSync(dir);
+      writeFileSync(join(dir, ".DS_Store"), "metadata");
+      open();
+      writeFileSync(join(dir, ".unknown"), "");
+      expect(open).toThrow(/交接/);
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+});
 
 describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）与换机可用加密备份", () => {
   it("即使有真实模板也单独核对离线训练和菜单的告知、稳定期正文及重新加载", async () => {

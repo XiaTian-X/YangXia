@@ -328,13 +328,17 @@
       "description": "进度每一次改动：日期、动作、哪一项、改成多少、按哪条规则、依据（练习记录或复盘数据的文件名）。profile check 重放它，结果要等于 progress",
       "items": {
         "type": "object",
-        "required": [
-          "date",
-          "move",
-          "field",
-          "to",
-          "rule"
-        ],
+        "required": ["date", "rule"],
+        "if": { "properties": { "rule": { "const": "换版" } } },
+        "then": {
+          "required": ["evidence"],
+          "properties": {
+            "date": {}, "rule": {},
+            "evidence": { "pattern": "^评估/[^/]+\\.json$" }
+          },
+          "additionalProperties": false
+        },
+        "else": { "required": ["move", "field", "to"] },
         "properties": {
           "date": {
             "type": "string",
@@ -357,6 +361,7 @@
           "rule": {
             "enum": [
               "建档",
+              "换版",
               "找级",
               "退回",
               "减量",
@@ -370,7 +375,17 @@
           },
           "evidence": {
             "type": "string",
-            "description": "依据：打卡/… 的练习记录，或 复盘/….json"
+            "description": "依据包括练习、复盘或触发评估记录。换版须引用对应的评估文件。"
+          },
+          "rowCondition": {
+            "description": "原日志所用的训练行分支。仅用于历史重放。",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "value"],
+            "properties": {
+              "name": { "type": "string" },
+              "value": { "type": "boolean" }
+            }
           }
         }
       }

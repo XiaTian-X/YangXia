@@ -45,6 +45,14 @@ const lowRisk = { askedOn: today, general: { fell: false, unsteady: false, fear:
   walk4m: { seconds: 3.6, cane: false, siteOk: true, testedOn: today }, tug: { seconds: 9.8, cane: false, siteOk: true, chairOk: true, testedOn: today } };
 const lowRiskConclusion = { level: "低", worst: null, effective: "低", gaitOfficial: false, gaitMargin: false, gaitIncomplete: false, doctorFirst: false, officialNeeded: false, reassessBy: null };
 
+it.skipIf(!hasTemplates)("动作索引区分低杠现场核对、手动换侧和交替报数", () => {
+  const result = run("moves", "18-39岁-纯徒手版");
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("不能按档案器材选择直接导出低杠课");
+  expect(result.stdout).toContain("按手动卡自行换侧");
+  expect(result.stdout).toContain("语音报总数");
+});
+
 describe.skipIf(!hasTemplates)("导出之前也拦评估记录的写法错误", () => {
   const a65 = (name: string, more: Record<string, unknown>) => dir(name, "65岁以上-椅子辅助版", { birth: "1950-05", habitBase: { 散步: 20 } }, {
     [`评估/${today}-入门.json`]: { schema: ASSESS_FORMAT, date: today, kind: "入门", tests: chair, companion: true, doctorCleared: true, doctorDate: today,

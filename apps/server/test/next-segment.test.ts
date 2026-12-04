@@ -221,7 +221,10 @@ describe("网页补充开段", () => {
   it("换场地先核对新告知，预览不改档，版本过期回滚，提交保存评估且旧课作废", async () => {
     const env = await setup();
     srv = env.s;
-    const { call } = env, id = await toSegmentEnd(env), base = "/api/profiles/" + id;
+    const oldLevel = { date: day(0), move: "pushup", field: "level", to: 3, rule: "建档" };
+    const { call } = env, id = await toSegmentEnd(env, {
+      progress: { pushup: { level: 3 } }, progressLog: [oldLevel],
+    }), base = "/api/profiles/" + id;
     const product = "18-39岁-纯徒手版";
     const url = base + "/change-plan";
     const before = (await (await call(base + "/assessments")).json()).assessments.length;
@@ -233,7 +236,11 @@ describe("网页补充开段", () => {
       state = await (await call(url + "?product=" + product)).json();
     }
     expect(state.questions.crossing).toBe(false);
-    const draft = { product, expectedVersion: state.version, asOf: state.today, wake: "07:00", answers: {}, conditions: { 高血压: false } };
+    expect(state.questions.groups[0].options.map((x: any) => x.value)).toContain("no-row-support");
+    const draft = { product, expectedVersion: state.version, asOf: state.today, wake: "07:00", answers: {}, conditions: { 高血压: false }, choices: ["door-row"] };
+    for (const choices of [[], ["a13-bar-row"], ["door-row", "door-row"]]) {
+      expect((await call(url + "/form", "POST", { ...draft, choices })).status).toBe(422);
+    }
     const f = await call(url + "/form", "POST", draft);
     expect(f.status, await f.clone().text()).toBe(200);
     const values = fill((await f.json()).form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
@@ -250,6 +257,19 @@ describe("网页补充开段", () => {
     const p = (await (await call(base)).json()).profile;
     expect(p.product).toBe(product);
     expect(p.venue).toBe("bw");
+    expect(p.choices).toEqual(["door-row"]);
+    expect(p.progress).toEqual({});
+    expect(p.progressLog).toMatchObject([oldLevel, { date: day(28), rule: "换版", evidence: expect.stringContaining("触发") }]);
+    const publish = () => call(base + "/courses/publish", "POST", { week: 1, day: "C" });
+    const issued = await publish();
+    expect(issued.status, await issued.clone().text()).toBe(201);
+    const version = (await (await call(base)).json()).version;
+    const change = (choices: string[]) => call(base, "PATCH", { expectedVersion: version, patch: { choices } });
+    expect((await change(["a13-bar-row"])).status).toBe(422);
+    const updated = await change(["no-row-support"]);
+    expect(updated.status, await updated.clone().text()).toBe(200);
+    expect((await updated.json()).invalidatedCourses.length).toBeGreaterThan(0);
+    expect((await publish()).status).toBe(201);
     expect(p.segments.at(-1)).toMatchObject({ n: 2, week: 1, product });
     expect((await (await call(base + "/assessments")).json()).assessments).toHaveLength(before + 1);
     expect((await call(url, "POST", { ...data, commit: true })).status).toBe(409);
@@ -329,7 +349,7 @@ it("升入初中必须先由新角色看完告知，绑定手机只能签本人�
   }
   expect(state.questions?.crossing, JSON.stringify(state)).toBe(true);
   const draft = {
-    product, expectedVersion: state.version, asOf: state.today, wake: "07:00", screenDate: state.today,
+    product, expectedVersion: state.version, asOf: state.today, wake: "07:00", screenDate: state.today, choices: ["door-row"],
     answers: Object.fromEntries(state.questions.items.map((item: string) => [item, "否"])), conditions: {}
   };
   const form = await call(url + "/form", "POST", draft);
@@ -440,7 +460,7 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   expect(saved.status, await saved.clone().text()).toBe(201);
   state = await (await adult(url + "?product=" + product)).json();
   const draft = {
-    product, expectedVersion: state.version, asOf: state.today, wake: "07:00", birth: "2008-01", screenDate: state.today,
+    product, expectedVersion: state.version, asOf: state.today, wake: "07:00", birth: "2008-01", screenDate: state.today, choices: ["no-row-support"],
     answers: Object.fromEntries(state.questions.items.map((item: string) => [item, "否"])), conditions: {}
   };
   const form = await adult(url + "/form", "POST", draft);
@@ -601,7 +621,7 @@ it("换版预览后补传当天停止记录，旧提交和重新预览都不能�
     await call(url + "/confirm", "POST", { product, expectedVersion: state.version, confirmation: { kind: n.kind, by: n.by, seenVersion: n.notice.version } });
     state = await read();
   }
-  const draft = { product, expectedVersion: state.version, asOf: state.today, wake: "07:00", answers: {}, conditions: {} };
+  const draft = { product, expectedVersion: state.version, asOf: state.today, wake: "07:00", answers: {}, conditions: {}, choices: ["table-row"] };
   const f = (await (await call(url + "/form", "POST", draft)).json()).form;
   const values = fill(f, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
   const preview = await call(url, "POST", { ...draft, values, commit: false });
