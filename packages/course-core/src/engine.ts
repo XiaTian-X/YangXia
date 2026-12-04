@@ -89,7 +89,7 @@ export interface ProfileDocItem {
 
 export interface ProfileBundle {
   dayEvents?: import('./day.ts').DayEvent[];
-  /** 有器械替代历史时，服务端核实的课程发布顺序，含已作废课程。只用于回放同日进度。 */
+  /** 有器械替代历史时，服务端核实的发布时进度日志长度，含已作废课程。用于重放加量依据。 */
   publishedProgress?: ReadonlyMap<string, number>;
   completedRecoveryIds?: string[];
   clearedMedicalIds?: string[];
@@ -717,10 +717,10 @@ export function detectInvalidatedCourses(
     if (c.createdDate && templates.plans && templates.rules) {
       const baseDate = c.createdDate;
       const baseMs = c.createdAt ? Date.parse(c.createdAt) : Number.NaN;
-      // 原位加量后，旧替代本身的用量可能完全不变。仍须重发，才能区分同日先加量和先换器械。
+      // 原位加量后替代用量可能不变。补录日期可早于发课日，须按发布时已核实的日志前缀判断是否重发。
       const option = readinessFor(templates, src.product)?.variants.find(v => v.id === src.variant && v.kind === "swap");
       if (option?.from && (bundle.profile.progressLog ?? []).some((e: Obj, i: number) =>
-          i >= (c.publishedProgressCount ?? 0) && e.date >= baseDate && e.move === option.from &&
+          i >= (c.publishedProgressCount ?? 0) && e.move === option.from &&
           ["加重", "调重量", "加次数", "加一档"].includes(e.rule))) {
         out.push({ name: c.name, courseId: cid, reason: "原动作进度已调整，请重新发布后再选择器械替代" });
         continue;
