@@ -1,7 +1,7 @@
 // 移动端同步专用端点（同时支持账号登录态与扫码绑定 mobile_bound 严格白名单）。
 import { Hono } from "hono";
 import { z } from "zod";
-import { currentSegment, dateInZone, DECLARATION, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
+import { buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../auth/permissions.ts";
 import { requireClientVersion } from "../auth/client-version.ts";
@@ -77,7 +77,11 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
     screeningRequired,
     canCollectDayEvents: !!readiness,
     readiness: readiness ? { ...readiness, version: 1 } : null,
-    dayState: readiness ? currentDay(db, id, bundle, t, dateInZone(now, bundle.timeZone)) : null,
+    dayState: readiness ? {
+      ...currentDay(db, id, bundle, t, dateInZone(now, bundle.timeZone)),
+      ...(meta.has_conflict ? { recheckOn: dateInZone(now, bundle.timeZone), halfReminder: false }
+        : offlineTiming(buildAssessContext(bundle, t, { now }))),
+    } : null,
     activeCourseRecordIds: readiness ? activeCourseRows.filter(r => r.batch_id).map(r => r.id).sort() : [],
   };
 }

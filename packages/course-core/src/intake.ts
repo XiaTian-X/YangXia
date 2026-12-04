@@ -10,7 +10,10 @@ export function bedtimeFor(m: Manifest, stage: string, wake: string): string | n
   const st = m.intake.stages.find((x) => x.stage === stage);
   const t = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(wake ?? "");
   if (!st || !st.age || st.sleep_hours === undefined || !t) return null;
-  let min = Number(t[1]) * 60 + Number(t[2]) - Math.round(st.sleep_hours * 60) - m.intake.bedtime.buffer_minutes;
+  const wakeMinutes = Number(t[1]) * 60 + Number(t[2]);
+  const limit = st.wakeTargetLimit?.split(":").map(Number);
+  const target = limit ? Math.min(wakeMinutes, limit[0] * 60 + limit[1]) : wakeMinutes;
+  let min = target - Math.round(st.sleep_hours * 60) - m.intake.bedtime.buffer_minutes;
   min = ((min % 1440) + 1440) % 1440;
   return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 }
@@ -24,6 +27,7 @@ export function screeningFor(m: Manifest, age: string) {
 export function bedtimeNote(m: Manifest, stage: string): string {
   const row = m.intake.stages.find(x => x.stage === stage) as
     { age: string | null; official_bedtime?: { text?: string }; bedtimeNote?: string } | undefined;
+  if (row?.age === "a65") return row.bedtimeNote ?? "";
   if (!row || (row.age !== "a06" && row.age !== "a13")) return "";
   return [row.official_bedtime?.text, row.bedtimeNote ??
     "打卡按公式计算。实际安排取更早的时间，住校时另看成品的作息说明。"].filter(Boolean).join("。");
@@ -90,7 +94,7 @@ export function checkProfileWithTemplates(raw: unknown, m: Manifest): Issue[] {
     const missing = sc.items.filter((x) => !given.includes(x));
     const unknown = given.filter((x) => !sc.items.includes(x));
     const dup = given.filter((x, i) => given.indexOf(x) !== i);
-    if (missing.length) err("screening.answers", `${p.age} 的筛查少答了 ${missing.length} 项（要照原话逐项问）：${missing.join("；")}`);
+    if (missing.length) err("screening.answers", `${p.age} 的筛查少答了 ${missing.length} 项（要照原话逐项问）：${missing.join("；")}`, "screening_missing");
     if (unknown.length) err("screening.answers", `不是 ${p.age} 筛查项的原话：${unknown.join("；")}`);
     if (dup.length) err("screening.answers", `筛查项重复：${[...new Set(dup)].join("；")}`);
     for (const nc of notCoveredItems(m, p.age)) {

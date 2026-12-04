@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -311,7 +312,7 @@ class TrainingUiDeviceTest {
     @Test
     fun olderPendingQuestionsRequireSeparateAnswersBeforeTodaysCheck() {
         val profile = CachedProfileEntity("p","样例","a18","居家版",true,false,null,null,"t")
-        val state = blankDay().copy(pendingIds=listOf("old"))
+        val state = blankDay().copy(pendingIds=listOf("old"),pendingDates=mapOf("old" to "2024-01-03"))
         val events = mutableListOf<DayEvent>()
         safe {
             val base = fixtureActions("p","a18",state)
@@ -325,6 +326,8 @@ class TrainingUiDeviceTest {
         rule.onNodeWithTag("day-safe").assertDoesNotExist()
         rule.onNodeWithTag("prior-done").assertIsNotEnabled()
         rule.onNodeWithTag("prior-yes-ill").performScrollTo().performClick()
+        assertEquals("2024-01-03",events.single().priorDate)
+        assertEquals("old",events.single().priorId)
         assertEquals("adult",events.single().recovery)
         assertEquals(null,events.single().checkedIds)
         rule.onNodeWithTag("prior-done").assertIsNotEnabled()
@@ -389,13 +392,13 @@ class TrainingUiDeviceTest {
     }
 
     @Test
-    fun 上下台阶每次问陪同_答否只省文字项_摔倒和其他不安全条件仍拦() {
+    fun 上下台阶按本次陪护判断_无家人时跳过_其他不安全条件仍拦() {
         val family = "这次做 10 号上下台阶时，是不是有家人在旁边"
         val hint = "10 号上下台阶照成品做。每次都要家人在旁边，没有或没确认就不做这一项。"
         val other = "另一项练前条件是否满足"
         // 陪同照核心库发来的格式。另放一项按档案排的条件，检验两种“不是”不会混用。
         val envelope = """{
-            "course":{"id":"c","age":"a65","source":{"phase":"稳定期"}},
+            "course":{"id":"c","age":"a65","source":{"phase":"稳定"},"coaching":{"seniorGuide":{"soloAllowed":false}}},
             "follow":[{"name":"上下台阶","reason":"没有家人在旁边就不做上下台阶。"}],
             "checks":[{"kind":"readiness"},
                 {"kind":"condition","condition":"本次上下台阶陪同","ask":"$family","recorded":null,"conservative":false,"hint":"$hint"},
@@ -411,7 +414,7 @@ class TrainingUiDeviceTest {
                 profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = listOf(course),
                 pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
                 onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onOpenSettings = {},
-                dayActions = fixtureActions("p","a65") { starts++; today = false },
+                dayActions = fixtureActions("p","a65", remember { blankDay().copy(familyRequired=false) }) { starts++; today = false },
             )
         }
         fun answer(question: String, label: String) =
@@ -421,12 +424,12 @@ class TrainingUiDeviceTest {
         rule.answerSafety()
         answer(other, "是").performScrollTo().performClick()
         start.assertIsNotEnabled()
-        answer(family, "不是").performScrollTo().performClick()
-        rule.onNodeWithText(hint).performScrollTo().assertExists()
+        rule.onNodeWithTag("senior-other").performScrollTo().performClick()
+        rule.onNodeWithText("这次没有家人全程在旁，跳过上下台阶。").performScrollTo().assertExists()
         rule.onNodeWithText("档案记的是：没确认", substring = true).assertDoesNotExist()
         rule.onNodeWithText("不在跟练里").assertExists()
         start.assertIsEnabled()
-        shot("上下台阶-这次没有陪同")
+        shot("上下台阶-这次没有家人陪同")
 
         answer(other, "不是").performScrollTo().performClick()
         start.assertIsNotEnabled()
@@ -441,12 +444,13 @@ class TrainingUiDeviceTest {
             rule.runOnIdle { today = true }
             rule.answerSafety()
             answer(other, "是").performScrollTo().performClick()
-            answer(family, "不是").assertIsNotSelected()
-            answer(family, "是").assertIsNotSelected()
+            rule.onNodeWithTag("senior-other").assertIsNotSelected()
+            rule.onNodeWithTag("senior-accompanied").assertIsNotSelected()
             start.assertIsNotEnabled()
         }
         reopen()
-        answer(family, "是").performScrollTo().performClick()
+        rule.onNodeWithTag("senior-accompanied").performScrollTo().performClick()
+        rule.onNodeWithText("做上下台阶时须家人一直在旁。").assertExists()
         start.assertIsEnabled().performScrollTo().performClick()
         rule.onNodeWithTag("today-checks").assertDoesNotExist()
         assertEquals(2, starts)

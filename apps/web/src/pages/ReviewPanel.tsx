@@ -1,18 +1,14 @@
 // 周复盘与个人进度（设计稿"网页 · 周复盘与个人进度"）：要填什么、下一周能怎么走由核心 reviewForm 给；
 // 训练次数、不适从这一周的练习记录带入，有不适锁定、不能推周；下一周由服务端排。
 // 个人进度照核心 progressForm 选动作、规则、依据，写入后服务端重放核对，不合规则的拒。
+import { ReviewHistory } from "./ReviewHistory.tsx";
 import { DayPanel } from "./DayPanel.tsx";
-import { advanceBlockedBy, buildReviewRecord, partialMoveFields, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
+import { dateInZone, advanceBlockedBy, buildReviewRecord, reviewValues, partialMoveFields, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { Pills } from "../components/Pills.tsx";
-import { apiRequest, formatApiError } from "../lib/api.ts";
+import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import { DECLARATION_TEXT, type ProfileSummary, type ProgressFormResponse, type ReviewFormResponse } from "../types.ts";
-
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 const FIELD_NAME: Record<string, string> = { level: "难度级", reps: "次数", weight: "重量（公斤）" };
 
@@ -40,7 +36,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   const [field, setField] = useState<"level" | "reps" | "weight" | "">("");
   const [to, setTo] = useState("");
   const [evidence, setEvidence] = useState("");
-  const [pDate, setPDate] = useState(todayIso());
+  const [pDate, setPDate] = useState(() => dateInZone(new Date(), profile.timezone));
+  useEffect(() => setPDate(dateInZone(new Date(), profile.timezone)), [profile.id, profile.timezone]);
   const [pError, setPError] = useState<string | null>(null);
   const [pNotice, setPNotice] = useState<string | null>(null);
 
@@ -50,20 +47,40 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   const symptoms = !!form?.symptomsLocked || selfSymptoms === "有";
   const noAdvance = symptoms || eventSym;
 
+  const [data, setData] = useState<ReviewFormResponse | null>(null);
+  const [repeatInstead, setRepeatInstead] = useState(false);
+  type Preview = { changes: string[]; unresolved: { path: string; message: string }[]; confirmation: string; requiresConfirmation: boolean; retired: number };
+  const [pending, setPending] = useState<{ key: string; preview: Preview } | null>(null);
   const [reviewVersion,setReviewVersion] = useState<number>();
   const request=useRef(0);
-  const loadForm = async (sym: boolean) => {
-    const token=++request.current;
+  const loadForm = async (sym?: boolean, startDate = data?.form.start, reset = false) => {
+    const token = ++request.current;
     setReviewVersion(undefined);
+    setPending(null);
     try {
-      const r = await apiRequest<ReviewFormResponse>(`/api/profiles/${profile.id}/reviews/form`, { method: "POST", body: { symptoms: sym } });
-      if (token!==request.current) return;
+      const r = await apiRequest<ReviewFormResponse>(`/api/profiles/${profile.id}/reviews/form`, {
+        method: "POST", body: { symptoms: sym, startDate: startDate || undefined, focusConflict: !startDate },
+      });
+      if (token !== request.current) return;
+      if (!reset && data && (r.version !== data.version || r.form.start !== data.form.start)) {
+        setFormError("档案、手机记录或复盘已更新，请先重新读取，再核对修改。");
+        return;
+      }
+      if (reset) {
+        const saved = r.saved?.record;
+        setValues(reviewValues(r.form, saved));
+        setSelfSymptoms(saved ? saved.symptoms ? "有" : "没有" : "");
+        setMd(r.saved?.md ?? `${DECLARATION_TEXT}\n\n`);
+        setNext(r.historical || r.form.seniorSwitch ? "save" : "");
+        setRepeatInstead(false);
+        setError(null);
+      }
       setReviewVersion(r.version);
+      setData(r);
       setForm(r.form);
       setFormError(null);
     } catch (e) {
-      if(token!==request.current) return;
-      setForm(null);
+      if (token !== request.current) return;
       setFormError(formatApiError(e));
     }
   };
@@ -78,13 +95,13 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   };
 
   useEffect(() => {
-    setValues({});
-    setSelfSymptoms("");
-    setNext("");
-    setMd(`${DECLARATION_TEXT}\n\n`);
-    void loadForm(false);
+    void loadForm(undefined, "", true);
     void loadProgress();
+    return () => { ++request.current; };
   }, [profile.id]);
+
+  // 手机补传、其他页面变更都不能让旧草稿无声取得新版本。
+  const stale = !!data && profile.version > data.version;
 
   // 自己勾了有没有不适、65 岁以上填了摔倒头晕：下一周能怎么走跟着变（培训期第 1 周有不适一律能重来，表单照这个给）
   useEffect(() => {
@@ -100,31 +117,47 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
     // 动作表现填了一部分的：每组都做到上限、最后一组余力都要补上，不然这个动作不记
     ...(form ? partialMoveFields(form, values) : []),
   ];
-  const ready = reviewVersion!==undefined && !!form && !!next && (form.symptomsLocked || selfSymptoms !== "") && missing.length === 0 && typeof trainings === "number" && trainings >= form.minTrainings;
+  const ready = !stale && reviewVersion!==undefined && !!form && !!next && (form.symptomsLocked || selfSymptoms !== "") && missing.length === 0 && typeof trainings === "number" && trainings >= form.minTrainings;
 
+  const draft = form ? {
+    expectedVersion: reviewVersion, startDate: form.start, week: form.week,
+    reviewJson: buildReviewRecord(form, { ...values, trainings, symptoms }, data?.saved?.record), reviewMd: md,
+    next: next === "save" ? undefined : next, repeatInstead: repeatInstead && noAdvance,
+  } : null;
+  const key = JSON.stringify(draft);
+  const preview = pending?.key === key ? pending.preview : null;
   const save = async () => {
-    if (!form || !next) return;
+    if (!form || !next || !ready) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const reviewJson = buildReviewRecord(form, { ...values, trainings, symptoms });
-      const res = await apiRequest<{ goalReverted?: string | null }>(`/api/profiles/${profile.id}/reviews`, {
-        method: "POST",
-        body: { expectedVersion: reviewVersion, startDate: form.start, week: form.week, reviewJson, reviewMd: md, next: next === "save" ? undefined : next },
+      const url = `/api/profiles/${profile.id}/reviews`;
+      if (data?.saved && !preview) {
+        const result = await apiRequest<{ preview: Preview }>(url, { method: "POST", body: { ...draft, preview: true } });
+        if (result.preview.requiresConfirmation) {
+          setPending({ key, preview: result.preview });
+          return;
+        }
+      }
+      const res = await apiRequest<{ goalReverted?: string | null; preview: Preview }>(url, {
+        method: "POST", body: { ...draft, confirmation: preview?.confirmation },
       });
       const done = next === "save" ? "已保存复盘，未推进周次。请继续完成换版或重开所需的评估。" : next === "advance" ? `已保存第 ${form.week} 周复盘，推到第 ${form.week + 1} 周。到"排课中心"发布这一周的课程。`
         : next === "repeat" ? `已保存第 ${form.week} 周复盘，第 ${form.week} 周重来一次。到"排课中心"重新发布课程。`
         : `已保存第 ${form.week} 周复盘。接着做${form.phase === "稳定" ? "周期末" : "段末"}评估。`;
-      setNotice(res.goalReverted ? `${done}\n${res.goalReverted}` : done);
+      setNotice(res.preview.unresolved.length ? "已保存更正。仍有待核记录，继续停课。" :
+        draft?.repeatInstead ? "已保存更正并撤回未练的安排。请核对重练周，重新发课并同步手机。" : res.goalReverted ? `${done}\n${res.goalReverted}` : done);
       onChanged();
       if (next === "end") onGoAssess(form.phase === "稳定" ? "周期末" : "段末");
-      setValues({});
-      setSelfSymptoms("");
-      setNext("");
-      await loadForm(false);
+      await loadForm(undefined, res.preview.unresolved.length ? form.start : "", true);
       await loadProgress();
     } catch (e) {
+      setPending(null);
+      if (e instanceof ApiError && e.status === 409) {
+        setReviewVersion(undefined);
+        setFormError("保存条件已变化，请重新读取后核对。");
+      }
       setError(formatApiError(e));
     } finally {
       setBusy(false);
@@ -153,7 +186,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
       setTo("");
       setEvidence("");
       onChanged();
-      await loadForm(selfSymptoms==="有" || eventSym);
+      await loadForm(selfSymptoms === "有" || eventSym);
       await loadProgress();
     } catch (e) {
       setPError(formatApiError(e));
@@ -170,7 +203,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
-      <DayPanel key={profile.id + ":" + profile.version} id={profile.id} onChanged={() => { onChanged(); void loadForm(selfSymptoms === "有"); void loadProgress(); }} />
+      {data && <ReviewHistory data={data} busy={busy} select={start => { setNotice(null); void loadForm(undefined, start, true); }} />}
+      {(formError || stale) && <div class="notice warn">{formError || "档案有新记录。请重新读取后核对本周内容。"}
+        <button class="btn" onClick={() => void loadForm(undefined, "", true)}>重新读取并放弃本地草稿</button>
+      </div>}
+      {form.seniorSwitch && <div class="notice warn">已满 65 岁，停止旧课。按实际完成情况保存本周复盘，然后在上方“换场地或年龄段”中办理跨龄。不要补测旧版项目。</div>}
+      {!data?.historical && <DayPanel key={profile.id + ":" + profile.version} id={profile.id} onChanged={() => { onChanged(); void loadForm(selfSymptoms === "有" || eventSym); void loadProgress(); }} />}
       <div class="page-head">
         <div>
           <div class="crumb">评估与复盘 · {profile.code} · {form.product}</div>
@@ -193,7 +231,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
       )}
       {form.symptomsLocked && (
         <div class="notice danger" role="alert">
-          {hurt.map((s) => `${s.date.slice(5)} 的练习记录写了${s.symptoms.join("、")}`).join("；")}：这一周按"有不适"复盘，不能推到下一周，个人进度只能往下调。
+          {!hurt.length && "当天状态或其他运动写了不适"}{hurt.map((s) => `${s.date.slice(5)} 的练习记录写了${s.symptoms.join("、")}`).join("；")}：这一周按"有不适"复盘，不能推到下一周，个人进度只能往下调。
           照成品"疼了怎么办"处理；胸痛胸闷、头晕站不稳要去看医生。
         </div>
       )}
@@ -244,7 +282,9 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
             </div>
           </section>
 
-          <FormRenderer sections={form.sections} values={values} skip={["week"]} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
+          <FormRenderer sections={form.sections.map(s => s.id === "week" ? {
+            ...s, title: "最低可行训练", fields: s.fields.filter(f => f.key === "minimumTrainings"),
+          } : s).filter(s => s.fields.length)} values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
 
           <section class="section">
             <h2>复盘正文</h2>
@@ -285,13 +325,25 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
                 </button>
               ))}
             </div>
+            {data?.historical && !data.repeatBlocked && noAdvance && <label class="check">
+              <input type="checkbox" checked={repeatInstead} onChange={e => setRepeatInstead(e.currentTarget.checked)} />
+              已核对所有设备和未记录练习，后续尚未开练。预览撤回错误安排并重练
+            </label>}
+            {preview && <div class="notice warn" role="status">
+              <strong>请单独核对这次更正。原文与原值会保留。</strong>
+              {preview.changes.map(change => <p>{change}</p>)}
+              <p>本次将作废 {preview.retired} 节课，保存后请同步手机。</p>
+              {preview.unresolved.length > 0 && <strong>保存后仍需停课</strong>}
+              {preview.unresolved.map(i => <p>{i.path} · {i.message}</p>)}
+              <button type="button" class="btn small" onClick={() => setPending(null)}>返回核对</button>
+            </div>}
             <div class="row">
-              <button class="btn primary big" disabled={busy || !ready} onClick={() => void save()}>{busy ? "正在保存…" : "保存复盘"}</button>
+              <button class="btn primary big" disabled={busy || !ready} onClick={() => void save()}>{busy ? "正在核对…" : preview ? "确认更正并保存" : data?.historical ? "预览更正" : "保存复盘"}</button>
               {!ready && <span class="muted">{!next ? "选下一周怎么走" : !form.symptomsLocked && !selfSymptoms ? "答有没有不适" : missing.length ? `还有 ${missing.length} 项没填：${missing.slice(0, 3).map((f) => f.label).join("、")}` : ""}</span>}
             </div>
           </section>
 
-          {pf && pf.moves.length > 0 && (
+          {!data?.historical && pf && pf.moves.length > 0 && (
             <section class="section">
               <h2>个人进度</h2>
               <div class="sub">照成品规则改难度级、次数、重量；写进去以后服务端重放核对，不合规则的会被拒并说明原因</div>
@@ -413,7 +465,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
               {form.phase === "稳定" ? "稳定期" : "起始期"}第 {form.segment} 段 · {form.type}段{form.perWeek ? ` · 每周 ${form.perWeek} 练` : ""}
             </div>
             {form.cardio.map((l, i) => <div key={i} class="muted" style={{ fontSize: "14px" }}>{l}</div>)}
-            {onOpenPlan && <button type="button" class="btn small" style={{ alignSelf: "flex-start" }} onClick={onOpenPlan}>看这一周的计划单</button>}
+            {!data?.historical && !form.seniorSwitch && onOpenPlan && <button type="button" class="btn small" style={{ alignSelf: "flex-start" }} onClick={onOpenPlan}>看这一周的计划单</button>}
             <div class="muted" style={{ fontSize: "14px" }}>
               {next === "advance" ? `保存以后：第 ${form.week + 1} 周从 ${form.nextStart.slice(5)} 开始；到"排课中心"发布这一周的课程。`
                 : next === "repeat" ? `保存以后：重来的这一周从 ${form.nextStart.slice(5)} 开始；到"排课中心"按原来的第 ${form.week} 周重新发布课程。`

@@ -73,6 +73,9 @@ internal fun DayPanel(
     val time = Instant.ofEpochMilli(v.cache.syncedAt).atZone(ZoneId.of(v.cache.timezone)).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
     Panel("今天 · ${v.date}") {
         Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）")
+        if (s.needsSync) Text("请联网刷新并完成复核。之前暂停跟练和放松引导，仍可补报和同步。", color = C.WarnInk)
+        else Text("按档案日期，从 ${s.recheckOn} 起须重新联网复核。")
+        if (!s.needsSync && s.halfReminder) Text("中断后回来第一次只做一半的量。请核对半量课，缺课时到网页重新发布。", color = C.WarnInk)
         Text("断网时看不到其他设备的新限制。今天只用这一台，联网同步后再换设备。", color = C.WarnInk)
         if (v.queued > 0) OutlinedButton(actions.sync, enabled = !busy) { Text("还有 ${v.queued} 条当天记录待传，点此同步") }
     }
@@ -121,6 +124,7 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
     val hasStop = s.cannotStart
     if (hasStop || s.pendingIds.isNotEmpty()) Panel(when {
         v.restoreReview -> "备份恢复后有未核对的限制"
+        s.needsSync -> "先联网刷新并核对档案"
         s.conflict -> "请先在网页复盘核对"
         s.pendingIds.isNotEmpty() -> "已停练，继续补完安全问题"
         s.fallIds.isNotEmpty() -> "摔倒后先告诉家人，问医生并完成触发评估"
@@ -181,7 +185,7 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
                 for (q in more) Pick(q.text, q.id in yes, !busy && q.id !in yes && !extrasChecked, "day-${q.id}") {
                     yes = yes + q.id
                     extrasChecked = false
-                    if (q.outcome == "按非训练日过") a.hit(v, yes, fall, day)
+                    if (q.outcome == "按非训练日过" || s.decision == "按非训练日过") a.hit(v, yes, fall, day)
                 }
                 Action(if (extrasChecked) "已核对今天的安排" else if (more.none { it.id in yes }) "其余都没有" else "按所选情况安排",
                     !busy && !extrasChecked, "day-arrange") {
@@ -212,7 +216,9 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
         result.decision in setOf("今天不练","生病停练")
     if (!newStop) v.afterPractice(rows)?.let {
         val label = if (s.starts.first().parts > 1) "跟做第 ${s.starts.size} 部分练后整理" else "跟做本次练后整理"
-        StretchGuide(v,it,label,a)
+        val row = rows.singleOrNull { c -> c.courseRecordId == s.starts.maxBy { start -> start.part }.courseRecordId }
+        val policy = row?.let { c -> runCatching { v.seniorPolicy(checkEnvelope(c,rows).course)?.retaining(s.starts.maxBy { start -> start.part }.supervision) }.getOrNull() }
+        if (spec.age != "a65" || policy != null) StretchGuide(v,it,label,a,policy=policy)
     }
     if (ready && !hasStop && !newStop) {
         if (rows.isEmpty()) {
@@ -225,11 +231,11 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
         else CourseChoice(v, rows, p, result, DayAnswers(v.identity, yes, true, fall = fall, recovered = recovery), next, a, busy)
     }
     if (!newStop && !s.cannotRelax && spec.age != "a65" && !continuation) {
-        val permitted = spec.relax.filter { it.id in result.relax }
+        val permitted = spec.relax.filter { v.permitsRelax(it.id) && (yes.isEmpty() || it.id in result.relax) }
         if (ready && result.optionalRest && !s.blocked) {
             val postpone = spec.age == "a13" && "pe" in yes
             OutlinedButton({
-                a.save(v, DayEvent(v.date, decision = if (postpone) "今天不练" else "按非训练日过"))
+                a.save(v, DayEvent(v.date, decision = if (postpone) "今天不练" else "按非训练日过", allowedRelax = if (postpone) emptyList() else permitted.map { it.id }))
             }, enabled = !busy) {
                 Text(if (postpone) "今天不练，按成品挪到明天或跳过" else "改按非训练日过，今天不再开课")
             }
@@ -237,12 +243,12 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
         }
         if (s.decision == "按非训练日过") {
             Text(spec.moveDay)
-            if (permitted.isEmpty()) Text("请重新选出本次适用的情况，按原文查看安排。不会清除今天的停练限制。")
+            if (permitted.isEmpty()) Text("今天没有共同允许的放松项目，暂停引导。")
             if (permitted.isNotEmpty()) RelaxPanel(v, permitted, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy)
         } else if (!s.blocked && yes.isEmpty()) {
             var show by remember { mutableStateOf(false) }
             OutlinedButton({ show = !show }) { Text(if (show) "收起放松说明" else "非训练日 · 查看放松说明") }
-            if (show) RelaxPanel(v, spec.relax, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, false, a, busy)
+            if (show) RelaxPanel(v, spec.relax.filter { v.permitsRelax(it.id) }, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, false, a, busy)
         }
     }
 }
@@ -305,10 +311,12 @@ private fun CourseChoice(
     val c = choices.firstOrNull { it.courseRecordId == id } ?: return
     val env = runCatching { checkEnvelope(c, rows) }.getOrNull()
     if (env == null) { Text("课程不完整或版本不兼容，请更新并重新取课。"); return }
+    val policy = v.seniorPolicy(env.course)
+    if (v.spec.age == "a65" && policy == null) { Text("旧课缺少陪护条件，请重新发布。"); return }
     key(c.courseRecordId, c.snapshotHash) {
         val group = rows.filter { it.sameGroup(c) }.sortedBy { it.part }
         LaunchedEffect(c.courseRecordId, c.snapshotHash) { a.prepare(c) }
-        val checks = env.checks.filter { it.kind == "condition" }
+        val checks = independentChecks(env.checks,v.spec.age == "a65")
         val conditions = remember { ConditionChecks() }
         DisposableEffect(conditions) { onDispose { conditions.clear() } }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { conditions.clear() }
@@ -331,19 +339,31 @@ private fun CourseChoice(
         val proof = field.confirmed(gear)
         val here = gear.isEmpty() || proof != null
         if (checks.isNotEmpty()) ChecksCard(checks, conditions.answers, conditions::answer)
+        val supervision = rememberSeniorCheck(policy)
+        SeniorFields(supervision)
+        val mode = supervision.mode
+        val conflict = policy != null && mode != null && !supervisionFits(env.checks,mode)
+        if (conflict) Text("这份课与本次陪护条件不符，请重新核对并发课。")
+        if (policy != null && mode != null && env.checks.any { it.condition == "本次上下台阶陪同" })
+            Text(if (mode == "family") "做上下台阶时须家人一直在旁。" else "这次没有家人全程在旁，跳过上下台阶。")
+        val canStart = !busy && ok && recovered && here && supervision.ready && !conflict && !s.cannotStart
+        if (env.course.coaching?.manualStand != null) Text("先完成开练核对，再按屏幕提示练坐站起。坐稳后自行开始后续播放。")
         ManualAlternatePreview(env.course)
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
         if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
         if (v.spec.gripNotice(env.course) != null)
             Text("握力累了请先暂停。停播后核对剩余整组，能确认时可手动替换。不要沿用划船报数。", color = C.WarnInk)
         Action(when {
+            !supervision.ready || conflict -> "先核对这次陪护"
             !here -> "先核对现场器材"
             !ok -> "先核对练前条件"
             !recovered -> "先核对病后恢复要求"
             c.part > 1 -> "接着练第 ${c.part} 部分"
             c.parts > 1 -> "开始第 1 部分"
             else -> "核对完毕，开始跟练"
-        }, !busy && ok && recovered && here, "day-start") { a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof)) }
+        }, canStart, "day-start") {
+            a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof, supervision = supervision.capture()))
+        }
     }
 }
 
@@ -382,21 +402,22 @@ private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boo
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)
-            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a) }
+            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id) }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)
                 else Text("请保持亮屏。单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
-                OutlinedButton({ RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds) }, enabled = timer == null) {
+                OutlinedButton({ RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id) }, enabled = timer == null) {
                     Text("计时 ${sec / 60} 分钟")
                 }
             }
-            if (record) Pick("做了${r.label}", r.kind in done, !busy) {
-                done = if (r.kind in done) done - r.kind else done + r.kind
+            if (record) Pick("做了${r.label}", r.id in done, !busy) {
+                done = if (r.id in done) done - r.id else done + r.id
             }
         }
         if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy, "day-relax-save") {
-            a.save(v, DayEvent(v.date, decision = "按非训练日过", relax = done.sorted()))
+            a.save(v, DayEvent(v.date, decision = "按非训练日过", relaxIds = done.sorted(),
+                relax = choices.filter { it.id in done }.map { it.kind }.distinct().sorted()))
             done = emptySet()
         }
     }
@@ -448,6 +469,12 @@ private fun OtherSport(v: DayView, a: DayActions, busy: Boolean) {
 @Composable
 private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean) {
     val ids = v.state.pendingIds
+    val id = ids.minWith(compareBy({ v.state.pendingDates[it] }, { it }))
+    val date = v.state.pendingDates[id]
+    if (date == null) {
+        Text("这条待核记录缺少日期。请先联网刷新，再逐条补答。")
+        return
+    }
     val questions = v.spec.questions.filter { it.safety }.toMutableList()
     if (v.spec.age == "a65") {
         questions += Question("fall","摔倒过吗？","今天不练","先告诉家人，问医生并完成触发评估。")
@@ -457,9 +484,9 @@ private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean) {
     fun event(q: Question) = DayEvent(v.date,
         Symptoms(q.symptom == "pain",q.symptom == "dizzy",q.symptom == "chest"),
         decision = "今天不练", recovery = q.recovery, medical = true.takeIf { q.medical },
-        fall = q.id.takeIf { it == "fall" || it == "near" })
+        priorId = id, priorDate = date, fall = q.id.takeIf { it == "fall" || it == "near" })
     Panel("补完之前的安全核对",true) {
-        Text("请本人回想这 ${ids.size} 次没答完的时候。除了已经记下的情况，当时还有下面这些情况吗？任一次有就选有。想不起来请先不提交。")
+        Text("还剩 ${ids.size} 条。请本人只回想 $date 这一次（${id.takeLast(8)}）。除了已记下的情况，当时还有下面这些情况吗？想不起来请先不提交。")
         Text("新增限制从今天起保留。逐题答案只在本机临时使用。补完后还要核对今天的状态。")
         for (q in questions) {
             Text(q.text)
@@ -473,7 +500,7 @@ private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean) {
             if (answers[q.id] == true) Text(q.notice)
         }
         Action("已逐项核对当时的情况", !busy && questions.all { it.id in answers }, "prior-done") {
-            a.save(v,DayEvent(v.date,decision="照常",checkedIds=ids))
+            a.save(v,DayEvent(v.date,decision="照常",priorId=id,priorDate=date,checkedIds=listOf(id)))
         }
     }
 }

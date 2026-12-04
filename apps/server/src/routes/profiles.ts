@@ -19,7 +19,6 @@ import {
   productCode,
   profileFromIntake,
   progressForm,
-  reviewForm,
   screeningFor,
 } from "@yangxia/course-core";
 import {
@@ -49,6 +48,7 @@ import { AppError } from "../db/lock.ts";
 import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
 import { ChangeDraft, ChangeSubmit, ChangeTarget, changeQuestions, changeNotice, confirmChange, changeForm, changePlan } from "../domain/change-plan.ts";
+import { reviewWorkspace } from "../domain/review-history.ts";
 import { management, managementPatch, ManagementChange } from "../domain/management.ts";
 import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
 import { assertHandoverReview, assertConsent, assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
@@ -135,6 +135,9 @@ const SubmitAssessmentSchema = z.object({
 });
 
 const SubmitReviewSchema = z.object({
+  repeatInstead: z.boolean().optional(),
+  preview: z.boolean().optional(),
+  confirmation: z.string().length(64).optional(),
   expectedVersion: z.number().int().positive().optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   week: z.number().int().min(1).max(12),
@@ -154,7 +157,7 @@ const IntakeAnswersSchema = z.object({
   conditions: z.record(z.string().max(40), z.boolean()).optional(),
 });
 
-const ReviewFormSchema = z.object({ symptoms: z.boolean().optional() });
+const ReviewFormSchema = z.object({ symptoms: z.boolean().optional(), startDate: z.iso.date().optional(), focusConflict: z.boolean().optional() });
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const IntakeProfileSchema = z.object({
@@ -177,6 +180,7 @@ const IntakeProfileSchema = z.object({
 });
 
 const CreateFromIntakeSchema = z.object({
+  weightDate: z.iso.date().optional(),
   input: IntakeProfileSchema,
   initialAssessment: z.record(z.string(), z.unknown()).optional(),
   isManaged: z.boolean().optional(),
@@ -310,16 +314,15 @@ export function registerProfileRoutes(
     const draft = profileFromIntake({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, input);
     if ("error" in draft) throw new AppError(422, "INTAKE_INCOMPLETE", draft.error);
     const bundle = { profile: draft.profile, timeZone: input.timezone, sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] };
-    const form = assessmentForm(bundle, snap, "入门", { now: ctx.now() });
+    const form = assessmentForm(bundle, snap, "入门", { now: ctx.now(), onboarding: true });
     if ("error" in form) throw new AppError(422, "ASSESSMENT_FORM_UNAVAILABLE", form.error);
     // 汇总、说明换成界面说法（测试编号、年龄段代号、英文字段名、原始 JSON）；命令行打印的 lines 不给网页
     const { lines: _lines, ...rest } = presentAssessmentForm(form);
     return c.json({ declaration: DECLARATION, form: rest } satisfies AssessmentFormResponse);
   });
 
-  app.get("/api/bedtime", (c) => {
-    const stage = c.req.query("stage") || "";
-    const wake = c.req.query("wake") || "";
+  app.post("/api/bedtime", async (c) => {
+    const { stage, wake } = z.object({ stage: z.string().max(40), wake: z.string().max(5) }).parse(await c.req.json());
     const bedtime = bedtimeFor(ctx.templates.current().manifest, stage, wake);
     if (!bedtime) throw new AppError(400, "INVALID_BEDTIME_INPUT", "无法计算上床时间，请检查阶段名称和起床时间（HH:MM）");
     return c.json({ ok: true, stage, wake, bedtime, note: bedtimeNote(ctx.templates.current().manifest, stage) });
@@ -383,6 +386,20 @@ export function registerProfileRoutes(
     const entryBase = typeof body.initialAssessment?.base === "number" ? (body.initialAssessment.base as number) : undefined;
     const draft = profileFromIntake({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, { ...body.input, entryBase });
     if ("error" in draft) throw new AppError(422, "INTAKE_INCOMPLETE", draft.error);
+    const first = (draft.profile.segments as { phase?: string; goal?: string }[])[0];
+    const goal = body.initialAssessment?.goal;
+    if (goal === "减脂" || goal === "增肌") {
+      if (first.phase !== "稳定" || draft.profile.body !== "记" || body.initialAssessment?.kind !== "入门")
+        throw new AppError(422, "INVALID_GOAL", "仅直接进入稳定期且选择记录身体数据时可在入门评估中选减脂或增肌");
+      first.goal = goal;
+      const measured = body.initialAssessment.date;
+      draft.profile.bodyLog = [{ date: typeof measured === "string" && measured < body.input.startDate ? measured : body.input.startDate, body: "记" }];
+    }
+    if (body.weightDate) {
+      if (goal !== "减脂" || body.weightDate > body.input.startDate || body.weightDate > dateInZone(ctx.now(), body.input.timezone))
+        throw new AppError(422, "INVALID_WEIGHT_DATE", "减重同意只用于减脂，请按档案时区填写实际日期，不能晚于今天或开始日期");
+      draft.profile.weightClear = [{ date: body.weightDate }];
+    }
     const res = createProfileOp(
       ctx.getDb(),
       snap,
@@ -758,9 +775,8 @@ export function registerProfileRoutes(
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const body = ReviewFormSchema.parse(await c.req.json().catch(() => ({})));
     const state = loadProfileState(db, id);
-    const form = reviewForm(state.bundle, ctx.templates.current(), { symptoms: body.symptoms, now: ctx.now() });
-    if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
-    return c.json({ declaration: DECLARATION, form, version:state.meta.version } satisfies ReviewFormResponse);
+    const result = reviewWorkspace(db, state, ctx.templates.current(), ctx.now(), body);
+    return c.json({ declaration: DECLARATION, ...result } satisfies ReviewFormResponse);
   });
 
   // 个人进度：能改哪些动作、哪条规则、依据可选哪几份记录
@@ -792,7 +808,8 @@ export function registerProfileRoutes(
     const body = SubmitReviewSchema.parse(await c.req.json());
     const db = ctx.getDb();
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
-    const res = submitReviewOp(db, ctx.templates.current(), actor, id, body, ctx.now());
+    const res = submitReviewOp(db, ctx.templates.current(), actor, id, body, ctx.now(), body.preview);
+    if (body.preview) return c.json({ ok: true, preview: res.preview });
     return c.json({ ok: true, ...res }, 201);
   });
 
@@ -830,6 +847,11 @@ export function registerProfileRoutes(
       : null;
     return c.json({
       declaration: DECLARATION,
+      version: meta.version,
+      ...(canManage ? {
+        household: JSON.parse(meta.profile_json).household ?? [],
+        householdNeedsReview: !!JSON.parse(meta.profile_json).householdNeedsReview,
+      } : {}),
       documents: rows.map((d) => ({
         currentPlan: d.doc_type === "plan" && !meta.withdraw_requested_at && !d.readonly_legacy && d.archived_segment == null &&
           current?.file === d.legacy_path && current.text === d.content_md,

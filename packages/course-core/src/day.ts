@@ -63,6 +63,7 @@ export interface VariantRule {
   breathing?: string;
 }
 export interface ReadinessSpec {
+  companionQuestion?: string;
   bars?: { move: string; kind: "low" | "high"; checks: string[]; source: string }[];
   age: string;
   venue: string;
@@ -97,6 +98,10 @@ export interface ReadinessEvent extends EventBase {
   schema: typeof DAY_FORMAT;
   decision: DayDecision;
   relax?: RelaxKind[];
+  relaxIds?: string[];
+  allowedRelax?: string[];
+  priorId?: string;
+  priorDate?: string;
   recovery?: Recovery;
   fall?: "fall" | "near";
   medical?: boolean;
@@ -104,6 +109,7 @@ export interface ReadinessEvent extends EventBase {
   allowedVariants?: string[];
   checkedIds?: string[]; // 补完的待核事件
   recoveredIds?: string[]; // 本次半量开练前满足恢复问题的限制编号，完成证明另查
+  supervision?: "family" | "accompanied" | "solo";
   equipmentChecked?: true;
   courseRecordId?: string; // 开练时必填
   batchId?: string;
@@ -118,6 +124,10 @@ export interface DayState {
   decision: DayDecision;
   symptoms: Symptoms;
   pendingIds: string[];
+  pendingDates?: Record<string, string>;
+  allowedRelax?: string[];
+  recheckOn?: string;
+  familyRequired?: boolean;
   fallIds: string[];
   medicalIds: string[];
   completedStartIds: string[];
@@ -125,7 +135,7 @@ export interface DayState {
   conflict?: boolean;
   allowedVariants?: string[];
   recoveries: { id: string; date: string; kind: Recovery }[];
-  starts: { id: string; courseRecordId: string; batchId: string; variant: string; half: boolean; part: number; parts: number }[];
+  starts: { id: string; courseRecordId: string; batchId: string; variant: string; half: boolean; part: number; parts: number; supervision?: ReadinessEvent["supervision"] }[];
   blocked: boolean;
 }
 
@@ -141,6 +151,20 @@ const id = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_-]
 const list = (x: unknown, test: (v: any) => boolean) => Array.isArray(x) && x.every(test) && unique(x).length === x.length;
 export const variantDecision = (v: string): DayDecision =>
   v.startsWith("minimum-") ? "最低可行" : ["short", "pe", "lower"].includes(v) ? "精简版" : "照常";
+
+const WALK_IDS = ["walk30","stroll","slow","mindful"];
+const relaxId = (x: unknown) => typeof x === "string" && (WALK_IDS.includes(x) || RELAX_KINDS.some(k => k === x));
+function sameKinds(ids: string[], kinds: string[]) {
+  const actual = unique(ids.map(x => WALK_IDS.includes(x) ? "walk" : x));
+  return actual.length === kinds.length && actual.every(k => kinds.includes(k));
+}
+
+export function priorProblem(e: DayEvent, events: DayEvent[]): string | null {
+  if (e.schema === DAY_FORMAT && e.priorId &&
+      !events.some(old => old.id === e.priorId && old.date === e.priorDate && old.schema === DAY_FORMAT && old.pending))
+    return "补答须与原来的待核记录和日期一致";
+  return null;
+}
 
 export function validateDayEvent(raw: unknown): Issue[] {
   const issues: Issue[] = [];
@@ -160,9 +184,20 @@ export function validateDayEvent(raw: unknown): Issue[] {
     if (!ACTIVITY_KINDS.includes(r.category)) err("category", "请选择已有的运动类别");
     if (!Number.isInteger(r.minutes) || r.minutes < 1 || r.minutes > 1440) err("minutes", "请按当天实际分钟数填写正整数");
   } else {
-    keys.push("decision", "medical", "allowedVariants", "relax", "recovery", "fall", "pending", "checkedIds", "recoveredIds");
+    keys.push("priorDate", "priorId", "allowedRelax", "relaxIds", "decision", "medical", "allowedVariants", "relax", "recovery", "fall", "pending", "checkedIds", "recoveredIds");
     if (!DAY_DECISIONS.includes(r.decision)) err("decision", "当天结论不认识");
     if (r.relax !== undefined && (!list(r.relax, k => RELAX_KINDS.includes(k)) || (r.relax.length && r.decision !== "按非训练日过"))) err("relax", "只选按非训练日过时实际做了哪些");
+    if (r.allowedRelax !== undefined && !list(r.allowedRelax, relaxId)) err("allowedRelax", "允许放松的项目编号不对");
+    if (r.relaxIds !== undefined && (!list(r.relaxIds, relaxId) || !r.relaxIds?.length || !Array.isArray(r.relax) ||
+      !list(r.relax, k => RELAX_KINDS.includes(k)) || !sameKinds(r.relaxIds, r.relax)))
+      err("relaxIds", "请按实际完成的放松项目记对应类别");
+    if (r.priorId !== undefined || r.priorDate !== undefined) {
+      if (!id(r.priorId) || r.priorId === r.id || typeof r.priorDate !== "string" || !/^\d{4}-\d\d-\d\d$/.test(r.priorDate) ||
+        !Number.isFinite(Date.parse(r.priorDate)) || new Date(r.priorDate).toISOString().slice(0,10) !== r.priorDate || r.priorDate > r.date ||
+        r.pending || r.courseRecordId || !(r.checkedIds?.length === 1 && r.checkedIds[0] === r.priorId && r.decision === "照常" ||
+          !r.checkedIds?.length && r.decision === "今天不练"))
+        err("priorId", "补答须逐条对应原来的待核记录");
+    }
     if (r.medical !== undefined && typeof r.medical !== "boolean") err("medical", "就医限制只能是是或否");
     if (r.pending !== undefined && typeof r.pending !== "boolean") err("pending", "待核标记只能是是或否");
     if (r.recovery !== undefined && !["adult", "teen", "senior"].includes(r.recovery)) err("recovery", "病后恢复条件不认识");
@@ -182,7 +217,8 @@ export function validateDayEvent(raw: unknown): Issue[] {
         keys.push("equipmentChecked");
         if (r.equipmentChecked !== true) err("equipmentChecked", "这次还没有核对场地和器材");
       }
-      keys.push("courseRecordId", "batchId", "variant", "half", "part", "parts");
+      if (r.supervision !== undefined && !["family","accompanied","solo"].includes(r.supervision)) err("supervision", "陪护核对结果不认识");
+      keys.push("supervision", "courseRecordId", "batchId", "variant", "half", "part", "parts");
       if (!id(r.courseRecordId) || !id(r.batchId)) err("courseRecordId", "开练须绑定课程和发布批次");
       if ((r.variant !== "" && !COURSE_VARIANTS.includes(r.variant)) || r.decision !== variantDecision(String(r.variant))) err("variant", "开练版本和结论不符");
       if (typeof r.half !== "boolean" || (r.half && r.variant)) err("half", "半量不可叠加其他版本");
@@ -239,13 +275,21 @@ export function foldDay(date: string, events: DayEvent[], base?: DayState | null
     blocked: same && base.blocked, ...(base?.conflict ? { conflict: true } : {}),
   };
   if (same && base.allowedVariants) result.allowedVariants = [...base.allowedVariants];
+  if (same && base.allowedRelax) result.allowedRelax = [...base.allowedRelax];
+  if (base?.familyRequired !== undefined) result.familyRequired = base.familyRequired;
+  if (base?.recheckOn) result.recheckOn = base.recheckOn;
+  const pending = new Map(Object.entries(base?.pendingDates ?? {}));
+  for (const e of events) if (e.date <= date && e.schema === DAY_FORMAT && e.pending) pending.set(e.id, e.date);
   const checked = new Set<string>();
   for (const e of events) {
     if (e.date > date) continue;
     if (e.symptoms.chest || (e.schema === DAY_FORMAT && e.medical)) result.medicalIds.push(e.id);
     if (e.schema === DAY_FORMAT) {
       if (e.pending) result.pendingIds.push(e.id);
-      else e.checkedIds?.forEach(x => checked.add(x));
+      else for (const id of e.checkedIds ?? []) {
+        // 旧端合并补答没有逐条注明发生日，只认同日完成。跨日须重新分开核对。
+        if (pending.get(id) === (e.priorDate ?? e.date)) checked.add(id);
+      }
       if (e.fall === "fall") result.fallIds.push(e.id);
       if (e.recovery && !result.recoveries.some(x => x.id === e.id)) result.recoveries.push({ id: e.id, date: e.date, kind: e.recovery });
     }
@@ -253,15 +297,19 @@ export function foldDay(date: string, events: DayEvent[], base?: DayState | null
     union(result.symptoms, e.symptoms);
     if (e.schema === ACTIVITY_FORMAT) continue;
     result.decision = stricter(result.decision, e.decision);
+    // 旧限制没有留下具体项目，不能借重新答题放宽。仅记完成的事实不改变已有范围。
+    const scope = e.allowedRelax ?? (e.decision !== "照常" && !e.courseRecordId && !e.relaxIds?.length ? [] : undefined);
+    if (scope) result.allowedRelax = result.allowedRelax ? result.allowedRelax.filter(x => scope.includes(x)) : [...scope].sort();
     const allowed = e.courseRecordId ? [e.variant!] : e.allowedVariants;
     if (allowed) result.allowedVariants = result.allowedVariants ? result.allowedVariants.filter(v => allowed.includes(v)) : [...allowed];
     if (e.courseRecordId && !result.starts.some(s => s.id === e.id)) {
       const { id, courseRecordId, batchId, variant, half, part, parts } = e as Required<ReadinessEvent>;
       if (result.starts.some(s => s.batchId !== batchId || s.variant !== variant || s.half !== half || s.part === part)) result.conflict = true;
-      result.starts.push({ id, courseRecordId, batchId, variant, half, part, parts });
+      result.starts.push({ id, courseRecordId, batchId, variant, half, part, parts, ...(e.supervision ? {supervision:e.supervision} : {}) });
     }
   }
   result.pendingIds = unique(result.pendingIds.filter(id => !checked.has(id))).sort();
+  result.pendingDates = Object.fromEntries(result.pendingIds.filter(id => pending.has(id)).map(id => [id, pending.get(id)!]));
   result.medicalIds = unique(result.medicalIds).sort();
   result.fallIds = unique(result.fallIds).sort();
   result.recoveries.sort((a, b) => a.id.localeCompare(b.id));
@@ -280,14 +328,16 @@ export function dayEventBlock(state: DayState, event: DayEvent): string | null {
   const errors = validateDayEvent(event);
   if (errors.length) return errors[0].message;
   if (event.date !== state.date) return "请按档案当地日期重新核对";
+  if (event.schema === DAY_FORMAT && event.relaxIds?.length && (state.decision !== "按非训练日过" ||
+    state.conflict || state.medicalIds.length || state.pendingIds.length || state.fallIds.length || state.recoveries.length ||
+    event.relaxIds.some(id => !state.allowedRelax?.includes(id)))) return "今天不能再做这项放松";
   if (event.schema === DAY_FORMAT && !event.courseRecordId) return null; // 始终可以追加限制
   if (event.schema === ACTIVITY_FORMAT && ["散步", "太极和广场舞"].includes(event.category)) return null;
   if (state.conflict) return "有重复开练待复核";
   if (state.blocked || stopped(state.decision) || hasSymptoms(state.symptoms)) return "今天不再训练";
   if (state.medicalIds.length) return "先问医生并核对针对本次情况的同意";
   if (state.fallIds.length) return "摔倒后先做触发评估并问医生";
-  const checked = event.schema === DAY_FORMAT ? event.checkedIds : [];
-  if (state.pendingIds.some(id => !checked?.includes(id))) return "先补完安全问题";
+  if (state.pendingIds.length) return "先补完安全问题";
   if (event.schema === ACTIVITY_FORMAT) return state.recoveries.length ? "病后恢复要求尚未完成" : null;
   if (state.recoveries.some(r => r.kind === "senior")) return "生病后先问医生，完成复核并从起始期第一周重新开始";
   if (state.recoveries.some(r => r.date >= event.date || !event.half || !event.recoveredIds?.includes(r.id))) return "先核对病后恢复要求，回来第一次只用半量";

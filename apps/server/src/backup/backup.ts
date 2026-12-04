@@ -8,6 +8,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -26,8 +27,9 @@ import { DEFAULT_SCRYPT, type ScryptOptions } from "../crypto/password.ts";
 import { runMigrations } from "../db/database.ts";
 import { AppError } from "../db/lock.ts";
 
+import { backupLimits, checkSize, tooLarge } from "./limits.ts";
+
 const MAGIC = Buffer.from("YXBK0001", "ascii");
-const MAX_RESTORED_DB_BYTES = 200 * 1024 * 1024;
 const REQUIRED_TABLES = [
   "users",
   "auth_sessions",
@@ -42,7 +44,22 @@ const REQUIRED_TABLES = [
   "agent_messages",
   "audit_logs",
   "app_settings",
+  "agent_pending_confirmations",
+  "consents",
+  "withdrawals",
+  "day_events",
+  "day_clearances",
+  "day_conflicts",
+  "ownership_receipts",
+  "review_versions",
 ] as const;
+
+function checkTables(db: DatabaseSync) {
+  const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(r => r.name));
+  for (const req of REQUIRED_TABLES) {
+    if (!tables.has(req)) throw new AppError(400, "BACKUP_MISSING_TABLES", "备份数据库缺少核心表：" + req);
+  }
+}
 
 export const RESTORE_NOTICE_KEY = "system.restore_notice";
 export const RESTORE_NOTICE_TEXT =
@@ -136,6 +153,7 @@ export async function exportEncryptedBackup(
     const snap = new DatabaseSync(tempFile);
     let strippedSecretCount = 0;
     try {
+      checkTables(snap);
       snap.exec("PRAGMA secure_delete = ON;");
       const cnt = snap.prepare("SELECT COUNT(*) AS n FROM app_settings WHERE is_secret = 1").get() as { n: number };
       strippedSecretCount = cnt.n;
@@ -153,6 +171,7 @@ export async function exportEncryptedBackup(
       snap.close();
     }
 
+    checkSize("databaseBytes", statSync(tempFile).size);
     const rawDb = readFileSync(tempFile);
     const gz = gzipSync(rawDb, { level: 6 });
 
@@ -183,6 +202,7 @@ export async function exportEncryptedBackup(
     const lenBuf = Buffer.alloc(4);
     lenBuf.writeUInt32BE(headerBuf.length, 0);
 
+    checkSize("fileBytes", MAGIC.length + lenBuf.length + headerBuf.length + enc.length);
     return {
       buffer: Buffer.concat([MAGIC, lenBuf, headerBuf, enc]),
       strippedSecretCount,
@@ -197,6 +217,7 @@ export async function decryptAndVerifyBackup(
   backupBuf: Buffer,
   passphrase: string,
 ): Promise<{ sqliteBytes: Buffer; header: BackupHeader }> {
+  checkSize("fileBytes", backupBuf.length);
   if (backupBuf.length < 16 || !backupBuf.subarray(0, 8).equals(MAGIC)) {
     throw new AppError(400, "BACKUP_INVALID_FORMAT", "不是有效的养夏加密备份文件（.yxbackup）");
   }
@@ -263,12 +284,13 @@ export async function decryptAndVerifyBackup(
 
   let sqliteBytes: Buffer;
   try {
-    sqliteBytes = gunzipSync(plainGz, { maxOutputLength: MAX_RESTORED_DB_BYTES });
-  } catch {
-    throw new AppError(400, "BACKUP_CORRUPTED", "备份压缩数据损坏或超出允许体积上限");
+    sqliteBytes = gunzipSync(plainGz, { maxOutputLength: backupLimits.databaseBytes });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") throw tooLarge("databaseBytes");
+    throw new AppError(400, "BACKUP_CORRUPTED", "备份压缩数据损坏");
   }
 
-  // 在 0o700 私有临时目录校验 SQLite 完整性与全部 12+1 张核心表
+  // 在 0o700 私有临时目录校验 SQLite 完整性。旧库先在副本上升级，再按当前版本核对表
   const workDir = makePrivateTempDir("yangxia-restore-");
   const tempCheck = join(workDir, "check.sqlite");
   try {
@@ -279,15 +301,8 @@ export async function decryptAndVerifyBackup(
       if (integ.integrity_check !== "ok") {
         throw new AppError(400, "BACKUP_CORRUPTED", `备份数据库完整性校验失败：${integ.integrity_check}`);
       }
-      const tables = new Set(
-        (checkDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name),
-      );
-      for (const req of REQUIRED_TABLES) {
-        if (!tables.has(req)) {
-          throw new AppError(400, "BACKUP_MISSING_TABLES", `备份数据库缺少核心表：${req}`);
-        }
-      }
       runMigrations(checkDb);
+      checkTables(checkDb);
       checkDb.exec("PRAGMA secure_delete = ON;");
       checkDb.prepare("DELETE FROM app_settings WHERE is_secret = 1").run();
       checkDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -485,7 +500,19 @@ export async function runAutoBackup(
   const fileName = `yangxia-auto-${stamp}.yxbackup`;
   const filePath = join(backupDir, fileName);
   const { buffer } = await exportEncryptedBackup(db, passphrase, { scrypt: opts.scrypt, now });
-  writeFileSync(filePath, buffer, { mode: 0o600 });
+  // 写完才让轮换看见新文件。并发或同秒重试不能截断已存在的有效副本。
+  const temp = join(backupDir, "." + randomBytes(16).toString("hex") + ".tmp");
+  try {
+    writeFileSync(temp, buffer, { mode: 0o600, flag: "wx", flush: true });
+    linkSync(temp, filePath);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new AppError(409, "BACKUP_EXISTS", "同一秒已有备份，原件已保留，请稍后重试");
+    }
+    throw e;
+  } finally {
+    rmSync(temp, { force: true });
+  }
 
   const autoFiles = readdirSync(backupDir)
     .filter((f) => /^yangxia-auto-.*\.yxbackup$/.test(f))

@@ -1,0 +1,115 @@
+import type { DatabaseSync } from "node:sqlite";
+import {
+  addDays, dateInZone, reviewDataName, reviewForm, weekDaySummary, type ProfileBundle, type SegmentEntry,
+} from "@yangxia/course-core";
+import { isStart } from "../db/day-data.ts";
+import type { LoadedProfileState } from "../db/bundle.ts";
+import { AppError } from "../db/lock.ts";
+import type { TemplatesSnapshot } from "../templates/manager.ts";
+
+type Obj = Record<string, any>;
+
+export function savedReview(db: DatabaseSync, id: string, s: SegmentEntry) {
+  return db.prepare("SELECT * FROM reviews WHERE profile_id=? AND segment=? AND week=? AND start_date=?")
+    .get(id, s.n, s.week, s.start) as {
+      id: string; review_json: string; review_md: string; archived_segment: number | null;
+      legacy_md_path: string | null; legacy_json_path: string | null; readonly_legacy: number;
+    } | undefined;
+}
+
+// 索引始终按周的实际开始日期定位。同一周可能重练多次。
+export function weekBundle(bundle: ProfileBundle, i: number): ProfileBundle {
+  const segments = bundle.profile.segments.slice(0, i + 1);
+  return { ...bundle, profile: { ...bundle.profile, segments, product: segments.at(-1).product } };
+}
+
+export function repeatBlocked(bundle: ProfileBundle, i: number): string | null {
+  const ss: SegmentEntry[] = bundle.profile.segments;
+  const from = ss[i], to = ss[i + 1];
+  if (!to || to.n !== from.n || to.week <= from.week) return "没有紧接着的同段推周安排";
+  if (i + 2 !== ss.length || to.start !== addDays(from.start, 7)) return "已有多周或跨段安排，须逐周核对";
+  if (bundle.sessions.some(s => !Number.isFinite(Date.parse(s.raw.startedAt)) ||
+      dateInZone(new Date(s.raw.startedAt), bundle.timeZone) >= to.start) ||
+      bundle.dayEvents?.some(e => isStart(e) && e.date >= to.start)) return "后续已有开练或练习记录，保留实际经过";
+  if (bundle.reviewData[reviewDataName(to)] || bundle.assessments.some(a => a.raw.date >= to.start))
+    return "后续已有复盘或评估，保留原记录";
+  if (to.priorGoal || (bundle.profile.progressLog ?? []).some((e: Obj) => e.date >= to.start) ||
+      (bundle.profile.addOnLog ?? []).some((e: Obj) => e.date >= to.start))
+    return "后续已有进度、目标或加减项变更，须核对原依据";
+  return null;
+}
+
+const labels: Record<string, string> = {
+  weight: "体重", cardioMinutes: "有氧分钟", checkinDays: "打卡天数", trainings: "训练次数", minimumTrainings: "最低可行次数", symptoms: "不适", falls: "摔倒", nearFalls: "差点摔倒", dizzy: "头晕",
+  weightDrop: "体重明显下降", sickDays: "生病天数", half: "半量", tired: "没力气", sickOrMeds: "生病或换药", steadyCheck: "稳态自查",
+};
+const show = (v: unknown) => v === true ? "有" : v === false ? "无" : v === undefined ? "未记录" : String(v);
+export function reviewChanges(before: Obj, after: Obj) {
+  const changes = Object.keys(labels).filter(k => before[k] !== after[k])
+    .map(k => `${labels[k]}从${show(before[k])}改为${show(after[k])}`);
+  for (const k of new Set([...Object.keys(before.habits ?? {}), ...Object.keys(after.habits ?? {})])) {
+    const a = before.habits?.[k], b = after.habits?.[k];
+    if (a !== b) changes.push(`${k}达标天数从${show(a)}改为${show(b)}`);
+  }
+  for (const old of before.moves ?? []) {
+    const now = after.moves?.find((m: Obj) => m.move === old.move);
+    if (!now) changes.push(`移除 ${old.move} 的原动作表现`);
+    else for (const [k, label] of [["spare", "余力次数"], ["allAtTop", "每组达到上限"], ["allDone", "每组做满"]]) {
+      if (old[k] !== now[k]) changes.push(`${old.move} ${label}从${show(old[k])}改为${show(now[k])}`);
+    }
+  }
+  return changes;
+}
+
+function conflictStart(db: DatabaseSync, state: LoadedProfileState): string | undefined {
+  const { meta, bundle } = state;
+  const ss: SegmentEntry[] = bundle.profile.segments;
+  if (!meta.has_conflict) return;
+  const conflict = JSON.parse(meta.conflict_json ?? "{}");
+  const hit = ss.find(s => conflict.issues?.some((x: Obj) => x.path?.includes(reviewDataName(s))));
+  if (hit) return hit.start;
+  const event = bundle.dayEvents?.find(e => e.id === conflict.dayEventId);
+  const session = conflict.sessionId && db.prepare("SELECT started_at FROM workout_sessions WHERE profile_id=? AND id=?")
+    .get(meta.id, conflict.sessionId);
+  const day = event ? ("priorDate" in event && event.priorDate) || event.date :
+    session ? dateInZone(new Date(String(session.started_at)), meta.timezone) : conflict.reviewStart;
+  return ss.find(s => s.start <= day && day <= addDays(s.start, 6))?.start;
+}
+
+export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, now: Date,
+  opts: { symptoms?: boolean; startDate?: string; focusConflict?: boolean }) {
+  const { bundle, meta } = state;
+  const ss: SegmentEntry[] = bundle.profile.segments ?? [];
+  const focus = conflictStart(db, state);
+  const start = opts.startDate ?? (opts.focusConflict ? focus : undefined) ?? ss.at(-1)?.start;
+  const i = ss.findIndex(s => s.start === start);
+  if (i < 0) throw new AppError(422, "REVIEW_WEEK_UNKNOWN", "找不到对应的训练周，请刷新后核对开始日期");
+  const s = ss[i], row = savedReview(db, meta.id, s);
+  const saved = row ? { record: JSON.parse(row.review_json) as Obj, md: row.review_md, legacy: !!row.readonly_legacy } : null;
+  const form = reviewForm(weekBundle(bundle, i), t, { now, symptoms: opts.symptoms ?? saved?.record.symptoms });
+  if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
+  const historical = i !== ss.length - 1;
+  if (historical) { form.next = []; form.training = null; form.cardio = []; }
+  const history = row ? db.prepare("SELECT * FROM review_versions WHERE review_id=? ORDER BY profile_version DESC").all(row.id).map(r => ({
+    record: JSON.parse(String(r.review_json)) as Obj, md: String(r.review_md), changedAt: String(r.changed_at),
+    replaced: r.replaced_week_json ? JSON.parse(String(r.replaced_week_json)) as SegmentEntry : null,
+  })) : [];
+  const courses = db.prepare("SELECT segment, week, status, count(*) AS n FROM courses WHERE profile_id=? GROUP BY segment, week, status")
+    .all(meta.id);
+  const sessionDays = bundle.sessions.filter(s => Number.isFinite(Date.parse(s.raw.startedAt)))
+    .map(s => dateInZone(new Date(s.raw.startedAt), meta.timezone));
+  const weeks = ss.map(e => ({
+    n: e.n, week: e.week, start: e.start, saved: !!bundle.reviewData[reviewDataName(e)],
+    sessions: sessionDays.filter(d => d >= e.start && d <= addDays(e.start, 6)).length,
+    assessments: bundle.assessments.filter(a => a.raw.date >= e.start && a.raw.date <= addDays(e.start, 6)).map(a => String(a.raw.kind)),
+    progress: (bundle.profile.progressLog ?? []).filter((p: Obj) => p.date >= e.start && p.date <= addDays(e.start, 6))
+      .map((p: Obj) => `${p.date} ${p.move} · ${p.rule}`) as string[],
+    active: Number(courses.find(c => c.segment === e.n && c.week === e.week && c.status === "active")?.n ?? 0),
+    retired: Number(courses.find(c => c.segment === e.n && c.week === e.week && c.status === "invalidated")?.n ?? 0),
+  }));
+  const evidence = weekDaySummary(bundle, s.start);
+  const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
+  return { form, version: meta.version, saved, history, weeks, historical, focus, issues,
+    evidence: { symptoms: evidence.symptoms, falls: evidence.falls, nearFalls: evidence.nearFalls, dizzy: evidence.dizzy, minimumTrainings: evidence.minimumTrainings },
+    repeatBlocked: repeatBlocked(bundle, i) };
+}

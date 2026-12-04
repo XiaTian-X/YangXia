@@ -17,6 +17,8 @@ import { PACKAGE_FORMAT, unpackCourse } from "../src/package.ts";
 import { courseIdFor } from "../src/plan.ts";
 import { PROFILE_FORMAT, SESSION_FORMAT } from "../src/profile.ts";
 import { REVIEW_FORMAT } from "../src/progress.ts";
+import { createHash } from "node:crypto";
+import { playbackText } from "../src/offline.ts";
 import { buildSession } from "../src/session.ts";
 import type { Course } from "../src/types.ts";
 
@@ -202,6 +204,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
     const started = new Date(Date.now() - 3600_000);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const rec = (o: Record<string, unknown> = {}): Record<string, any> => ({ ...buildSession(course, {
+      playbackHash: createHash("sha256").update(playbackText(course)).digest("hex"),
       startedAt: started, endedAt: new Date(started.getTime() + 1200_000), feeling: "正好",
       symptoms: { pain: false, dizzy: false, chest: false }, setsDone: { 0: 2, 1: 2 },
     }), ...o });
@@ -214,6 +217,84 @@ describe.skipIf(!hasMotions)("profile import", () => {
     const checkins = () => (existsSync(join(d, "打卡")) ? readdirSync(join(d, "打卡")) : []);
     return { d, course, rec, file, imp, checkins, started };
   };
+
+  it("离线 JSON 和包显示核定的有氧位置，不带判断所用的档案条件。改写后重新核对能发现", async () => {
+    const s = await setup("follow");
+    const seq = await fakeSequencer("follow");
+    const profile = join(s.d, "档案.json");
+    writeFileSync(profile, JSON.stringify({ ...JSON.parse(readFileSync(profile, "utf8")), choices: ["table-row"] }));
+    const r = run({ YANGXIA_SEQUENCER: seq }, "export", s.d, "1", "D");
+    expect(r.status, r.stdout).toBe(0);
+    const path = join(s.d, "课程", "第1段-第1周-D日.json");
+    const c = JSON.parse(readFileSync(path, "utf8")) as Course;
+    expect(c.offlineFollow?.[0]).toMatchObject({ at: 0, reason: expect.stringMatching(/播放开始前.*稳态/) });
+    expect(JSON.stringify(c.offlineFollow)).not.toMatch(/高血压|BMI|医生/);
+    const html = readFileSync(join(s.d, "课程", "imp-follow-第1段-第1周-D日.html"), "utf8");
+    const { unpackCourse } = await import("../src/package.ts");
+    expect(unpackCourse(html).course).toEqual(c);
+    c.offlineFollow![0].reason = "改过的安排";
+    writeFileSync(path, JSON.stringify(c));
+    const check = run({}, "check", path, "--profile", join(s.d, "档案.json"));
+    expect(check.stdout).toContain("位置或用量");
+    expect(check.status).not.toBe(0);
+  });
+
+  it("同课号不能串档。重发和改输出目录保留历史凭据", async () => {
+    const a = await setup("owner-a"), b = await setup("owner-b");
+    expect(a.course.id).toBe(b.course.id);
+    const wrong = run({}, "check", join(a.d, "课程", "第1段-第1周-A日.json"), "--profile", join(b.d, "档案.json"));
+    expect(wrong.stdout).toContain("本档案导出凭据不符");
+    const f = a.file("old", a.rec({ symptoms: { pain: true, dizzy: false, chest: false } }));
+    expect(b.imp(f, "--replace").stdout).toMatch(/疼痛[\s\S]*离线导出凭据/);
+    expect(b.imp(f, "--legacy-owner", "imp-owner-b").stdout).toContain("仅用于");
+    expect(b.checkins()).toEqual([]);
+    const out = a.file("custom", {});
+    expect(run({}, "export", a.d, "1", "A", "--out", out, "--no-package").status).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8")).source.offlineId).not.toBe(a.course.source.offlineId);
+    expect(readdirSync(join(a.d, "离线导出"))).toHaveLength(2);
+    expect(a.imp(f).stdout).toContain("已导入");
+    expect(JSON.parse(readFileSync(join(a.d, "打卡", a.checkins()[0]), "utf8")).edited).toBeUndefined();
+  });
+
+  it("旧记录逐份核对归属，保留不适但不作加量依据", async () => {
+    const s = await setup("legacy");
+    const rec = s.rec({ symptoms: { pain: false, dizzy: true, chest: false } });
+    delete rec.course.source.offlineId;
+    delete rec.course.playbackHash;
+    const f = s.file("old", rec);
+    expect(s.imp(f).stdout).toContain("--legacy-owner");
+    expect(s.imp(f, "--legacy-owner", "other").stdout).toContain("拒收");
+    expect(s.imp(f, f, "--legacy-owner", "imp-legacy").status).not.toBe(0);
+    expect(s.checkins()).toEqual([]);
+    expect(s.imp(f, "--legacy-owner", "imp-legacy").stdout).toContain("已调整");
+    expect(JSON.parse(readFileSync(join(s.d, "打卡", s.checkins()[0]), "utf8")))
+      .toMatchObject({ edited: true, symptoms: { dizzy: true } });
+  });
+
+  it("同批预演和实写都按顺序去重、替换并拒绝抹掉不适", async () => {
+    const s = await setup("ordered");
+    const f = s.file("a", s.rec());
+    const hurt = s.file("hurt", s.rec({ symptoms: { pain: true, dizzy: false, chest: false } }));
+    for (const dry of [true, false]) {
+      const r = s.imp(f, f, hurt, f, "--replace", ...(dry ? ["--dry-run"] : []));
+      expect(r.stdout).toMatch(/已经导入过[\s\S]*原地覆盖[\s\S]*疼痛不能改成没有/);
+      expect(s.checkins()).toHaveLength(dry ? 0 : 1);
+    }
+    expect(JSON.parse(readFileSync(join(s.d, "打卡", s.checkins()[0]), "utf8")).symptoms.pain).toBe(true);
+  });
+
+  it("摘要缺失、改变或计划组数与凭据不符都以已调整保存", async () => {
+    const s = await setup("mismatch");
+    for (const [i, mode] of ["missing", "changed", "items"].entries()) {
+      const rec = s.rec({ startedAt: new Date(s.started.getTime() + i * 1000).toISOString() });
+      if (mode === "missing") delete rec.course.playbackHash;
+      if (mode === "changed") rec.course.playbackHash = "0".repeat(64);
+      if (mode === "items") rec.items[0].setsPlanned++;
+      expect(s.imp(s.file(mode, rec)).stdout).toContain("不作加量依据");
+    }
+    expect(s.checkins()).toHaveLength(3);
+    for (const f of s.checkins()) expect(JSON.parse(readFileSync(join(s.d, "打卡", f), "utf8")).edited).toBe(true);
+  });
 
   it("合格的记录：按格式重写进 打卡/，丢掉多余字段；再导一次跳过", async () => {
     const s = await setup("ok");
@@ -300,7 +381,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
     // 新记录换报了头晕、不疼：整份拒收，也提醒把头晕写进复盘
     const swap = s.imp(s.file("e", s.rec({ symptoms: { pain: false, dizzy: true, chest: false }, edited: true })), "--replace");
     expect(swap.stdout).toMatch(/不能改成没有/);
-    expect(swap.stdout).toMatch(/这份记录没导入：周复盘时把不适照实写进/);
+    expect(swap.stdout).toMatch(/这份记录没导入。先核对实际归属，周复盘时把不适照实写进正确档案/);
     const saved = JSON.parse(readFileSync(join(s.d, "打卡", f), "utf8"));
     expect(saved.symptoms.pain).toBe(true);
     expect(saved.edited).toBe(true);
@@ -367,12 +448,13 @@ describe.skipIf(!hasMotions)("profile import", () => {
     // 第 1 周（已经复盘过，训练 0 次）晚到一份记录
     const w1 = { ...half, id: courseIdFor(half.source.product, 1, "标准", 1, "A", false), source: { ...half.source, week: 1, half: undefined } };
     delete (w1.source as Record<string, unknown>).half;
+    delete w1.source.offlineId;
     const started1 = new Date(Date.now() - 6 * 86_400_000);
     const rec1 = buildSession(w1 as Course, { startedAt: started1, endedAt: new Date(started1.getTime() + 600_000), feeling: "正好",
       symptoms: { pain: false, dizzy: false, chest: false }, setsDone: { 0: 1 } });
     const f1 = join(root, "late-w1.json");
     writeFileSync(f1, JSON.stringify(rec1));
-    const late = run({}, "profile", "import", d, f1);
+    const late = run({}, "profile", "import", d, f1, "--legacy-owner", "imp-late");
     expect(late.stdout, late.stdout).toMatch(/已导入/);
     expect(late.stdout).toMatch(/档案检查有错误/);
     expect(late.stdout).toMatch(/复盘/);

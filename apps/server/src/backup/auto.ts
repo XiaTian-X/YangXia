@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ScryptOptions } from "../crypto/password.ts";
 import { backupSettings, writeSetting } from "../db/settings.ts";
+import { AppError } from "../db/lock.ts";
 import { runAutoBackup } from "./backup.ts";
 
 const AUTO_FILE = /^yangxia-auto-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.yxbackup$/;
@@ -48,7 +49,12 @@ export async function autoBackupTick(d: AutoBackupDeps, now = new Date()): Promi
       filePath = res.filePath;
       pruned.push(...res.pruned);
       writeSetting(d.getDb(), "backup.lastAutoAt", now.toISOString(), now.toISOString());
+      writeSetting(d.getDb(), "backup.lastFailure", null, now.toISOString());
     }
+  } catch (e) {
+    // 系统错误可能包含本机路径，不写入对外可见的提示。
+    writeSetting(d.getDb(), "backup.lastFailure", e instanceof AppError ? e.message : "定期备份失败，请检查存储空间和服务器日志", now.toISOString());
+    throw e;
   } finally {
     pruned.push(...pruneExpired(d.backupDir, s, now)); // 备份没做成的也照样清过期的（告知里写了到期清掉）
   }

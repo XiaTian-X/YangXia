@@ -161,6 +161,8 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     try {
       await page.getByLabel("菜单标题").fill("稳定庚的草稿");
       await page.getByLabel("菜单与采购清单正文").fill("稳定庚的正文");
+      await page.getByRole("button",{name:"写月度总结"}).click();
+      await page.getByLabel("月度总结正文").fill("稳定庚的总结草稿");
       await switcher.selectOption(gym.id);
       await expect(page.getByRole("heading", { name: "保存全家一周菜单（健身己）" })).toBeVisible();
     } finally {
@@ -170,7 +172,10 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     await page.unroute(oldMenus);
     await expect(page.getByLabel("菜单标题")).toHaveValue("第1周");
     await expect(page.getByLabel("菜单与采购清单正文")).not.toHaveValue("稳定庚的正文");
-    await expect(page.getByText("只属于稳定庚的菜单")).toHaveCount(0);
+    await page.getByRole("group",{name:"浏览资料"}).getByRole("button",{name:"菜单",exact:true}).click();
+    await expect(page.getByText(/只属于稳定庚的菜单/)).toHaveCount(0);
+    await page.getByRole("button",{name:"写月度总结"}).click();
+    await expect(page.getByLabel("月度总结正文")).toHaveValue("");
 
     await openAssess(page, "稳定庚", "周期末");
     await expect(page.getByText(/这个周期的汇总/)).toBeVisible();

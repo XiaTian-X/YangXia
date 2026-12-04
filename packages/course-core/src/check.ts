@@ -293,6 +293,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     warn("source.plan", "这份课程不是用 course export 从训练单导出的：用 npm run course -- export 重新导出，不要手写处方", "COURSE_NOT_EXPORTED");
   }
   if (!fromPlan) {
+    if (course.coaching?.manualStand || course.coaching?.seniorGuide) err("coaching.seniorGuide", "长者陪护要求和坐站起须从训练单导出");
     if (course.coaching?.manualAlternate) err("coaching.manualAlternate", "手动交替卡只给训练单导出的课程");
     course.blocks.forEach((b, bi) => b.items.forEach((it, ii) => {
       if (it.figure !== undefined) err(`blocks[${bi}].items[${ii}].figure`, "手写的课程不能写 figure（动作示意动图只给 course export 导出的课程）");
@@ -437,14 +438,15 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   const seen = new Set<string>();
   // 上屏的要领卡、呼吸练习原文也跑不带白名单的红线（65 岁以上不出现憋气、屏息；13–17 岁照它的上屏红线）
   const cueTexts = course.blocks.flatMap((b) => b.items).flatMap((it) => (it.cues ? [it.cues.how, it.cues.points, it.cues.errors, it.cues.force, it.cues.breath ?? ""] : []));
-  const manual = course.coaching?.manualAlternate;
-  if (manual) {
+  for (const key of ["manualAlternate", "manualStand"] as const) {
+    const manual = course.coaching?.[key];
+    if (!manual) continue;
     cueTexts.push(manual.name, ...Object.values(manual.cues), ...manual.quote);
     if (textLevel) for (const quote of manual.quote) {
-      if (!body.includes(plain(quote))) err("coaching.manualAlternate.quote", `原文在「${product.name}」里找不到：${quote}`);
+      if (!body.includes(plain(quote))) err(`coaching.${key}.quote`, `原文在「${product.name}」里找不到：${quote}`);
     }
   }
-  const texts = [course.name, ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""]), ...cueTexts, course.coaching?.breathing?.text ?? "", course.coaching?.breathing?.posture ?? "",
+  const texts = [course.name, ...(course.coaching?.seniorGuide?.balance ?? []), ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""]), ...cueTexts, course.coaching?.breathing?.text ?? "", course.coaching?.breathing?.posture ?? "",
     ...(course.coaching?.breathing?.reminders ?? []).map((r) => r.text), ...(course.coaching?.explain?.reminders ?? []).map((r) => r.text)];
   for (const s of texts) {
     for (const w of redlineHits(m.redlines, course.age, s, false)) {

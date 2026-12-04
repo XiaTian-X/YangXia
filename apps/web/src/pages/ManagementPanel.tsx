@@ -4,7 +4,7 @@ import { apiRequest, formatApiError } from "../lib/api.ts";
 type State = {
   today: string;
   version: number;
-  latest: { addClear?: { date: string; items: string[] }; weightClear?: { date: string }; dietByPro?: { date: string; pro: boolean } };
+  latest: { addClear?: { date: string; items: string[] }; cardioClear?: { date: string }; weightClear?: { date: string }; dietByPro?: { date: string; pro: boolean } };
   items: { id: string; label: string; reminder?: string; active: boolean; reason: string }[];
 };
 
@@ -58,16 +58,18 @@ export function ManagementPanel({ id, senior, onSaved }: { id: string; senior: b
         </button>
       </div>)}
     </> : <>
-      <p>只登记实际发生的变化。医生同意指可以按这份计划减重。有医生或营养师另给的方案时按原方案执行，不填方案内容。</p>
+      <p>只登记实际发生的变化。单独同意有氧加量时只记这一项。按计划减重的同意同时涵盖有氧加量。有医生或营养师另给的方案时按原方案执行，不填方案内容。</p>
+      {data.latest.cardioClear && <small>上次记录的有氧加量同意日期为 {data.latest.cardioClear.date}。使用时重新核对有效期。</small>}
       {data.latest.weightClear && <small>上次记录的减重同意日期为 {data.latest.weightClear.date}。开段时重新核对有效期。</small>}
       {data.latest.dietByPro && <small>{data.latest.dietByPro.date} 起{data.latest.dietByPro.pro ? "有" : "不再使用"}另给的方案。</small>}
       <label class="field2">要登记哪一项<select value={kind} onChange={e => setKind(e.currentTarget.value)}>
         <option value="">请选择</option><option value="weightClear">医生同意按本计划减重</option>
+        <option value="cardioClear">医生同意有氧加量</option>
         <option value="pro">医生或营养师另给了方案</option><option value="ended">不再照另给的方案执行</option>
       </select></label>
       {dateField}
       <button class="btn" disabled={busy || !date || !kind}
-        onClick={() => void submit(kind === "weightClear" ? { kind, date } : { kind: "dietByPro", pro: kind === "pro", date })}>追加记录</button>
+        onClick={() => void submit(kind === "weightClear" || kind === "cardioClear" ? { kind, date } : { kind: "dietByPro", pro: kind === "pro", date })}>追加记录</button>
     </>)}
   </section>;
 }

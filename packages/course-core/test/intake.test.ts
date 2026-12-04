@@ -12,6 +12,8 @@ describe("上床时间", () => {
     expect(bedtimeFor(m, "18–39 岁", "06:20")).toBe("22:00");
     expect(bedtimeFor(m, "初中", "06:30")).toBe("21:10");
     expect(bedtimeFor(m, "65 岁以上", "05:30")).toBe("22:10");
+    expect(bedtimeFor(m, "65 岁以上", "06:00")).toBe("22:40");
+    expect(bedtimeFor(m, "65 岁以上", "08:00")).toBe("22:40");
   });
   it("跨午夜", () => expect(bedtimeFor(m, "高中", "07:00")).toBe("22:40"));
   it("不覆盖的阶段、格式不对：null", () => {

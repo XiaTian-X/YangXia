@@ -234,6 +234,10 @@
               }
             }
           },
+          "priorGoal": {
+            "enum": ["减脂", "增肌"],
+            "description": "已经开始的一周因停止记录身体数据退回保持时，保留该周原目标，仅用于历史核对"
+          },
           "screenedOn": {
             "type": "string", "format": "date",
             "description": "仅跨年龄段的首周保留当时的筛查日期，供后续重新筛查时核对历史"
@@ -390,9 +394,10 @@
         }
       }
     },
+    "householdNeedsReview": { "const": true, "description": "旧家庭人数或跨年龄换版后须重新核对，不能按旧值排菜单" },
     "household": {
       "type": "array",
-      "description": "一起吃饭的家庭成员（含自己）的年龄段，排菜单时记；菜单按每个年龄段的红线检查。只记年龄段，不记名字",
+      "description": "一起吃饭的家庭成员（含自己）的年龄段，每人一项，同段可重复；菜单按每个年龄段的红线检查。只记年龄段，不记名字",
       "items": {
         "enum": [
           "a06",

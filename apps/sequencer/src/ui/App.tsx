@@ -30,6 +30,7 @@ import { MoreView, type MoreSub } from "./MoreView.tsx";
 import { loadPrefs, savePrefs } from "./prefs.ts";
 import { Recorder } from "./Recorder.tsx";
 import { Settings } from "./Settings.tsx";
+import { OLD_SENIOR, outdated, SeniorCheck, SENIOR_MEDIA } from "./SeniorCheck.tsx";
 import { Today } from "./Today.tsx";
 
 type View = "today" | "settings" | "more";
@@ -41,6 +42,8 @@ function requiresEquipmentCheck(course: Course): boolean {
 }
 /** 普通编排器的标题（课程包打开时换成课程名） */
 const PLAIN_TITLE = typeof document !== "undefined" ? document.title : "养夏 · 跟练编排器";
+const DAY_CHANGED = "设备日期已变，本次已结束。请按实际情况记录，下一次先核对当天状态和陪护。";
+const changedDay = (start: Date, now = new Date()) => now < start || now.toDateString() !== start.toDateString();
 /** 课程里有没有从训练单导出的动作示意。 */
 const hasFigure = (c: Course) => !!c.source.plan && c.blocks.some((b) => b.items.some((i) => i.figure));
 const fullscreenOk = () => typeof document !== "undefined" && !!document.fullscreenEnabled && !!document.documentElement.requestFullscreen;
@@ -48,7 +51,8 @@ const fullscreenOk = () => typeof document !== "undefined" && !!document.fullscr
 export function App() {
   const [course, setCourse] = useState<Course | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
-  const [edited, setEdited] = useState(false);
+  const edited = course?.edited === true;
+  const [check, setCheck] = useState<"start" | "resume" | null>(null);
   // 用户选的设置（没载入课程时：默认值加本机偏好）；实际怎么播还要套这节课的下限，见下面的 eff
   const [settings, setSettings] = useState<PlaybackSettings>(() => ({ ...DEFAULT_SETTINGS, ...loadPrefs() }));
   const [view, setView] = useState<View>("today");
@@ -90,8 +94,9 @@ export function App() {
   const hud = useRef(initialHud());
   const player = useRef<LivePlayer | null>(null);
   const curIdx = useRef(-1);
-  const played = useRef(new Set<number>());   // 这次跟练实际播到的事件（跳过的不算）
   const startedAt = useRef(new Date());
+  // 手动阶段已经在练。用同步标记接住刚点开始就切后台、或关闭与播放同时到达的情况。
+  const manualStart = useRef<Date | null>(null);
   const abort = useRef<AbortController | null>(null);
   const keepAwake = useRef(new KeepAwake());
   const liveStage = useRef<string | null>(null);   // 跟练中现在在哪一段（跳段按它算）
@@ -216,14 +221,19 @@ export function App() {
 
   /** 载入课程；载入成功返回 true。 */
   const load = (raw: unknown, from: string): boolean => {
-    if (player.current?.running) {
+    if (player.current?.running || manualStart.current) {
       setNotice("跟练中不能换课程：先结束跟练（练习记录按这次练的课程记）。");
       return false;
     }
+    setCheck(null);
     const { course: c, issues: is } = validateCourse(raw);
     setIssues(is);
     if (!c) {
       setNotice(`${from}不是合格的课程，见下面的错误。`);
+      return false;
+    }
+    if (outdated(c)) {
+      setNotice(OLD_SENIOR + (course ? "仍显示原先的课。" : ""));
       return false;
     }
     if (requiresEquipmentCheck(c)) {
@@ -235,7 +245,6 @@ export function App() {
     setSettings(mergeSettings(c, { ...loadPrefs(), ...normalizeSettings(c.coaching?.prefs) }));
     figureAnchor.current = { kind: "start" };
     setActiveStage(null);
-    setEdited(false);
     setSession(null);
     setPackaged(null);
     setNotice(`已载入：${c.name}`);
@@ -294,7 +303,32 @@ export function App() {
     wentFullscreen.current = false;
   };
 
-  const start = async () => {
+  const start = () => course?.age === "a65" ? setCheck("start") : beginPlayback();
+  const startManual = () => {
+    if (!course?.coaching?.manualStand || manualStart.current || document.hidden || player.current?.running || busy || !timeline) return false;
+    manualStart.current = new Date();
+    void keepAwake.current.start();
+    return true;
+  };
+  const leaveCheck = (reason?: string) => {
+    setCheck(null);
+    const start = manualStart.current;
+    if (!start || !course) return;
+    manualStart.current = null;
+    void keepAwake.current.stop();
+    const end = new Date();
+    setDoneForm(emptyDoneForm());
+    setSession({ course, edited, startedAt: start, endedAt: end < start ? start : end, completed: false, setsDone: {}, manualOnly: true,
+      stopReason: changedDay(start, end) ? DAY_CHANGED : reason ?? "在手动练习时结束，后续播放尚未开始。请如实记录不适。"
+    });
+    setView("today");
+  };
+  const beginPlayback = async () => {
+    if (course && outdated(course)) { setNotice(OLD_SENIOR); return; }
+    if (course?.coaching?.manualStand) {
+      if (!manualStart.current) return;
+      if (document.hidden || changedDay(manualStart.current)) return leaveCheck();
+    }
     // 跟练中不能再开一次（会把这次结束掉、记录作废）
     if (!timeline || !course || busy || player.current?.running) return;
     if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
@@ -303,10 +337,9 @@ export function App() {
     void keepAwake.current.start();
     const tl = timeline;
     const snapshot = { course, edited };
-    await stop();
     curIdx.current = -1;
-    played.current = new Set();
-    startedAt.current = new Date();
+    startedAt.current = manualStart.current ?? new Date();
+    manualStart.current = null;
     setSession(null);
     liveRun.current = { course, timeline: tl };
     liveStage.current = tl.stages[0]?.id ?? null;
@@ -315,17 +348,17 @@ export function App() {
     setLiveT(0);
     setPaused(false);
     setPauseWhy("");
+    let startFailed = false;
     const p = new LivePlayer(input(), {
       onEvent: (ev: TimelineEvent, i: number) => {
         curIdx.current = i;
-        played.current.add(i);
         applyEvent(hud.current, ev);
         hud.current.voiceText = eff.voiceBake && ev.voice ? ev.voice : "";
         liveStage.current = ev.phaseGroup;
         setActiveStage(ev.phaseGroup);
         setLiveIdx(i);
       },
-      onEnd: (completed) => {
+      onEnd: (completed, earned) => {
         liveRun.current = null;
         figureAnchor.current = completed ? { kind: "end" } : anchorAt(tl, figureTime.current);
         setPlaying(false);
@@ -334,7 +367,13 @@ export function App() {
         void keepAwake.current.stop();
         exitFullscreen();
         setDoneForm(emptyDoneForm());
-        setSession({ ...snapshot, startedAt: startedAt.current, endedAt: new Date(), completed, setsDone: setsDoneFromPlayed(tl.events, played.current) });
+        const start = startedAt.current;
+        const end = new Date();
+        const crossed = course.age === "a65" && changedDay(start, end);
+        setSession({ ...snapshot, startedAt: start, endedAt: end < start ? start : end, completed: completed && !crossed,
+          setsDone: setsDoneFromPlayed(tl.events, earned),
+          manualOnly: startFailed && !!course.coaching?.manualStand,
+          stopReason: crossed ? DAY_CHANGED : startFailed ? "播放未能启动。已做过的不用重复，请按实际情况记录。" : undefined });
         setView("today");
         hud.current.repText = completed ? "完成" : "已停止";
         hud.current.phaseText = completed ? "整套课程完成了" : "已停止，可以继续调整或重新开始";
@@ -342,7 +381,15 @@ export function App() {
     }, ttsVoice);
     player.current = p;
     setPlaying(true);
-    await p.start();
+    try {
+      await p.start();
+    } catch {
+      // 音频设备不可用时仍须保留之前已开始的手动练习。
+      if (player.current === p && liveRun.current) {
+        startFailed = true;
+        await p.stop(false);
+      }
+    }
   };
 
   const pause = async (why = "") => {
@@ -352,14 +399,34 @@ export function App() {
     setPaused(true);
     setPauseWhy(why);
   };
-  const resume = async () => {
+  const resume = () => liveRun.current?.course.age === "a65" ? setCheck("resume") : resumePlayback();
+  const resumePlayback = async () => {
     const p = player.current;
     if (!p?.running || !p.paused) return;
+    if (liveRun.current?.course.age === "a65" && changedDay(startedAt.current)) return stop();
     await p.resume();
     setPaused(false);
     setPauseWhy("");
     void keepAwake.current.start();
   };
+
+  // 离线包没有档案时区。按设备日期收起长者引导，暂停和后台回来也不能沿用昨天的核对。
+  useEffect(() => {
+    if (course?.age !== "a65" || (!check && !playing)) return;
+    const verifyDay = () => {
+      if (manualStart.current && changedDay(manualStart.current)) leaveCheck(DAY_CHANGED);
+      else if (player.current?.running && changedDay(startedAt.current)) {
+        setCheck(null);
+        void stop();
+      }
+    };
+    const timer = setInterval(verifyDay, 1000);
+    document.addEventListener("visibilitychange", verifyDay);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", verifyDay);
+    };
+  }, [course, check, playing]);
 
   // 切到后台（锁屏、切应用）自动暂停：回来以后点"继续"接着练
   useEffect(() => {
@@ -372,12 +439,12 @@ export function App() {
 
   // 跟练中：页面不跟着手指下拉刷新（安卓上一划就会重载，这次跟练和记录都没了）；关页面、刷新先问一句
   useEffect(() => {
-    document.documentElement.classList.toggle("living", playing);
-    if (!playing) return;
+    document.documentElement.classList.toggle("living", playing || !!check);
+    if (!playing && !check && !session?.stopReason) return;
     const ask = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
-  }, [playing]);
+  }, [playing, check, session?.stopReason]);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
@@ -391,6 +458,7 @@ export function App() {
 
   const runExport = async (kind: "wav" | "srt" | "webm") => {
     if (!timeline || !course) return;
+    if (outdated(course) || course.age === "a65") { setNotice(outdated(course) ? OLD_SENIOR : SENIOR_MEDIA); return; }
     if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
     await stop();
     setBusy(kind);
@@ -454,13 +522,14 @@ export function App() {
     jumpTo(tl.stages[j].id);
   };
 
-  const keys = useRef({ start, pause, resume, jumpRel, playing, paused, canStart: false });
-  keys.current = { start, pause, resume, jumpRel, playing, paused, canStart: view === "today" && !!timeline && !busy && !session };
+  const keys = useRef({ start, pause, resume, jumpRel, playing, paused, check, canStart: false });
+  keys.current = { start, pause, resume, jumpRel, playing, paused, check, canStart: view === "today" && !!timeline && !busy && !session };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(el?.tagName ?? "") || el?.isContentEditable) return;
       const k = keys.current;
+      if (k.check) return;
       if (e.code === "Space") {
         if (!k.playing && !k.canStart) return;
         // 没在跟练时，焦点在按钮、动作卡、链接上按空格是点它们自己，不是开始跟练
@@ -517,6 +586,7 @@ export function App() {
       {course.blocks.flatMap(b => b.items).filter(it => it.alternate).map(it =>
         <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。语音报总数，不念左右。</p>)}
       {course.coaching?.manualAlternate && <p class="note">音频、视频和字幕只含自动播放部分。平板肩点请按手动卡另做。</p>}
+      {!!course.offlineFollow?.length && <p class="issue warning">导出的媒体不含另做项目。请保留课程，先看今天页的顺序和本次用量。</p>}
       <div class="export-menu">
         <button class="btn" disabled={!!busy} onClick={() => void runExport("webm")} data-export="webm">导出视频 WebM（带画面和声音）</button>
         <button class="btn" disabled={!!busy} onClick={() => void runExport("wav")} data-export="wav">导出音频 WAV</button>
@@ -536,7 +606,7 @@ export function App() {
 
   const moreContent = (() => {
     switch (moreSub) {
-      case "export": return exportPanel;
+      case "export": return course?.age === "a65" ? <p class="card">{SENIOR_MEDIA}</p> : exportPanel;
       case "editor": return course && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <p class="note" style={{ margin: 0 }}>课程一般由 agent 从养夏计划模板导出（npm run course -- check 检查过）。在这里改过之后，就不再保证和成品原文一致。</p>
@@ -549,8 +619,7 @@ export function App() {
               return;
             }
             setIssues(r.issues);
-            setEdited(true);
-            if (r.course) setCourse(r.course);
+            if (r.course) setCourse({ ...r.course, edited: true });
           }} />
         </div>
       );
@@ -621,6 +690,11 @@ export function App() {
         {view === "more" && <MoreView sub={moreSub} onSub={setMoreSub} hasCourse={!!course}>{moreContent}</MoreView>}
       </main>
 
+      {check && course && <SeniorCheck course={course} resuming={check === "resume"}
+        onStartManual={startManual} onCancel={leaveCheck} onReady={() => {
+          setCheck(null);
+          void (check === "resume" ? resumePlayback() : beginPlayback());
+        }} />}
       {frame && run && (
         <LiveView course={run.course} timeline={run.timeline} frame={frame} elapsed={liveT} paused={paused}
           figureRef={liveCanvas} figureWrapRef={liveFigureWrap} captionRef={liveCaption}

@@ -50,7 +50,7 @@ test("报数默认开始时报；呼吸提示的设置记在本机；65 岁以�
   await expect.poll(() => value(page, "countTiming")).toBe("on-rep");
 
   // 65 岁以上的课：本机偏好是"安静"，也按下限响提示音，"安静"选不了
-  await load(page, { ...COURSE, id: "c_settingsold", name: "老人课", age: "a65" }, "老人课");
+  await load(page, { ...COURSE, id: "c_settingsold", name: "老人课", age: "a65", coaching: { seniorGuide: { soloAllowed: false } } }, "老人课");
   await expect.poll(() => value(page, "breathAfter")).toBe("pluck");
   await expect(page.locator("[data-floor]")).toBeVisible();
   await expect(option(page, "breathAfter", "quiet")).toBeDisabled();

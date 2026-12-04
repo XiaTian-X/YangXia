@@ -1,4 +1,4 @@
-// SQLite 12 张核心表 + 顺序迁移表 schema_migrations。
+// SQLite 业务表和顺序迁移表 schema_migrations。
 // 依赖 Node 24 内置 node:sqlite（SQLite 3.49+，原生支持 GENERATED ALWAYS AS VIRTUAL 与部分唯一索引）。
 
 export interface Migration {
@@ -365,6 +365,34 @@ CREATE TABLE ownership_receipts (id TEXT PRIMARY KEY, profile_id TEXT UNIQUE, fo
 CREATE TRIGGER forget_deleted_owner AFTER DELETE ON profiles BEGIN
   UPDATE ownership_receipts SET profile_id=NULL,former=NULL,owner=NULL WHERE profile_id=OLD.id;
 END;
+`,
+  },
+  {
+    version: 9,
+    name: "009_document_history",
+    sql: `
+ALTER TABLE reviews ADD COLUMN readonly_legacy INTEGER NOT NULL DEFAULT 0 CHECK(readonly_legacy IN (0,1));
+-- 升级前的资料保持原文，重新生成或更正时按新版校验，保留旧稿。
+UPDATE documents SET readonly_legacy=1;
+UPDATE reviews SET readonly_legacy=1;
+-- 旧网页同一年龄段只能勾选一次。保留原值，排新菜单前复核人数。
+UPDATE profiles SET profile_json=json_set(profile_json,'$.householdNeedsReview',json('true'))
+  WHERE json_array_length(profile_json,'$.household')>0;
+`,
+  },
+  {
+    version: 10,
+    name: "010_review_versions",
+    sql: `
+CREATE TABLE review_versions (
+  review_id TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+  profile_version INTEGER NOT NULL,
+  review_json TEXT NOT NULL,
+  review_md TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  replaced_week_json TEXT,
+  PRIMARY KEY(review_id, profile_version)
+);
 `,
   },
 ];

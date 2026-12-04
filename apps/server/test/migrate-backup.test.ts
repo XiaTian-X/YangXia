@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fixtureTemplateDir } from "./fixture-templates.ts";
-import { MENU_PRODUCT, safetySection, ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
+import { exportProfileCourse, type Course, fallRiskConclusion, fallRiskRules, MENU_PRODUCT, safetySection, ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
 import { atomicStageRestoreSqliteFile, exportEncryptedBackup, recoverInterruptedRestore, RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
-import { openDatabase } from "../src/db/database.ts";
+import { DatabaseSync } from "node:sqlite";
+import { MIGRATIONS } from "../src/db/schema.ts";
+import { openDatabase, runMigrations } from "../src/db/database.ts";
 import { openServerDatabase } from "../src/db/open.ts";
 import { TemplatesManager } from "../src/templates/manager.ts";
 import { createZipBuffer } from "../src/migrate/zip.ts";
@@ -16,6 +18,7 @@ import { confirmAll,
   extractSessionCookie,
   FAST_SCRYPT,
   makeA18HomeProfile,
+  makeA65Profile,
   type TestServerHandle,
   TEST_SETUP_CODE,
 } from "./helpers.ts";
@@ -164,6 +167,145 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
     expect(trav.status).toBe(404);
   });
 
+  it("长者仅兼容旧公式吻合的作息，迁入保留原值，核对保存前不能发课", async () => {
+    const date = "2026-11-02";
+    const srv = await createTestServer({ now: new Date(date + "T04:00:00Z") });
+    servers.push(srv);
+    const cookie = await initAdmin(srv);
+    const t = srv.ctx.templates.current();
+    const risk = { askedOn: date, general: { fell: false, unsteady: false, fear: false },
+      needsSupport: false, hardToStand: false, dizzy: false,
+      walk4m: { seconds: 3.5, cane: false, siteOk: true, testedOn: date },
+      tug: { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: date } };
+    const assessment = { schema: ASSESS_FORMAT, kind: "入门", date, companion: true, doctorCleared: true, doctorDate: date,
+      fallRisk: risk, tests: [{ id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true }],
+      conclusion: { fallRisk: fallRiskConclusion(risk, fallRiskRules(t.rules)!, {}) } };
+    const req = (path: string, body: unknown, method = "POST") => srv.req(path, {
+      method, cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const migrate = (bedtime: string) => req("/api/profiles/import-v1", { zipBase64: createZipBuffer([
+      { path: "档案.json", data: JSON.stringify(makeA65Profile(t.manifest, "长者旧档", { wake: "07:00", bedtime })) },
+      { path: "评估/2026-11-02-入门.json", data: JSON.stringify(assessment) },
+    ]).toString("base64") });
+    expect((await migrate("23:41")).status).toBe(422);
+    const r = await migrate("23:40");
+    const body = await r.json();
+    expect(r.status, JSON.stringify(body)).toBe(201);
+    expect(body.report.warnings).toContainEqual(expect.objectContaining({ code: "BEDTIME_MISMATCH" }));
+    const id = body.report.profileId;
+    const profile = JSON.parse(String(srv.ctx.getDb().prepare("SELECT profile_json FROM profiles WHERE id=?").get(id)!.profile_json));
+    expect(profile).toMatchObject({ wake: "07:00", bedtime: "23:40" });
+    const path = "/api/profiles/" + id;
+    const publish = () => req(path + "/courses/publish", { week: 1, day: "A", confirmedNoFall: true });
+    expect((await publish()).status).toBe(422);
+    expect((await req(path, { patch: { bedtime: "22:40" } }, "PATCH")).status).toBe(200);
+    expect((await publish()).ok).toBe(true);
+  });
+
+  it("迁入实际拆课按课号核对每一部分，不能借同版号绕过当前处方核对", async () => {
+    const now = new Date("2026-11-02T04:00:00Z");
+    const srv = await createTestServer({ now });
+    servers.push(srv);
+    const cookie = await initAdmin(srv);
+    const t = srv.ctx.templates.current();
+    const product = "18-39岁-健身房版", start = "2026-11-02";
+    const profile = makeA18HomeProfile(t.manifest, "迁移拆课", {
+      product, venue: "gym", trainingSince: start, segments: [{ n: 1, type: "标准", week: 1, start, product, training: true }],
+    });
+    const entry = { name: "评估/" + start + "-入门.json",
+      raw: { schema: ASSESS_FORMAT, kind: "入门", date: start, base: 0, tests: [], conclusion: {} } };
+    const result = exportProfileCourse({ profile, assessments: [entry], sessions: [], reviewData: {}, docs: [], courses: [] },
+      t, { week: 1, day: "A", offline: true, now });
+    expect(result.envelopes, JSON.stringify(result.issues)).toHaveLength(2);
+    const parts = result.envelopes!.map(({ course }, i) => ({
+      ...course, source: { ...course.source, offlineId: String(i + 1).repeat(32) },
+    }));
+    const migrate = (courses: Course[]) => {
+      const zip = createZipBuffer([
+        { path: "档案.json", data: JSON.stringify(profile) },
+        { path: entry.name, data: JSON.stringify(entry.raw) },
+        ...courses.map((c, i) => ({ path: "课程/第" + (i + 1) + "部分.json", data: JSON.stringify(c) })),
+      ]);
+      return srv.req("/api/profiles/import-v1", { method: "POST", cookie, csrf: true, origin: "http://localhost",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zipBase64: zip.toString("base64") }) });
+    };
+    const c = parts[0];
+    for (const bad of [
+      { ...c, id: "c_unknown" },
+      { ...c, id: courseIdFor(product, 1, "标准", 1, "A", false) },
+      ...[undefined, { n: 2, of: 2 }, { n: 1, of: 3 }, { n: 1, of: 2, extra: true }]
+        .map(part => ({ ...c, coaching: { ...c.coaching, part } })),
+    ]) {
+      const r = await migrate([bad, parts[1]]);
+      expect(r.status).toBe(422);
+      expect(JSON.stringify(await r.json())).toContain("课程编号和拆分标记不符");
+    }
+    const changed = structuredClone(c);
+    changed.source.templates = "v1.0.0";
+    changed.blocks[0].items[0].sets = 9;
+    expect((await migrate([changed, parts[1]])).status).toBe(422);
+    const r = await migrate(parts);
+    const body = await r.json();
+    expect(r.status, JSON.stringify(body)).toBe(201);
+    const rows = srv.ctx.getDb().prepare("SELECT course_id,part,parts,status FROM courses WHERE profile_id=? ORDER BY part")
+      .all(body.report.profileId);
+    expect(rows).toEqual(parts.map((x, i) => ({ course_id: x.id, part: i + 1, parts: 2, status: "superseded" })));
+  });
+
+  it("真实 v1 题和课程只作历史，原回答不变，补筛前仍锁课，其余错误不能借迁移通过", async () => {
+    // 来自主仓 v1.0.0 的 ok-a18-home 档案，课程由同版 exportCourse 读取模板 v1.0.0 发布物导出。
+    const { profile, course } = JSON.parse(readFileSync(new URL("../../../contracts/fixtures/legacy/v1-home.json", import.meta.url), "utf8"));
+    const srv = await createTestServer({ now: new Date("2026-11-09T04:00:00Z") });
+    servers.push(srv);
+    const cookie = await initAdmin(srv);
+    const req = (path: string, body: unknown, method = "POST") => srv.req(path, {
+      method, cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    for (const [path, data] of [["复盘/未配对.md", "旧正文"], ["复盘/未配对.json", JSON.stringify({ schema: REVIEW_FORMAT })]]) {
+      const zip = createZipBuffer([{ path: "档案.json", data: JSON.stringify(profile) }, { path, data }]);
+      const r = await req("/api/profiles/import-v1", { zipBase64: zip.toString("base64") });
+      expect(r.status).toBe(422);
+      expect(JSON.stringify(await r.json())).toContain(path);
+    }
+    const migrate = (p: unknown, c: unknown) => req("/api/profiles/import-v1", { zipBase64: createZipBuffer([
+      { path: "档案.json", data: JSON.stringify(p) },
+      { path: "课程/第1段-第1周-A日.json", data: JSON.stringify(c) },
+      { path: "离线导出/本机凭据.json", data: "{}" },
+      { path: "评估/2026-11-09-入门.json", data: JSON.stringify({ schema: ASSESS_FORMAT, date: "2026-11-09", kind: "入门", base: 0,
+        tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {} }) },
+    ]).toString("base64") });
+    const answers = profile.screening.answers;
+    for (const p of [
+      { ...profile, screening: { ...profile.screening, answers: answers.slice(1) } },
+      { ...profile, screening: { ...profile.screening, answers: [...answers, answers[0]] } },
+      { ...profile, screening: { ...profile.screening, answers: answers.map((a: any) => a.item.includes("怀孕") ? { ...a, answer: "是" } : a) } },
+    ]) expect((await migrate(p, course)).status).toBe(422);
+    expect((await migrate(profile, { ...course, blocks: [] })).status).toBe(422);
+    expect((await migrate(profile, { ...course, id: "c_wrong123" })).status).toBe(422);
+    const res = await migrate(profile, course);
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(201);
+    const id = body.report.profileId;
+    expect(body.report.warnings).toContainEqual(expect.objectContaining({ code: "screening_missing", message: expect.stringContaining("重新逐题核对") }));
+    expect(body.report.skipped[0].reason).toContain("离线导出凭据");
+    const db = srv.ctx.getDb();
+    expect(JSON.parse(String(db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(id)!.profile_json)).screening).toEqual(profile.screening);
+    const row = db.prepare("SELECT status,course_json FROM courses WHERE profile_id=?").get(id)!;
+    expect(row.status).toBe("superseded");
+    expect(JSON.parse(String(row.course_json))).toEqual(course);
+    const path = "/api/profiles/" + id;
+    const publish = () => req(path + "/courses/publish", { week: 1, day: "A" });
+    const blocked = await publish();
+    expect(blocked.status).toBe(422);
+    expect(JSON.stringify(await blocked.json())).toContain("筛查");
+    const current = makeA18HomeProfile(srv.ctx.templates.current().manifest);
+    const fixed = await req(path, { patch: { screening: { ...current.screening, date: "2026-11-09" } } }, "PATCH");
+    expect(fixed.status, JSON.stringify(await fixed.clone().json())).toBe(200);
+    const fresh = await publish();
+    expect(fresh.ok, JSON.stringify(await fresh.json())).toBe(true);
+  });
+
   it("v1.0.0 ZIP 迁移（含 历史/第1段/ 与旧计划单 readonly_legacy）、Zip Slip/符号链接拦截与白名单目录导入", async () => {
     const srv = await createTestServer({ now: new Date("2026-12-01T03:00:00.000Z") });
     servers.push(srv);
@@ -254,6 +396,7 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
       // 无生成标记的旧版计划单：迁入标 readonly_legacy=1，不因模板升级报 checkSheet 错
       { path: "老用户甲/计划/第2段-第1周.md", data: `${DECLARATION}\n\n旧版 v1 计划单归档内容` },
       { path: "老用户甲/菜单/第1周.md", data: `${DECLARATION}\n\n周一：杂粮饭 + 清蒸鱼 + 绿叶菜` },
+      { path: "老用户甲/复盘/月度总结-十一月.md", data: "旧总结原文" },
       // 课程包 .html 和日历 .ics 应被跳过并在报告中列出
       { path: "老用户甲/课程/老用户甲_第1周_A日.html", data: "<html></html>" },
       { path: "老用户甲/训练安排.ics", data: "BEGIN:VCALENDAR\nEND:VCALENDAR\n" },
@@ -287,7 +430,12 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
     expect(impBody.report.counts.sessions).toBe(1);
     expect(impBody.report.counts.reviews).toBe(4);
     expect(impBody.report.counts.assessments).toBe(2);
-    expect(impBody.report.counts.documents).toBe(2);
+    expect(impBody.report.counts.documents).toBe(3);
+    const db = srv.ctx.getDb();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM documents WHERE profile_id=? AND readonly_legacy=1").get(imported)?.n).toBe(3);
+    expect(db.prepare("SELECT content_md FROM documents WHERE profile_id=? AND doc_type='monthly_summary'").get(imported)?.content_md).toBe("旧总结原文");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM reviews WHERE profile_id=? AND readonly_legacy=1").get(imported)?.n).toBe(4);
+    expect(JSON.parse(String(db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(imported)!.profile_json)).householdNeedsReview).toBe(true);
     expect(impBody.report.skipped.map((x: any) => x.path)).toEqual(
       expect.arrayContaining(["课程/老用户甲_第1周_A日.html", "训练安排.ics"]),
     );
@@ -486,4 +634,33 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
     const kept = readdirSync(hostB.ctx.config.backupDir).filter((f) => f.endsWith(".yxbackup"));
     expect(kept).toHaveLength(2);
   });
+});
+
+it("从 008 原库升级保留人数和旧稿，重复启动不重新归档新稿", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT)");
+    for (const m of MIGRATIONS.filter(x => x.version <= 8)) {
+      db.exec(m.sql);
+      db.prepare("INSERT INTO schema_migrations VALUES (?, ?, 'old')").run(m.version, m.name);
+    }
+    db.exec(`
+      INSERT INTO users(id,username,password_hash,role,created_at) VALUES ('u','owner','unused','admin','old');
+      INSERT INTO profiles(id,code,owner_user_id,profile_json,created_at,updated_at)
+        VALUES ('p','甲','u','{"age":"a18","household":["a18","a13"]}','old','old');
+      INSERT INTO documents(id,profile_id,doc_type,title,legacy_path,content_md,created_at,updated_at)
+        VALUES ('d','p','menu','周一','菜单/周一.md','旧菜单','old','old');
+      INSERT INTO reviews(id,profile_id,segment,week,start_date,review_json,review_md,created_at,updated_at)
+        VALUES ('r','p',1,1,'2026-11-02','{}','旧复盘','old','old');
+    `);
+    runMigrations(db);
+    expect(JSON.parse(String(db.prepare("SELECT profile_json FROM profiles").get()!.profile_json)))
+      .toMatchObject({ household: ["a18","a13"], householdNeedsReview: true });
+    expect(db.prepare("SELECT * FROM documents").get()).toMatchObject({ readonly_legacy: 1, content_md: "旧菜单" });
+    expect(db.prepare("SELECT * FROM reviews").get()).toMatchObject({ readonly_legacy: 1, review_md: "旧复盘" });
+    db.exec("UPDATE reviews SET readonly_legacy=0, review_md='新版'");
+    runMigrations(db);
+    expect(db.prepare("SELECT * FROM reviews").get()).toMatchObject({ readonly_legacy: 0, review_md: "新版" });
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally { db.close(); }
 });

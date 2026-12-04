@@ -53,7 +53,7 @@ export interface Manifest {
   redlines: RedlineRules;
   intake: {
     screening: IntakeScreening[];
-    stages: { stage: string; age: string | null; sleep_hours?: number; bedtimeNote?: string; official_bedtime?: { text: string } }[];
+    stages: { stage: string; age: string | null; sleep_hours?: number; wakeTargetLimit?: string; bedtimeNote?: string; official_bedtime?: { text: string } }[];
     bedtime: { buffer_minutes: number };
   };
 }

@@ -1,6 +1,6 @@
 // 评估（设计稿"网页 · 评估"）：四种评估要问、要测什么由核心 assessmentForm 给，网页照着渲染；
 // 记录由核心 buildAssessmentRecord 组装，结论由服务端重算、照 conclusionLines 翻成人话。
-import { buildAssessmentRecord, conclusionLines, missingFields, type AssessmentForm } from "@yangxia/course-core";
+import { dateInZone, buildAssessmentRecord, conclusionLines, missingFields, type AssessmentForm } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -10,11 +10,6 @@ import { MasteryPanel } from "./MasteryPanel.tsx";
 type Kind = "入门" | "段末" | "周期末" | "触发" | "培训";
 /** 阶段 9："培训"是掌握评估（培训期那一周的周末做）。 */
 const KINDS: Kind[] = ["入门", "段末", "周期末", "触发", "培训"];
-
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview }: {
   profile: ProfileSummary;
@@ -28,7 +23,8 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   const [form, setForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [values, setValues] = useState<FormValues>({});
-  const [date, setDate] = useState(todayIso());
+  const [date, setDate] = useState(() => dateInZone(new Date(), profile.timezone));
+  useEffect(() => setDate(dateInZone(new Date(), profile.timezone)), [profile.id, profile.timezone]);
   const [list, setList] = useState<AssessmentListItem[]>([]);
   const [version, setVersion] = useState<number | undefined>(undefined);
   const [result, setResult] = useState<string[] | null>(null);
@@ -84,18 +80,18 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     setError(null);
     try {
       if (kind === "触发" && existing) {
-        await apiRequest("/api/profiles/" + profile.id + "/assessments/link", {
+        const linked = await apiRequest("/api/profiles/" + profile.id + "/assessments/link", {
           method: "POST", body: { expectedVersion: version, assessmentId: existing, dayEventIds: selected },
         });
-        setResult(["已关联原评估。请核对其他恢复要求。"]);
+        setResult([linked.reviewRequired ? "已关联原评估。请在周复盘按实际发生日期更正次数。核对后续安排前暂停发课。" : "已关联原评估。请核对其他恢复要求。"]);
         onChanged(); await load(); return;
       }
       const record = advanced ? JSON.parse(rawJson) : buildAssessmentRecord({ ...form!, lines: [] }, values, date, { switched: false });
-      const res = await apiRequest<{ assessment: { conclusion: Record<string, any> } }>(`/api/profiles/${profile.id}/assessments`, {
+      const res = await apiRequest<{ assessment: { conclusion: Record<string, any> }; reviewRequired?: boolean }>(`/api/profiles/${profile.id}/assessments`, {
         method: "POST",
         body: { expectedVersion: version, record: { ...record, dayEventIds: kind === "触发" && selected.length ? selected : undefined } },
       });
-      setResult(conclusionLines(res.assessment?.conclusion));
+      setResult([...conclusionLines(res.assessment?.conclusion), ...(res.reviewRequired ? ["请按摔倒实际日期更正周复盘。核对后续安排前暂停发课。"] : [])]);
       setValues({});
       onChanged();
       await load();

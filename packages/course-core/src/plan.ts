@@ -5,7 +5,7 @@
 import { COURSE_VARIANTS, type VariantRule } from "./day.ts";
 import type { Manifest, ManifestExercise } from "./manifest.ts";
 import { breathFloor } from "./settings.ts";
-import { followOfPart, splitUnits } from "./split.ts";
+import { followOfPart, splitUnits, standEstimate } from "./split.ts";
 import type { Block, Coaching, Course, CourseCues, CourseItem, Issue, Tempo } from "./types.ts";
 
 export const PLANS_FORMAT = "yangxia.plans/1";
@@ -22,6 +22,9 @@ export type Trim =
   | { kind: "rotate"; unit: "session" | "week"; group: string };
 
 export interface PlanRow {
+  balance?: Record<string, string>;
+  manualStand?: true;
+  cardio?: true;
   /** 原文没有固定停顿秒数，保留手动卡。 */
   manualAlternate?: true;
   /** 兼容旧导出器，带交替标记的行仍保留 export.ok=false。次数按每侧。 */
@@ -64,6 +67,7 @@ export interface LadderLevel {
 }
 
 export interface ProductPlan {
+  sourceWeeks?: number[];
   code: string;
   age: string;
   venue: string;
@@ -355,6 +359,7 @@ export function baseTempo(breathing: string): Tempo | null {
 export const NO_TEMPO_REASON = "呼吸节奏原文没写发力、下放各几秒，课程格式要写节奏，照成品做";
 
 export interface ExportInput {
+  cardioAdvice?: string;
   variant?: string;
   plans: PlansData;
   rules: RulesData;
@@ -392,7 +397,7 @@ export interface ExportResult {
   /** 估算超过模板上限、拆成几部分时的每一部分（要当天练完，只算一次训练）；不拆为 null。 */
   parts?: Course[] | null;
   /** 这一天照成品做、不在课程里的项（缺节奏、有氧、原文有歧义……）。 */
-  follow: { name: string; reason: string; at?: number }[];
+  follow: { name: string; reason: string; at?: number; cardio?: true }[];
   /** 本周不做、有时间可以加、时间不够先砍。 */
   notes: string[];
   /** 每次练之前要确认的条件（规则层 per_session）；notes 里同时有一句给命令行看的话（checkNote）。 */
@@ -590,15 +595,23 @@ export function exportCourse(input: ExportInput): ExportResult {
   const blocks: Block[] = [];
   let circuit: { rounds: number; rest: number; items: CourseItem[] } | null = null;
   const sets: CourseItem[] = [];
+  const sourceWeek = seg.phase === "稳定" ? p.sourceWeeks?.[week - 1] : week;
+  if (!sourceWeek || ![1, 2, 3, 4].includes(sourceWeek)) {
+    err("templates", "缺少稳定期对应的来源周，更新配套模板后再出课");
+    return out;
+  }
+  const balance: string[] = [];
+  let stand: Coaching["manualStand"];
   let manual: Coaching["manualAlternate"];
   // 照成品做的项记下它在第几个动作之前（拆成几部分时照原顺序放进对应的那一部分，split.outside: inOrder）
-  const follow = (f: { name: string; reason: string }) => out.follow.push({ ...f, at: sets.length + (circuit?.items.length ?? 0) });
+  const follow = (f: ExportResult["follow"][number]) => out.follow.push({ ...f, at: sets.length + (circuit?.items.length ?? 0) });
 
   const lowBar = rules.readiness?.byProduct[productName]?.variants.find(x => x.id === "low-bar");
   let towelInstead = false;
   for (let r of rows) {
     const label = r.moves.join(" / ");
     if (r.trim.kind === "skip") {
+      if (!input.half && label === "a65-09-heel-toe-walk") balance.push("9 号脚跟脚尖走本周不做。");
       out.notes.push(`本周不做：${label}`);
       continue;
     }
@@ -646,7 +659,7 @@ export function exportCourse(input: ExportInput): ExportResult {
     }
     if (r.trim.kind === "cut-if-late") out.notes.push(`时间不够先砍：${move}（第 ${r.trim.n} 个砍）`);
     const cond = r.condition ? rules.conditions[r.condition.name] : null;
-    if (r.condition && cond?.per_session) {
+    if (r.condition && cond?.per_session && !out.checks!.some(c => c.condition === r.condition!.name)) {
       const rec = profile?.conditions?.[r.condition.name];
       const c: ConditionCheck = { condition: r.condition.name, ask: cond.ask, recorded: typeof rec === "boolean" ? rec : null, conservative: cond.default, move };
       out.checks!.push(c);
@@ -659,6 +672,39 @@ export function exportCourse(input: ExportInput): ExportResult {
       const n = input.half ? Math.ceil(r.sets / 2) : r.sets;
       return `本次 ${n} 组，${move === "ytw" ? "每个字母" : "每组"} ${r.reps.min} ${r.reps.unit === "seconds" ? "秒" : "次"}${n > 1 ? "，组间休息 " + r.rest + " 秒" : ""}。`;
     };
+    if (p.age === "a65" && /^a65-0[6-9]-/.test(move)) {
+      // 原文只规定组数和轮数减半。平衡行没有组数，不能把整量次数写成本次用量。
+      if (input.half) {
+        if (move === "a65-06-tandem-stand") follow({ name: "平衡练习", reason: "本次半量。平衡练习和上下台阶没有明确的减量做法，先跳过，不照整量补做。" });
+        continue;
+      }
+      const hint = r.balance?.[week];
+      const ex = manifest.exercises.find(e => e.id === move);
+      if (!hint || !r.reps || !ex) {
+        err("templates", "缺少当周平衡动作的扶法或次数，请更新配套模板");
+        continue;
+      }
+      let dose = "";
+      if (r.reps.unit === "seconds") {
+        const amount = progress[move]?.reps ?? r.reps.min;
+        if (!Number.isInteger(amount) || amount < r.reps.min || amount > r.reps.max) {
+          err("profile.progress." + move, "站立时长不在本周范围内");
+          continue;
+        }
+        const extra = defs.find(d => d.kind === "follow" && d.move === move && active.includes(d.id));
+        dose = `每次 ${extra?.number ?? amount} 秒。`;
+      }
+      const reason = dose + hint;
+      follow({ name: move, reason });
+      balance.push(ex.name + " · " + reason);
+      continue;
+    }
+    if (r.cardio) {
+      follow({ name: move.slice(1, -1), reason: input.half
+        ? "本次半量。成品没有给出有氧减量的具体做法，先跳过，不照整量补做。"
+        : input.cardioAdvice ?? "按本周核定的有氧安排做，未核定前不练。", cardio: true });
+      continue;
+    }
     if (move.startsWith("（")) {
       follow({ name: move.slice(1, -1), reason: r.export.ok ? "不在动作索引里" : textDose() + r.export.reason });
       continue;
@@ -669,8 +715,12 @@ export function exportCourse(input: ExportInput): ExportResult {
     }
     // 旧导出器继续跳过。仅放行带专用标记和对应依据的死虫式，不能覆盖其他不导出原因。
     const alternate = r.alternate;
+    if (move === "a65-01-sit-to-stand" && !r.manualStand) {
+      err("templates", "坐站起不能自动定拍，请更新模板");
+      continue;
+    }
     if (!r.export.ok && !(alternate && r.export.reason === "需交替报数") &&
-        !(r.manualAlternate && r.export.reason === "碰肩停顿未写秒数，按原文左右交替")) {
+        !r.manualStand && !(r.manualAlternate && r.export.reason === "碰肩停顿未写秒数，按原文左右交替")) {
       follow({ name: move, reason: textDose() + r.export.reason });
       continue;
     }
@@ -730,6 +780,22 @@ export function exportCourse(input: ExportInput): ExportResult {
       err(`profile.progress.${move}.reps`, `「${move}」进度记的是 ${amount}，这一周的区间是 ${r.reps.min}–${r.reps.max}`);
       continue;
     }
+    if (r.manualStand) {
+      const cues = cueFor(p, ex.id, move, lv, r.breathing ?? "");
+      if (p.age !== "a65" || ex.id !== "a65-01-sit-to-stand" || stand || sets.length || r.export.ok ||
+          !r.sets || !r.rest || !cues?.breath?.includes("站直后照常换一口气")) {
+        err("templates", "坐站起位置、呼吸或用量不完整");
+        continue;
+      }
+      const down = Math.max(2, ...rules.slowdown.filter(s => s.products.includes(p.code) &&
+        s.weeks.includes(sourceWeek) && (!s.moves || s.moves.includes(move))).map(s => s.down));
+      const count = input.half ? Math.ceil(r.sets / 2) : r.sets;
+      stand = { exercise: "a65-01-sit-to-stand", name: ex.short, sets: count, reps: amount, rest: r.rest,
+        down, cues, quote: quotesFor(r, week) };
+      if (keep && standEstimate(stand) === null) err("templates", "无法从坐站起原文核对培训拆分用时，请检查配套模板");
+      follow({ name: move, reason: `先热身。${keep ? "先按卡上的提示做呼吸练习，再看坐站起讲解。" : ""}手动做 ${count} 组，每组 ${amount} 次。每组后坐下歇 ${r.rest} 秒，再接着练。本次坐下约 ${down} 秒。站直后自然换一口气，坐稳再操作。 ${cues.breath}` });
+      continue;
+    }
     if (r.manualAlternate) {
       const cues = cueFor(p, ex.id, move, lv, r.breathing ?? "");
       if (manual || !lv || !r.sets || !r.rest || !cues?.breath || ex.id !== "shoulder-tap" || !ex.per_side || ex.mode !== "reps") {
@@ -779,7 +845,7 @@ export function exportCourse(input: ExportInput): ExportResult {
         const t: Tempo = { ...base, ...(lv?.tempo ?? {}) };
         // 死虫式按伸、收原句。收回不属于递进表里的下放，选做的停顿也不自动加上。
         for (const s of alternate ? [] : rules.slowdown) {
-          if (!s.products.includes(p.code) || !s.weeks.includes(seg.phase === "稳定" ? roundWeek(week) : week)) continue;
+          if (!s.products.includes(p.code) || !s.weeks.includes(sourceWeek)) continue;
           if (r.block === "circuit" && !s.circuits) continue;
           if (s.moves ? !s.moves.includes(ex.id) && !s.moves.includes(move) : !base.down) continue;
           t.down = Math.max(t.down, s.down);
@@ -862,7 +928,16 @@ export function exportCourse(input: ExportInput): ExportResult {
   if (timedFloor && prefs.breathAfter === "quiet" && prefs.breathLead !== "all") {
     out.notes.push("按秒数做的动作领完以后照样响提示音（撑住时容易憋气，模板规定每个人都保留）");
   }
+  const question = rules.readiness?.byProduct[productName]?.companionQuestion;
+  const answers = profile.screening?.answers;
+  const soloAllowed = !!question && Array.isArray(answers) &&
+    answers.filter((a: Obj) => a.item === question).length === 1 &&
+    answers.some((a: Obj) => a.item === question && a.answer === "否") &&
+    conditionValue(rules, profile, "家里没有别人");
+  if (p.age === "a65" && !input.half && active.includes("step")) balance.push("10 号上下台阶须家人在旁，没人陪或不确定时跳过。");
   const coaching: Coaching = {
+    ...(p.age === "a65" ? { seniorGuide: { soloAllowed, balance } } : {}),
+    ...(stand ? { manualStand: stand } : {}),
     ...(manual ? { manualAlternate: manual } : {}),
     ...(floor ? { floor: "pluck" as const } : {}),
     ...(Object.keys(prefs).length ? { prefs } : {}),
@@ -872,6 +947,7 @@ export function exportCourse(input: ExportInput): ExportResult {
   if (Object.keys(coaching).length) out.course.coaching = coaching;
   // 拆分（决定 5 A：培训期那一周和用完次数以后保留讲解的周都拆）：估算超过上限，在动作之间拆，循环整块不拆
   if (keep && tb?.maxMinutes) {
+    if (stand) out.notes.push(`按 ${tb.maxMinutes} 分钟估算拆分，含热身后的呼吸练习、讲解、坐站起已知动作时间和休息。自然换气和本人操作没有固定时长，实际可能更长，不要赶时间。`);
     const pieces = splitUnits(out.course, tb.maxMinutes * 60);
     if (pieces) {
       const whole = out.course;
@@ -879,6 +955,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       out.parts = pieces.map((c, i) => {
         const part = { n: i + 1, of: pieces.length };
         const partCoaching: Coaching = { ...c.coaching, part };
+        if (partCoaching.seniorGuide && i < pieces.length - 1) partCoaching.seniorGuide = { soloAllowed };
         delete partCoaching.manualAlternate;
         const to = from + c.blocks.reduce((n, b) => n + b.items.length, 0);
         if (manual && followOfPart([manual], pieces, i).length) {
@@ -1062,6 +1139,10 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
   // 培训期的内容：有没有、呼吸练习原文、讲解的字速都要和模板、档案对得上
   const wc = target.coaching ?? {};
   const cc = course.coaching ?? {};
+  for (const key of ["manualStand", "seniorGuide"] as const) {
+    if (JSON.stringify(cc[key] ?? null) !== JSON.stringify(wc[key] ?? null))
+      err("coaching." + key, "坐站起或陪护条件与当前安排不符，请重新导出");
+  }
   if (JSON.stringify(cc.manualAlternate ?? null) !== JSON.stringify(wc.manualAlternate ?? null)) {
     err("coaching.manualAlternate", "手动交替的顺序、处方或要领与训练单和档案不符，请重新导出");
   }

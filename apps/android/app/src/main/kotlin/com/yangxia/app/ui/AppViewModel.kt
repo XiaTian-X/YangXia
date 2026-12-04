@@ -1,5 +1,6 @@
 package com.yangxia.app.ui
 
+import com.yangxia.app.service.finishedIndices
 import android.app.Application
 import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
@@ -244,6 +245,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (stop) RelaxTimerService.stop(getApplication())
         DayEvent(v.date, result.symptoms, decision = decision, fall = fall, recovery = result.recovery, medical = true.takeIf { result.medical },
             pending = true.takeIf { stop },
+            allowedRelax = result.relax.takeIf { decision != "照常" },
             allowedVariants = result.variants.takeIf { decision == "精简版" || decision == "最低可行" })
     }
 
@@ -821,6 +823,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     forceOfflineVoice = prefs.forceOfflineVoice,
                     vibrate = prefs.vibrate,
                     startEventId = "",
+                    supervision = answers.supervision?.invoke(),
                 )
                 val grip = repo.requireDay(courseEntity.profileId).spec.gripNotice(envelope.course)
                 repo.startChecked(courseEntity, answers, stillSelected = {
@@ -888,8 +891,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val sets = runCatching {
             val cJson = st.courseJson.ifBlank { repo.json.encodeToString(CourseDto.serializer(), course) }
             val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
-            repo.quickJsProvider.computeSetsDone(cJson, tJson,
-                if (gripStopId == st.startEventId) st.finishedBeforeSwitch() else st.playedEventIndices)
+            repo.quickJsProvider.computeSetsDone(cJson, tJson, st.finishedIndices())
         }.getOrElse { course.allItems().map { 0 } }
         _summarySetsDone.value = sets
         val guide = currentGrip()
@@ -925,7 +927,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     courseSnapshotHash = st.courseSnapshotHash,
                     courseJson = cJson,
                     timelineJson = tJson,
-                    playedIndices = if (adjusted) st.finishedBeforeSwitch() else st.playedEventIndices,
+                    playedIndices = st.finishedIndices(),
                     adjusted = adjusted,
                     startedAtIso = st.startedAtIso.ifBlank { Instant.now().toString() },
                     endedAtIso = Instant.now().toString(),

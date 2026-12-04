@@ -83,11 +83,41 @@ describe("65 岁以上进稳定期", () => {
 });
 
 describe("65 岁以上稳定期：每周照第 4 周", () => {
+  it("逐周对照坐站起、踮脚和独练前提，手动项绝不进入播放", () => {
+    for (const product of [C, CS]) for (let week = 1; week <= (product === CS ? 12 : 4); week++) {
+      const p = profile([[1, week, product]], { conditions: { 家里没有别人: true } });
+      const make = (half = false) => exportCourse({ plans, rules, manifest, profile: p, week, day: "A", half }).course!;
+      const course = make();
+      const stand = course.coaching!.manualStand!;
+      const items = course.blocks.flatMap(b => b.items);
+      expect(items.some(i => i.exercise === stand.exercise)).toBe(false);
+      expect(stand.cues.breath).toMatch(/前倾.*站起来.*站直后照常换一口气.*慢慢坐下/);
+      const down = product === CS || week >= 3 ? 3 : 2;
+      expect(stand.down).toBe(down);
+      expect(items.find(i => i.exercise === "a65-02-heel-raise")?.tempo?.down).toBe(down);
+      const half = make(true);
+      expect(half.coaching?.manualStand?.sets).toBe(Math.ceil(stand.sets / 2));
+      expect(half.coaching?.seniorGuide?.balance).toEqual([]);
+      expect(course.coaching?.seniorGuide?.soloAllowed).toBe(true);
+      const balance = course.coaching!.seniorGuide!.balance!;
+      expect(balance[0]).toContain("每侧 3 次");
+      expect(balance[2]).toContain("两只手扶");
+      expect(balance[2]).not.toContain("一根手指");
+      expect(balance[3]).toContain("不做");
+      if (product === CS) {
+        const extra = exportCourse({ plans, rules, manifest, profile: p, week, day: "A", addOns: ["stance30"] });
+        expect(extra.follow.find(f => f.name === "a65-06-tandem-stand")?.reason).toContain("每次 30 秒");
+      }
+      p.screening.answers = [];
+      expect(make().coaching?.seniorGuide?.soloAllowed).toBe(false);
+      expect(checkPlanCourse(course, plans, rules, manifest, p).some(i => i.path === "coaching.seniorGuide")).toBe(true);
+    }
+  });
   it("第 1 周就是 2 组、坐站起照第 4 周；计划单写每周照第 4 周", () => {
     const { p, rv, A } = path(1);
     const r = exportCourse({ plans, rules, manifest, profile: p, week: 1, day: "A" });
     expect(r.issues.filter((i) => i.level === "error")).toEqual([]);
-    expect(r.course!.blocks.flatMap((b) => b.items).find((x) => x.exercise === "a65-01-sit-to-stand")).toMatchObject({ sets: 2, reps: 8 });
+    expect(r.course!.coaching?.manualStand).toMatchObject({ sets: 2, reps: 8 });
     const s = buildSheet(ctx(p, rv, A));
     expect(s.text).toMatch(/每周都照第五章训练单第 4 周那一列练/);
     expect(s.text).toMatch(/## 加一项/);
@@ -113,9 +143,9 @@ describe("加一项", () => {
     expect(activeAddOns(a.c, a.p.segments[8].start)).toEqual(["sit12"]);
     a.p.progress = { "a65-01-sit-to-stand": { reps: 12 } };
     const r = exportCourse({ plans, rules, manifest, profile: a.p, week: 5, day: "A", addOns: ["sit12"] });
-    expect(r.course!.blocks.flatMap((b) => b.items).find((x) => x.exercise === "a65-01-sit-to-stand")).toMatchObject({ reps: 12 });
+    expect(r.course!.coaching?.manualStand).toMatchObject({ reps: 12 });
     const s3 = exportCourse({ plans, rules, manifest, profile: a.p, week: 5, day: "A", addOns: ["sit3sets"] });
-    expect(s3.course!.blocks.flatMap((b) => b.items).find((x) => x.exercise === "a65-01-sit-to-stand")).toMatchObject({ sets: 3, reps: 10 });
+    expect(s3.course!.coaching?.manualStand).toMatchObject({ sets: 3, reps: 10 });
     expect(s3.notes.join()).toMatch(/这一周按 10 次做/);
   });
   it("不在一轮第 1 周、没有医生同意、同意里没有这一项：拦下", () => {
@@ -185,10 +215,10 @@ describe("实施后审查的修订（M1–M4、S1、S2）", () => {
     const on = activeAddOns(c, p.segments[12].start);
     expect(on).toEqual([]);
     const now = exportCourse({ plans, rules, manifest, profile: p, week: 9, day: "A", addOns: on });
-    expect(now.course!.blocks.flatMap((b) => b.items).find((x) => x.exercise === "a65-01-sit-to-stand")).toMatchObject({ sets: 2 });
+    expect(now.course!.coaching?.manualStand).toMatchObject({ sets: 2 });
     expect(checkPlanCourse(now.course!, plans, rules, manifest, p, on).filter((i) => i.level === "error")).toEqual([]);
     const old = exportCourse({ plans, rules, manifest, profile: p, week: 9, day: "A", addOns: ["sit3sets"] });
-    expect(checkPlanCourse(old.course!, plans, rules, manifest, p, on).map((i) => i.message).join()).toMatch(/应该是 2，课程写 3/);
+    expect(checkPlanCourse(old.course!, plans, rules, manifest, p, on).map((i) => i.message).join()).toMatch(/坐站起或陪护条件与当前安排不符/);
   });
   it("M4：看完医生回来以后，用以前的同意加新项不算（严格算法）；看医生那天续上的算", () => {
     const { p, rv, A, visit } = cleared();
@@ -304,7 +334,7 @@ describe("按当天和完整轮次核对加减项", () => {
       expect(r.issues.filter(i => i.level === "error")).toEqual([]);
       return r.course!;
     };
-    const sets = (course: ReturnType<typeof run>) => course.blocks.flatMap(b => b.items).find(x => x.exercise === "a65-01-sit-to-stand")?.sets;
+    const sets = (course: ReturnType<typeof run>) => course.coaching?.manualStand?.sets;
     const old = run(6, before);
     expect(sets(old)).toBe(3);
     expect(sets(run(6, after))).toBe(2);

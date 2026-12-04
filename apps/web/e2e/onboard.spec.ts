@@ -26,12 +26,18 @@ test("分步建档：18–39 有基础直接进稳定期、40–64 健身房、1
     // 18–39 纯徒手、有基础：直接进稳定期，入门评估当场达线
     await createProfileByWizard(page, {
       code: "直进甲", stage: "18–39 岁", venue: "什么器械都没有", product: "18-39岁-纯徒手版", direct: true,
-      conditions: [["有没有高血压", "否"]], gear: ["桌下反向划船"], birth: "1996-05", body: "不记", focus: ["训练"], wake: "07:00", startDate: "2026-11-02",
+      conditions: [["有没有高血压", "否"]], gear: ["桌下反向划船"], birth: "1996-05", body: "记", focus: ["训练"], wake: "07:00", startDate: "2026-11-02",
       entry: async (pg) => {
         await pg.getByRole("group", { name: "最近 3 个月平均每周几天力量练习" }).getByRole("button", { name: "2 天及以上" }).click();
         await pg.getByLabel("做的是第几级").selectOption({ label: "第 3 级 · 跪姿俯卧撑" });
         await pg.getByLabel("做了几次").fill("10");
         await pg.getByLabel("坚持了几秒").fill("40");
+        await pg.getByLabel("身高（厘米）").fill("175");
+        await pg.getByLabel("体重（公斤）").fill("80");
+        await pg.getByLabel("腰围（厘米）").fill("95");
+        await pg.getByRole("group", { name: "进入稳定期时的目标" }).getByRole("button", { name: "减脂" }).click();
+        await pg.getByLabel("进食困扰那一问").selectOption("问过");
+        await expect(pg.getByLabel(/医生同意按这份计划减重的日期/)).toBeVisible();
       },
     });
     await expect(page.locator(".card .muted", { hasText: "18-39岁-纯徒手版（稳定期）" })).toBeVisible();

@@ -775,17 +775,20 @@ it("课程只认可发布时已有且仍吻合的进度前缀，旧库没有摘�
 });
 
 it("复盘附带同日加项时，核对依据包含正在提交的不适", async () => {
-  const { admin, call, create, manifest } = await setup();
+  const { admin, call, create, manifest, srv } = await setup();
   const profile = makeA65Profile(manifest, "同日复盘");
   const created = await create(admin, { profile, consents: [{ kind: "健康信息", by: "本人" }] });
   expect(created.status).toBe(201);
   // 只核对加项门禁收到的本次复盘，其他历史缺项不能代替这条不适错误。
   const start = "2026-10-27", date = "2026-11-02";
   const product = profile.product + "（稳定期）";
+  // 模拟已经存在的残缺历史。复盘不能通过附带修改把档案挪到不存在的一周。
+  const segments = [{ n: 2, week: 1, start, product, type: "标准", phase: "稳定" }];
+  srv.ctx.getDb().prepare("UPDATE profiles SET profile_json=json_set(profile_json, '$.segments', json(?)) WHERE id=?")
+    .run(JSON.stringify(segments), created.body.id);
   const res = await call(admin, `/api/profiles/${created.body.id}/reviews`, "POST", {
     startDate: start, week: 1, reviewJson: { symptoms: true, trainings: 1 }, reviewMd: DECLARATION,
     profilePatch: {
-      segments: [{ n: 2, week: 1, start, product, type: "标准", phase: "稳定" }],
       addClear: [{ date, items: ["sit3sets"] }],
       addOnLog: [{ date, item: "sit3sets", action: "加", why: "上一轮达标" }],
     },
@@ -1090,7 +1093,7 @@ describe("定期备份", () => {
     expect(readdirSync(srv.ctx.config.backupDir)).not.toContain("yangxia-auto-20260901-000000.yxbackup");
     expect((await autoBackupTick(deps, at(12))).filePath).not.toBeNull();
     const st = await (await call(admin, "/api/admin/backup/status")).json();
-    expect(st).toEqual({ passphraseConfigured: true, autoEnabled: true, intervalHours: 12, keepCount: 7, lastAutoAt: at(12).toISOString(), files: 2, newest: at(12).toISOString() });
+    expect(st).toEqual({ limits: { fileBytes: 60 * 1048576, databaseBytes: 200 * 1048576 }, lastFailure: null, passphraseConfigured: true, autoEnabled: true, intervalHours: 12, keepCount: 7, lastAutoAt: at(12).toISOString(), files: 2, newest: at(12).toISOString() });
   });
   it("按时间清过期的：开着的至少留最新一份，关掉了全清；别的文件不动", () => {
     const dir = mkdtempSync(join(tmpdir(), "yangxia-bk-"));

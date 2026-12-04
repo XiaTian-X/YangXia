@@ -1,5 +1,6 @@
 package com.yangxia.app
 
+import com.yangxia.app.service.finishedIndices
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +20,9 @@ import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.*
 import com.yangxia.app.ui.theme.YangXiaTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -136,10 +140,23 @@ class GripDeviceTest {
 
     private fun play(tag: String) {
         rule.onNodeWithTag("day-version-$tag").performScrollTo().performClick()
+        startAndPause()
+    }
+
+    // Espresso 会等待界面空闲，持续更新的播放时钟可能让“暂停”一直排队。
+    // 在点击开练前订阅真实播放状态，等第一拍完整结束后走播放器的暂停命令。
+    // 按钮的点击转发另在布局测试核对。这里不改时钟、已播事件或完成组数。
+    private fun startAndPause() = runBlocking {
+        val paused = async(Dispatchers.Default) {
+            withTimeout(20_000) {
+                bus.state.first { it.status == WorkoutPhaseStatus.PLAYING &&
+                    it.playedEventIndices == listOf(0) && it.finishedIndices() == listOf(0) }
+                bus.togglePause(app)
+                bus.state.first { it.status == WorkoutPhaseStatus.PAUSED }
+            }
+        }
         rule.onNodeWithTag("day-start").assertIsEnabled().performScrollTo().performClick()
-        rule.waitUntil(15_000) { bus.state.value.playedEventIndices == listOf(0) }
-        rule.onNodeWithTag("workout-pause").performClick()
-        rule.waitUntil(5_000) { bus.state.value.status == WorkoutPhaseStatus.PAUSED }
+        check(paused.await().playedEventIndices == listOf(0))
     }
 
     @Test fun preselectedGripUsesItsOwnRecordAndDose() {
@@ -188,8 +205,7 @@ class GripDeviceTest {
         rule.answerSafety()
         rule.onNodeWithTag("day-arrange").performScrollTo().performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("day-start") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithTag("day-start").performScrollTo().performClick()
-        rule.waitUntil(15_000) { bus.state.value.playedEventIndices == listOf(0) }
+        startAndPause()
         check(bus.state.value.startEventId == reserved)
         runBlocking {
             check(repo.db.dayDao().ticket(id) == null)
@@ -225,7 +241,7 @@ class GripDeviceTest {
             check(gripRemainder(ended,day,rows.map { if (it.variant == "grip") it.copy(batchId="other") else it }) == null)
             check(gripRemainder(ended,day.copy(state=day.state.copy(blocked=true)),rows) == null)
             val halfRow = ended.copy(elapsedSec=180.001,playedEventIndices=listOf(0,1,2))
-            check(halfRow.finishedBeforeSwitch() == listOf(0,1))
+            check(halfRow.finishedIndices() == listOf(0,1))
             val later = checkNotNull(gripRemainder(halfRow,day,rows))
             check(later.interrupted && later.rounds.first().first().exercise == "glute-bridge")
             check(later.rounds.first().none { it.exercise == "superman" })

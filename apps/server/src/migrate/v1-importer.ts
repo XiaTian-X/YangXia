@@ -9,7 +9,12 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   ASSESS_FORMAT,
   auditProfileBundle,
+  bedtimeFor,
   currentSegment,
+  coursePartOf,
+  sameJson,
+  type Course,
+  validateCourse,
   isValidTimeZone,
   PROFILE_FORMAT,
   REVIEW_FORMAT,
@@ -124,6 +129,62 @@ function collectDirectoryEntries(dirPath: string, migrateRoot: string): ZipEntry
   return out;
 }
 
+// 来源是模板 v1.0.0 的 dist/manifest.json。只认该年龄段完整的旧题集合，
+// 不把漏答、重复或自编题目当作版本差异。摘要 = SHA-256(JSON.stringify([...items].sort()))。
+const adultQuestions = "76c67a6892dbc8ee29fd501239ab9e128c9927e497a9e5210dcac985f26ac52c";
+const v1Questions = new Map([
+  ["a06", "33b1e133f8adcc53da7b2be6aee743464a4ad4f2ee53c60fa092404eddb649c9"],
+  ["a13", "0251aa43defb3973ff47f2f8ef873eda36240129074fa66350d54e51f591eec9"],
+  ["a18", adultQuestions], ["a40", adultQuestions],
+]);
+
+function matchesV1Questions(profile: Obj): boolean {
+  const answers = profile.screening?.answers;
+  return Array.isArray(answers) && answers.every(a => typeof a?.item === "string") &&
+    v1Questions.get(profile.age) === sha256Hex(JSON.stringify(answers.map(a => a.item).sort()));
+}
+
+// 开发版仍可能使用 v1.0.0 模板版本号。仅允许该标签实际导出过的课程结构
+// 免于按新处方重算。带拆分、要领卡、变体或离线编号的新课继续走完整审核。
+function isV1Course(c: Course): boolean {
+  return c.source.templates === "v1.0.0" &&
+    Object.keys(c).every(k => ["schema", "id", "name", "age", "source", "blocks", "presentation", "coaching"].includes(k)) &&
+    c.source.offlineId === undefined && c.source.variant === undefined &&
+    Object.keys(c.coaching ?? {}).every(k => k === "floor" || k === "prefs") &&
+    c.blocks.every(b => b.items.every(i => i.mode !== "alternating" && i.cues === undefined && i.alternate === undefined));
+}
+
+/** 迁入后只存历史。即使归档或免于重算，也必须按课号核对拆分、出处和所属段周。 */
+function inspectCourse(c: ProfileCourseItem, profile: Obj, t: TemplatesSnapshot) {
+  const checked = validateCourse(c.raw);
+  if (!checked.course) throw new AppError(422, "MIGRATE_AUDIT_FAILED", "课程格式不符：" + c.name, { issues: checked.issues });
+  const { id, age, source: s, coaching } = checked.course;
+  const belongs = Array.isArray(profile.segments) && profile.segments.some((g: Obj) =>
+    g?.n === s.segment && g.week === s.week && (g.product ?? profile.product) === s.product &&
+    (g.type ?? "标准") === (s.type ?? "标准"));
+  const product = t.manifest.products.find(p => p.name === s.product);
+  if (!belongs || product?.age !== age || (c.archived && c.archivedSegment !== s.segment) ||
+      s.plan !== "yangxia.plans/1" || !s.segment) {
+    throw new AppError(422, "MIGRATE_AUDIT_FAILED", "课程来源或所属段周不符：" + c.name);
+  }
+  const part = coursePartOf(id, { ...s, segment: s.segment });
+  if (part === undefined || (part === null ? coaching?.part !== undefined : !sameJson(part, coaching?.part))) {
+    throw new AppError(422, "MIGRATE_AUDIT_FAILED", "课程编号和拆分标记不符：" + c.name);
+  }
+  return { legacy: isV1Course(checked.course), part: part ?? { n: 1, of: 1 } };
+}
+
+/** v1.0.0 按平日起床减 7 小时和 20 分钟缓冲。只接纳恰好符合旧公式的长者旧值。 */
+function matchesV1Bedtime(p: Obj, t: TemplatesSnapshot): boolean {
+  const m = t.manifest;
+  const stage = m.intake.stages.find(s => s.stage === p.stage);
+  if (p.age !== "a65" || stage?.age !== "a65" || stage.sleep_hours !== 7 ||
+      m.intake.bedtime.buffer_minutes !== 20 || !stage.wakeTargetLimit) return false;
+  const old = { ...m, intake: { ...m.intake, stages: [{ ...stage, wakeTargetLimit: undefined }] } };
+  const expected = bedtimeFor(old, p.stage, p.wake);
+  return !!expected && expected === p.bedtime && expected !== bedtimeFor(m, p.stage, p.wake);
+}
+
 export function importV1Entries(
   db: DatabaseSync,
   templates: TemplatesSnapshot,
@@ -169,6 +230,7 @@ export function importV1Entries(
     throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${tz}`);
   }
   profile.timezone = tz;
+  if (Array.isArray(profile.household) && profile.household.length) profile.householdNeedsReview = true;
 
   const segN = currentSegment(profile)?.n ?? 1;
   const skipped: { path: string; reason: string }[] = [];
@@ -183,6 +245,10 @@ export function importV1Entries(
   for (const entry of entries) {
     const norm = entry.path;
     if (norm === "档案.json") continue;
+    if (norm.startsWith("离线导出/")) {
+      skipped.push({ path: norm, reason: "离线导出凭据留在原档案，仅用于命令行导入" });
+      continue;
+    }
     const lower = norm.toLowerCase();
     if (lower.endsWith(".html") || lower.endsWith(".htm")) {
       skipped.push({ path: norm, reason: "课程包 .html 无需迁移，服务端可随时按档案重新发布" });
@@ -213,7 +279,10 @@ export function importV1Entries(
         assessments.push({ name: norm, raw, archived, archivedSegment });
       } else if (raw?.schema === REVIEW_FORMAT) {
         const key = rv ? rv[1] : norm;
-        const pairKey = `${archivedSegment ?? 0}:${key.replace(/\.json$/i, "")}`;
+        const pairKey = norm.replace(/\.json$/i, "");
+        if (reviewJsons.has(pairKey) || Object.hasOwn(reviewData, key)) {
+          throw new AppError(422, "MIGRATE_DUPLICATE_REVIEW", "周复盘数据重名，请核对 " + norm);
+        }
         reviewData[key] = raw;
         reviewJsons.set(pairKey, { path: norm, raw, archivedSegment, key });
       } else {
@@ -223,18 +292,19 @@ export function importV1Entries(
       const text = entry.data.toString("utf8");
       const isMenu = norm.startsWith("菜单/") || /^历史\/第\d+段\/菜单\//.test(norm);
       const isPlan = norm.startsWith("计划/") || /^历史\/第\d+段\/计划\//.test(norm);
-      const isMonthly = !!rv && rv[1] === "月度总结.md";
+      const isMonthly = !!rv && /^月度总结(?:-.+)?\.md$/i.test(rv[1]);
       if (isMenu) {
-        docs.push({ name: norm, text, kind: "menu", archived, archivedSegment });
+        docs.push({ name: norm, text, kind: "menu", archived, archivedSegment, legacyReadonly: true });
       } else if (isPlan) {
         // A4 ②：旧版迁入的历史计划单标 readonly_legacy=1，免于按新模板重跑 checkSheet 报错
         docs.push({ name: norm, text, kind: "plan", archived, archivedSegment, legacyReadonly: true });
       } else if (isMonthly) {
-        docs.push({ name: norm, text, kind: "monthly_summary", archived, archivedSegment });
+        docs.push({ name: norm, text, kind: "monthly_summary", archived, archivedSegment, legacyReadonly: true });
       } else if (rv) {
-        const pairKey = `${archivedSegment ?? 0}:${rv[1].replace(/\.md$/i, "")}`;
+        const pairKey = norm.replace(/\.md$/i, "");
+        if (reviewMds.has(pairKey)) throw new AppError(422, "MIGRATE_DUPLICATE_REVIEW", "周复盘正文重名，请核对 " + norm);
         reviewMds.set(pairKey, { path: norm, text, archivedSegment, key: rv[1] });
-        docs.push({ name: norm, text, kind: "review", archived, archivedSegment });
+        docs.push({ name: norm, text, kind: "review", archived, archivedSegment, legacyReadonly: true });
       } else {
         skipped.push({ path: norm, reason: "非标准目录下的文本文件，已跳过" });
       }
@@ -242,6 +312,17 @@ export function importV1Entries(
       skipped.push({ path: norm, reason: "非养夏数据文件，已跳过" });
     }
   }
+
+  const pairs = Array.from(new Set([...reviewJsons.keys(), ...reviewMds.keys()]), key => {
+    const j = reviewJsons.get(key);
+    const m = reviewMds.get(key);
+    if (!j || !m || !m.text.trim()) {
+      throw new AppError(422, "MIGRATE_INCOMPLETE_REVIEW",
+        "周复盘须有同目录同名的 JSON 和非空 Markdown 正文。请核对 " + (m?.path ?? j?.path) +
+        "。月度总结请命名为月度总结.md 或月度总结-标题.md");
+    }
+    return { j, m };
+  });
 
   const bundle: ProfileBundle = {
     profile,
@@ -254,7 +335,26 @@ export function importV1Entries(
   };
 
   // 单事务前先跑完整 auditProfileBundle 门禁（0 错误才允许落库）
-  const auditIssues = auditProfileBundle(bundle, templates, { now });
+  const inspected = new Map(courses.map(c => [c, inspectCourse(c, profile, templates)]));
+  const old = courses.filter(c => inspected.get(c)!.legacy);
+  const oldSet = new Set(old);
+  const oldQuestions = matchesV1Questions(profile);
+  const oldBedtime = matchesV1Bedtime(profile, templates);
+  // 仅迁入这一步容许旧题缺项。数据库保留原回答，之后任何检查仍按现行题阻止出课。
+  const auditIssues: Issue[] = auditProfileBundle({ ...bundle, courses: courses.filter(c => !oldSet.has(c)) }, templates, { now })
+    .map(i => {
+      if (oldQuestions && i.code === "screening_missing" && i.path === "档案.json screening.answers")
+        return { ...i, level: "warning", message: "仅保留旧筛查。请完成告知并由使用者重新逐题核对，补齐前不能发课。" + i.message };
+      if (oldBedtime && i.code === "BEDTIME_MISMATCH" && i.path === "档案.json bedtime")
+        return { ...i, level: "warning", message: "已保留旧版作息。请在家庭与档案核对平日起床时间和新的打卡目标，保存前不能发课。" };
+      return i;
+    });
+  for (const c of old) {
+    if (c.archived && (!c.archivedSegment || c.archivedSegment >= segN)) {
+      auditIssues.push({ level: "error", path: c.name, message: "历史目录只能放以前段的课程" });
+    }
+    auditIssues.push({ level: "warning", path: c.name, message: "旧课只作历史保存。完成告知和筛查后重新发布，停用旧课和媒体" });
+  }
   const errs = auditIssues.filter((i) => i.level === "error");
   if (errs.length) {
     throw new AppError(422, "MIGRATE_AUDIT_FAILED", "迁移档案未通过规则核对，已取消导入", { issues: auditIssues });
@@ -295,9 +395,7 @@ export function importV1Entries(
       const half = src.half === true ? 1 : 0;
       const status: "superseded" | "archived" = c.archived ? "archived" : "superseded";
       const courseJson = JSON.stringify(c.raw);
-      // 阶段 9：命令行导出的拆成几部分的课（coaching.part），照它记第几部分
-      const cp = (c.raw.coaching as Obj | undefined)?.part as { n?: unknown; of?: unknown } | undefined;
-      const part = Number.isInteger(cp?.n) && Number.isInteger(cp?.of) ? { n: cp!.n as number, of: cp!.of as number } : { n: 1, of: 1 };
+      const { part } = inspected.get(c)!;
       db.prepare(
         `INSERT INTO courses
           (id, profile_id, course_id, segment, week, day, half, part, parts, status, archived_segment, legacy_path,
@@ -360,13 +458,9 @@ export function importV1Entries(
 
     // 写入复盘（配对 json + md，入库前防同 (segment, week, start_date) 重复）
     const segs = Array.isArray(profile.segments) ? (profile.segments as Obj[]) : [];
-    const allPairKeys = new Set([...reviewJsons.keys(), ...reviewMds.keys()]);
     const seenReviewKeys = new Set<string>();
     let reviewCount = 0;
-    for (const pk of allPairKeys) {
-      const j = reviewJsons.get(pk);
-      const m = reviewMds.get(pk);
-      if (!j) continue;
+    for (const { j, m } of pairs) {
       const startDate = String(j.raw.start ?? "");
       const week = Number(j.raw.week ?? 1);
       const matchedSeg = segs.find((sg) => sg.start === startDate && sg.week === week);
@@ -379,8 +473,8 @@ export function importV1Entries(
       db.prepare(
         `INSERT INTO reviews
           (id, profile_id, segment, week, start_date, archived_segment, legacy_json_path, legacy_md_path,
-           review_json, review_md, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           review_json, review_md, created_at, updated_at, readonly_legacy)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       ).run(
         newId(),
         profileId,
@@ -389,9 +483,9 @@ export function importV1Entries(
         startDate,
         j.archivedSegment ?? null,
         j.path,
-        m?.path ?? null,
+        m.path,
         JSON.stringify(j.raw),
-        m?.text ?? "",
+        m.text,
         nowIso,
         nowIso,
       );

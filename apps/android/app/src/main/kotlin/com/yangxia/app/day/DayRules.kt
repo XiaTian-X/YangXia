@@ -93,7 +93,7 @@ data class Decision(
 )
 
 @Serializable data class Recovery(val id: String, val date: String, val kind: String)
-@Serializable data class Start(val id: String, val courseRecordId: String, val batchId: String, val variant: String, val half: Boolean, val part: Int, val parts: Int)
+@Serializable data class Start(val id: String, val courseRecordId: String, val batchId: String, val variant: String, val half: Boolean, val part: Int, val parts: Int, val supervision: String? = null)
 @Serializable
 data class DayState(
     val date: String, val decision: String, val symptoms: Symptoms, val blocked: Boolean,
@@ -101,12 +101,18 @@ data class DayState(
     val completedStartIds: List<String> = emptyList(), val closedStartIds: List<String> = emptyList(),
     val fallIds: List<String> = emptyList(), val medicalIds: List<String> = emptyList(), val conflict: Boolean = false,
     val allowedVariants: List<String>? = null,
+    val pendingDates: Map<String,String> = emptyMap(),
+    val allowedRelax: List<String>? = null,
+    val recheckOn: String? = null,
+    val halfReminder: Boolean = false,
+    val familyRequired: Boolean? = null,
     val proofIds: List<String> = emptyList(),
     val conflictIds: List<String> = emptyList(),
 ) {
     val requiresReview get() = medicalIds.isNotEmpty() || fallIds.isNotEmpty() || recoveries.any { it.kind == "senior" }
-    val cannotStart get() = blocked || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.any { it.date >= date }
-    val cannotRelax get() = conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
+    val needsSync get() = recheckOn == null || runCatching { java.time.LocalDate.parse(recheckOn).toString() <= date }.getOrDefault(true)
+    val cannotStart get() = needsSync || blocked || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.any { it.date >= date }
+    val cannotRelax get() = needsSync || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
         pendingIds.isNotEmpty() || decision in setOf("今天不练","生病停练")
     val done get() = starts.filter { it.id in completedStartIds }.map { it.courseRecordId }.toSet()
     fun active(id: String, course: String) = !cannotStart && pendingIds.isEmpty() &&
@@ -128,12 +134,17 @@ data class DayEvent(
     val medical: Boolean? = null,
     val recovery: String? = null,
     val pending: Boolean? = null,
+    val priorId: String? = null,
+    val priorDate: String? = null,
+    val allowedRelax: List<String>? = null,
+    val relaxIds: List<String>? = null,
     val checkedIds: List<String>? = null,
     val allowedVariants: List<String>? = null,
     val recoveredIds: List<String>? = null,
     val relax: List<String>? = null,
     val category: String? = null,
     val minutes: Int? = null,
+    val supervision: String? = null,
     val equipmentChecked: Boolean? = null,
     val courseRecordId: String? = null,
     val batchId: String? = null,
@@ -155,6 +166,8 @@ data class DayView(
     val profileId get() = cache.profileId
     val date get() = state.date
     val identity get() = listOf(cache.owner, profileId, date, cache.timezone, cache.spec)
+    fun permitsRelax(id: String) = spec.age != "a65" && !state.cannotRelax && spec.relax.any { it.id == id } &&
+        (state.allowedRelax?.contains(id) ?: (state.decision != "按非训练日过"))
 }
 
 /** 使用服务端时刻 + 单调时钟，手机时区不影响档案日期。重启或明显改钟后先重新校准。 */
@@ -179,17 +192,18 @@ internal fun checkEnvelope(c: CachedCourseEntity, all: List<CachedCourseEntity>)
         (env.snapshotHash.isEmpty() || env.snapshotHash == c.snapshotHash)) { "课的归属或快照不一致，请重新取课" }
     check(env.checks.count { it.kind == "readiness" } == 1 && env.checks.all { it.kind in setOf("condition","fall","readiness","gear","level") } &&
         env.course.source.variant.orEmpty() == c.variant && env.course.id == c.courseId) { "这份课缺少新版练前检查，请更新并重新取课" }
+    check(env.course.age != "a65" || env.course.coaching?.seniorGuide != null) { "长者旧课缺少陪护条件，请重新发布" }
     val gear = env.checks.filter { it.kind == "gear" }
     val items = env.course.allItems()
     val first = when (env.course.age) { "a13" -> "leftLeg"; "a18", "a40" -> "rightLeg"; else -> null }
     check(items.all { item ->
         when (item.exercise) {
-            "shoulder-tap" -> false
+            "shoulder-tap", "a65-01-sit-to-stand" -> false
             "dead-bug" -> first != null && item.mode == "alternating" && item.alternate?.first == first &&
                 !item.perSide && item.figure == null && (item.reps ?: 0) in 1..60 && item.tempo != null
             else -> item.mode != "alternating" && item.alternate == null
         }
-    }) { "交替报数与这份课不符，请重新取课" }
+    }) { "这份课仍有旧的自动报数，请重新发布并取课" }
     env.course.coaching?.manualAlternate?.let { m ->
         check(first != null && m.exercise == "shoulder-tap" && m.at in 0..items.size && m.level in 1..3 &&
             m.sets in 1..10 && m.reps in 1..60 && m.rest in 0..300 && !m.cues.breath.isNullOrBlank() && m.quote.isNotEmpty()) {
@@ -247,6 +261,7 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         val state = s.copy(
             blocked = s.blocked || s.symptoms.any || otherStart,
             conflict = s.conflict || base.conflict || base.conflictIds.isNotEmpty() || review,
+            halfReminder = base.halfReminder,
             conflictIds = base.conflictIds,
             proofIds = base.proofIds,
             closedStartIds = (s.closedStartIds + base.closedStartIds + mine.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
@@ -269,6 +284,7 @@ internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
     if (before.starts.any { it !in now.starts } || !now.closedStartIds.containsAll(before.closedStartIds)) return false
     if (now.completedStartIds.any { it in before.closedStartIds && it !in before.completedStartIds }) return false
     if (decisions.indexOf(now.decision) > decisions.indexOf(before.decision)) return false
+    if (before.allowedRelax != null && now.allowedRelax?.all { it in before.allowedRelax } != true) return false
     if (now.blocked) return true
     return before.allowedVariants == null || now.allowedVariants?.all { it in before.allowedVariants } == true
 }

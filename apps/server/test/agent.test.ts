@@ -427,6 +427,32 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     expect(pAfter.profile.segments.length).toBe(2);
     expect(pAfter.profile.segments[1].week).toBe(2);
 
+    // 更正须先读原文及版本。用户确认卡绑定同一次预览，保留前一版。
+    scriptStep = async function* (req) {
+      const get = req.tools.find(t => t.name === "get_profile_state")!;
+      const submit = req.tools.find(t => t.name === "submit_weekly_review")!;
+      const result = await get.execute({ reviewStart: "2026-11-02" }) as any;
+      const old = result.data.review.saved;
+      const correction = { startDate: "2026-11-02", week: 1, reviewJson: old.record, reviewMd: old.md + "\n更正了说明" };
+      toolResults.noVersion = await submit.execute(correction);
+      toolResults.correction = await submit.execute({ ...correction, sourceVersion: result.data.version });
+      yield { type: "done", finishReason: "stop", text: "请确认更正。" };
+    };
+    const correction = await srv.req(`/api/agent/threads/${threadId}/messages`, {
+      method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "核对并更正第一周复盘说明", skill: "weekly-review" }),
+    });
+    await readSseEvents(correction);
+    expect(toolResults.noVersion.ok).toBe(false);
+    expect(toolResults.correction.pendingConfirmation).toBe(true);
+    const confirmed = await srv.req(`/api/agent/threads/${threadId}/confirm`, {
+      method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmationId: toolResults.correction.confirmationId, decision: "confirm" }),
+    });
+    expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+    const stored = await (await srv.req(`/api/profiles/${profileId}/reviews`, { cookie })).json();
+    expect(stored.reviews[0].reviewMd).toContain("更正了说明");
+
     // 6. 全家排菜单：无 household 必拦、含儿童禁词（千卡/减肥）必拦、合规菜单写入成功
     scriptStep = async function* (req) {
       const saveMeal = req.tools.find((t) => t.name === "save_meal_plan")!;

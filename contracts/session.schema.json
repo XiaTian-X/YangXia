@@ -33,6 +33,7 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "playbackHash": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "离线实际开播内容的 SHA-256" },
         "source": {
           "$ref": "#/$defs/source",
           "description": "课程的出处，和课程格式（course.schema.json）的 source 定义一字不差（测试核对），不许多余的项；导入命令按它重算课程 id、核对档案里有这一段这一周"
@@ -140,6 +141,11 @@
         "week"
       ],
       "properties": {
+        "offlineId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "每次离线导出、每部分独立生成的随机编号，在本档案中核对。"
+        },
         "product": {
           "type": "string",
           "minLength": 1,

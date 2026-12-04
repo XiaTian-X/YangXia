@@ -235,6 +235,7 @@ describe("告知文字", () => {
       symptoms: [ALL, "疼痛、头晕、胸闷"], tired: [ADULT, "没力气"], trainings: [TRAIN, "训练次数"], minimumTrainings: [TRAIN, "最低可行次数"], weight: [ADULT, "每周体重"], weightDrop: ["a65", "体重有没有明显下降"],
     },
     assessment: {
+      bodyBeforeStop: [ADULT, "体重、腰围"],
       wallSitWithoutHypertension: [ADULT, "保留原来明确没有高血压的记录"],
       base: ["a13 a18 a40", "每周几天力量练习"], body: [ADULT, "身高"], companion: ["a65", "家人在不在场"], doctorCleared: [ALL, "医生同意"], doctorDate: [ALL, "医生同意的日期"],
       dayEventIds: ["a65", "报告编号"], doctorRestart: [ALL, "医生意见"], eatingCheck: [ADULT, "进食困扰"], eventDate: [ALL, "触发评估的原因"], eventDates: [ALL, "和日期"], fallAssessDone: ["a65", "正式跌倒风险评估"],
@@ -243,7 +244,7 @@ describe("告知文字", () => {
     },
   };
   const OTHER: Record<string, string[]> = {
-    profile: ["age", "choices", "code", "household", "playback", "product", "progress", "progressLog", "schema", "segments", "stage", "startDate", "timezone", "trainingSince", "venue"],
+    profile: ["age", "choices", "code", "household", "householdNeedsReview", "playback", "product", "progress", "progressLog", "schema", "segments", "stage", "startDate", "timezone", "trainingSince", "venue"],
     session: ["course", "edited", "endedAt", "schema", "startedAt"],
     review: ["half", "moves", "schema", "start", "week"],
     assessment: ["conclusion", "date", "kind", "product", "schema", "segment", "start"],

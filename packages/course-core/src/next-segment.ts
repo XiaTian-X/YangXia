@@ -11,7 +11,7 @@ import {
   gap,
   lastEndRecord,
   productInfo,
-  segmentEnd,
+  segmentEnd, seniorSwitchEnd,
 } from "./assess.ts";
 import { linkedTrigger } from "./trigger-links.ts";
 import { profileDayState } from "./day-profile.ts";
@@ -190,6 +190,10 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   if (childSick && !child && !swap && last.week !== lastWeek) return empty("needAssessment", "这一段生病超过七天，先做生病触发评估", { segment });
   const trigger = swap ?? senior ?? back ?? child;
   const hasReview = reviewNamesOf(bundle).includes(reviewName(last)) && bundle.reviewData[reviewDataName(last)];
+  if (ageAt(p, day, ar.assess).age === "a65" && info.age !== "a65" &&
+      !lastEndRecord(bundle.assessments, stable ? "周期末" : "段末", segment) &&
+      productInfo(templates.manifest, swap?.raw.product ?? "")?.age !== "a65")
+    return empty("blocked", "已满 65 岁，请停用旧课，按已做内容完成本周复盘，再从换场地或年龄段办理长者跨龄。不要补测旧版项目。", { segment });
   if (trigger && last.week !== lastWeek) {
     if (!hasReview) return empty("needReview", "先完成本周复盘", { segment });
     if (earliest > latest) return empty("wait", "本周满七天再开段", { segment, waitUntil: earliest });
@@ -222,6 +226,14 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
     return empty("needReview", `先写第 ${segment} 段第 ${lastWeek} 周的复盘，再做${stable ? "周期末" : "段末"}评估`, { segment });
   }
   const kind = stable ? "周期末" : "段末";
+  const seniorEnd = swap && seniorSwitchEnd(ctx, last, swap.raw.product, start);
+  if (seniorEnd) {
+    if ("error" in seniorEnd) return empty("blocked", seniorEnd.error, { segment });
+    if (earliest > latest) return empty("wait", "本周满七天再开段", { segment, waitUntil: earliest });
+    const result = triggered(seniorEnd.type);
+    result.options[0]?.tell.unshift(`已满 65 岁，不补测旧版项目。按原段复盘重算为“${seniorEnd.result}”，转入长者起始期${seniorEnd.type}段。`);
+    return result;
+  }
   const rec = lastEndRecord(bundle.assessments, kind, segment);
   if (!rec) return empty("needAssessment", `先做第 ${segment} 段的${kind}评估，照结论开下一段`, { segment });
 
@@ -269,7 +281,8 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   if (trigger) return triggered(typeof endNext === "string" ? (endNext === "减量" ? "减量" : "标准") : endNext.type ?? "标准", habitTargets);
   // 现在的档案本身有错：先处理
   const currentIssues = audit(bundle);
-  const curErrors = errorsOf(currentIssues);
+  // 末周补传导致的次数不足仍列出各候选及拒绝原因。每个候选和实际开段都要重查这项。
+  const curErrors = errorsOf(currentIssues).filter(i => i.code !== "REVIEW_COUNT");
   if (curErrors.length) {
     return { ...empty("blocked", "档案现在有错：先处理这些，再来开下一段", base), blocked: { reason: "档案现在有错", issues: curErrors }, start: range };
   }

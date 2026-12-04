@@ -1,174 +1,207 @@
 import { useEffect, useState } from "preact/hooks";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
-import { DECLARATION_TEXT, type ProfileSummary } from "../types.ts";
+import { householdLabel } from "../lib/household.ts";
+import { DECLARATION_TEXT, type ProfileSummary, type TabId } from "../types.ts";
 
-export function DocsMealPage({
-  profile,
-  initialDocHint,
-}: {
-  profile: ProfileSummary | null;
-  initialDocHint?: string | null;
-}) {
-  const [meta, setMeta] = useState<{ version: string; docs: string[] } | null>(null);
-  const [selectedDoc, setSelectedDoc] = useState<string>(initialDocHint || "");
-  const [docContent, setDocContent] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const m = await apiRequest<{ version: string; docs: string[] }>("/api/templates/meta");
-        setMeta(m);
-        const target = initialDocHint && m.docs.includes(initialDocHint) ? initialDocHint : m.docs[0] ?? "";
-        if (target) setSelectedDoc(target);
-      } catch (err) {
-        setError(formatApiError(err));
-      }
-    })();
-  }, [initialDocHint]);
-
-  useEffect(() => {
-    if (!selectedDoc) return;
-    void (async () => {
-      try {
-        const d = await apiRequest<{ content: string }>(`/api/templates/docs/${encodeURIComponent(selectedDoc)}`);
-        setDocContent(d.content);
-      } catch (err) {
-        setError(formatApiError(err));
-      }
-    })();
-  }, [selectedDoc]);
-
-  return (
-    <div class="stack" style={{ gap: "18px" }}>
-      <div>
-        <div class="eyebrow">模板原文 · 附册 · 官方食养指路 · 全家餐饮</div>
-        <h1 class="h1">饮食与模板阅读</h1>
-      </div>
-
-      {error && (
-        <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>
-          {error}
-        </div>
-      )}
-      {/* 换档案时只重建菜单，正在读的模板留在原处。 */}
-      {profile?.canManage && <ProfileMenus key={profile.id} profile={profile} />}
-
-      {/* 模板成品与附册只读阅读器 */}
-      <div class="card">
-        <div class="row-between">
-          <div>
-            <h2 class="h2">计划模板原文（只读 · 版本 {meta?.version ?? "-"}）</h2>
-            <div class="muted">支持阅读 6–12 岁家长版、热身/放松、超重与肥胖附册、官方食养指南与全家餐饮模板。</div>
-          </div>
-          <select
-            style={{ maxWidth: "340px" }}
-            value={selectedDoc}
-            onChange={(e) => setSelectedDoc((e.target as HTMLSelectElement).value)}
-          >
-            {(meta?.docs ?? []).map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div style={{ maxHeight: "620px", overflowY: "auto", paddingRight: "6px" }}>
-          {docContent ? <MarkdownView content={docContent} /> : <p class="muted">请选择文档查看。</p>}
-        </div>
-      </div>
-    </div>
-  );
+const names = { plan: "个人计划单", menu: "菜单", monthly_summary: "月度总结" };
+type Kind = keyof typeof names;
+type Editable = Exclude<Kind, "plan">;
+type Navigate = (tab: TabId) => void;
+interface SavedDoc {
+  id: string;
+  docType: string;
+  title: string;
+  contentMd: string;
+  currentPlan: boolean;
+  readonlyLegacy: boolean;
+  archivedSegment: number | null;
+  segment: number | null;
+  week: number | null;
+  weekStart: string | null;
+  updatedAt: string;
+}
+interface Library {
+  version: number;
+  documents: SavedDoc[];
+  household?: string[];
+  householdNeedsReview?: boolean;
 }
 
-function ProfileMenus({ profile }: { profile: ProfileSummary }) {
-  const [menus, setMenus] = useState<any[]>([]);
+export function DocsMealPage({profile, initialDocHint, onNavigate}: {
+  profile: ProfileSummary | null;
+  initialDocHint?: string | null;
+  onNavigate: Navigate;
+}) {
+  return <div class="stack" style={{ gap:"18px" }}>
+    <h1 class="h1">档案资料、饮食与模板</h1>
+    {initialDocHint && <Templates hint={initialDocHint} />}
+    {profile
+      ? <ProfileDocs key={profile.id} profile={profile} onNavigate={onNavigate} />
+      : <p>选定档案后，这里会显示个人资料。</p>}
+    {!initialDocHint && <Templates />}
+  </div>;
+}
 
-  const [menuTitle, setMenuTitle] = useState("第1周");
-  const [menuMd, setMenuMd] = useState(
-    `${DECLARATION_TEXT}\n\n# 全家一周菜单\n- 周一：杂粮饭、清蒸鱼、焯水西兰花、豆腐汤。\n- 周二：全麦面、番茄炒蛋、凉拌菠菜。`,
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const loadMenus = async () => {
-    try {
-      const res = await apiRequest<{ documents: any[] }>(`/api/profiles/${profile.id}/documents`);
-      setMenus((res.documents ?? []).filter((d) => d.docType === "menu"));
-    } catch (err) {
-      setError(formatApiError(err));
-    }
-  };
+function Templates({hint}: {hint?: string}) {
+  const [meta, setMeta] = useState<{version:string; docs:string[]} | null>(null);
+  const [selected, setSelected] = useState("");
+  const [content, setContent] = useState("");
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    void loadMenus();
-  }, [profile.id]);
+    let current = true;
+    apiRequest<NonNullable<typeof meta>>("/api/templates/meta").then(m => {
+      if (!current) return;
+      setMeta(m);
+      setSelected(hint && m.docs.includes(hint) ? hint : m.docs[0] ?? "");
+    }).catch(e => { if (current) setError(formatApiError(e)); });
+    return () => { current = false; };
+  }, [hint]);
 
-  const saveMenu = async (e: Event) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await apiRequest(`/api/profiles/${profile.id}/documents`, {
-        method: "POST",
-        body: { docType: "menu", title: menuTitle.trim(), contentMd: menuMd },
-      });
-      setNotice(`已通过免责声明与全家安全红线校验，保存菜单「${menuTitle.trim()}」`);
-      await loadMenus();
-    } catch (err) {
-      setError(formatApiError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffect(() => {
+    if (!selected) return;
+    let current = true;
+    setError("");
+    apiRequest<{content:string}>(`/api/templates/docs/${encodeURIComponent(selected)}`)
+      .then(d => { if (current) setContent(d.content); })
+      .catch(e => { if (current) setError(formatApiError(e)); });
+    return () => { current = false; };
+  }, [selected]);
 
-  return (
-    <>
-      {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
-      {notice && <div class="banner ok">{notice}</div>}
-      <div class="grid-2">
-        <form class="card" onSubmit={saveMenu}>
-          <h2 class="h2">保存全家一周菜单（{profile.code}）</h2>
-          <p class="muted" style={{ margin: 0 }}>
-            保存前自动检查档案已填写家庭成员年龄段（household）、开头带免责声明，并按全员年龄段拦截禁词（含儿童青少年禁谈体重/热量/减肥等）。
-          </p>
-          <label class="field">
-            <span>菜单标题</span>
-            <input type="text" required value={menuTitle} onInput={(e) => setMenuTitle((e.target as HTMLInputElement).value)} />
-          </label>
-          <label class="field">
-            <span>菜单与采购清单正文</span>
-            <textarea value={menuMd} onInput={(e) => setMenuMd((e.target as HTMLTextAreaElement).value)} required />
-          </label>
-          <div class="muted">第一次存菜单之前，{profile.age === "a06" ? "监护人" : profile.age === "a13" ? "监护人和本人" : "本人"}要各自看完并确认「菜单的安全须知」。网页入口在「家庭与档案」。{profile.age === "a13" && "本人也可以在绑定手机的「设置」里看菜单须知。"}</div>
-          <button class="btn primary" type="submit" disabled={busy}>
-            {busy ? "校验保存中..." : "校验红线并保存菜单"}
-          </button>
-        </form>
-
-        <div class="card">
-          <h2 class="h2">已保存的全家菜单（{menus.length}）</h2>
-          {!menus.length ? (
-            <p class="muted">暂无已保存菜单。可在左侧编辑，或打开「养夏助手」选用「全家排菜单」模式辅助生成。</p>
-          ) : (
-            <div class="stack" style={{ maxHeight: "360px", overflowY: "auto" }}>
-              {menus.map((m) => (
-                <div class="card-soft" key={m.id}>
-                  <div class="row-between">
-                    <strong>{m.title}</strong>
-                    <span class="tag">{String(m.updatedAt).slice(0, 10)}</span>
-                  </div>
-                  <MarkdownView content={m.contentMd} />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+  return <section class="card" style={{minWidth:0}}>
+    <div class="row-between">
+      <div>
+        <h2 class="h2">计划模板原文（只读 · 版本 {meta?.version ?? "-"}）</h2>
+        <div class="muted">含家长版、热身和放松、附册、官方食养指南与全家餐饮模板。</div>
       </div>
-    </>
-  );
+      <select aria-label="选择模板" style={{width:"100%",maxWidth:"340px"}} value={selected}
+        onChange={e => { setContent(""); setSelected(e.currentTarget.value); }}>
+        {meta?.docs.map(name => <option key={name}>{name}</option>)}
+      </select>
+    </div>
+    {error && <div role="alert" class="banner danger">{error}</div>}
+    <div style={{maxHeight:"620px",overflow:"auto"}}>
+      {content && <MarkdownView content={content} />}
+    </div>
+  </section>;
+}
+
+function description(d: SavedDoc) {
+  const week = d.segment && d.week ? `第 ${d.segment} 段第 ${d.week} 周` : "";
+  return [d.title,week,d.weekStart,new Date(d.updatedAt).toLocaleString()].filter(Boolean).join(" · ");
+}
+
+function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:Navigate}) {
+  const path = `/api/profiles/${profile.id}/documents`;
+  const [library,setLibrary] = useState<Library | null>(null);
+  const [kind,setKind] = useState<Kind>("plan");
+  const [selected,setSelected] = useState("");
+  const [edit,setEdit] = useState<Editable>("menu");
+  const [drafts,setDrafts] = useState({menu:{title:"第1周",body:""},monthly_summary:{title:"",body:""}});
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState("");
+  const [notice,setNotice] = useState("");
+  const draft = drafts[edit];
+  const title = draft.title.trim().replace(/[/\\]+/g,"-");
+  const body = draft.body.trim().replace(new RegExp("^" + DECLARATION_TEXT + "[。]?\\s*"),"").trim();
+  const docs = (library?.documents ?? []).filter(d => d.docType === kind);
+  const current = docs.find(d => d.id === selected) ?? docs[0];
+  const matches = (library?.documents ?? []).filter(d => d.docType === edit && d.title === title);
+  const members = library?.household ?? [];
+  const needsMembers = !!library?.householdNeedsReview || !members.includes(profile.age ?? "");
+  const canSave = !!library?.version && !!title && !!body && !busy && (edit !== "menu" || !needsMembers);
+
+  async function load() {
+    setBusy(true);
+    setError("");
+    try { setLibrary(await apiRequest<Library>(path)); }
+    catch (e) { setLibrary(null); setError(formatApiError(e)); }
+    finally { setBusy(false); }
+  }
+  // 整个组件按档案重建。切换成员后，旧请求只能更新已卸载的组件。
+  useEffect(() => { void load(); }, [path]);
+
+  async function save(e:Event) {
+    e.preventDefault();
+    if (!canSave || !library) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<{id:string}>(path,{method:"POST",body:{
+        expectedVersion:library.version,docType:edit,title,contentMd:DECLARATION_TEXT + "\n\n" + body,
+      }});
+      setNotice(`已保存${names[edit]}「${title}」。原有资料保留。`);
+      setKind(edit);
+      setSelected(saved.id);
+      setDrafts({...drafts,[edit]:{title:"",body:""}});
+      await load();
+    } catch (err) { setError(formatApiError(err)); }
+    finally { setBusy(false); }
+  }
+
+  return <>
+    <div class="row-between">
+      <h2 class="h2">{profile.code} 的资料</h2>
+      <button class="btn small" disabled={busy} onClick={() => void load()}>刷新资料，保留草稿</button>
+      <button class="btn small" onClick={() => onNavigate("assess")}>去评估与周复盘</button>
+    </div>
+    {error && <div class="banner danger" role="alert" style={{whiteSpace:"pre-wrap"}}>{error}</div>}
+    {notice && <div class="banner ok" role="status">{notice}</div>}
+    <div class={profile.canManage ? "grid-2" : "stack"}>
+      <section class="card" style={{minWidth:0,overflowWrap:"anywhere"}}>
+        <h2 class="h2">已保存资料（只读）</h2>
+        <div class="pills" role="group" aria-label="浏览资料">
+          {(Object.keys(names) as Kind[]).filter(k => profile.canManage || k === "plan").map(k =>
+            <button key={k} class="pill" aria-pressed={kind === k} onClick={() => {setKind(k);setSelected("");}}>{names[k]}</button>)}
+        </div>
+        {current ? <>
+          <label class="field">
+            <span>选择{names[kind]}（共 {docs.length} 份）</span>
+            <select style={{maxWidth:"100%"}} value={current.id} onChange={e => setSelected(e.currentTarget.value)}>
+              {docs.map((d,i) => <option key={d.id} value={d.id}>{i+1}. {description(d)}</option>)}
+            </select>
+          </label>
+          <strong>{description(current)}</strong>
+          {current.currentPlan ? <span class="tag">适用的本周计划单</span> :
+            <p class="muted">{current.readonlyLegacy || current.archivedSegment != null ? "已归档或来自旧版。":"保存时的原文。"}
+              使用前请按当前档案、家庭人数和最新规则核对。历史计划不能直接用来开练。</p>}
+          <div key={current.id} style={{maxHeight:"520px",overflow:"auto"}}>
+            <MarkdownView content={current.contentMd} />
+          </div>
+        </> : <p class="muted">{library ? `暂无${names[kind]}。` : "资料尚未载入。"}</p>}
+        {kind === "plan" && <button class="btn small" onClick={() => onNavigate("schedule")}>到排课中心查看本周安排</button>}
+      </section>
+
+      {profile.canManage && !profile.withdrawRequestedAt && !profile.adultPending && <form class="card" style={{minWidth:0}} onSubmit={save}>
+        <h2 class="h2">{edit === "menu" ? "保存全家一周菜单" : "写月度总结"}（{profile.code}）</h2>
+        <div class="pills" role="group" aria-label="新写资料">
+          {(["menu","monthly_summary"] as const).map(k => <button type="button" key={k} class="pill" disabled={busy && !!library}
+            aria-pressed={edit === k} onClick={() => {setEdit(k);setError("");setNotice("");}}>写{names[k]}</button>)}
+        </div>
+        {edit === "menu" && <>
+          {library && <p>{needsMembers ? "保存菜单前，请先补齐并核对一起吃饭的人数，含本人。" :
+            `含本人共 ${members.length} 人（${householdLabel(members)}）。`}</p>}
+          <p class="muted">首次保存前请按档案角色分别确认菜单的安全须知。标题和正文按全家年龄段检查。</p>
+          <button class="btn small" type="button" onClick={() => onNavigate("profiles")}>去家庭与档案核对人数和告知</button>
+        </>}
+        <label class="field">
+          <span>{names[edit]}标题</span>
+          <input required maxLength={80} disabled={busy && !!library} value={draft.title}
+            onInput={e => setDrafts({...drafts,[edit]:{...draft,title:e.currentTarget.value}})} />
+        </label>
+        <label class="field">
+          <span>{edit === "menu" ? "菜单与采购清单正文" : "月度总结正文"}</span>
+          <textarea required rows={8} disabled={busy && !!library} value={draft.body}
+            onInput={e => setDrafts({...drafts,[edit]:{...draft,body:e.currentTarget.value}})} />
+        </label>
+        <div class="muted">保存时在开头加上“{DECLARATION_TEXT}”。切换档案或离开本页会清空未保存的草稿。</div>
+        {matches.length > 0 && <p role="status">同名{names[edit]}已有 {matches.length} 份。全部保留，本次另存一份。</p>}
+        <button class="btn primary" disabled={!canSave} type="submit">
+          {busy ? "请稍候" : (matches.length ? "另存同名" : "检查并保存") + names[edit]}
+        </button>
+      </form>}
+    </div>
+  </>;
 }

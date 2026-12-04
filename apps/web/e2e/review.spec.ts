@@ -78,8 +78,27 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await page.getByLabel(/散步：这一周达标几天/).fill("3");
     await page.getByLabel(/冥想：这一周达标几天/).fill("0");
     await expect(page.getByLabel("写给自己看的几句：这一周怎么样、下周注意什么")).toHaveValue(/^未经专业审核，不是医学建议/);
+    // 先保存再推进，原文和自填次数必须保留。调低时先展示前后值，再另行确认。
+    const note = page.locator("#rv-md");
+    const text = await note.inputValue() + "\n本周按实际记录核对";
+    await note.fill(text);
+    await page.getByLabel("这一周练了几次").fill("2");
+    await page.getByRole("button", { name: /暂不安排下一周/ }).click();
     await page.getByRole("button", { name: "保存复盘" }).click();
+    await expect(page.getByText(/已回填第 1 版/)).toBeVisible();
+    await expect(note).toHaveValue(text);
+    await expect(page.getByLabel(/散步：这一周达标几天/)).toHaveValue("3");
+    await expect(page.getByLabel("这一周练了几次")).toHaveValue("2");
+    await page.getByLabel("这一周练了几次").fill("1");
+    await page.getByRole("button", { name: /第 1 周重来一次/ }).click();
+    await page.getByRole("button", { name: "保存复盘" }).click();
+    await expect(page.getByText("训练次数从2改为1")).toBeVisible();
+    await page.getByRole("button", { name: "确认更正并保存" }).click();
     await expect(page.getByText(/已保存第 1 周复盘，第 1 周重来一次/)).toBeVisible();
+    await page.getByLabel("核对哪一周").selectOption("2026-11-02");
+    await expect(page.getByText(/已回填第 2 版/)).toBeVisible();
+    await expect(note).toHaveValue(text);
+    await page.getByLabel("核对哪一周").selectOption("2026-11-09");
 
     // 个人进度：有不适时往上加的规则灰掉；写一条不合规则的被拒（报错是人话），再写一条合规则的
     const firstChange = page.getByRole("row", { name: /徒手深蹲/ }).getByRole("button", { name: "改" });
@@ -215,7 +234,7 @@ test("旧档补筛没有默认答案，其他运动只进周汇总，按成品�
     await save.click();
     await expect(save).toHaveCount(0);
     const status = await page.evaluate(async ({ profileId, schema }) => (await fetch("/api/mobile/day-events", {
-      method: "POST", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1", "X-YangXia-Client": "android/3", "X-YangXia-Course": "2" },
+      method: "POST", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1", "X-YangXia-Client": "android/3", "X-YangXia-Course": "3" },
       body: JSON.stringify({
         profileId, event: {
           schema, id: "swim", date: "2026-11-02",

@@ -286,6 +286,9 @@ describe("网页补充开段", () => {
     expect((await post({ kind: "dietByPro", date: day(28), pro: true })).status).toBe(409);
     expect((await post({ kind: "dietByPro", date: day(28), pro: true }, state.version + 1)).status).toBe(200);
     const p = (await (await call(base)).json()).profile;
+    expect((await post({ kind: "cardioClear", date: day(29) }, state.version + 2)).status).toBe(422);
+    expect((await post({ kind: "cardioClear", date: day(27) }, state.version + 2)).status).toBe(200);
+    expect((await (await call(url)).json()).latest).toMatchObject({ cardioClear: { date: day(27) }, weightClear: { date: day(28) } });
     expect(p.weightClear).toEqual([{ date: day(28) }]);
     expect(p.dietByPro).toEqual([{ date: day(28), pro: true }]);
   });
@@ -533,30 +536,50 @@ it.each([1, 4])("稳定期第 %i 周满四十，先补开工前提，不改版�
   expect((await (await call(base + "/next-segment")).json()).status).toBe("notFinished");
 });
 
-it("满六十五岁不等段末，医生同意后在家人陪同下评估。转稳定期后可按同意范围加减项", async () => {
+it.each([[1, false], [4, false], [4, true], [12, false]] as const)("满六十五岁时在第 %i 周，已有末评 %s，停旧课并按长者条件跨龄", async (weeks, assessed) => {
   const env = await setup(); srv = env.s;
   const { call, s, relogin } = env, manifest = s.ctx.templates.current().manifest;
-  const old = "40-64岁-居家版", start = day(22), today = day(29);
+  const stable = weeks === 12;
+  const old = "40-64岁-居家版" + (stable ? "（稳定期）" : "");
+  const start = day(29 - 7 * weeks), today = day(29);
   s.setNow(new Date(start + "T03:00Z")); await relogin();
   const p = makeA18HomeProfile(manifest, "跨龄甲", {
     age: "a40", stage: "40–64 岁", birth: "1961-12", product: old, startDate: start,
-    segments: [{ n: 1, type: "标准", week: 1, start, product: old }], screening: screeningAllNo(manifest, "a40", start)
+    ...(stable ? { focus: { areas: ["训练"] } } : {}),
+    body: "记",
+    segments: [{ n: 1, type: "标准", week: 1, start, product: old, ...(stable ? { phase: "稳定" } : {}) }], screening: screeningAllNo(manifest, "a40", start)
   });
   const created = await call("/api/profiles", "POST", {
     profile: p, initialAssessment: {
       schema: ASSESS_FORMAT, kind: "入门", date: start, base: 2,
-      prereqs: { bpOk: true, checkup: true }, tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {}
+      body: { height: 175, weight: 70, waist: 80 },
+      prereqs: { bpOk: true, checkup: true }, tests: [{ id: "pushup-test", level: 3, value: 10 }], conclusion: {}
     }
   });
   expect(created.status, await created.clone().text()).toBe(201);
   const id = (await created.json()).id, base = "/api/profiles/" + id;
   async function review(startDate: string, week: number, senior = false) {
     const rf = (await (await call(base + "/reviews/form", "POST", { symptoms: false })).json()).form;
-    const reviewJson = buildReviewRecord(rf, fill(rf, { trainings: 3, symptoms: false, ...(senior ? { falls: 0, nearFalls: 0, dizzy: 0 } : {}) }));
-    const r = await call(base + "/reviews", "POST", { startDate, week, reviewJson, reviewMd: DECLARATION + "\n\n本周", ...(senior && week < 4 ? { next: "advance" } : {}) });
+    const reviewJson = buildReviewRecord(rf, fill(rf, { trainings: weeks === 4 ? 1 : 3, symptoms: false, ...(senior ? { falls: 0, nearFalls: 0, dizzy: 0 } : {}) }));
+    const r = await call(base + "/reviews", "POST", { startDate, week, reviewJson, reviewMd: DECLARATION + "\n\n本周", ...(week < (senior ? 4 : weeks) ? { next: "advance" } : {}) });
     expect(r.status, await r.clone().text()).toBe(201);
   }
-  s.setNow(new Date(today + "T03:00Z")); await relogin(); await review(start, 1);
+  for (let week = 1; week <= weeks; week++) {
+    const offset = 29 - 7 * (weeks - week);
+    s.setNow(new Date(day(assessed && week === weeks ? offset - 1 : offset) + "T03:00Z")); await relogin();
+    await review(day(offset - 7), week);
+  }
+  if (assessed) {
+    const { form } = await (await call(base + "/assessments/form?kind=段末")).json();
+    const record = buildAssessmentRecord(form, fill(form, {
+      "tests.pushup-test.level": 3, "tests.pushup-test.value": 10, "body.weight": 70, "body.waist": 80,
+    }), day(28));
+    const saved = await call(base + "/assessments", "POST", { record });
+    expect(saved.status, await saved.clone().text()).toBe(201);
+    s.setNow(new Date(today + "T03:00Z"));
+  }
+  expect((await call(base + "/assessments/form?kind=" + (stable ? "周期末" : "段末"))).status).toBe(422);
+  expect((await call(base + "/courses/publish", "POST", { week: weeks, day: "A" })).ok).toBe(false);
   const url = base + "/change-plan", product = "65岁以上-椅子辅助版";
   let state = await (await call(url + "?product=" + product)).json();
   for (let i = 0; state.need && i < 2; i++) {
@@ -581,6 +604,10 @@ it("满六十五岁不等段末，医生同意后在家人陪同下评估。转�
   expect((await call(url, "POST", { ...draft, values: { ...values, companion: false }, commit: true })).ok).toBe(false);
   const done = await call(url, "POST", { ...draft, values, commit: true });
   expect(done.status, await done.clone().text()).toBe(200);
+  const switched = (await (await call(base)).json()).profile;
+  expect(switched.segments.at(-1)).toMatchObject({ n: 2, week: 1, product, type: weeks === 4 ? "减量" : "标准" });
+  expect(switched.body).toBe("不记");
+  if (weeks !== 1) return;
   s.setNow(new Date(day(35) + "T03:00Z")); await relogin();
   await passTrainingWeek(s, env.cookie(), id, today, 2, { companion: true });
   for (let week = 1; week <= 4; ++week) {

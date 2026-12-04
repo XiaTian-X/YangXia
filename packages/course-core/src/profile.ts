@@ -1,5 +1,6 @@
 // 个人档案 yangxia.profile/1 和练习记录 yangxia.session/1 的结构校验（和 contracts/*.schema.json 对应），
 // 以及 agent 写进档案目录的文字（周复盘、菜单）的红线检查。
+import { PLAYBACK_HASH } from "./offline.ts";
 import { validateAssessFields } from "./assess.ts";
 import { isValidTimeZone, resolveTimeZone } from "./date.ts";
 import { FEELS, validateProgressShape, validateSegments } from "./progress.ts";
@@ -89,6 +90,8 @@ export function validateSession(raw: unknown): Issue[] {
     if (raw.course.name.length < 1 || raw.course.name.length > 60) err("course.name", "课程名要 1–60 个字");
     // 半量周、轮换计数、周次都读 source：和课程格式一样逐项查，不许多余的项
     out.push(...sourceIssues(raw.course.source, "course.source"));
+    const hash = raw.course.playbackHash;
+    if (hash !== undefined && (typeof hash !== "string" || !PLAYBACK_HASH.test(hash))) err("course.playbackHash", "开播内容摘要格式不对");
   }
   if (typeof raw.startedAt !== "string" || Number.isNaN(Date.parse(raw.startedAt))) err("startedAt", "startedAt 要是时间");
   if (raw.endedAt !== undefined) {
@@ -111,7 +114,7 @@ export function validateSession(raw: unknown): Issue[] {
   });
   if (!["轻松", "正好", "吃力"].includes(raw.feeling)) err("feeling", "feeling 只能是 轻松 / 正好 / 吃力");
   if (raw.edited !== undefined && typeof raw.edited !== "boolean") err("edited", "edited 只能是 true / false");
-  else if (raw.edited) out.push({ level: "warning", path: "edited", message: "练的课程在编排器里手动改过，和成品原文可能不一致：周复盘按成品规则判断，不按这份记录加量" });
+  else if (raw.edited) out.push({ level: "warning", path: "edited", message: "课程已调整或无法核实原处方，周复盘不按这份记录加量" });
   const s = raw.symptoms;
   if (!isObj(s) || typeof s.pain !== "boolean" || typeof s.dizzy !== "boolean" || typeof s.chest !== "boolean") {
     err("symptoms", "symptoms 要有 pain、dizzy、chest（true / false）");
@@ -124,9 +127,10 @@ export function validateSession(raw: unknown): Issue[] {
 /** 所有生成的计划都要带的声明（目前没有专业人员审核，v4 方案第十一节第 6 条）。agent 写的计划、菜单、复盘开头写这一行。 */
 export const DECLARATION = "> 本计划由养夏计划模板生成，未经专业审核，不是医学建议，不能替代医生的判断。";
 
-/** 计划、菜单、复盘里有没有声明（"未经专业审核"和"不是医学建议"都要有）。 */
+/** 声明须单独成行。兼容旧文件最前面的一个 Markdown 标题。 */
 export function checkDeclaration(name: string, text: string): Issue[] {
-  if (text.includes("未经专业审核") && text.includes("不是医学建议")) return [];
+  const opening = text.trimStart().replace(/^#{1,6}[ \t]+[^\r\n]*\r?\n/, "").trimStart().split(/\r?\n/, 1)[0].trim();
+  if (/^(?:>[ \t]*)?(?:本计划由养夏计划模板生成，)?未经专业审核，不是医学建议，不能替代医生的判断。?$/.test(opening)) return [];
   return [{ level: "error", path: name, message: `开头要写声明（目前没有专业人员审核）：${DECLARATION}` }];
 }
 

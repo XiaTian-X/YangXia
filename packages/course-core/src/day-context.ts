@@ -1,9 +1,24 @@
 // 计划单、排课预览和发布采用同一份档案、时区、轮换及加项依据。
-import type { AssessContext } from "./assess.ts";
+import { severeObese } from "./goals.ts";
+import { type AssessContext, cardioMode, cardioText, productInfo } from "./assess.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import { coursePartOf, currentSegment, trainingCount } from "./plan.ts";
 import { currentAddOns } from "./senior.ts";
 import { trainingExportFor } from "./training.ts";
+
+export function weeklyCardio(ctx: AssessContext, week: number, offline = false): string | undefined {
+  const seg = currentSegment(ctx.profile);
+  if (!seg) return;
+  const info = productInfo(ctx.manifest, seg.product);
+  const start = ctx.profile.segments.filter((s: { n: number; week: number }) => s.n === seg.n && s.week === week).at(-1)?.start;
+  if (!info || typeof start !== "string") return;
+  const mode = cardioMode(ctx.rules, ctx.profile, info, seg.n, week, ctx.reviewData, {
+    severe: severeObese(ctx, start, info.code),
+  });
+  // 离线包只交付当周安排，不携带推导时用到的个人条件。
+  if (mode) return cardioText(offline ? { ...mode, why: "照当周核定安排" } : mode) + (mode.duration ? "" : mode.interval && mode.mode === "稳态"
+    ? "。只看成品的稳态安排，不套用间歇轮数。时长拿不准先核对" : "。时长照成品这一周的写法");
+}
 
 export function dayContext(ctx: AssessContext, week: number, day: string) {
   const seg = currentSegment(ctx.profile)!;
@@ -35,5 +50,5 @@ export function dayContext(ctx: AssessContext, week: number, day: string) {
   }
   const wkStart = ctx.profile.segments.filter((s: { n: number; week: number }) => s.n === seg.n && s.week === week).at(-1)?.start;
   const addOns = typeof wkStart === "string" ? currentAddOns(ctx, wkStart) : undefined;
-  return { sessionsDone, lastRotation, addOns, training: trainingExportFor(ctx, week) };
+  return { sessionsDone, lastRotation, addOns, cardioAdvice: weeklyCardio(ctx, week), training: trainingExportFor(ctx, week) };
 }

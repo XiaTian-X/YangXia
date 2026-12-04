@@ -1,5 +1,6 @@
 // 课程格式的结构校验，和 contracts/course.schema.json 一一对应（报中文错误，不悄悄改值）。
 // 两边是否一致由 test/conformance.test.ts 用 contracts/fixtures/ 里的样例核对。
+import { OFFLINE_ID } from "./offline.ts";
 import { COURSE_VARIANTS } from "./day.ts";
 import { SAFETY_SETTINGS, SETTING_CHECKS } from "./settings.ts";
 import type { Course, Issue } from "./types.ts";
@@ -32,7 +33,7 @@ const LOOKS: Record<string, (v: unknown) => boolean> = Object.fromEntries(
 );
 
 /** 课程出处 source 认得的项（课程格式和练习记录都用；加字段时 course.schema.json、两个校验函数一起改）。 */
-export const SOURCE_KEYS = ["product", "templates", "week", "day", "plan", "segment", "type", "phase", "picks", "half", "variant"] as const;
+export const SOURCE_KEYS = ["offlineId", "product", "templates", "week", "day", "plan", "segment", "type", "phase", "picks", "half", "variant"] as const;
 
 /** 课程出处 source 的写法（validateCourse 和 validateSession 共用，和 course.schema.json 的 source 一一对应）。 */
 export function sourceIssues(src: unknown, path: string): Issue[] {
@@ -42,6 +43,7 @@ export function sourceIssues(src: unknown, path: string): Issue[] {
     err("", "缺少 source（出自哪份成品、第几周）");
     return out;
   }
+  if (src.offlineId !== undefined && (typeof src.offlineId !== "string" || !OFFLINE_ID.test(src.offlineId))) err("offlineId", "离线导出编号格式不对");
   if (typeof src.product !== "string" || !src.product) err("product", "缺少成品名");
   if (src.phase === "稳定" ? !isInt(src.week, 1, 12) : !isInt(src.week, 1, 4)) err("week", "week 要是 1–4 的整数（稳定期 1–12）");
   if (src.day !== undefined && (typeof src.day !== "string" || src.day.length > 20)) err("day", "day 最多 20 个字");
@@ -84,12 +86,18 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
     err("", "课程必须是一个 JSON 对象");
     return { course: null, issues };
   }
+  if (raw.edited !== undefined && raw.edited !== true) err("edited", "调整标记只能写 true");
   if (raw.schema !== "yangxia.course/1") err("schema", '格式标识要写 "yangxia.course/1"');
   if (typeof raw.id !== "string" || !/^c_[a-z0-9]{6,40}$/.test(raw.id)) err("id", "id 要以 c_ 开头，后面 6–40 个小写字母或数字");
   if (typeof raw.name !== "string" || raw.name.length < 1 || raw.name.length > 60) err("name", "name 要 1–60 个字");
   if (!AGES.includes(raw.age as string)) err("age", `age 只能是 ${AGES.join(" / ")}（6–12 岁版和全家餐饮没有训练，不导出课程）`);
   const src = raw.source;
   issues.push(...sourceIssues(src, "source"));
+  if (raw.offlineFollow !== undefined && (!isObj(src) || !src.offlineId || !Array.isArray(raw.offlineFollow) ||
+      raw.offlineFollow.some(f => !isObj(f) || !isInt(f.at, 0, Number.MAX_SAFE_INTEGER) ||
+        !isText(f.name, 200) || !isText(f.reason, 2000) || Object.keys(f).some(k => !["at", "name", "reason"].includes(k))))) {
+    err("offlineFollow", "离线文字项须随导出编号保存，写明顺序、名称和做法");
+  }
   if (raw.presentation !== undefined && !isObj(raw.presentation)) err("presentation", "presentation 要是对象");
   else if (isObj(raw.presentation) && raw.presentation.sequencer !== undefined) {
     if (!isObj(raw.presentation.sequencer)) err("presentation.sequencer", "presentation.sequencer 要是对象");
@@ -102,6 +110,23 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
       if (co.floor !== undefined && co.floor !== "pluck") err("coaching.floor", 'floor 只能是 "pluck"（领完以后至少响提示音）');
       if (co.timedFloor !== undefined && co.timedFloor !== "pluck") err("coaching.timedFloor", 'timedFloor 只能是 "pluck"（按秒数的动作领完以后至少响提示音）');
       if (co.training !== undefined && co.training !== true) err("coaching.training", "training 只能是 true（这节课带培训期的内容）");
+      if (co.seniorGuide !== undefined && (raw.age !== "a65" || !isObj(co.seniorGuide) ||
+          typeof co.seniorGuide.soloAllowed !== "boolean" ||
+          Object.keys(co.seniorGuide).some(k => k !== "soloAllowed" && k !== "balance") ||
+          (co.seniorGuide.balance !== undefined && (!Array.isArray(co.seniorGuide.balance) ||
+            co.seniorGuide.balance.length > 5 || !co.seniorGuide.balance.every(x => isText(x, 300)))))) {
+        err("coaching.seniorGuide", "长者陪护要求不完整");
+      }
+      if (co.manualStand !== undefined) {
+        const m = co.manualStand;
+        if (raw.age !== "a65" || !co.seniorGuide || (co.training && (!co.breathing || !co.explain)) || !isObj(m) || m.exercise !== "a65-01-sit-to-stand" ||
+            !isText(m.name, 40) || !isInt(m.down, 2, 3) || !isInt(m.sets, 1, 10) ||
+            !isInt(m.reps, 1, 60) || !isInt(m.rest, 0, 300) || !isObj(m.cues) ||
+            !validCues(m.cues) || !m.cues.breath || !validQuotes(m.quote) ||
+            Object.keys(m).some(k => !["exercise", "name", "sets", "reps", "rest", "down", "cues", "quote"].includes(k))) {
+          err("coaching.manualStand", "坐站起须有陪护要求、组次、休息、坐下节奏、呼吸要领和出处");
+        }
+      }
       if (co.manualAlternate !== undefined) {
         const m = co.manualAlternate;
         const n = Array.isArray(raw.blocks) ? raw.blocks.reduce((total, b) => total + (Array.isArray(b?.items) ? b.items.length : 0), 0) : 0;

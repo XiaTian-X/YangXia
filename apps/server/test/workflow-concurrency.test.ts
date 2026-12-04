@@ -501,3 +501,58 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     expect(pubW2.id).toBeTruthy();
   });
 });
+
+describe("家庭人数、声明和资料版本", () => {
+  it("核对同龄人数后才能写菜单，标题同样受限，同名保留原件，切换人数后转历史", async () => {
+    const s = srv = await createTestServer({ now: new Date("2026-11-02T03:00:00Z") });
+    const cookie = await setupAdmin(s);
+    const request = (path: string, method = "GET", body?: unknown) => s.req("/api/profiles" + path, {
+      method, cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const profile = makeA18HomeProfile(s.ctx.templates.current().manifest, "文档甲");
+    const created = await request("", "POST", { profile, initialAssessment: {
+      schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0,
+      tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {},
+    } });
+    expect(created.status).toBe(201);
+    const id = (await created.json()).id;
+    const db = s.ctx.getDb();
+    const docs = "/" + id + "/documents";
+    const list = async () => (await request(docs)).json();
+    const members = ["a18", "a18", "a13"];
+    const patch = (household: string[]) => request("/" + id, "PATCH", { patch: { household } });
+    const save = (title: string, contentMd: string, docType = "menu", expectedVersion?: number) =>
+      request(docs, "POST", { docType, title, contentMd, expectedVersion });
+    const text = DECLARATION + "\n原稿";
+    expect((await patch(["a13"])).status).toBe(422);
+    expect((await patch(members)).ok).toBe(true);
+    db.prepare("UPDATE profiles SET profile_json=json_set(profile_json,'$.householdNeedsReview',json('true')) WHERE id=?").run(id);
+    expect((await list()).householdNeedsReview).toBe(true);
+    expect((await save("周一", text)).status).toBe(422);
+    expect((await patch(members)).ok).toBe(true);
+    const old = await list();
+    expect(old.household).toEqual(members);
+    expect(old.householdNeedsReview).toBe(false);
+    expect((await save("减肥", text)).status).toBe(422);
+    expect((await save("周一", "正文\n" + text)).status).toBe(422);
+    for (const kind of ["menu", "monthly_summary"]) {
+      expect((await save("周一", text, kind)).status).toBe(201);
+      expect((await save("周一", text, kind, old.version)).status).toBe(409);
+      expect((await save("周一", DECLARATION + "\n新稿", kind)).status).toBe(201);
+      const rows = (await list()).documents.filter((d: any) => d.docType === kind);
+      expect(rows).toHaveLength(2);
+      expect(rows.find((d: any) => d.readonlyLegacy)?.contentMd).toBe(text);
+    }
+    expect((await patch(["a18"])).ok).toBe(true);
+    expect((await list()).documents.filter((d: any) => d.docType === "menu" && !d.readonlyLegacy)).toHaveLength(0);
+    const generate = () => request("/" + id + "/plan-sheet", "POST", {});
+    expect((await generate()).status).toBe(201);
+    db.prepare("UPDATE documents SET week_start=NULL,readonly_legacy=1,content_md='迁入原稿' WHERE profile_id=? AND doc_type='plan'").run(id);
+    expect((await generate()).status).toBe(201);
+    const plans = (await list()).documents.filter((d: any) => d.docType === "plan");
+    expect(plans).toHaveLength(2);
+    expect(plans.find((d: any) => !d.currentPlan)?.contentMd).toBe("迁入原稿");
+    expect(plans.find((d: any) => d.currentPlan)?.contentMd).toMatch(/^> 本计划/);
+  });
+});

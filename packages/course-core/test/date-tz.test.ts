@@ -144,12 +144,12 @@ describe("跨时区业务规则：模拟 UTC 服务器服务北京时间（Asia/
     const bundle = { profile, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] };
     const realCid = courseIdFor("18-39岁-纯徒手版", 1, "标准", 1, "A", false);
     const s1Accepted = { ...s1, course: { ...s1.course, id: realCid } };
-    const okImport = prepareSessionImport(bundle, s1Accepted, { now: new Date("2026-11-02T00:00:00Z") });
+    const okImport = prepareSessionImport(bundle, s1Accepted, { hosted: true, now: new Date("2026-11-02T00:00:00Z") });
     expect(okImport.status).toBe("accepted");
     expect(okImport.suggestedName).toBe("打卡/养夏_练习记录_2026-11-02_0030.json");
     // 错误 course.id 必被拒绝
     const s1Bad = { ...s1, course: { ...s1.course, id: "c_0" } };
-    expect(prepareSessionImport(bundle, s1Bad, { now: new Date("2026-11-02T00:00:00Z") }).status).toBe("rejected");
+    expect(prepareSessionImport(bundle, s1Bad, { hosted: true, now: new Date("2026-11-02T00:00:00Z") }).status).toBe("rejected");
   });
 
   it("checkProgressLog 在跨时区下正确判定 sickToday 与 退回 规则", () => {

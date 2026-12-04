@@ -73,30 +73,63 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await expect(page.getByText(/已发布跟练课程/)).toBeVisible();
     await expect(page.getByText("当前可跟练课程（1）")).toBeVisible();
 
-    // 5. 饮食与模板阅读：先在档案设置里记下家里一起吃饭的人（菜单按每个人的红线检查），再存菜单 + 红线拦截
-    await page.getByRole("button", { name: "家庭与档案" }).click();
-    const household = page.getByRole("group", { name: "家里一起吃饭的还有谁" });
-    await household.getByRole("button", { name: "18–39 岁" }).click();
-    await household.getByRole("button", { name: "6–12 岁" }).click();
+    // 5. 从排课查看历史。家庭人数须含本人，保留同龄多人。
+    await page.getByRole("button",{name:"查看历史计划和资料"}).click();
+    await expect(page.getByText("适用的本周计划单")).toBeVisible();
+    await expect(page.getByText(/请先补齐并核对一起吃饭的人数/)).toBeVisible();
+    await page.getByRole("button", {name:"去家庭与档案核对人数和告知"}).click();
+    const household = page.getByRole("group", { name: "一起吃饭的人数（含本人）" });
+    await household.getByLabel("6–12 岁").fill("1");
+    const verify = page.getByLabel(/已核对各年龄段人数/);
+    await expect(verify).toBeDisabled();
+    await household.getByLabel(/18–39 岁/).fill("2");
+    await verify.check();
     await page.getByRole("button", { name: "保存设置" }).click();
     await expect(page.getByText("档案设置已保存")).toBeVisible();
-    // 没看菜单的安全须知：存不了；在确认里看完再存
+    await expect(household.getByLabel(/18–39 岁/)).toHaveValue("2");
     await page.getByRole("button", { name: "饮食与模板" }).click();
-    await page.getByRole("button", { name: "校验红线并保存菜单" }).click();
+    await expect(page.getByText(/含本人共 3 人/)).toBeVisible();
+    const menu = page.getByLabel("菜单与采购清单正文");
+    const save = page.getByRole("button", { name: "检查并保存菜单" });
+    await menu.fill("第一份合成菜单");
+    await save.click();
     await expect(page.getByRole("alert")).toContainText("本人还没确认「菜单的安全须知」");
-    await page.getByRole("button", { name: "家庭与档案" }).click();
+    await page.getByRole("button", { name: "家庭与档案", exact:true }).click();
     await page.locator('[data-consent="风险告知-本人-菜单"]').getByRole("button", { name: "看完、确认" }).click();
     await readNotice(page, /菜单的安全须知全文/);
     await page.getByRole("button", { name: "确认", exact: true }).click();
     await expect(page.locator('[data-consent="风险告知-本人-菜单"]')).toContainText("齐了");
     await page.getByRole("button", { name: "饮食与模板" }).click();
-    await page.getByRole("button", { name: "校验红线并保存菜单" }).click();
-    await expect(page.getByText(/已通过免责声明与全家安全红线校验/)).toBeVisible();
+    await menu.fill("第一份合成菜单");
+    await save.click();
+    await expect(page.getByText(/已保存菜单「第1周」/)).toBeVisible();
+    await page.getByLabel("菜单标题").fill("第1周");
+    await menu.fill("第二份合成菜单");
+    await expect(page.getByText(/同名菜单已有 1 份/)).toBeVisible();
+    await page.getByRole("button",{name:"另存同名菜单"}).click();
+    await expect(page.getByText("第二份合成菜单",{exact:true})).toBeVisible();
+    const history = page.getByLabel("选择菜单（共 2 份）");
+    const old = history.locator("option");
+    const chosen = await history.inputValue();
+    const ids = await old.evaluateAll(opts => opts.map(o => (o as HTMLOptionElement).value));
+    await history.selectOption(ids.find(id => id !== chosen)!);
+    await expect(page.getByText("第一份合成菜单",{exact:true})).toBeVisible();
+    await expect(page.getByText(/已归档或来自旧版/)).toBeVisible();
 
-    // 触发儿童青少年热量/减肥红线拦截
-    await page.locator("textarea").fill("未经专业审核，不是医学建议，不能替代医生的判断\n\n每天控制 1200 千卡减肥");
-    await page.getByRole("button", { name: "校验红线并保存菜单" }).click();
+    // 菜单标题和正文均须按全家核对。月度总结与菜单分开保存。
+    await page.getByLabel("菜单标题").fill("每天控制 1200 千卡减肥");
+    await menu.fill("标题检查");
+    await save.click();
     await expect(page.getByRole("alert")).toBeVisible();
+    await page.getByLabel("菜单标题").fill("第二周");
+    await menu.fill("每天控制 1200 千卡减肥");
+    await save.click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    await page.getByRole("button",{name:"写月度总结"}).click();
+    await page.getByLabel("月度总结标题").fill("十一月");
+    await page.getByLabel("月度总结正文").fill("本月作息记录");
+    await page.getByRole("button",{name:"检查并保存月度总结"}).click();
+    await expect(page.getByText("本月作息记录",{exact:true})).toBeVisible();
 
     // 6. 养夏助手：SSE 流式输出 + 高危两阶段确认卡
     await page.getByRole("button", { name: "养夏助手" }).click();

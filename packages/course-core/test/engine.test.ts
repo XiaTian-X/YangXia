@@ -121,28 +121,28 @@ describe("engine.ts 存储无关核心引擎", () => {
     const bundle: ProfileBundle = { profile, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] };
 
     // 正常接收
-    const r1 = prepareSessionImport(bundle, makeSession(), { now });
+    const r1 = prepareSessionImport(bundle, makeSession(), { hosted: true, now });
     expect(r1.status).toBe("accepted");
     expect(r1.suggestedName).toBe("打卡/养夏_练习记录_2026-11-02_0930.json");
 
     // 未来超 5 分钟 → clock_skew_future
-    const future = prepareSessionImport(bundle, makeSession({ startedAt: "2026-11-02T02:10:00.000Z", endedAt: "2026-11-02T02:30:00.000Z" }), { now });
+    const future = prepareSessionImport(bundle, makeSession({ startedAt: "2026-11-02T02:10:00.000Z", endedAt: "2026-11-02T02:30:00.000Z" }), { hosted: true, now });
     expect(future.status).toBe("clock_skew_future");
     expect(future.serverNow).toBe(now.toISOString());
 
     // 已有不适记录：--replace 不可将 pain 抹为 false
     const hurtSess = makeSession({ symptoms: { pain: true, dizzy: false, chest: false } });
     const withHurt: ProfileBundle = { ...bundle, sessions: [{ name: "打卡/s1.json", raw: hurtSess }] };
-    const dup = prepareSessionImport(withHurt, hurtSess, { now });
+    const dup = prepareSessionImport(withHurt, hurtSess, { hosted: true, now });
     expect(dup.status).toBe("duplicate");
-    const erasePain = prepareSessionImport(withHurt, makeSession(), { replace: true, now });
+    const erasePain = prepareSessionImport(withHurt, makeSession(), { hosted: true, replace: true, now });
     expect(erasePain.status).toBe("rejected");
     expect(erasePain.reason).toContain("不能改成没有");
 
     // 已有 edited: true：--replace 不可抹除
     const editedSess = makeSession({ edited: true });
     const withEdited: ProfileBundle = { ...bundle, sessions: [{ name: "打卡/s2.json", raw: editedSess }] };
-    const eraseEdited = prepareSessionImport(withEdited, makeSession(), { replace: true, now });
+    const eraseEdited = prepareSessionImport(withEdited, makeSession(), { hosted: true, replace: true, now });
     expect(eraseEdited.status).toBe("rejected");
     expect(eraseEdited.reason).toContain("edited");
   });

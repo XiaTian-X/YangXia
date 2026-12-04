@@ -1,13 +1,13 @@
 // 实时跟练播放：每 16ms 往前看一小段，把打点、换气、鼓点、压低、语音排进 AudioContext；
 // 画面按事件刷新。照原版 startLivePlayback 的调度移植（去掉了实时录制：导出视频改用离线高速合成）。
-import { isPrimaryCue, isSubCue, type TimelineEvent } from "@yangxia/course-core";
+import { PlayedSets, isPrimaryCue, isSubCue, type TimelineEvent } from "@yangxia/course-core";
 import { cloneBuffer, effectiveMusic, type RenderInput, scheduleEventSounds } from "./render.ts";
 import { createMasterChain, scheduleSingleBeatGroove } from "./sounds.ts";
 import { pickVoice, speak, stopSpeaking, ttsAvailable, ttsChinese } from "./tts.ts";
 
 export interface LiveCallbacks {
   onEvent: (ev: TimelineEvent, index: number) => void;
-  onEnd: (completed: boolean) => void;
+  onEnd: (completed: boolean, earned: ReadonlySet<number>) => void;
 }
 
 export class LivePlayer {
@@ -22,11 +22,13 @@ export class LivePlayer {
   private kickDuck: GainNode | null = null;
   private musicTrim: GainNode | null = null;
   private readonly input: RenderInput;
+  private readonly sets: PlayedSets;
   private readonly cb: LiveCallbacks;
   private readonly ttsVoiceUri: string | null;
 
   constructor(input: RenderInput, cb: LiveCallbacks, ttsVoiceUri: string | null = null) {
     this.input = input;
+    this.sets = new PlayedSets(input.timeline.events);
     this.cb = cb;
     this.ttsVoiceUri = ttsVoiceUri;
   }
@@ -162,6 +164,7 @@ export class LivePlayer {
       n?.gain.setTargetAtTime(1.0, now, 0.02);
     }
     // 播放中提前 0.05 秒，让这一段第一拍照常排上；暂停中正好停在这一段开头，动图也显示这一段
+    this.sets.jump(this.elapsed(), idx);
     this.warp = events[idx].time - (now - this.startOffset) - (this.pausedFlag ? 0 : 0.05);
     this.audioCursor = this.uiCursor = this.ttsCursor = idx;
   }
@@ -172,8 +175,9 @@ export class LivePlayer {
     this.timer = null;
     if (!completed) stopSpeaking();
     const ctx = this.ctx;
+    const earned = this.sets.finish(this.elapsed());
     this.ctx = null;
     if (ctx && ctx.state !== "closed") await ctx.close().catch(() => undefined);
-    this.cb.onEnd(completed);
+    this.cb.onEnd(completed, earned);
   }
 }

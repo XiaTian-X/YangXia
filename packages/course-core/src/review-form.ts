@@ -4,7 +4,7 @@
 import { weekDaySummary } from "./day-profile.ts";
 import { hasSymptoms } from "./day.ts";
 import type { FormField, FormSection } from "./assess-form.ts";
-import { type AssessContext, assessRules, cardioMode, cardioText, param, productInfo } from "./assess.ts";
+import { type AssessContext, ageAt, assessRules, cardioMode, cardioText, param, productInfo } from "./assess.ts";
 import { addDays } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
@@ -29,6 +29,7 @@ export interface ReviewSessionSummary {
 }
 
 export interface ReviewForm {
+  seniorSwitch?: true;
   segment: number;
   week: number;
   start: string;
@@ -190,13 +191,16 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   }
 
   // 减脂的人：每周的有氧分钟、练完有没有没力气、体重（这一周"记"时，每周最多一次）
+  const ar = assessRules(rules);
+  const today = localDate(opts.now ?? new Date(), tz);
+  const nowSenior = ar && ageAt(p, today, ar.assess).age === "a65";
   const gr = goalRules(rules);
   if (effectiveGoal(p, idx, gr, code) === "减脂") {
     const fields: FormField[] = [
       { key: "cardioMinutes", label: "这一周中等强度有氧大约做了几分钟", required: true, input: { type: "int", min: 0, max: 2000 } },
       { key: "tired", label: "练完有没有没力气", required: true, input: { type: "yesno" }, note: "有的话下一周退回上一个台阶" },
     ];
-    if (bodyStateOn(p, e.start) === "记") fields.push({ key: "weight", label: "这一周称的体重（公斤，一周最多一次，可以不称）", required: false, input: { type: "decimal", min: 25, max: 300, step: 0.1 } });
+    if (!nowSenior && bodyStateOn(p, today) === "记" && bodyStateOn(p, e.start) === "记") fields.push({ key: "weight", label: "这一周称的体重（公斤，一周最多一次，可以不称）", required: false, input: { type: "decimal", min: 25, max: 300, step: 0.1 } });
     sections.push({ id: "goal", title: "减脂", notes: ["出现节食、焦虑就停记体重"], fields });
   }
 
@@ -256,11 +260,11 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     next.push({ value: "end", label: phase === "稳定" ? "复盘后做周期末评估" : "复盘后做段末评估", allowed: true });
   }
   // 这一周的计划：每周几练、有氧（照课程提示的算法）
-  const ar = assessRules(rules);
   const perWeek = ar ? param(ar.assess, type === "减量" ? "减量段每周排的训练" : "每周排的训练", code)?.number ?? null : null;
   const cardio: string[] = [];
+  const seniorSwitch = nowSenior && info.age !== "a65";
   const pi = productInfo(t.manifest, product);
-  if (pi) {
+  if (pi && !seniorSwitch) {
     const ctx = buildAssessContext(bundle, t, { now: opts.now });
     const cm = cardioMode(rules, p, pi, e.n, e.week, bundle.reviewData, { severe: severeObese(ctx, e.start, pi.code) });
     if (cm) cardio.push(cardioText(cm));
@@ -270,6 +274,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   return {
     segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio, training,
     end, phase, type, product, age: info.age, sessions, minTrainings: counted, symptomsLocked, half, sections, next,
+    ...(seniorSwitch ? { seniorSwitch: true as const, next: [], training: null } : {}),
   };
 }
 
@@ -301,7 +306,7 @@ export function nextWeekEntry(profile: Obj, choice: NextChoice): Obj | null {
   const ss = (profile.segments ?? []) as Obj[];
   const e = ss[ss.length - 1];
   if (!e || choice === "end") return null;
-  const { habitTargets: _h, restart: _r, training: _t, ...base } = e;
+  const { habitTargets: _h, restart: _r, training: _t, priorGoal: _g, ...base } = e;
   return { ...base, week: choice === "advance" ? e.week + 1 : e.week, start: addDays(e.start, 7) };
 }
 
@@ -321,8 +326,20 @@ export function partialMoveFields(form: ReviewForm, values: Record<string, unkno
   return out;
 }
 
+/** 已保存的值按表单键回填。补传增加的最低次数只作下限，不替本人改写旧值。 */
+export function reviewValues(form: ReviewForm, saved?: Record<string, any>): Record<string, unknown> {
+  const out: Obj = {};
+  for (const f of form.sections.flatMap(s => s.fields)) {
+    const [group, id, key] = f.key.split(".");
+    const v = group === "habits" ? saved?.habits?.[id] : group === "moves" ?
+      saved?.moves?.find((m: Obj) => m.move === id)?.[key] : saved?.[group];
+    if (f.readonly || v !== undefined || f.value !== undefined) out[f.key] = f.readonly ? f.value : v ?? f.value;
+  }
+  return out;
+}
+
 /** 照表单填的值组装复盘数据（yangxia.review/1）。动作只写 allAtTop、spare 都填了的。 */
-export function buildReviewRecord(form: ReviewForm, values: Record<string, unknown>): Record<string, unknown> {
+export function buildReviewRecord(form: ReviewForm, values: Record<string, unknown>, saved?: Obj): Record<string, unknown> {
   const rec: Obj = { schema: REVIEW_FORMAT, start: form.start, week: form.week };
   const habits: Obj = {};
   const moves = new Map<string, Obj>();
@@ -341,6 +358,19 @@ export function buildReviewRecord(form: ReviewForm, values: Record<string, unkno
   if (rec.minimumTrainings === 0) delete rec.minimumTrainings;
   if (Object.keys(habits).length) rec.habits = habits;
   rec.moves = [...moves.values()].filter((m) => typeof m.allAtTop === "boolean" && Number.isInteger(m.spare));
+  // 旧记录中表单没有的项目（含备注和当时的动作）不得因本次表单变化丢失。
+  const offered = new Set(form.sections.flatMap(s => s.fields.map(f => f.key)));
+  for (const [k, value] of Object.entries(saved ?? {})) {
+    if (k !== "habits" && k !== "moves" && !offered.has(k) && rec[k] === undefined) rec[k] = value;
+  }
+  for (const [k, value] of Object.entries(saved?.habits ?? {}))
+    if (!offered.has(`habits.${k}`)) (rec.habits ??= {})[k] = value;
+  for (const m of saved?.moves ?? []) {
+    const cur = rec.moves.find((x: Obj) => x.move === m.move);
+    if (!offered.has(`moves.${m.move}.allAtTop`)) rec.moves.push(m);
+    else if (cur) for (const [key, value] of Object.entries(m))
+      if (!offered.has(`moves.${m.move}.${key}`)) cur[key] = value;
+  }
   if (form.half) rec.half = true;
   // 头晕也是不适
   if (Number.isInteger(rec.dizzy) && rec.dizzy > 0) rec.symptoms = true;

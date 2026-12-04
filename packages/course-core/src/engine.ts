@@ -4,6 +4,7 @@
 // - exportProfileCourse：门禁校验 + 导出 + 组装 CourseDeliveryEnvelope（含 follow、notes、动图哈希与免责声明）
 // - detectInvalidatedCourses：判定因不适、降量、摔倒、医生门禁、换段或模板变更而作废的活跃课程
 // - generateProfileSheet / evaluateAssessment / prepareSessionImport：计划单、评估重算与练习记录导入核对
+import { isReceipt, type OfflineReceipt } from "./offline.ts";
 import { adverseDays, weekDaySummary, dayRecordIssues, daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
 import { hasSymptoms } from "./day.ts";
 import { trainingExportFor, trainingIssues } from "./training.ts";
@@ -14,8 +15,6 @@ import {
   ageAt,
   assessRules,
   balanceHold,
-  cardioMode,
-  cardioText,
   checkAssessments,
   checkRecord,
   courseTimeIssues,
@@ -30,16 +29,16 @@ import {
 import { checkCourse } from "./check.ts";
 import { addDays, dateInZone, hhmmInZone, resolveTimeZone } from "./date.ts";
 import { courseClips, type MotionsData } from "./figure-motion.ts";
-import { cycleGoals, goalCardioHint, goalIssues, severeObese } from "./goals.ts";
+import { cycleGoals, goalCardioHint, goalIssues } from "./goals.ts";
 import { checkProfileWithTemplates } from "./intake.ts";
 import type { Manifest } from "./manifest.ts";
 import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
 import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSession } from "./profile.ts";
 import { checkProgress, checkProgressLog, progressOn, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
-import { dayContext } from "./day-context.ts";
+import { dayContext, weeklyCardio } from "./day-context.ts";
 import { currentAddOns, addOnIssues, STEP_CONDITION, STEP_HINT } from "./senior.ts";
 import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
-import { cardsOfPart, followOfPart } from "./split.ts";
+import { cardsOfPart, positionedFollow } from "./split.ts";
 import type { Course, Issue } from "./types.ts";
 import { SOURCE_KEYS, validateCourse } from "./validate.ts";
 
@@ -78,12 +77,13 @@ export interface ProfileCourseItem {
 }
 
 export interface ProfileDocItem {
+  title?: string;
   name: string;
   text: string;
   kind: "plan" | "menu" | "review" | "monthly_summary" | "other";
   archived?: boolean;
   archivedSegment?: number;
-  /** 迁入的历史只读计划单（A4 ②）：免于按新模板重跑 checkSheet 报错。 */
+  /** 仅存储层可标记的只读原件，不按现行计划使用。 */
   legacyReadonly?: boolean;
 }
 
@@ -173,7 +173,7 @@ export function normalizeSession(raw: Obj): { rec: Record<string, unknown>; drop
   };
   const rec = pick(raw, SESSION_TOP, "");
   const c = raw.course as Obj;
-  rec.course = { ...pick(c, ["id", "name", "source"], "course."), source: pick(c.source, SOURCE_KEYS, "course.source.") };
+  rec.course = { ...pick(c, ["id", "name", "source", "playbackHash"], "course."), source: pick(c.source, SOURCE_KEYS, "course.source.") };
   rec.items = (raw.items as Obj[]).map((it, i) => pick(it, SESSION_ITEM, `items[${i}].`));
   rec.symptoms = pick(raw.symptoms, ["pain", "dizzy", "chest"], "symptoms.");
   return { rec, dropped };
@@ -309,14 +309,18 @@ export function collectDocumentIssues(bundle: ProfileBundle, templates: Template
   const ctx = buildAssessContext(bundle, templates, { now });
   for (const d of bundle.docs) {
     const isMenu = d.kind === "menu";
-    if (isMenu && !Array.isArray(bundle.profile.household)) {
-      out.push({ level: "error", path: d.name, message: "排菜单前要在档案里记下家庭成员的年龄段（household），菜单按每个人的红线检查" });
+    const members = Array.isArray(bundle.profile.household) ? bundle.profile.household : [];
+    const currentAge = own[0] ?? bundle.profile.age;
+    if (isMenu && !d.archived && !d.legacyReadonly && (bundle.profile.householdNeedsReview || !members.includes(currentAge))) {
+      out.push({ level: "error", path: d.name, message: "排菜单前要在档案里记下家庭成员的年龄段（household），核对人数，含本人，同龄每人记一次" });
     }
-    const ages = [...new Set(isMenu ? ["fam", bundle.profile.age, ...own, ...(bundle.profile.household ?? [])] : [bundle.profile.age, ...own])];
-    out.push(...checkNotes(templates.manifest.redlines, ages, d.name, d.text));
-    if (!d.archived && d.kind !== "other") {
-      out.push(...checkDeclaration(d.name, d.text));
-    }
+    const ages = [...new Set(isMenu ? ["fam", bundle.profile.age, ...own, ...members] : [bundle.profile.age, ...own])];
+    const title = d.title ?? d.name.split(/[\\/]/).pop()!.replace(/\.md$/i, "");
+    const issues = [...checkNotes(templates.manifest.redlines, ages, d.name, title),
+      ...checkNotes(templates.manifest.redlines, ages, d.name, d.text)];
+    if (!d.archived && d.kind !== "other") issues.push(...checkDeclaration(d.name, d.text));
+    // 只读原件不能改写或作为当前计划，仍报告需要注意的内容。
+    for (const i of issues) out.push(d.legacyReadonly ? { ...i, level: "warning", message: "只读历史，请勿照用。" + i.message } : i);
     if (!d.archived && d.kind === "plan" && !d.legacyReadonly) {
       out.push(...checkSheet(ctx, d.name, d.text));
     }
@@ -418,6 +422,8 @@ export function preExportErrors(bundle: ProfileBundle, templates: TemplateBundle
 }
 
 export interface ExportProfileCourseInput {
+  /** 离线包的文字项不随课携带个人情况。 */
+  offline?: boolean;
   variant?: string;
   week: number;
   day: string;
@@ -470,7 +476,7 @@ export function exportProfileCourse(
   const seg = currentSegment(bundle.profile)!;
   const half = input.half === true;
   const ctx = buildAssessContext(bundle, templates, { now });
-  const { sessionsDone, lastRotation, addOns, training } = dayContext(ctx, input.week, input.day);
+  const { sessionsDone, lastRotation, addOns, training, cardioAdvice } = dayContext(ctx, input.week, input.day);
   const r = exportCourse({
     plans: templates.plans,
     rules: templates.rules,
@@ -479,7 +485,7 @@ export function exportProfileCourse(
     week: input.week,
     day: input.day,
     picks: input.picks,
-    sessionsDone, lastRotation,
+    sessionsDone, lastRotation, cardioAdvice: input.offline ? weeklyCardio(ctx, input.week, true) : cardioAdvice,
     variant: input.variant,
     half,
     addOns,
@@ -492,7 +498,7 @@ export function exportProfileCourse(
   }
   const today = dateInZone(now, tz);
   const info = productInfo(templates.manifest, seg.product);
-  r.notes.push(...weeklyNotes(ctx, input.week, today, addOns));
+  if (!half) r.notes.push(...weeklyNotes(ctx, input.week, addOns));
   if (balanceHold(ctx)) r.notes.push("摔倒过：医生同意之前不练平衡动作（6–9 号），照成品第十二章；力量动作也先问医生");
   const g = info ? gap(ctx, info.code, today) : null;
   if (g && g.days > g.remindDays && !half) {
@@ -545,16 +551,11 @@ export function exportProfileCourse(
   return { envelope: envelopes[0], envelopes, course: courses[0], courses, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
 }
 
-function weeklyNotes(ctx: AssessContext, week: number, today: string, addOns?: string[]): string[] {
-  const seg = currentSegment(ctx.profile)!;
-  const info = productInfo(ctx.manifest, seg.product);
+function weeklyNotes(ctx: AssessContext, week: number, addOns?: string[]): string[] {
   const entries = ctx.profile.segments as Obj[];
-  const start = entries.filter(s => s.n === seg.n && s.week === week).at(-1)?.start ?? today;
-  const cm = info ? cardioMode(ctx.rules, ctx.profile, info, seg.n, week, ctx.reviewData, {
-    severe: severeObese(ctx, start, info.code),
-  }) : null;
+  const cm = weeklyCardio(ctx, week);
   const goal = goalCardioHint(ctx, entries.length - 1);
-  return [...(addOns?.includes("step") ? [STEP_HINT] : []), ...(cm ? [cardioText(cm)] : []), ...(goal ? [goal] : [])];
+  return [...(addOns?.includes("step") ? [STEP_HINT] : []), ...(cm ? [cm] : []), ...(goal ? [goal] : [])];
 }
 
 function deliveryInstructions(templates: TemplateBundle, r: ExportResult, courses: Course[], a65: boolean, addOns?: string[]) {
@@ -574,7 +575,7 @@ function deliveryInstructions(templates: TemplateBundle, r: ExportResult, course
   const checkLines = new Set(condChecks.map(checkNote));
   const checks: PreSessionCheck[] = [
     ...(a65 ? [{ kind: "fall" as const, ...FALL_CHECK }] : []),
-    ...(addOns?.includes("step") ? [{
+    ...(!courses[0].source.half && addOns?.includes("step") ? [{
       kind: "condition" as const, condition: STEP_CONDITION,
       ask: "这次做 10 号上下台阶时，是不是有家人在旁边",
       recorded: null, conservative: false, hint: STEP_HINT, stop: "没有家人在旁边就不做上下台阶。",
@@ -608,7 +609,7 @@ function deliveryInstructions(templates: TemplateBundle, r: ExportResult, course
   if (r.support) checkLines.add(r.support.ask + "？" + r.support.hint);
   const notes = r.notes.filter(n => !checkLines.has(n)).map(named);
   return courses.map((_, k) => ({
-    follow: (courses.length > 1 ? followOfPart(r.follow, courses, k) : r.follow).map(f => ({ name: named(f.name), reason: named(f.reason) })),
+    follow: positionedFollow(r.follow, courses, k).map(f => ({ at: f.at, name: named(f.name), reason: named(f.reason) })),
     notes,
     checks: [...checks, ...cardsOfPart(r.levelCards ?? [], courses, k).map(card => ({
       kind: "level" as const, ask: card.title, condition: card.key, hint: card.text,
@@ -714,8 +715,11 @@ export function detectInvalidatedCourses(
       // 沿用发布时选定的轮换动作，按同一套中文展示和拆分规则比较。
       checkDelivery(full, courses, partIndex) {
         if (!seg || !(c.checks || c.notes || c.follow)) return [];
-        currentNotes ??= weeklyNotes(ctx, seg.week, today, addOns);
-        const r = { ...full, notes: [...full.notes, ...currentNotes] };
+        const half = courses[0].source.half === true;
+        if (!half) currentNotes ??= weeklyNotes(ctx, seg.week, addOns);
+        const advice = half ? undefined : weeklyCardio(ctx, seg.week);
+        const follow = full.follow.map(f => f.cardio && advice ? { ...f, reason: advice } : f);
+        const r = { ...full, follow, notes: [...full.notes, ...(half ? [] : currentNotes ?? [])] };
         const expected = deliveryInstructions(templates, r, courses, a65, addOns)[partIndex];
         // 普通中断提醒会随天数变化，不因此作废。长时间中断的硬限制在上面单独检查。
         const notes = c.notes?.filter(n => !n.startsWith("最后一次训练是 ") && !n.startsWith("没有发现中断："));
@@ -753,7 +757,13 @@ export function generateProfileSheet(
   const r = buildSheet(ctx);
   if (!r.text || r.issues.length) return { text: null, file: null, issues: r.issues, preGateFailed: false };
   const seg = currentSegment(bundle.profile)!;
-  return { text: r.text, file: sheetFile(seg.n, seg.week), issues: [], preGateFailed: false };
+  const file = sheetFile(seg.n, seg.week);
+  // 标题含档案代号。写文件或入库前就按使用者年龄核对整张单，避免到下次查档才发现问题。
+  const today = dateInZone(now, resolveTimeZone(bundle.timeZone, bundle.profile));
+  const ages = [...new Set([bundle.profile.age, ...ownA65Ages(bundle, templates, today)])];
+  const issues = [...checkDeclaration(file, r.text), ...checkNotes(templates.manifest.redlines, ages, file, r.text)];
+  if (issues.length) return { text: null, file: null, issues, preGateFailed: false };
+  return { text: r.text, file, issues: [], preGateFailed: false };
 }
 
 /** 评估结论重算与核对（服务端与 CLI 共用）。 */
@@ -775,6 +785,12 @@ export function evaluateAssessment(
   const product = opts?.product ?? file.raw?.product ?? seg?.product ?? bundle.profile.product;
   const info = productInfo(templates.manifest, product);
   if (!info) return { conclusion: null, issues: [], error: `模板里没有成品「${product}」` };
+  const today = dateInZone(opts?.now ?? new Date(), bundle.timeZone);
+  const senior = ageAt(bundle.profile, today, ar.assess).age === "a65";
+  if (file.raw.body && (senior || bundle.profile.body !== "记"))
+    return { conclusion: null, issues: [], error: "已停止收集身体数字，只保留原来的记录" };
+  if (senior && info.age !== "a65" && (kind === "入门" || kind === "段末" || kind === "周期末" || file.raw.tests?.length))
+    return { conclusion: null, issues: [], error: "满 65 岁后不要补做旧版测试，请办理跨龄核对" };
   const baseCtx = buildAssessContext(bundle, templates, { now: opts?.now });
   const ctx: AssessContext = {
     ...baseCtx,
@@ -784,6 +800,7 @@ export function evaluateAssessment(
   const want = recordConclusion(ctx, file, product, asEntry) ?? {};
   const issues = [
     ...validateAssessment(file.raw),
+    ...(file.raw.bodyBeforeStop === undefined ? [] : [{ level: "error" as const, path: "bodyBeforeStop", message: "新评估不能自行标记为停止记录前的测量" }]),
     ...(file.raw.wallSitWithoutHypertension === undefined ? [] : [{ level: "error" as const, path: "wallSitWithoutHypertension", message: "新评估按当前条件核对，不能自行标记为历史测量" }]),
     ...checkRecord(ctx, { ...file, raw: { ...file.raw, conclusion: file.raw.conclusion ?? want } }, product, asEntry),
   ];
@@ -813,6 +830,10 @@ export function inspectEndSummary(bundle: ProfileBundle, templates: TemplateBund
 }
 
 export interface PrepareSessionImportOptions {
+  /** 自托管入口另按发布记录和设备配对校验。 */
+  hosted?: true;
+  receipt?: OfflineReceipt;
+  legacyOwner?: string;
   replace?: boolean;
   now?: Date;
   maxFutureMs?: number;
@@ -884,6 +905,27 @@ export function prepareSessionImport(
   }
 
   const { rec, dropped } = normalizeSession(obj);
+  const adjusted = (message: string) => {
+    rec.edited = true;
+    warnings.push({ level: "warning", path: "edited", message: message + "，按已调整保留，不作加量依据" });
+  };
+  let legacy = false;
+  if (opts?.hosted) {
+    if (src.offlineId || obj.course.playbackHash) return reject("离线记录请按原档案导入");
+  } else if (src.offlineId) {
+    if (opts?.legacyOwner !== undefined) return reject("--legacy-owner 仅用于没有离线导出编号的旧记录");
+    const r = opts?.receipt;
+    if (!isReceipt(r) || r.id !== obj.course.id || !sameJson(r.source, src)) {
+      return reject("本档案缺少匹配的离线导出凭据。核对归属，必要时从原档案备份恢复凭据");
+    }
+    const items = (obj.items as Obj[]).map(({ exercise, setsPlanned }) => ({ exercise, setsPlanned }));
+    if (obj.course.playbackHash !== r.playbackHash || !sameJson(items, r.items)) {
+      adjusted("开播内容摘要缺失或不符，或动作、计划组数不符");
+    }
+  } else {
+    if (obj.course.playbackHash) return reject("有开播摘要却没有离线导出编号，请使用原始记录");
+    legacy = true;
+  }
   const known = bundle.sessions.map((x) => {
     let normRec: Record<string, unknown> | null = null;
     try {
@@ -894,7 +936,18 @@ export function prepareSessionImport(
     return { name: x.name, raw: x.raw, rec: normRec };
   });
   const same = known.find((k) => k.raw?.course?.id === obj.course.id && Date.parse(k.raw?.startedAt) === Date.parse(obj.startedAt));
+  if (legacy) {
+    // 原样重复无需重新认领或改写既有历史。
+    if (same?.rec && sameJson(same.rec, rec)) {
+      return { status: "duplicate", serverNow, hurt, oddSymptoms, warnings, validationIssues: [], droppedFields: dropped, record: rec, replaceTarget: same.name };
+    }
+    if (!opts?.legacyOwner || opts.legacyOwner !== bundle.profile.code) {
+      return reject("旧记录不能自动确认归属。由使用者逐份核对本人和课程后，单份导入时加 --legacy-owner 档案代号，按已调整保留。以后请重新导出课程");
+    }
+    adjusted("旧记录由使用者核对归属，不能验证实际开播内容");
+  }
   if (same) {
+    if (same.raw?.course?.source?.offlineId !== src.offlineId) return reject("同次练习对应不同的导出编号，不能覆盖");
     if (same.rec && sameJson(same.rec, rec)) {
       return { status: "duplicate", serverNow, hurt, oddSymptoms, warnings, validationIssues: [], droppedFields: dropped, record: rec, replaceTarget: same.name };
     }

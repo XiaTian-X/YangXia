@@ -1,5 +1,6 @@
 package com.yangxia.app
 
+import com.yangxia.app.service.finishedIndices
 import com.yangxia.app.day.*
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.player.*
@@ -16,6 +17,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DayRulesTest {
+    @Test fun resumeRechecksTheSameAnswersAfterWaiting() {
+        val gate = com.yangxia.app.service.ResumeChecks()
+        val check = com.yangxia.app.ui.screens.SeniorCheck(SeniorPolicy(false, true))
+        check.choose("family")
+        val mode = check.capture()
+        val first = gate.issue { mode() == "family" }
+        assertTrue(gate.valid(first))
+        check.choose(null)
+        check.choose("family")
+        assertFalse(gate.valid(first))
+
+        val fields = com.yangxia.app.ui.screens.FieldChecks()
+        fields.answer("器材", true)
+        val gear = requireNotNull(fields.confirmed(listOf("器材")))
+        val second = gate.issue { gear().isNotEmpty() }
+        fields.clear()
+        fields.answer("器材", true)
+        assertFalse(gate.valid(second))
+
+        val old = gate.issue { true }
+        val current = gate.issue { true }
+        assertFalse(gate.valid(old))
+        assertTrue(gate.valid(current))
+        gate.cancel()
+        assertFalse(gate.valid(current))
+    }
+
     private val date = "2026-12-03"
     private val spec = """{"version":1,"age":"a18","venue":"bw","questions":[
         {"id":"pain","text":"疼痛","outcome":"今天不练","symptom":"pain","notice":"停"},
@@ -25,11 +53,59 @@ class DayRulesTest {
         {"id":"ill","text":"生病","outcome":"生病停练","recovery":"adult","notice":"休息"},
         {"id":"time","text":"时间不够","outcome":"精简版","variants":["short"],"notice":"精简"}],
         "variants":[{"id":"short","label":"精简版"}],"relax":[]}"""
-    private val state = DayState(date,"照常",Symptoms(),false,emptyList(),emptyList(),emptyList())
+    private val state = DayState(date,"照常",Symptoms(),false,emptyList(),emptyList(),emptyList(),recheckOn="2099-01-01")
     private val cache = DayCache("p","owner","Asia/Shanghai",Instant.parse("2026-12-03T15:59:59Z").toEpochMilli(),1000,4,spec,dayJson.encodeToString(state),null)
     private fun pending(e: DayEvent) = PendingDay(e.id,"p","owner",e.wire().toString(),0,true)
     private fun exercise(body: suspend DayRules.() -> Unit) = runBlocking {
         QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { DayRules(it).body() }
+    }
+
+    @Test fun recheckBlocksPlaybackAndRelaxationAtProfileMidnightButKeepsReports() = exercise {
+        val next = "2026-12-04"
+        val held = state.copy(recheckOn=next, starts=listOf(Start("one","row","b","",false,1,1)))
+        assertTrue(held.active("one","row"))
+        assertFalse(held.copy(recheckOn=null).active("one","row"))
+        val stop = DayEvent(next,decision="今天不练",pending=true)
+        val due = view(cache.copy(state=dayJson.encodeToString(held)),next,listOf(pending(stop)),emptyList()).state
+        assertTrue(due.needsSync && due.cannotStart && due.cannotRelax)
+        assertEquals(mapOf(stop.id to next),due.pendingDates)
+    }
+
+    @Test fun restoreCannotWidenSpecificRelaxItems() {
+        val narrow = state.copy(blocked=true, decision="按非训练日过", allowedRelax=listOf("walk30"))
+        assertFalse(coversAfterRestore(narrow.copy(allowedRelax=listOf("stroll")), narrow))
+        assertFalse(coversAfterRestore(narrow.copy(allowedRelax=null), narrow))
+        assertTrue(coversAfterRestore(narrow.copy(allowedRelax=emptyList()), narrow))
+    }
+
+    @Test fun seniorCheckIsPerAttemptAndDoesNotRememberAnswers() {
+        val home = PreSessionCheckDto(condition="家里没有别人",recorded=false,conservative=true)
+        val step = PreSessionCheckDto(condition="本次上下台阶陪同",conservative=false)
+        assertTrue(independentChecks(listOf(home,step),true).isEmpty())
+        assertFalse(supervisionFits(listOf(home,step),"solo"))
+        assertTrue(supervisionFits(listOf(home,step),"accompanied"))
+        assertEquals(false,step.fromSupervision("accompanied"))
+        assertEquals(true,step.fromSupervision("family"))
+        assertFalse(SeniorPolicy(false,true).retaining("accompanied").allows("solo"))
+        assertFalse(SeniorPolicy(false,true).retaining("family").allows("accompanied"))
+        assertFalse(SeniorPolicy(true,true).allows("solo"))
+        assertFalse(SeniorPolicy(true,true).allows("accompanied"))
+        assertTrue(SeniorPolicy(true,false).allows("family"))
+        assertFalse(SeniorPolicy(false,false).allows("solo"))
+        val check = com.yangxia.app.ui.screens.SeniorCheck(SeniorPolicy(false,true))
+        assertFalse(check.ready)
+        check.choose("solo")
+        repeat(3) { check.toggle(it) }
+        assertFalse(check.ready)
+        check.toggle(3)
+        val old = check.capture()
+        assertEquals("solo",old())
+        check.toggle(1)
+        check.toggle(1)
+        assertNull(old())
+        assertEquals("solo",check.mode)
+        check.choose(null)
+        assertFalse(check.ready)
     }
 
     @Test fun profileMidnightAndClockChanges() {
@@ -60,7 +136,7 @@ class DayRulesTest {
         val next = "2026-12-04"
         val tomorrow = view(cache,next,rows,emptyList()).state
         assertEquals(listOf(e.id),tomorrow.pendingIds)
-        val checked = DayEvent(next,decision="照常",checkedIds=tomorrow.pendingIds)
+        val checked = DayEvent(next,decision="照常",priorId=e.id,priorDate=date,checkedIds=tomorrow.pendingIds)
         val done = view(cache,next,rows+pending(checked),emptyList()).state
         assertTrue(done.pendingIds.isEmpty())
         assertEquals(listOf(e.id),done.recoveries.map { it.id })
@@ -221,10 +297,10 @@ class DayRulesTest {
             assertTrue(guide.interrupted)
             assertEquals(listOf("glute-bridge","plank"),guide.rounds.first().map { it.exercise })
             assertEquals("superman",guide.rounds[1][2].exercise)
-            assertEquals(0,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),mid.finishedBeforeSwitch())[2])
+            assertEquals(0,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),mid.finishedIndices())[2])
             val rest = stopped(e.first { it.state == "rest" }.time)
             assertTrue(checkNotNull(gripRemainder(rest,day,rows)).startsNewRound)
-            assertEquals(1,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),rest.finishedBeforeSwitch())[2])
+            assertEquals(1,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),rest.finishedIndices())[2])
             val last = stopped(e.first { it.phaseGroup == "ex-2-set-3" && it.state == "action" }.time)
             assertNull(gripRemainder(last,day,rows))
         }

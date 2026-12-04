@@ -1,7 +1,7 @@
 // 网页用到的接口返回值类型（v2 第一轮审查 P1-9）：服务端处理函数用 satisfies 对上，网页用 import type 引用，
 // 服务端改了字段，网页类型检查就报错（以前网页自己另写一份，学段字段名不对就是这么漏的）。
 // 这个文件只放类型，不 import 运行时代码（网页打包时只引类型）。
-import type { AssessmentForm, CourseDeliveryEnvelope, currentSegment, IntakeForm, NextSegmentOption, NextSegmentOptions, ProgressForm, ReviewForm } from "@yangxia/course-core";
+import type { AssessmentForm, CourseDeliveryEnvelope, currentSegment, IntakeForm, NextSegmentOption, NextSegmentOptions, ProgressForm } from "@yangxia/course-core";
 
 export interface SetupStatusResponse {
   needsSetup: boolean;
@@ -94,6 +94,8 @@ export interface WithdrawPreview {
 }
 
 export interface BackupStatusResponse {
+  limits: { fileBytes: number; databaseBytes: number };
+  lastFailure: string | null;
   passphraseConfigured: boolean;
   autoEnabled: boolean;
   intervalHours: number;
@@ -121,11 +123,9 @@ export interface AssessmentFormResponse {
   form: Omit<AssessmentForm, "lines">;
 }
 
-export interface ReviewFormResponse {
-  version: number;
+export type ReviewFormResponse = ReturnType<typeof import("../domain/review-history.ts").reviewWorkspace> & {
   declaration: string;
-  form: ReviewForm;
-}
+};
 
 /** 开下一段（阶段 9-0）：现在能怎么开。 */
 export interface NextSegmentResponse extends NextSegmentOptions {

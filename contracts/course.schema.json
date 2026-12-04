@@ -16,6 +16,20 @@
     "schema": {
       "const": "yangxia.course/1"
     },
+    "offlineFollow": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["at", "name", "reason"],
+        "properties": {
+          "at": { "type": "integer", "minimum": 0 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 2000 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "edited": { "const": true, "description": "在编排器中调整过，随方案和课程文件保留" },
     "id": {
       "type": "string",
       "pattern": "^c_[a-z0-9]{6,40}$"
@@ -41,6 +55,11 @@
         "week"
       ],
       "properties": {
+        "offlineId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "每次离线导出、每部分独立生成的随机编号，在本档案中核对。"
+        },
         "product": {
           "type": "string",
           "minLength": 1,
@@ -197,6 +216,27 @@
       "type": "object",
       "description": "由 course export 写：档案里本人的播放偏好、呼吸提示的下限，阶段 9 培训期的呼吸练习、讲解、第几部分；不写病情",
       "properties": {
+        "seniorGuide": {
+          "type": "object", "required": ["soloAllowed"], "additionalProperties": false,
+          "properties": {
+            "soloAllowed": { "type": "boolean", "description": "仅表示本课允许现场核对独练条件，不能代替每次核对" },
+            "balance": { "type": "array", "maxItems": 5, "items": { "type": "string", "minLength": 1, "maxLength": 300 } }
+          }
+        },
+        "manualStand": {
+          "type": "object", "additionalProperties": false,
+          "required": ["exercise", "name", "sets", "reps", "rest", "down", "cues", "quote"],
+          "properties": {
+            "exercise": { "const": "a65-01-sit-to-stand" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+            "sets": { "$ref": "#/$defs/item/properties/sets" },
+            "reps": { "$ref": "#/$defs/item/properties/reps" },
+            "rest": { "$ref": "#/$defs/item/properties/rest" },
+            "down": { "enum": [2, 3] },
+            "cues": { "$ref": "#/$defs/item/properties/cues", "required": ["breath"] },
+            "quote": { "$ref": "#/$defs/item/properties/quote" }
+          }
+        },
         "manualAlternate": {
           "type": "object",
           "description": "自行换侧的平板肩点。at 是本部分排在它前面的播放动作数，reps 按每侧计。手动确认只在界面计数。",

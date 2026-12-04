@@ -143,7 +143,7 @@ function goalSection(options: readonly string[], first: boolean, note: string): 
  * 某个档案、某种评估要问什么、测什么。product 不写时取现在这一段的成品（触发评估跨段、换场地写新成品）。
  * 出错（种类不对、周期末不在稳定期、模板没有评估规则、没有这份成品）时返回 { error }。
  */
-export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: string, opts: { product?: string; now?: Date } = {}): AssessmentForm | { error: string } {
+export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: string, opts: { product?: string; now?: Date; onboarding?: boolean } = {}): AssessmentForm | { error: string } {
   const profile = bundle.profile as Obj;
   const ar = assessRules(t.rules);
   if (!ar) return { error: "模板还没有评估规则（rules.json 的 assess）：先把模板仓库更新到 v4 阶段 2 之后" };
@@ -164,8 +164,12 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   const k = kind as AssessmentForm["kind"];
   const form: AssessmentForm = { kind: k, product, code: info.code, age: info.age, segment: null, switchProducts: [], sections, summary, lines };
 
+  const nowSenior = ageAt(profile, today, ar.assess).age === "a65";
+  const oldAdult = nowSenior && info.age !== "a65";
+  if (oldAdult && kind !== "触发") {
+    return { error: "满 65 岁当月起停用旧版。完成本周复盘后办理长者跨龄，不补测旧版项目。新测试须在医生同意后、有家人在场时做。" };
+  }
   if (kind === "培训") return masteryForm(ctx, form, today);
-
   const head = `${kind}评估 · ${product}（未经专业审核，不是医学建议${info.age === "a65" ? "；65 岁以上的测试在医生同意以后、家人在场时做" : ""}）`;
   lines.push(head);
   const general: FormSection = { id: "general", title: "基本", notes: info.age === "a65" ? ["65 岁以上的测试在医生同意以后、家人在场时做"] : [], fields: [] };
@@ -223,12 +227,12 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       note: "18–64 岁徒手、居家是直接进稳定期的门槛之一，其余只记录" });
   }
 
-  const nowSenior = ageAt(profile,today,ar.assess).age === "a65";
+
   const tests: FormSection = { id: "tests", title: "测试", notes: [], fields: [] };
   const body: FormSection = { id: "body", title: "身高、体重、腰围", notes: [], fields: [] };
   const cap = param(ar.assess, "高血压静蹲上限", info.code)?.number;
   const hyper = profile.conditions?.["高血压"] !== false;
-  for (const x of ar.assess.tests.filter((x) => x.products.includes(info.code) && x.timing.includes(timing))) {
+  for (const x of ar.assess.tests.filter((x) => !oldAdult && x.products.includes(info.code) && x.timing.includes(timing))) {
     if (x.id === "body" && (profile.body !== "记" || nowSenior)) continue;
     lines.push(`测试 ${x.id}：记 ${x.fields.join("、")}；${x.judge}（${x.note}）`);
     if (x.id === "wallsit-test" && cap !== undefined && hyper) lines.push(`  这个人有高血压或没确认：静蹲最多 ${cap} 秒`);
@@ -343,6 +347,11 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       { key: "official.afterFall", label: "正式评估是在最近一次摔倒之后做的吗", required: false, input: { type: "yesno" }, showIf: [{ key: "official.date", in: ["*"] }] },
       { key: "official.level", label: "医生说的等级", required: false, input: { type: "enum", options: ["低", "中", "高"].map((x) => ({ value: x, label: x })) }, showIf: [{ key: "official.date", in: ["*"] }] },
     ] });
+  }
+
+  if (opts.onboarding && kind === "入门" && seg?.phase === "稳定" && ["a18", "a40"].includes(info.age) && profile.body === "记") {
+    sections.push(goalSection(["保持", "减脂", "增肌"], true,
+      "留空按保持。直接进入的首轮都按保持，第二轮起才执行目标。医生或营养师另给了减重方案时只选保持，建档后在家庭与档案登记。"));
   }
 
   if (kind === "周期末") {
@@ -525,6 +534,7 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
       });
       if (!course) continue;
       const items = course.blocks.flatMap(b => b.items.map(({ exercise, name, cues }) => ({ exercise, name, cues })));
+      if (course.coaching?.manualStand) items.unshift(course.coaching.manualStand);
       const manual = course.coaching?.manualAlternate;
       if (manual) items.splice(manual.at, 0, manual);
       for (const { exercise, name, cues } of items) {

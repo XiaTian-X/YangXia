@@ -4,7 +4,9 @@ import { useEffect, useRef } from "preact/hooks";
 import { exportedLabel } from "../live/embedded.ts";
 import type { FigurePlayer } from "../figure/player.ts";
 import { Chevron, Clock, Download, File, Info, Play } from "./icons.tsx";
+import { SENIOR_MEDIA } from "./SeniorCheck.tsx";
 import { ManualInstructions } from "./ManualAlternate.tsx";
+import { StandInstructions } from "./ManualStand.tsx";
 
 interface Props {
   course: Course | null;
@@ -95,7 +97,7 @@ export function Today(p: Props) {
 
   const src = course.source;
   const items = course.blocks.flatMap((b) => b.items.map((it) => ({ it, total: b.kind === "circuit" ? b.rounds : it.sets ?? 1, circuit: b.kind === "circuit" })));
-  const part = (src as { part?: { n: number; of: number } }).part;
+  const part = course.coaching?.part;
   const phase = src.phase === "稳定" ? "稳定期" : "起始期";
   const title = src.day ? `第 ${src.week} 周 · ${src.day} 日` : course.name;
   const eyebrow = [src.plan ? "今天" : "手写课程", src.product.replace(/岁-/, " 岁").replace(/（.*）$/, ""), src.segment ? `${phase}第 ${src.segment} 段` : ""].filter(Boolean).join(" · ");
@@ -136,15 +138,28 @@ export function Today(p: Props) {
           </section>
 
           {items.some(({ it }) => it.alternate) && <p class="note">左右交替的动作每次换边，语音报总数，不念左右。开始前先看哪边先做。</p>}
+          {course.offlineFollow?.length ? <section class="card" data-follow>
+            <h2 class="h2">照成品另做</h2>
+            <p>这些项目不在自动播放和计组里。请先看顺序和本次用量，练到对应位置时自行暂停。</p>
+            {p.edited && <p class="issue warning">以下是原课安排。改动后位置或用量可能不再适用，请先对照原课。</p>}
+            {course.offlineFollow.map((f, i) => <p key={i}><strong>{f.name}</strong> · {f.reason}</p>)}
+          </section> : null}
+          {course.coaching?.manualStand && <div class="card"><StandInstructions course={course} /></div>}
+          {course.coaching?.seniorGuide?.balance?.length ? <div class="card">
+            <strong>力量之后的平衡练习 · 只做一次</strong>
+            {course.coaching.seniorGuide.balance.map(line => <p key={line}>{line}</p>)}
+          </div> : null}
           {course.coaching?.manualAlternate && <div class="card"><ManualInstructions course={course} /></div>}
+          {course.age === "a65" && <p class="note">{SENIOR_MEDIA}</p>}
           <div class="dock">
             <button class="btn primary big" data-start disabled={p.busy} onClick={p.onStart}><Play size={20} />开始跟练</button>
-            <button class="icon-btn big" aria-label="导出视频、音频、字幕" data-open-export onClick={p.onExport}><Download size={22} /></button>
+            {course.age !== "a65" && <button class="icon-btn big" aria-label="导出视频、音频、字幕" data-open-export onClick={p.onExport}><Download size={22} /></button>}
           </div>
 
           {p.notice && <p class="status-line" role="status">{p.notice}</p>}
           {p.figureIssue && <p class="status-line" role="status" data-figure-issue>{p.figureIssue}</p>}
-          {p.edited && <p class="issue warning">已手动修改：和成品原文可能不一致，交给 agent 前请重新检查。</p>}
+          {course.source.plan && !course.offlineFollow && <p class="note">旧课可能缺少另做项目和顺序，请重新导出。没有离线导出编号的记录须逐份核对归属，不作加量依据。</p>}
+          {p.edited && <p class="issue warning">已手动修改，记录不作加量依据。交给 agent 前请重新检查。</p>}
           {p.issues.filter((i) => i.level === "warning").map((i, k) => <p key={k} class="issue warning">{i.path || "课程"}：{i.message}</p>)}
           <p class="disclaimer"><Info size={16} color="var(--warn)" /><span>计划未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。</span></p>
           <div class="row">

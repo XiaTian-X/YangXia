@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildSession, type Course } from "@yangxia/course-core";
+import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildSession, type Course } from "@yangxia/course-core";
 import { createTestServer, extractSessionCookie, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
 
@@ -134,10 +134,42 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     expect((await f.get()).dayState.medicalIds).toEqual([]);
     expect((await f.get()).dayState.proofIds).toContain("activity");
   });
+  it("允许迟到补答追加原周证据，不能跨档案或错日关联", async () => {
+    const f = await fixture();
+    const initial = await f.post({...stop,pending:true});
+    expect(initial.dayState.pendingDates).toEqual({stop:date});
+    expect(initial.dayState.recheckOn > date).toBe(true);
+    const later = "2026-11-03";
+    f.s.setNow(new Date(later+"T04:00Z"));
+    const pair = {date:later,priorId:"stop",priorDate:date};
+    await f.post({...stop,...pair,id:"clear",decision:"照常",checkedIds:["stop"]});
+    const e = {...stop,...pair,id:"answer",symptoms:{...symptoms,chest:true}};
+    await f.post({...e,priorId:"foreign"},422);
+    await f.post({...e,priorDate:later},422);
+    expect((await f.post(e,201,true)).dayState).toMatchObject({blocked:true,pendingIds:[],medicalIds:["answer"]});
+    const overview = await f.request(f.path+"/day-overview");
+    const clear = (doctorDate:string,status:number) => f.request(f.path+"/day-clearances",{
+      expectedVersion:overview.version,key:overview.medical.key,doctorDate,coversAll:true,
+    },status);
+    await clear("2026-11-01",422);
+    await clear(date,200);
+    expect((await f.get()).dayState).toMatchObject({blocked:true,medicalIds:[]});
+  });
+
+  it("范围收紧后拒绝实时放松登记，仍接收已经发生的离线事实", async () => {
+    const f = await fixture(true);
+    const e = {...stop,decision:"按非训练日过",allowedRelax:["walk30"]};
+    await f.post(e);
+    const done = {...stop,id:"done",decision:e.decision,relaxIds:["walk30"],relax:["walk"]};
+    await f.post({...e,id:"narrow",allowedRelax:[]});
+    await f.post(done,409);
+    expect((await f.post(done,201,true)).dayState.allowedRelax).toEqual([]);
+  });
+
   it("旧安卓可补传已发生的离线停练，不能按旧协议在线开练", async () => {
     const f = await fixture();
     const send = (offline: boolean, status: number) => f.s.req("/api/mobile/day-events", {
-      method:"POST", headers:{"Content-Type":"application/json","X-YangXia-Course":""},
+      method:"POST", headers:{"Content-Type":"application/json","X-YangXia-Course":"2"},
       cookie:f.cookie, csrf:true, origin:"http://localhost", body:JSON.stringify({profileId:f.id, event:stop, offline}),
     }).then(r => expect(r.status).toBe(status));
     await send(false,426);
@@ -218,7 +250,9 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     await f.post({ ...start, id: "another" }, 409);
     await f.post({ ...start, courseRecordId: "different" }, 409);
     await f.post({ ...stop, pending: true, symptoms: { ...symptoms, dizzy: true } });
-    await f.post({ ...stop, id: "ill", decision: "生病停练", recovery: "adult", checkedIds: ["stop"] });
+    await f.post({ ...stop, id: "legacy", decision: "照常", checkedIds: ["stop"] },422);
+    await f.post({ ...stop, id: "ill", recovery: "adult", priorId:"stop",priorDate:date });
+    await f.post({ ...stop, id: "checked", decision:"照常",priorId:"stop",priorDate:date,checkedIds:["stop"] });
     const retry = await f.post(start, 200);
     expect(retry.status).toBe("duplicate");
     expect(retry.dayState).toMatchObject({ blocked: true, pendingIds: [], symptoms: { dizzy: true } });
@@ -319,6 +353,15 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
     fallRisk: checks(date), tests: [{id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true}],
   }}, 201);
   const path = "/api/profiles/"+id;
+  await f.request(path+"/courses/publish",{week:1,day:"A",confirmedNoFall:true},201);
+  const today = await f.request("/api/mobile/today?profileId="+id);
+  expect(today.dayState.familyRequired).toBe(false);
+  const row = today.activeCourses[0];
+  const run = (mode:string|undefined,status:number) => f.request("/api/mobile/day-events",
+    {profileId:id,event:{...f.start(row),supervision:mode}},status);
+  await run(undefined,409);
+  await run("solo",409);
+  await run("accompanied",201);
   const reported = "2026-11-05", actual = "2026-11-03", evaluated = "2026-11-04";
   f.s.setNow(new Date(reported+"T06:00:00Z"));
   const report = (key:string) => f.request("/api/mobile/day-events", {profileId:id,
@@ -337,4 +380,52 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
   const state=loadProfileState(f.db,id).bundle;
   expect(state.assessments.find(a=>a.raw.kind==="触发")?.raw.dayEventIds).toEqual(["illness","reported-again"]);
   expect(state.profile.screening.doctorDate).toBe(evaluated);
+});
+
+it.each([false, true])("核对摔倒报告时先保留真实发生日期，再要求更正已存复盘。关联已有评估为 %s", async existing => {
+  const f = await fixture();
+  const profile = makeA65Profile(f.s.ctx.templates.current().manifest);
+  const { id } = await f.request("/api/profiles", { profile, initialAssessment: {
+    schema: ASSESS_FORMAT, kind: "入门", date, companion: true, doctorCleared: true, doctorDate: date,
+    fallRisk: {
+      askedOn: date, general: { fell: false, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,
+      walk4m: { seconds: 3.5, cane: false, siteOk: true, testedOn: date },
+      tug: { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: date },
+    },
+    tests: [{ id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true }],
+  }}, 201);
+  const path = "/api/profiles/" + id, actual = "2026-11-03", assessed = "2026-11-04";
+  f.s.setNow(new Date(assessed + "T06:00Z"));
+  await f.request(path + "/reviews", {
+    startDate: date, week: 1, reviewMd: DECLARATION, reviewJson: {
+      trainings: 0, symptoms: false, falls: 0, nearFalls: 0, dizzy: 0, moves: [], habits: { 散步: 0, 放松: 0 },
+    },
+  }, 201);
+  const screening = { ...profile.screening, answers: profile.screening.answers.map(a => ({ item: a.item, answer: String(a.answer) })) };
+  screening.date = screening.doctorDate = assessed;
+  screening.answers.find(a => a.item.includes("最近一年摔倒过"))!.answer = "是";
+  await f.request(path, { patch: { screening } }, 200, "PATCH");
+  const skipped = { result: "按规则不测", reason: "跌倒过" };
+  const record = {
+    kind: "触发", date: assessed, reasons: ["摔倒"], eventDate: actual, doctorCleared: true, doctorDate: assessed,
+    fallRisk: {
+      askedOn: assessed, general: { fell: true, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,
+      severity: { twoPlus: false, medical: false, helpUp: false, syncope: false },
+      frail: { fatigue: false, stairs: false, walk: false, illness: false, weightLoss: false }, walk4m: skipped, tug: skipped,
+    },
+    fallRiskSeen: true, official: { date: assessed, afterFall: true }, tests: [],
+  };
+  const saved = existing && await f.request(path + "/assessments", { record }, 201);
+  const event = await f.request("/api/mobile/day-events", { profileId: id, event: { ...stop, id: "fall", date: assessed, fall: "fall" } }, 201);
+  const linked = existing
+    ? await f.request(path + "/assessments/link", { expectedVersion: event.profileVersion, assessmentId: saved.id, dayEventIds: ["fall"] })
+    : await f.request(path + "/assessments", { record: { ...record, dayEventIds: ["fall"] } }, 201);
+  expect(linked.reviewRequired).toBe(true);
+  const old = await f.request(path + "/reviews/form", { focusConflict: true });
+  expect(old).toMatchObject({ focus: date, evidence: { falls: 1 }, saved: { record: { falls: 0 } } });
+  expect((await f.request(path)).hasConflict).toBe(true);
+  const revision = { expectedVersion: old.version, startDate: date, week: 1, reviewMd: DECLARATION, reviewJson: { ...old.saved.record, falls: 1 } };
+  const { preview } = await f.request(path + "/reviews", { ...revision, preview: true });
+  await f.request(path + "/reviews", { ...revision, confirmation: preview.confirmation }, 201);
+  expect((await f.request(path)).hasConflict).toBe(false);
 });

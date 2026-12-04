@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.day.GripPrompt
+import com.yangxia.app.day.SeniorPolicy
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -97,6 +98,7 @@ fun SummaryScreen(
     onCloseGrip: () -> Unit = {},
     onSymptom: ((String) -> Unit)? = null,
     manualSets: androidx.compose.runtime.MutableIntState? = null,
+    balancePolicy: SeniorPolicy? = null,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
@@ -124,7 +126,7 @@ fun SummaryScreen(
                     val title = when {
                         endedEarly && part == null -> "本次提前结束"
                         part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
-                        course.coaching?.manualAlternate != null -> "自动跟练已结束"
+                        course.coaching?.manualAlternate != null || course.coaching?.seniorGuide != null -> "自动跟练已结束"
                         part != null && more -> "第 ${part.n} 部分练完了"
                         else -> "练完了"
                     }
@@ -168,6 +170,25 @@ fun SummaryScreen(
                 }
             }
 
+            if (course.coaching?.manualStand != null) Text("这里只统计自动跟练部分。坐站起按实际情况复盘，已做过的不用重复。")
+            val balance = course.coaching?.seniorGuide?.balance.orEmpty()
+            if (balance.isNotEmpty()) {
+                when {
+                    endedEarly || stopReason != null || symptoms.isNotEmpty() ->
+                        Text("已提前结束或有停练情况，不继续平衡练习。请照实保存记录。")
+                    balancePolicy == null ->
+                        Text("日期、课程或当前限制无法核准，已收起平衡练习。仍可保存本次记录。")
+                    else -> {
+                        Text("平衡练习只做一次。继续前重新核对陪护和扶法，已做过的不用重复。")
+                        val check = rememberSeniorCheck(balancePolicy)
+                        SeniorFields(check)
+                        if (check.ready) {
+                            if (check.mode != "family") Text("若有上下台阶，这次跳过。")
+                            balance.forEach { Text(it) }
+                        }
+                    }
+                }
+            }
             if (course.coaching?.manualAlternate?.at == items.size && manualSets != null &&
                 !endedEarly && stopReason == null && symptoms.isEmpty()) {
                 val show = manualAlternateAction(course, course.id, !busy, manualSets, atEnd = true)
