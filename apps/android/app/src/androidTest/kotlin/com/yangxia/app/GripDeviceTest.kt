@@ -25,7 +25,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.runner.RunWith
-import java.net.ServerSocket
+import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** grip-pair.json 来自核心库 day.test.ts 的 lesson，成人徒手第 2 周 D 日，分别导出原课和 grip。
  * 只在隔离包中运行。保留原课和替换课两份真实快照，只缩短测试用时间轴，避免整节播放。
@@ -41,6 +43,8 @@ class GripDeviceTest {
     private lateinit var vm: AppViewModel
     private lateinit var repo: YangXiaRepository
     private var original: DevicePrefs? = null
+    private var server: ConsentFlowDeviceTest.FakeServer? = null
+    @Volatile private var reply: ((ConsentFlowDeviceTest.Req) -> Pair<Int,String>)? = null
 
     private fun asset(name: String) = inst.context.assets.open(name).bufferedReader().use {
         dayJson.parseToJsonElement(it.readText()).jsonObject
@@ -76,8 +80,10 @@ class GripDeviceTest {
             check(repo.tokenStore.loadCredentials()==null && repo.db.profileDao().listAll().isEmpty() &&
                 repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first()==0)
             original = repo.prefsStore.prefsFlow.first()
-            val port = ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
-            val creds = AuthCredentials("http://127.0.0.1:$port","sample","mobile_account",null,null,"test")
+            // 没设置回执时假服务直接断开，沿用离线用例。
+            val srv = ConsentFlowDeviceTest.FakeServer { reply?.invoke(it) ?: error("离线") }
+            server = srv
+            val creds = AuthCredentials(srv.url,"sample","mobile_account",null,null,"test")
             repo.tokenStore.saveCredentials(creds)
             repo.db.profileDao().upsert(profile)
             repo.db.courseDao().upsertAll(rows)
@@ -106,6 +112,7 @@ class GripDeviceTest {
     }
 
     @After fun clean() {
+        server?.close()
         if (!::repo.isInitialized) return
         original?.let { prefs ->
             bus.abortAndStop(app)
@@ -138,6 +145,47 @@ class GripDeviceTest {
         rule.onNodeWithText("停播，保留已练部分").assertDoesNotExist()
         val start = runBlocking { repo.requireDay(id).state.starts.single() }
         check(start.variant=="grip" && start.courseRecordId==st.courseRecordId)
+    }
+
+    @Test fun returnToTodayRechecksAndPlaysReservedCourseOnce() {
+        val submitted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        reply = { req ->
+            check(req.path == "/api/mobile/day-events")
+            val body = dayJson.parseToJsonElement(req.body).jsonObject
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(),body.getValue("event"))
+            val state = blankDay().copy(starts=listOf(Start(event.id,"d-normal","batch","",false,1,1)))
+            submitted.countDown()
+            check(release.await(12,TimeUnit.SECONDS))
+            201 to """{"ok":true,"status":"accepted","activeCourseRecordIds":["d-normal","d-grip"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        try {
+            rule.onNodeWithTag("day-version-").performScrollTo().performClick()
+            rule.onNodeWithTag("day-start").performScrollTo().performClick()
+            check(submitted.await(12,TimeUnit.SECONDS))
+            rule.runOnIdle { vm.openSettings() }
+            rule.waitUntil(5_000) { rule.onAllNodesWithTag("day-safe").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() }
+            rule.runOnIdle { vm.backToToday() }
+        } finally {
+            release.countDown()
+        }
+        rule.waitUntil(10_000) { !vm.busy.value }
+        check(vm.screen.value == AppScreen.TODAY && !bus.isActiveWorkout())
+        server?.close()
+        val reserved = runBlocking {
+            check(repo.db.dayDao().ticket(id) != null)
+            repo.requireDay(id).state.starts.single().id
+        }
+        rule.answerSafety()
+        rule.onNodeWithTag("day-arrange").performScrollTo().performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("day-start") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("day-start").performScrollTo().performClick()
+        rule.waitUntil(15_000) { bus.state.value.playedEventIndices == listOf(0) }
+        check(bus.state.value.startEventId == reserved)
+        runBlocking {
+            check(repo.db.dayDao().ticket(id) == null)
+            check(repo.requireDay(id).state.starts.single().id == reserved)
+        }
     }
 
     @Test fun pauseAndReplaceKeepsPlayedSetsWithoutCountingRows() {

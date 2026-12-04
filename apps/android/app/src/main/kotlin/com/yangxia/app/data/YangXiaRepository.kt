@@ -8,6 +8,8 @@ import com.yangxia.app.storage.PendingDay
 import com.yangxia.app.storage.StartTicket
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.serialization.decodeFromString
 import android.os.Build
@@ -508,7 +510,12 @@ class YangXiaRepository(context: Context) {
     }
 
     /** 资料页、深链和“接着练”都须带本次的自查。服务端拒绝后不可回落离线。 */
-    suspend fun startChecked(course: CachedCourseEntity, answers: DayAnswers, start: (String) -> Unit) = syncLock.withLock {
+    suspend fun startChecked(
+        course: CachedCourseEntity,
+        answers: DayAnswers,
+        stillSelected: suspend () -> Boolean = { true },
+        start: (String) -> Unit,
+    ) = syncLock.withLock {
         val creds = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
         val owner = creds.owner()
         val id = course.profileId
@@ -546,8 +553,18 @@ class YangXiaRepository(context: Context) {
             val view = checkedDay(id, creds)
             check(view.identity == answers.identity && view.canPlay(course, event.id)) { "今天的限制已变化，请刷新核对" }
             checkEnvelope(course, db.courseDao().listByProfile(id))
-            check(days.ticket(id)?.event == event.wire().toString()) { "请重新核对今天的安排" }
-            days.cancel(id)
+            val ticket = days.ticket(id)
+            check(ticket != null && ticket.owner == owner && ticket.event == event.wire().toString()) { "请重新核对今天的安排" }
+            val changed = "页面或档案已切换，请回到原档案重新核对"
+            check(stillSelected()) { changed }
+            // 删除预约也会挂起。只在确定还没交给播放器时恢复原编号，重试仍走全部核对。
+            try {
+                days.cancel(id)
+                check(stillSelected()) { changed }
+            } catch (e: Exception) {
+                withContext(NonCancellable) { days.reserve(ticket) }
+                throw e
+            }
             start(event.id)
         }
     }
