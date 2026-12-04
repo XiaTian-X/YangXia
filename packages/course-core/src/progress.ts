@@ -365,7 +365,7 @@ export function progressOn(profile: Obj, plans: PlansData, rules: RulesData, dat
 }
 
 /** 第 3 周加重原本不要求指定记录。换过器械时须另有原位普通课做满的依据。
- * 按实际周起日区分重练。补传只看发生日期，发布日志能证明改动在先的同日课程也排除。 */
+ * 按实际周起日区分重练。进度可提前登记到明天，发布时已含这条改动的课一律排除。 */
 function gymEvidence(args: {
   e: Obj; index: number; period: SegmentEntry; ss: SegmentEntry[]; p: ProductPlan; profile: Obj; rules: RulesData;
   sessions: SessionFile[]; dayEvents: DayEvent[]; publishedProgress?: ReadonlyMap<string, number>;
@@ -376,7 +376,7 @@ function gymEvidence(args: {
   if (!swaps.length) return;
   const replaced = (variant?: string) => swaps.some(v => v.id === variant);
   const beforeChange = (date: string | null, courseId?: string): SegmentEntry | undefined => {
-    if (!date || date > e.date || (date === e.date && courseId && (publishedProgress?.get(courseId) ?? 0) > index)) return;
+    if (!date || date > e.date || (courseId && (publishedProgress?.get(courseId) ?? 0) > index)) return;
     const at = ss[periodIndexForDate(ss, date)];
     return at?.n === period.n ? at : undefined;
   };

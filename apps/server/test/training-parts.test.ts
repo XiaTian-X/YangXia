@@ -246,12 +246,13 @@ describe("推进前的证据和已生成的计划单", () => {
     await publish(2);
     const prior = await lesson(priorVariant);
     await advance(2);
-    return { s, base, today, post, publish: () => publish(3), increase: () => weight(day(14), "加重", 25), prior, lesson, complete };
+    return { s, base, today, post, publish: () => publish(3), increase: (date = day(14)) => weight(date, "加重", 25), prior, lesson, complete };
   }
 
-  it("先加重再发课，同日选替代、交记录和作废课程都不推翻发布前的加重", async () => {
+  // 现在是 day(14)，进度允许提前登记到明天。无论填哪一天，已含这条日志的课都在登记之后。
+  it.each([day(14), day(15)])("先登记加重（%s）再发课，选替代、交记录和作废课程都不推翻已登记的加重", async date => {
     const { base, today, post, publish, increase, complete } = await gymWeightWeek();
-    await increase();
+    await increase(date);
     await publish();
     const row = await complete("swap-cable");
     await post(base + "/courses/" + row.id + "/invalidate", { reason: "调整日期" }, 200);
@@ -259,20 +260,30 @@ describe("推进前的证据和已生成的计划单", () => {
     expect((await today()).profile.hasConflict).toBe(false);
   });
 
-  it("同日先发课再给原动作加重，旧替代随整批撤下，重发后可练", async () => {
+  it.each([day(14), day(15)])("先发课再登记加重（%s），旧替代随整批撤下，重发后可练", async date => {
     const { today, post, publish, increase, lesson, complete } = await gymWeightWeek();
     await publish();
     const { profileId, event } = await lesson();
-    await increase();
+    await increase(date);
     expect((await today()).activeCourses).toEqual([]);
     await post("/api/mobile/day-events", { profileId, event }, 409);
     await publish();
     expect((await complete("swap-cable")).batchId).not.toBe(event.batchId);
   });
 
-  it.each([false, true])("上周替代开练迟到须撤课，加重后才发布的普通课不能补作依据（同日已练普通课=%s）", async (ordinary) => {
+  it("发课后补录前一天的加重，也须撤下未包含这条进度的旧批次", async () => {
+    const { s, today, publish, increase } = await gymWeightWeek();
+    s.setNow(new Date(day(15) + "T03:00:00Z"));
+    await publish();
+    await increase(day(14));
+    expect((await today()).activeCourses).toEqual([]);
+    await publish();
+    expect((await today()).activeCourses.map((c: { variant: string }) => c.variant)).toContain("swap-cable");
+  });
+
+  it.each([[day(14), false], [day(14), true], [day(15), true]] as const)("上周替代开练迟到须撤课，加重后才发布的普通课不能补作依据（加重日期 %s，已练普通课=%s）", async (date, ordinary) => {
     const { base, today, post, publish, increase, lesson, complete, prior: { profileId, event } } = await gymWeightWeek();
-    await increase();
+    await increase(date);
     await publish();
     const current = await lesson();
     if (ordinary) await complete("");
