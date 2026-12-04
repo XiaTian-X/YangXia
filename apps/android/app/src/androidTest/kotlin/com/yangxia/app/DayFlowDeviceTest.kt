@@ -1,5 +1,13 @@
 package com.yangxia.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.ConsentFlowDeviceTest.FakeServer
@@ -11,10 +19,12 @@ import com.yangxia.app.storage.*
 import com.yangxia.app.service.RelaxTimerService
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.takeWhile
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject
@@ -172,6 +182,77 @@ class DayFlowDeviceTest {
             repo.recordDay(v,DayEvent(v.date,Symptoms(pain=true),decision="今天不练"))
             withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
             Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        }
+    }
+
+    @Test fun changingActiveProfileCancelsWalkEvenWhenOldCacheIsValid() = runBlocking {
+        setup { error("计时不应发请求") }
+        val date = repo.requireDay(id).date
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            host.onActivity { RelaxTimerService.start(it,id,date,60,0,0) }
+            withTimeout(10_000) { RelaxTimerService.timer.first { it?.walking == true } }
+            repo.prefsStore.setActiveProfileId("other")
+            withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
+            Assert.assertEquals(date,repo.requireDay(id).date)
+            Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        }
+    }
+
+    // 加 -e requireScreenOff true 时，请本人先允许精确闹钟，计时开始后熄屏，等测试结束再解锁。
+    @Test fun backgroundWalkEndsOnce() = runBlocking {
+        setup { error("计时不应发请求") }
+        val date = repo.requireDay(id).date
+        val dark = InstrumentationRegistry.getArguments().getString("requireScreenOff") == "true"
+        val seconds = if (dark) 40 else 9
+        val power = app.getSystemService(PowerManager::class.java)
+        // 记录实际熄屏区间。休眠时协程可能暂停，不能靠轮询累加时长。
+        val offSince = AtomicLong()
+        val screen = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                offSince.set(if (intent.action == Intent.ACTION_SCREEN_OFF) SystemClock.elapsedRealtime() else 0L)
+            }
+        }
+        if (dark) ContextCompat.registerReceiver(app, screen, IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        try {
+            ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+                val timer = RelaxTimerService.timer
+                if (!dark) {
+                    // 旧计时先到期，不能让新计时提前结束或消失。
+                    host.onActivity { RelaxTimerService.start(it,id,date,3,0,0) }
+                    withTimeout(10_000) { timer.first { it != null && it.left in 1..3 } }
+                }
+                val start = SystemClock.elapsedRealtime()
+                host.onActivity { RelaxTimerService.start(it,id,date,seconds,0,0) }
+                val current = withTimeout(10_000) { timer.first { it != null && it.left > 3 }!! }
+                if (dark) Assert.assertTrue("请先允许独立测试包使用精确闹钟", current.exactEnd)
+                host.onActivity { check(it.moveTaskToBack(true)) }
+                var ends = 0
+                withTimeout((seconds + 15L) * 1000) {
+                    timer.takeWhile { it != null }.collect { tick ->
+                        if (tick == null || tick.left != 0) return@collect
+                        ends++
+                        val now = SystemClock.elapsedRealtime()
+                        val elapsed = now - start
+                        Assert.assertEquals("到时间了", tick.phase)
+                        Assert.assertEquals(Lifecycle.State.CREATED, host.state)
+                        Assert.assertTrue("到点实际耗时 ${elapsed}ms", elapsed in (seconds * 1000L)..((seconds + 5L) * 1000))
+                        if (dark) {
+                            val off = offSince.get()
+                            Assert.assertFalse("到点时须保持熄屏", power.isInteractive)
+                            Assert.assertTrue("到点前须连续熄屏至少 5 秒", off > 0 && now - off >= 5000)
+                            android.util.Log.i("YangXiaTimerTest", "elapsedMs=$elapsed screenOffMs=${now - off}")
+                        }
+                    }
+                }
+                Assert.assertEquals("应只出现一次到点提示", 1, ends)
+                Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+                Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+                Assert.assertTrue(server!!.log.isEmpty())
+            }
+        } finally {
+            if (dark) app.unregisterReceiver(screen)
         }
     }
 

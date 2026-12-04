@@ -1,5 +1,10 @@
 package com.yangxia.app.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +18,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
@@ -306,6 +313,39 @@ private fun CourseChoice(
 }
 
 @Composable
+private fun WalkReminder(timer: RelaxTimerService.Timer?) {
+    val context = LocalContext.current
+    var allowed by remember(context) { mutableStateOf(RelaxTimerService.canScheduleEnd(context)) }
+    var settingsUnavailable by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        allowed = RelaxTimerService.canScheduleEnd(context)
+    }
+    val walking = timer?.takeIf { it.walking }
+    when {
+        walking?.exactEnd == true -> Text("已安排到点提醒。省电设置仍可能让提醒延迟。")
+        walking != null -> Text("本次未安排系统提醒，息屏可能延迟。可另用系统计时器。", color = C.WarnInk)
+        allowed -> Text("只在到点时提醒。省电设置可能让息屏提醒延迟，没试过时可先用系统计时器。")
+        else -> Text("未开启闹钟和提醒，息屏可能延迟。可另用系统计时器。", color = C.WarnInk)
+    }
+    Text("走路时收好手机，注意看路。")
+    if (!allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        OutlinedButton(onClick = {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+            settingsUnavailable = try {
+                context.startActivity(intent)
+                false
+            } catch (_: ActivityNotFoundException) {
+                true
+            } catch (_: SecurityException) {
+                true
+            }
+        }) { Text("闹钟和提醒设置") }
+        if (settingsUnavailable) Text("打不开设置，请在系统设置里查找养夏的闹钟和提醒权限。", color = C.WarnInk)
+        if (walking != null) Text("开启后从下次计时生效。")
+    }
+}
+
+@Composable
 private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean) {
     val context = LocalContext.current
     val timer by RelaxTimerService.timer.collectAsState()
@@ -321,7 +361,8 @@ private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boo
             Text(r.text)
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
-                Text(if (r.kind == "walk") "可以把手机收起来。到点会有提示音或振动。" else "单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
+                if (r.kind == "walk") WalkReminder(timer)
+                else Text("请保持亮屏。单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
                 OutlinedButton({ RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds) }, enabled = timer == null) {
                     Text("计时 ${sec / 60} 分钟")
                 }
