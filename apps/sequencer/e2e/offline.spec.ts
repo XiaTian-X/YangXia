@@ -65,7 +65,7 @@ test("老年旧课禁播，新课独练逐项核对，暂停重核，不能导�
   await page.goto(APP);
   await loadCourse(page, senior);
   await expect(page.getByText(/最新档案重新导出/)).toBeVisible();
-  const c = { ...senior, coaching: { seniorGuide: { soloAllowed: true } } };
+  const c = { ...senior, offlineFamilyRequired: false, coaching: { seniorGuide: { soloAllowed: true } } };
   await loadCourse(page, { ...c, blocks: [{ kind: "sets", items: [{ ...course.blocks[0].items[0], exercise: "a65-01-sit-to-stand" }] }] });
   await expect(page.getByText(/最新档案重新导出/)).toBeVisible();
   await loadCourse(page, c, c.name);
@@ -75,7 +75,8 @@ test("老年旧课禁播，新课独练逐项核对，暂停重核，不能导�
   await expect(page.locator("[data-export]")).toHaveCount(0);
   await page.locator('[data-nav="today"]').click();
   await page.locator("[data-start]").click();
-  const modal = page.getByRole("dialog");
+  // 播放器也使用 dialog。这里只等待陪护核对窗口关闭，播放器仍须保留。
+  const modal = page.getByRole("dialog", { name: "本次跟练核对" });
   await modal.getByRole("checkbox").check();
   await modal.getByLabel("我选择本次独练").check();
   const go = modal.getByRole("button", { name: "确认并开始" });
@@ -91,8 +92,34 @@ test("老年旧课禁播，新课独练逐项核对，暂停重核，不能导�
   await expect(liveButton(page, "[data-resume]")).toBeVisible();
   await liveButton(page, "[data-resume]").click();
   await modal.getByRole("checkbox").check();
-  await modal.getByLabel(/会全程陪护/).check();
+  await modal.getByLabel(/其他人会全程陪护/).check();
   await modal.getByRole("button", { name: "继续跟练" }).click();
+  await liveButton(page, "[data-pause]").click();
+  await liveButton(page, "[data-resume]").click();
+  await modal.getByRole("checkbox").check();
+  await expect(modal.getByLabel("我选择本次独练")).toHaveCount(0);
+  await modal.getByLabel(/家人已在旁边/).check();
+  // 已提交更严格的陪护，浏览器还没完成音频恢复就退到后台。迟到回调不能开播或放宽选择。
+  await page.evaluate(() => {
+    const resume = AudioContext.prototype.resume;
+    const released = new Promise<void>(resolve => window.addEventListener("finish-resume", () => resolve(), { once: true }));
+    AudioContext.prototype.resume = async function () {
+      await resume.call(this);
+      await released;
+    };
+  });
+  await modal.getByRole("button", { name: "继续跟练" }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.locator("[data-live]")).toBeVisible();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("finish-resume"));
+  });
+  await liveButton(page, "[data-resume]").click();
+  await modal.getByRole("checkbox").check();
+  await expect(modal.getByRole("radio")).toHaveCount(1);
+  await expect(modal.getByLabel(/家人已在旁边/)).toBeVisible();
+  await page.keyboard.press("Escape");
   await endLive(page);
 });
 
@@ -196,4 +223,67 @@ test("手动之后音频启动失败也能结束并记录", async ({ page }) => 
   const record = await download(page, "保存练习记录");
   expect(record.symptoms.chest).toBe(true);
   expect(record.items[0].skipped).toBe(true);
+});
+
+test("要求家人或旧课没有陪护标记时只能选家人", async ({ page }) => {
+  await page.goto(APP);
+  for (const flag of [true, undefined]) {
+    const c: Course = { ...seated, offlineFamilyRequired: flag, coaching: { seniorGuide: { soloAllowed: true } } };
+    await loadCourse(page, c, c.name);
+    await page.locator("[data-start]").click();
+    const modal = page.getByRole("dialog");
+    await modal.getByRole("checkbox").check();
+    await expect(modal.getByRole("radio")).toHaveCount(1);
+    await expect(modal.getByLabel(/家人已在旁边/)).toBeVisible();
+    await modal.getByRole("button", { name: "取消" }).click();
+  }
+});
+
+test("平衡只在最后一部分完成后核对，不能放松，离开或跨日收起仍能保存不适", async ({ page }) => {
+  const begin = "2026-12-04T02:05:00.000Z";
+  await page.clock.setFixedTime(new Date(begin));
+  await page.goto(APP);
+  const part = (n: number): Course => ({
+    ...seated, offlineFamilyRequired: false,
+    blocks: [{ kind: "sets", items: [{ ...course.blocks[0].items[0], sets: 1, reps: 1 }] }],
+    coaching: { part: { n, of: 2 }, seniorGuide: { soloAllowed: true, balance: ["本次平衡扶法原文"] } },
+  });
+  const prompt = page.getByRole("button", { name: "平衡练习前核对" });
+  const text = page.getByText("本次平衡扶法原文");
+  const modal = page.getByRole("dialog");
+  for (const n of [1, 2]) {
+    const c = part(n);
+    await loadCourse(page, c, c.name);
+    await expect(text).toHaveCount(0);
+    await page.locator("[data-start]").click();
+    await modal.getByRole("checkbox").check();
+    await modal.getByLabel(/其他人会全程陪护/).check();
+    await modal.getByRole("button", { name: "确认并开始" }).click();
+    await expect(page.locator("[data-done]")).toBeVisible({ timeout: 30_000 });
+    await expect(text).toHaveCount(0);
+    if (n === 1) await expect(prompt).toHaveCount(0);
+  }
+  await prompt.click();
+  await modal.getByRole("checkbox").check();
+  await expect(modal.getByLabel("我选择本次独练")).toHaveCount(0);
+  await modal.getByLabel(/家人已在旁边/).check();
+  await modal.getByRole("button", { name: "查看平衡练习" }).click();
+  await expect(text).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expect(text).toHaveCount(0);
+  await page.locator('[data-nav="settings"]').click();
+  await page.locator('[data-nav="today"]').click();
+  await prompt.click();
+  await modal.getByRole("checkbox").check();
+  await expect(modal.getByRole("radio")).toHaveCount(1);
+  await modal.getByLabel(/家人已在旁边/).check();
+  await modal.getByRole("button", { name: "查看平衡练习" }).click();
+  await expect(text).toBeVisible();
+  await page.clock.setFixedTime(new Date("2026-12-05T02:05:00.000Z"));
+  await expect(text).toHaveCount(0);
+  await expect(prompt).toHaveCount(0);
+  await page.locator('[data-symptom="dizzy"]').click();
+  const record = await download(page, "保存练习记录");
+  expect(record.startedAt).toBe(begin);
+  expect(record.symptoms.dizzy).toBe(true);
 });

@@ -34,7 +34,7 @@ import { checkProfileWithTemplates } from "./intake.ts";
 import type { Manifest } from "./manifest.ts";
 import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
 import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSession } from "./profile.ts";
-import { checkProgress, checkProgressLog, progressOn, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
+import { checkProgress, checkProgressLog, progressOn, reviewDataName, seniorReviewIssues, seniorWeek, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
 import { dayContext, weeklyCardio } from "./day-context.ts";
 import { currentAddOns, addOnIssues, STEP_CONDITION, STEP_HINT } from "./senior.ts";
 import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
@@ -279,13 +279,26 @@ export function collectArchiveIssues(bundle: ProfileBundle): Issue[] {
   return out;
 }
 
+// 升级前的复盘可能只写了“有不适”，未把练习里的头晕计入次数。
+// 取旧课和查看段末结论都可能早于下一次全档核对，先检查同一份证据。
+function pendingSeniorReview(bundle: ProfileBundle, templates: TemplateBundle): Issue | undefined {
+  if (!Array.isArray(bundle.profile.segments)) return;
+  for (const week of bundle.profile.segments) {
+    if (!week?.start || !seniorWeek(bundle.profile, week, templates.manifest)) continue;
+    const saved = bundle.reviewData[reviewDataName(week)];
+    if (!saved) continue;
+    const issue = seniorReviewIssues(week, saved, weekDaySummary(bundle, week.start))[0];
+    if (issue) return issue;
+  }
+}
+
 /** 周次推进、个人进度、评估、目标、65+ 加项综合核对。 */
 export function collectProgressIssues(bundle: ProfileBundle, templates: TemplateBundle, opts?: { now?: Date }): Issue[] {
   const now = opts?.now ?? new Date();
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   const reviews = reviewNamesOf(bundle);
   const ctx = buildAssessContext(bundle, templates, { now });
-  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments)];
+  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments, templates.manifest)];
   if (templates.plans && templates.rules) {
     out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));
@@ -639,6 +652,7 @@ export function detectInvalidatedCourses(
   const ctx = buildAssessContext(bundle, templates, { now });
   const seg = currentSegment(bundle.profile);
   const doc = doctorNeed(ctx);
+  const pending = pendingSeniorReview(bundle, templates);
   const holdBal = balanceHold(ctx);
   const deadline = courseTimeIssues(ctx).find(i => i.level === "error");
   const cur = (bundle.profile.segments ?? []).at(-1);
@@ -668,6 +682,10 @@ export function detectInvalidatedCourses(
     const src = c.raw?.source ?? {};
     if (doc.needed && !doc.ok) {
       out.push({ name: c.name, courseId: cid, reason: `医生同意之前暂停训练（${doc.reason}）` });
+      continue;
+    }
+    if (pending) {
+      out.push({ name: c.name, courseId: cid, reason: pending.path + " · " + pending.message });
       continue;
     }
     if (deadline) {
@@ -774,6 +792,10 @@ export function evaluateAssessment(
   file: AssessFile,
   opts?: { product?: string; now?: Date },
 ): { conclusion: Record<string, unknown> | null; issues: Issue[]; error?: string } {
+  if (kind === "段末" || kind === "周期末") {
+    const pending = pendingSeniorReview(bundle, templates);
+    if (pending) return { conclusion: null, issues: [pending], error: pending.path + " · " + pending.message };
+  }
   if (bundle.dayConflict && kind !== "触发") return { conclusion: null, issues: [], error: "先核对同日重复开练" };
   const ar = assessRules(templates.rules);
   if (!ar) return { conclusion: null, issues: [], error: "模板还没有评估规则（rules.json 的 assess）" };
@@ -809,6 +831,7 @@ export function evaluateAssessment(
 
 /** 段末 / 周期末摘要查询（供网页端与 Agent 辅助展示，不含写操作）。 */
 export function inspectEndSummary(bundle: ProfileBundle, templates: TemplateBundle, kind: "段末" | "周期末", opts?: { now?: Date }) {
+  if (pendingSeniorReview(bundle, templates)) return null;
   const ar = assessRules(templates.rules);
   const seg = currentSegment(bundle.profile);
   if (!ar || !seg) return null;

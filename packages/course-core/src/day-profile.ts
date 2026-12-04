@@ -3,7 +3,7 @@ import { linkedFallDates, linkedTrigger } from "./trigger-links.ts";
 import { ageAt, assessRules } from "./assess.ts";
 import type { ProfileBundle, TemplateBundle } from "./engine.ts";
 import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
-import { hasTraining, trainingCount } from "./plan.ts";
+import { hasTraining, requiresFamily, trainingCount } from "./plan.ts";
 import { ACTIVITY_FORMAT, DAY_FORMAT, foldDay, hasSymptoms, priorProblem, validateDayEvent, type ActivityKind, type DayDecision, type DayEvent, type ReadinessSpec, type RelaxKind } from "./day.ts";
 import type { Issue } from "./types.ts";
 import type { SessionFile } from "./progress.ts";
@@ -21,16 +21,19 @@ export function queryExternalMoves(templates: TemplateBundle, product: string, q
     [r.name, ...r.aliases].some(x => x.toLowerCase().includes(q))).map(({ hint: _hint, ...row }) => ({ ...row, products: [product], ...(row.locations ? { locations: row.locations.filter(x => x.product === product) } : {}) }));
 }
 
+/** 手机与离线包使用同一条陪护限制。缺题、重答或不明均要求家人在场。 */
+export function familyRequiredFor(bundle: ProfileBundle, templates: TemplateBundle): boolean {
+  const product = bundle.profile.segments?.at(-1)?.product ?? bundle.profile.product;
+  const question = readinessFor(templates, product)?.companionQuestion;
+  return requiresFamily(bundle.profile.screening?.answers, question);
+}
+
 export function profileDayState(bundle: ProfileBundle, templates: TemplateBundle, date: string) {
   const events = (bundle.dayEvents ?? []).filter(e => !validateDayEvent(e).length);
   const state = foldDay(date, events);
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   if (bundle.profile.age === "a65") {
-    const product = bundle.profile.segments?.at(-1)?.product ?? bundle.profile.product;
-    const question = readinessFor(templates, product)?.companionQuestion;
-    const answers = bundle.profile.screening?.answers;
-    const found = question && Array.isArray(answers) ? answers.filter(x => x?.item === question) : [];
-    state.familyRequired = found.length !== 1 || found[0].answer !== "否";
+    state.familyRequired = familyRequiredFor(bundle, templates);
   }
   const proof = new Set(bundle.completedRecoveryIds ?? []);
   const reviews = bundle.assessments.map(a => a.raw);
@@ -146,13 +149,17 @@ export function weekDaySummary(bundle: Pick<ProfileBundle, "dayEvents" | "sessio
   for (const s of [...facts.map(e => e.symptoms), ...dated.map(d => d.raw?.symptoms)]) {
     for (const k of ["pain", "dizzy", "chest"] as const) if (s?.[k] === true) symptoms[k] = true;
   }
+  // 旧端或迁入的练习可能没有当天事件。同一天可有拆课、补答和练后记录，
+  // 只算一个已知有头晕的日期作为次数下限。即使没做完一组也保留不适。
+  const dizzyDays = new Set(facts.filter(e => e.symptoms.dizzy).map(e => e.date));
+  for (const s of dated) if (s.raw?.symptoms?.dizzy === true) dizzyDays.add(s.date);
   const distinct = (test: (e: DayEvent) => boolean) => new Set(facts.filter(test).map(e => e.date)).size;
   const minutes = new Map<string, number>();
   for (const e of events) if (e.schema === ACTIVITY_FORMAT) minutes.set(e.date, (minutes.get(e.date) ?? 0) + e.minutes);
   return {
     decisions, relax, symptoms, activities: [...byCategory.values()],
     activityDaysAt60: bundle.profile.age === "a13" ? [...minutes.values()].filter(n => n >= 60).length : undefined,
-    dizzy: distinct(e => e.symptoms.dizzy),
+    dizzy: dizzyDays.size,
     // 报告日只供核对，不作为发生日或发生次数。未关联前由本人照实填写，锁仍有效。
     fallReports: facts.filter(e => e.schema === DAY_FORMAT && e.fall === "fall").length,
     falls: linkedFallDates(bundle.assessments ?? [], bundle.dayEvents ?? []).filter(inside).length,

@@ -81,6 +81,8 @@ export interface CourseSource {
 }
 
 export interface Course {
+  /** 长者离线包只带陪护限制。缺失时须家人全程在场。 */
+  offlineFamilyRequired?: boolean;
   /** 离线导出的本部分文字项。at 为此前的自动动作数，reason 含位置及用量。 */
   offlineFollow?: { at: number; name: string; reason: string }[];
   /** 在编排器里调整过。随本机方案和 JSON 保存，不能用作加量依据。 */

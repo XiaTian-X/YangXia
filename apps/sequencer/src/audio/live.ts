@@ -54,8 +54,9 @@ export class LivePlayer {
 
   async resume(): Promise<void> {
     if (!this.ctx || !this.pausedFlag) return;
-    await this.ctx.resume().catch(() => undefined);
+    // 恢复音频的等待期间也可能切到后台。此时 pause 要能挂起，不能被迟到的回调覆盖。
     this.pausedFlag = false;
+    await this.ctx.resume().catch(() => { this.pausedFlag = true; });
   }
 
   /** 从开始到现在过了多少秒（课程时间）。 */

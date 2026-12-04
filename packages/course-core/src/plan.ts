@@ -211,6 +211,12 @@ export function currentSegment(profile: Obj): { product: string; type: string; n
   return { product: s.product ?? profile.product, type: s.type ?? "标准", n: s.n ?? 1, week: s.week ?? 1, phase: s.phase ?? "起始" };
 }
 
+/** 只有原题恰好答过一次且明确答否，才可继续核对其他陪护方式。 */
+export function requiresFamily(answers: unknown, question?: string): boolean {
+  const found = question && Array.isArray(answers) ? answers.filter(x => x?.item === question) : [];
+  return found.length !== 1 || found[0].answer !== "否";
+}
+
 /** 条件取值：档案记了就用档案的，没记按规则层的"没确认时"。 */
 export function conditionValue(rules: RulesData, profile: Obj, name: string): boolean {
   // 组合条件（如"高血压没问过医生"）：每一项都成立才成立，各项没确认时按各自的"没确认时"
@@ -929,10 +935,7 @@ export function exportCourse(input: ExportInput): ExportResult {
     out.notes.push("按秒数做的动作领完以后照样响提示音（撑住时容易憋气，模板规定每个人都保留）");
   }
   const question = rules.readiness?.byProduct[productName]?.companionQuestion;
-  const answers = profile.screening?.answers;
-  const soloAllowed = !!question && Array.isArray(answers) &&
-    answers.filter((a: Obj) => a.item === question).length === 1 &&
-    answers.some((a: Obj) => a.item === question && a.answer === "否") &&
+  const soloAllowed = !requiresFamily(profile.screening?.answers, question) &&
     conditionValue(rules, profile, "家里没有别人");
   if (p.age === "a65" && !input.half && active.includes("step")) balance.push("10 号上下台阶须家人在旁，没人陪或不确定时跳过。");
   const coaching: Coaching = {

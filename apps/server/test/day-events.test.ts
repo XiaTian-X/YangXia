@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildSession, type Course } from "@yangxia/course-core";
+import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildSession, evaluateAssessment, inspectEndSummary, type Course } from "@yangxia/course-core";
 import { createTestServer, extractSessionCookie, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
 
@@ -382,7 +382,7 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
   expect(state.profile.screening.doctorDate).toBe(evaluated);
 });
 
-it.each([false, true])("核对摔倒报告时先保留真实发生日期，再要求更正已存复盘。关联已有评估为 %s", async existing => {
+async function seniorReviewFixture() {
   const f = await fixture();
   const profile = makeA65Profile(f.s.ctx.templates.current().manifest);
   const { id } = await f.request("/api/profiles", { profile, initialAssessment: {
@@ -394,6 +394,44 @@ it.each([false, true])("核对摔倒报告时先保留真实发生日期，再�
     },
     tests: [{ id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true }],
   }}, 201);
+  return { f, profile, id };
+}
+
+it("旧库只有练习记了头晕，启动重核撤课并要求更正，不能沿用少报次数做段末结论", async () => {
+  const { f, id } = await seniorReviewFixture();
+  const path = "/api/profiles/" + id;
+  await f.request(path + "/courses/publish", { week: 1, day: "A", confirmedNoFall: true }, 201);
+  const row = (await f.request("/api/mobile/today?profileId=" + id)).activeCourses[0];
+  const review = { startDate: date, week: 1, reviewMd: DECLARATION, reviewJson: {
+    trainings: 0, symptoms: true, falls: 0, nearFalls: 0, dizzy: 0, moves: [], habits: { 散步: 0, 放松: 0 },
+  }};
+  await f.request(path + "/reviews", review, 201);
+  // 模拟升级前已存在的练后不适。没有当天事件，也没有完成任何一组。
+  const course: Course = row.envelope.course;
+  const session = buildSession(course, {
+    startedAt: new Date(date + "T03:00Z"), endedAt: new Date(date + "T03:01Z"), feeling: "正好",
+    symptoms: { ...symptoms, dizzy: true }, setsDone: Object.fromEntries(course.blocks.flatMap(b => b.items).map((_,i) => [i,0])),
+  });
+  f.db.prepare(`INSERT INTO workout_sessions(id,profile_id,course_id,started_at,has_symptoms,session_json,created_at,updated_at)
+    VALUES('old',?,?,?,1,?,?,?)`).run(id, course.id, String(session.startedAt), JSON.stringify(session), date, date);
+  const t = f.s.ctx.templates.current(), now = f.s.ctx.now();
+  const b = loadProfileState(f.db, id).bundle;
+  expect(inspectEndSummary(b, t, "段末", { now })).toBeNull();
+  expect(evaluateAssessment(b, t, "段末", { name: "段末", raw: {} }, { now }).error).toContain("少记");
+  expect(f.s.ctx.templates.recheckAll(f.db, now).coursesInvalidated).toBeGreaterThan(0);
+  expect(f.db.prepare("SELECT invalidated_reason FROM courses WHERE id=?").get(row.id)?.invalidated_reason).toContain("少记");
+  const form = await f.request(path + "/reviews/form", {});
+  expect(form.evidence.dizzy).toBe(1);
+  const old = { ...review, expectedVersion: form.version };
+  expect((await f.request(path + "/reviews", old, 422)).code).toBe("REVIEW_EVIDENCE");
+  const corrected = { ...old, reviewJson: { ...old.reviewJson, dizzy: 1 } };
+  const { preview } = await f.request(path + "/reviews", { ...corrected, preview: true });
+  await f.request(path + "/reviews", { ...corrected, confirmation: preview.confirmation }, 201);
+  expect((await f.request(path + "/reviews/form", {})).saved.record.dizzy).toBe(1);
+});
+
+it.each([false, true])("核对摔倒报告时先保留真实发生日期，再要求更正已存复盘。关联已有评估为 %s", async existing => {
+  const { f, profile, id } = await seniorReviewFixture();
   const path = "/api/profiles/" + id, actual = "2026-11-03", assessed = "2026-11-04";
   f.s.setNow(new Date(assessed + "T06:00Z"));
   await f.request(path + "/reviews", {

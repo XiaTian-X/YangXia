@@ -30,7 +30,7 @@ import { MoreView, type MoreSub } from "./MoreView.tsx";
 import { loadPrefs, savePrefs } from "./prefs.ts";
 import { Recorder } from "./Recorder.tsx";
 import { Settings } from "./Settings.tsx";
-import { OLD_SENIOR, outdated, SeniorCheck, SENIOR_MEDIA } from "./SeniorCheck.tsx";
+import { changedDay, OLD_SENIOR, outdated, SeniorCheck, SENIOR_MEDIA, type Supervision } from "./SeniorCheck.tsx";
 import { Today } from "./Today.tsx";
 
 type View = "today" | "settings" | "more";
@@ -43,7 +43,6 @@ function requiresEquipmentCheck(course: Course): boolean {
 /** 普通编排器的标题（课程包打开时换成课程名） */
 const PLAIN_TITLE = typeof document !== "undefined" ? document.title : "养夏 · 跟练编排器";
 const DAY_CHANGED = "设备日期已变，本次已结束。请按实际情况记录，下一次先核对当天状态和陪护。";
-const changedDay = (start: Date, now = new Date()) => now < start || now.toDateString() !== start.toDateString();
 /** 课程里有没有从训练单导出的动作示意。 */
 const hasFigure = (c: Course) => !!c.source.plan && c.blocks.some((b) => b.items.some((i) => i.figure));
 const fullscreenOk = () => typeof document !== "undefined" && !!document.fullscreenEnabled && !!document.documentElement.requestFullscreen;
@@ -52,6 +51,7 @@ export function App() {
   const [course, setCourse] = useState<Course | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const edited = course?.edited === true;
+  const [company, setCompany] = useState<Supervision | null>(null);
   const [check, setCheck] = useState<"start" | "resume" | null>(null);
   // 用户选的设置（没载入课程时：默认值加本机偏好）；实际怎么播还要套这节课的下限，见下面的 eff
   const [settings, setSettings] = useState<PlaybackSettings>(() => ({ ...DEFAULT_SETTINGS, ...loadPrefs() }));
@@ -396,6 +396,7 @@ export function App() {
     const p = player.current;
     if (!p?.running || p.paused) return;
     await p.pause();
+    if (p !== player.current || !p.paused) return;
     setPaused(true);
     setPauseWhy(why);
   };
@@ -405,6 +406,7 @@ export function App() {
     if (!p?.running || !p.paused) return;
     if (liveRun.current?.course.age === "a65" && changedDay(startedAt.current)) return stop();
     await p.resume();
+    if (p !== player.current || !p.running || p.paused) return;
     setPaused(false);
     setPauseWhy("");
     void keepAwake.current.start();
@@ -430,11 +432,14 @@ export function App() {
 
   // 切到后台（锁屏、切应用）自动暂停：回来以后点"继续"接着练
   useEffect(() => {
-    const onVis = () => {
-      if (document.visibilityState === "hidden") void pause("切到后台时自动暂停了");
-    };
+    const leave = () => void pause("切到后台时自动暂停了");
+    const onVis = () => { if (document.hidden || document.visibilityState === "hidden") leave(); };
     document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", leave);
+    };
   }, []);
 
   // 跟练中：页面不跟着手指下拉刷新（安卓上一划就会重载，这次跟练和记录都没了）；关页面、刷新先问一句
@@ -667,7 +672,7 @@ export function App() {
 
       <main inert={playing}>
         {view === "today" && (session
-          ? <DoneView session={session} form={doneForm} onForm={setDoneForm} onNotice={setNotice} onDone={() => setSession(null)} />
+          ? <DoneView session={session} company={company} onCompany={setCompany} form={doneForm} onForm={setDoneForm} onNotice={setNotice} onDone={() => setSession(null)} />
           : <Today course={course} timeline={timeline} clips={clips} figures={figures.current} figuresReady={figuresReady}
               issues={issues} notice={notice} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
               packagedOn={packaged ? packaged.exported ?? "" : null}
@@ -690,8 +695,10 @@ export function App() {
         {view === "more" && <MoreView sub={moreSub} onSub={setMoreSub} hasCourse={!!course}>{moreContent}</MoreView>}
       </main>
 
-      {check && course && <SeniorCheck course={course} resuming={check === "resume"}
-        onStartManual={startManual} onCancel={leaveCheck} onReady={() => {
+      {check && course && <SeniorCheck course={course} previous={check === "resume" ? company : null}
+        {...(check === "start" ? { stage: check, onStartManual: startManual } : { stage: check })}
+        onCancel={leaveCheck} onReady={mode => {
+          setCompany(mode);
           setCheck(null);
           void (check === "resume" ? resumePlayback() : beginPlayback());
         }} />}

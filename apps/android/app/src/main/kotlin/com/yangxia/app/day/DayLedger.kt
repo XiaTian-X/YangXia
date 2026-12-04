@@ -184,6 +184,22 @@ internal suspend fun DayRules.openEvent(
         part = course.part, parts = course.parts).also { check(state, it) }
 }
 
+/** 回执可能已经生效。重试只沿用同一条开练，不能改写当时的陪护或其他条件。 */
+internal fun DayEvent.retryStart(candidate: DayEvent, closed: List<String>): DayEvent {
+    check(id !in closed) { "这次开练已经结束，不能重试。请刷新查看今天的安排。" }
+    if (supervision != candidate.supervision) {
+        val original = when (supervision) {
+            "family" -> "家人全程在旁"
+            "accompanied" -> "其他人全程在旁"
+            "solo" -> "独练"
+            else -> error("之前的开练缺少陪护信息，无法重新核对，今天请停练。")
+        }
+        error("这次开练原先选了“$original”，刷新不会改变原选择。只有现场仍符合原选择、重新核对通过才可重试，否则今天请停练。请勿为重试减少陪护。")
+    }
+    check(this == candidate.copy(id = id)) { "开练条件已变，请先刷新" }
+    return this
+}
+
 internal fun DayView.canPlay(course: CachedCourseEntity, startId: String): Boolean {
     val s = state.starts.firstOrNull { it.id == startId } ?: return false
     return state.active(startId, course.courseRecordId) && s.batchId == course.batchId && s.variant == course.variant &&
