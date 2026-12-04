@@ -173,6 +173,14 @@ class ConsentFlowDeviceTest {
 
     private fun onMain(f: () -> Unit) = inst.runOnMainSync(f)
 
+    // 模拟已练完、还没保存的页面，不实际播放课程。
+    private fun showSummary(v: AppViewModel) {
+        val f = AppViewModel::class.java.getDeclaredField("_screen").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = f.get(v) as kotlinx.coroutines.flow.MutableStateFlow<AppScreen>
+        onMain { flow.value = AppScreen.SUMMARY }
+    }
+
     private fun until(what: String, ms: Long = 8000, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
@@ -390,6 +398,99 @@ class ConsentFlowDeviceTest {
     }
 
     @Test
+    fun 冷启动立即收到另一档案深链_须先确认且取消不换档() = runBlocking {
+        val srv = start { normal(it, idA, idB) }
+        seed(idA, pending = 0)
+        seed(idB, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        // 与 MainActivity 冷启动相同，在创建 ViewModel 的这一轮直接交给路由，不等界面或联网刷新。
+        onMain {
+            vm = AppViewModel(app).also { it.handleDeepLink("yangxia://profile/$idB") }
+        }
+        val v = vm!!
+        until("确认跨档且首次刷新结束") { v.deepLinkDialog.value?.confirmTargetProfileId == idB && !v.busy.value }
+        assertEquals(idA, repo.prefsStore.prefsFlow.first().activeProfileId)
+        onMain { v.dismissDeepLinkDialog() }
+        assertNull(v.deepLinkDialog.value)
+        assertEquals(idA, repo.prefsStore.prefsFlow.first().activeProfileId)
+    }
+
+    @Test
+    fun 深链换档确认后取课期间进入总结_保留原档和待保存页面() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start { req ->
+            if (req.path == "/api/mobile/today" && idB in req.query) {
+                entered.countDown()
+                release.await(8,java.util.concurrent.TimeUnit.SECONDS)
+                today(idB)
+            } else normal(req,idA,idB)
+        }
+        seed(idA, pending = 0)
+        seed(idB, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("刷新好") { !v.busy.value && srv.log.any { it.path == "/api/mobile/today" } }
+        onMain { v.handleDeepLink("yangxia://profile/$idB") }
+        until("要确认切换") { v.deepLinkDialog.value?.confirmTargetProfileId == idB }
+        try {
+            onMain { v.confirmDeepLinkSwitch() }
+            assertTrue(entered.await(8,java.util.concurrent.TimeUnit.SECONDS))
+            showSummary(v)
+        } finally {
+            release.countDown()
+        }
+        until("换档回执不能覆盖总结") { v.deepLinkDialog.value != null }
+        assertEquals(AppScreen.SUMMARY,v.screen.value)
+        assertEquals(idA,repo.prefsStore.prefsFlow.first().activeProfileId)
+        onMain {
+            v.dismissDeepLinkDialog()
+            v.handleDeepLink("yangxia://today")
+        }
+        until("直接打开今天页也不能覆盖总结") { v.deepLinkDialog.value != null }
+        assertEquals(AppScreen.SUMMARY,v.screen.value)
+    }
+
+    @Test
+    fun 深链换档回执迟到_不能覆盖后来手选的档案() = runBlocking {
+        val idC = "00000000-0000-4000-8000-00000000000c"
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start { req ->
+            when {
+                req.path == "/api/mobile/today" && idB in req.query -> {
+                    entered.countDown()
+                    release.await(12,java.util.concurrent.TimeUnit.SECONDS)
+                    today(idB)
+                }
+                req.path == "/api/mobile/today" && idC in req.query -> today(idC)
+                else -> normal(req,idA,idB,idC)
+            }
+        }
+        for (id in listOf(idA,idB,idC)) seed(id,pending=0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("刷新好") { !v.busy.value && srv.log.any { it.path == "/api/mobile/today" } }
+        onMain { v.handleDeepLink("yangxia://profile/$idB") }
+        until("要确认切换") { v.deepLinkDialog.value?.confirmTargetProfileId == idB }
+        lateinit var switch: kotlinx.coroutines.Job
+        try {
+            onMain { switch = checkNotNull(v.confirmDeepLinkSwitch()) }
+            assertTrue(entered.await(8,java.util.concurrent.TimeUnit.SECONDS))
+            onMain { v.switchProfile(idC) }
+            until("已手选第三份档案") { v.devicePrefs.value.activeProfileId == idC }
+        } finally {
+            release.countDown()
+        }
+        kotlinx.coroutines.withTimeout(10_000) { switch.join() }
+        until("手选档案刷新完成") { !v.busy.value }
+        assertEquals(idC,repo.prefsStore.prefsFlow.first().activeProfileId)
+    }
+
+    @Test
     fun 深链切换档案碰上登录失效_锁着回不到今天页() = runBlocking {
         var revoked = false
         val srv = start { if (revoked && it.path == "/api/mobile/today") err(401, "SESSION_REVOKED") else normal(it, idA, idB) }
@@ -419,11 +520,7 @@ class ConsentFlowDeviceTest {
         repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
         val v = openVm()
         until("刷新好") { v.screen.value == AppScreen.TODAY && !v.busy.value && srv.log.any { it.path == "/api/mobile/today" } }
-        // 练完页：用反射把屏切过去（不真跑一节课）
-        val f = AppViewModel::class.java.getDeclaredField("_screen").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        val flow = f.get(v) as kotlinx.coroutines.flow.MutableStateFlow<AppScreen>
-        onMain { flow.value = AppScreen.SUMMARY }
+        showSummary(v)
         revoked = true
         onMain { v.updateProfilePlayback(null, "pluck", null) }
         until("请求回来") { !v.busy.value && srv.log.any { it.path == "/api/mobile/playback" } }

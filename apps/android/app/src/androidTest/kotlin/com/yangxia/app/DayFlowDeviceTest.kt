@@ -85,6 +85,48 @@ class DayFlowDeviceTest {
         Assert.assertNull(repo.db.dayDao().ticket(id))
     }
 
+    @Test fun leavingBeforePlaybackKeepsAcceptedStartForCheckedRetryOnly() = runBlocking {
+        var accepted = ""
+        setup { req ->
+            val body = dayJson.parseToJsonElement(req.body).jsonObject
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(),body.getValue("event"))
+            accepted = event.id
+            val state = blankDay().copy(starts=listOf(Start(accepted,"row","batch","",false,1,1)))
+            201 to """{"ok":true,"status":"accepted","activeCourseRecordIds":["row"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        val answers = DayAnswers(repo.requireDay(id).identity,safetyChecked=true)
+        var called = false
+        var selected = true
+        Assert.assertTrue(runCatching {
+            // 第一次检查仍在原页面，删除预约挂起时换档。
+            repo.startChecked(course, answers, stillSelected = { selected.also { selected = false } }) { called = true }
+        }.isFailure)
+        Assert.assertFalse(called)
+        Assert.assertTrue(accepted.isNotBlank())
+        Assert.assertNotNull(repo.db.dayDao().ticket(id))
+        server!!.close()
+        // 返回原档案后，仍要重新核对。未通过不消耗预约，已开播不再重试。
+        Assert.assertTrue(runCatching {
+            repo.startChecked(course, answers.copy(safetyChecked=false)) { called = true }
+        }.isFailure)
+        Assert.assertFalse(called)
+        Assert.assertEquals(accepted,start())
+        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertTrue(runCatching { start() }.isFailure)
+    }
+
+    @Test fun playbackFailureAfterHandoffCannotRestoreStart() = runBlocking {
+        setup { error("离线") }
+        server!!.close()
+        val answers = DayAnswers(repo.requireDay(id).identity,safetyChecked=true)
+        val error = runCatching {
+            repo.startChecked(course, answers) { error("已交给播放器，无法判定是否开播") }
+        }.exceptionOrNull()
+        Assert.assertEquals("已交给播放器，无法判定是否开播",error?.message)
+        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertTrue(runCatching { start() }.isFailure)
+    }
+
     @Test fun offlineStartSurvivesRestartAndReissueCannotResetIt() = runBlocking {
         setup { error("不应访问服务") }
         server!!.close()
