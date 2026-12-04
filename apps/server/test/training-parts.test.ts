@@ -1,7 +1,7 @@
 // v4 阶段 9（9c）：培训期的课估算超过上限时一天拆成几部分；服务端迁移 4 让一天的几部分各一条课程记录，一次发布（决定 8 A）。
 // 走法：新手建档（第 1 周是培训期）→ 第 1 周三遍都没掌握（掌握评估全否、复盘重来）→ 照规则进第 2、3 周 → 发布第 3 周会拆的那一天。
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, SESSION_FORMAT, buildReviewRecord, DECLARATION, fieldVisible, type ReviewForm } from "@yangxia/course-core";
+import { ASSESS_FORMAT, DAY_FORMAT, SESSION_FORMAT, buildReviewRecord, buildSession, DECLARATION, fieldVisible, type Course, type ReviewForm } from "@yangxia/course-core";
 import { invalidateCourseDayInTx } from "../src/domain/profile-ops.ts";
 import { createTestServer, makeA18HomeProfile, screeningAllNo, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
@@ -184,6 +184,131 @@ describe("推进前的证据和已生成的计划单", () => {
     expect(r.status, await r.clone().text()).toBe(status);
     return r.json() as Promise<Record<string, any>>;
   }
+
+  async function gymWeightWeek(priorVariant = "swap-cable") {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const product = "18-39岁-健身房版";
+    const profile = makeA18HomeProfile(s.ctx.templates.current().manifest, "替代甲", {
+      product, venue: "gym", choices: [], segments: [{ n: 1, type: "标准", week: 1, start: day(0), product }],
+    });
+    const { id } = await ok(await call("/api/profiles", "POST", {
+      profile, trainingChoice: false, initialAssessment: { date: day(0), kind: "入门", base: 2, tests: [] },
+    }), 201);
+    const base = "/api/profiles/" + id;
+    const today = async () => ok(await call("/api/mobile/today?profileId=" + id), 200);
+    const post = async (url: string, body: unknown, status = 201) => ok(await call(url, "POST", body), status);
+    const weight = (date: string, rule: string, to: number) => post(base + "/progress-log", {
+      entries: [{ date, move: "gym-seated-row", field: "weight", rule, to }],
+    }, 200);
+    const advance = async (week: number) => {
+      s.setNow(new Date(day(7 * week - 1) + "T03:00:00Z"));
+      await relogin();
+      const { form } = await post(base + "/reviews/form", { symptoms: false }, 200);
+      await post(base + "/reviews", {
+        startDate: day(7 * (week - 1)), week, next: "advance", reviewMd: DECLARATION,
+        reviewJson: buildReviewRecord(form, fill(form, { trainings: 4, symptoms: false })),
+      });
+      s.setNow(new Date(day(7 * week) + "T03:00:00Z"));
+      await relogin();
+    };
+    const publish = (week: number) => post(base + "/courses/publish", { week, day: "C" });
+    const lesson = async (variant = "swap-cable") => {
+      const row = (await today()).activeCourses.find((c: { variant: string; day: string }) => c.day === "C" && c.variant === variant);
+      expect(row).toBeDefined();
+      const event = {
+        schema: DAY_FORMAT, id: "open-" + row.week, date: day(7 * (row.week - 1)), decision: "照常",
+        symptoms: { pain: false, dizzy: false, chest: false }, ...(variant ? { equipmentChecked: true } : {}),
+        courseRecordId: row.id, batchId: row.batchId, variant: row.variant, half: false, part: row.part, parts: row.parts,
+      };
+      return { row, event, profileId: id };
+    };
+    const complete = async (variant: string) => {
+      const { row, event, profileId } = await lesson(variant);
+      const started = await post("/api/mobile/day-events", { profileId, event });
+      expect(started.activeCourseRecordIds).toContain(row.id);
+      const course: Course = row.envelope.course;
+      s.setNow(new Date(event.date + "T04:00:00Z"));
+      const session = buildSession(course, {
+        startedAt: new Date(event.date + "T03:01:00Z"), endedAt: new Date(event.date + "T03:21:00Z"),
+        feeling: "正好", symptoms: event.symptoms,
+        setsDone: Object.fromEntries(course.blocks.flatMap(b => b.items).map((item, i) => [i, item.sets!])),
+      });
+      const saved = await post("/api/mobile/sessions", {
+        profileId, courseRecordId: row.id, courseSnapshotHash: row.snapshotHash, startEventId: event.id,
+        idempotencyKey: "gym", completed: true, session,
+      });
+      expect(saved.hasConflict).toBe(false);
+      return row;
+    };
+    await weight(day(0), "建档", 20);
+    await advance(1);
+    await publish(2);
+    const prior = await lesson(priorVariant);
+    await advance(2);
+    return { s, base, today, post, publish: () => publish(3), increase: () => weight(day(14), "加重", 25), prior, lesson, complete };
+  }
+
+  it("先加重再发课，同日选替代、交记录和作废课程都不推翻发布前的加重", async () => {
+    const { base, today, post, publish, increase, complete } = await gymWeightWeek();
+    await increase();
+    await publish();
+    const row = await complete("swap-cable");
+    await post(base + "/courses/" + row.id + "/invalidate", { reason: "调整日期" }, 200);
+    await publish();
+    expect((await today()).profile.hasConflict).toBe(false);
+  });
+
+  it("同日先发课再给原动作加重，旧替代随整批撤下，重发后可练", async () => {
+    const { today, post, publish, increase, lesson, complete } = await gymWeightWeek();
+    await publish();
+    const { profileId, event } = await lesson();
+    await increase();
+    expect((await today()).activeCourses).toEqual([]);
+    await post("/api/mobile/day-events", { profileId, event }, 409);
+    await publish();
+    expect((await complete("swap-cable")).batchId).not.toBe(event.batchId);
+  });
+
+  it.each([false, true])("上周替代开练迟到须撤课，加重后才发布的普通课不能补作依据（同日已练普通课=%s）", async (ordinary) => {
+    const { base, today, post, publish, increase, lesson, complete, prior: { profileId, event } } = await gymWeightWeek();
+    await increase();
+    await publish();
+    const current = await lesson();
+    if (ordinary) await complete("");
+    const body = { profileId, event, offline: true };
+    const receipt = await post("/api/mobile/day-events", body);
+    expect(receipt.activeCourseRecordIds).toEqual([]);
+    expect((await post("/api/mobile/day-events", body, 200)).status).toBe("duplicate");
+    const now = await today();
+    expect(now.profile.hasConflict).toBe(true);
+    expect(now.profile.conflict.message).toContain("坐姿划船");
+    expect(now.activeCourses).toEqual([]);
+    await post("/api/mobile/day-events", { profileId, event: { ...current.event, id: "retry" } }, 409);
+    expect((await post(base + "/courses/publish", { week: 3, day: "C" }, 409)).code).toBe("PROFILE_CONFLICT_UNRESOLVED");
+  });
+
+  it.each(["启动", "取课"])("旧库已有支撑划船替代和无依据加重，%s时拦下，重复核对不重复升版", async (first) => {
+    const { s, base, post, today, publish, increase, prior: { profileId, event } } = await gymWeightWeek("swap-row");
+    await increase();
+    await publish();
+    const db = s.ctx.getDb();
+    // 合成旧库还没有低位划船，且第 2 周支撑划船的开练记录没挡下第 3 周加重。
+    db.prepare("DELETE FROM courses WHERE profile_id=? AND variant='swap-cable'").run(profileId);
+    const before = await today();
+    expect(before.activeCourses.map((c: { variant: string }) => c.variant).sort()).toEqual(["", "swap-row"]);
+    db.prepare("INSERT INTO day_events(profile_id,id,local_day,event_json) VALUES (?,?,?,?)")
+      .run(profileId, event.id, event.date, JSON.stringify(event));
+    const recheck = () => s.ctx.templates.recheckAll(db, s.getNow()).coursesInvalidated;
+    if (first === "启动") expect(recheck()).toBe(2);
+    const checked = await today();
+    expect(checked.activeCourses).toHaveLength(0);
+    expect(checked.profile).toMatchObject({ hasConflict: true, version: before.profile.version + 1 });
+    expect(checked.profile.conflict.message).toContain("坐姿划船");
+    expect(await post(base + "/reviews/form", { focusConflict: true }, 200)).toMatchObject({ focus: day(7) });
+    expect(recheck()).toBe(0);
+    expect((await today()).profile.version).toBe(checked.profile.version);
+  });
 
   it("推进前补传使结论失效，不能借追加周次跳过重评。同日更正后允许重练，旧单转历史", async () => {
     const { s, call, relogin } = await setup();

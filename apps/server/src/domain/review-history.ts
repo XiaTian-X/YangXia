@@ -68,6 +68,7 @@ function conflictStart(db: DatabaseSync, state: LoadedProfileState): string | un
   const conflict = JSON.parse(meta.conflict_json ?? "{}");
   const hit = ss.find(s => conflict.issues?.some((x: Obj) => x.path?.includes(reviewDataName(s))));
   if (hit) return hit.start;
+  if (ss.some(s => s.start === conflict.reviewStart)) return conflict.reviewStart;
   const event = bundle.dayEvents?.find(e => e.id === conflict.dayEventId);
   const session = conflict.sessionId && db.prepare("SELECT started_at FROM workout_sessions WHERE profile_id=? AND id=?")
     .get(meta.id, conflict.sessionId);

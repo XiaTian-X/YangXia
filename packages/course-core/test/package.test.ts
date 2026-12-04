@@ -14,6 +14,11 @@ const course = {
 };
 
 describe("课程包", () => {
+  it.each(["gym-flat-press", "gym-low-cable-row", "low-bar-row", "a13-bar-row"])(
+    "即使缺少版本也不把需逐次核对的 %s 打包", exercise => {
+      const c = { ...course, blocks: [{ items: [{ exercise }] }] };
+      expect(packCourse(page(), c, "2026-11-01")).toMatchObject({ html: null, error: expect.stringContaining("现场核对") });
+    });
   it("读打包标记", () => {
     expect(packageInfo(page()).info).toEqual({ format: PACKAGE_FORMAT, motions: "v3.4", motionsHash: "aaa", source: "bbb" });
     expect(packageInfo(page("")).info).toBeNull();

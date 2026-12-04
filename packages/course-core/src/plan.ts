@@ -2,7 +2,7 @@
 // - exportCourse：按档案（成品、段、周、进度、条件、器材）把某一天导出成课程，agent 只选哪一天，不填数字；
 // - checkPlanCourse：用同一份档案重新导出一遍，和课程逐项比对（"和训练单 + 档案进度逐项核对"）。
 // 训练单和成品正文的一致性由模板仓库的 check.py 保证（表格独立推一遍比对、原句逐字核对、漏转核对）。
-import { COURSE_VARIANTS, type VariantRule } from "./day.ts";
+import { COURSE_VARIANTS, gymSlotForMove, gymSlotSwap, type VariantRule } from "./day.ts";
 import type { Manifest, ManifestExercise } from "./manifest.ts";
 import { breathFloor } from "./settings.ts";
 import { followOfPart, splitUnits, standEstimate } from "./split.ts";
@@ -472,6 +472,48 @@ export function ordinaryChoice(p: ProductPlan, row: PlanRow, profile: Obj, rules
   return chosen === "a13-bar-row" || chosen === "no-row-support" ? undefined : chosen;
 }
 
+/** 这两项没有可借用的 D 日处方。只替换已排定的原位，按它的当周下限独立核对。 */
+function gymSlotRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: string, input: ExportInput): PlanRow[] | null {
+  const slot = gymSlotSwap(v.id);
+  const { day, week, manifest, rules, profile } = input;
+  const product = currentSegment(profile)!.product;
+  const spec = rules.readiness?.byProduct[product];
+  const prod = manifest.products.find(x => x.name === product);
+  if (!["a18", "a40"].includes(p.age) || p.venue !== "gym" || p.code !== p.age + "·gym" ||
+      prod?.age !== p.age || prod.venue !== p.venue || spec?.age !== p.age || spec.venue !== p.venue ||
+      !spec.questions?.length || spec.variants.filter(x => x.id === v.id).length !== 1) return null;
+  if (p.phase === "稳定" ? type !== "稳定" : type !== "标准" && type !== "减量") return null;
+  if (!slot || day !== slot.day || v.day !== day || v.order !== slot.order || v.kind !== "swap" ||
+      v.from !== slot.from || v.to !== slot.to || v.toDay !== undefined || v.toOrder !== undefined ||
+      v.levelsDown !== undefined || v.setsLess !== undefined || v.take !== undefined ||
+      input.training?.group === "training" || Object.keys(input.picks ?? {}).length) return null;
+
+  const source = rows.find(r => r.order === slot.order);
+  const dose = v.byWeek?.[week];
+  if (!source || rows.some(r => r.moves.includes(slot.to) || (r !== source && (r.order === slot.order || r.moves.includes(slot.from)))) ||
+      source.moves.length !== 1 || source.moves[0] !== slot.from || !source.export.ok || source.block !== "sets" ||
+      source.trim.kind !== "keep" || source.levels || source.condition || !source.breathing || !baseTempo(source.breathing) ||
+      !dose || !source.sets || !source.rest || !source.reps?.min || source.reps.unit !== "reps" ||
+      dose.sets !== source.sets || dose.rest !== source.rest || dose.reps !== source.reps.min) return null;
+
+  const ex = manifest.exercises.find(e => e.id === slot.to);
+  const use = ex?.used_in.find(u => u.product === product);
+  const { prescription, breathing, checks } = v;
+  if (!ex || !ex.used.includes(p.code) || ex.mode !== "reps" || ex.per_side || ex.figure !== slot.to ||
+      p.cues?.[slot.to]?.name !== ex.name || !v.label?.includes(ex.name) ||
+      !prescription || prescription.length > 200 || use?.prescription !== prescription ||
+      !breathing || breathing.length > 200 || use.breathing !== breathing ||
+      !Array.isArray(checks) || checks.length !== 4 || new Set(checks).size !== checks.length ||
+      !Array.isArray(v.evidence) || ![prescription, breathing, ...checks].every(q => typeof q === "string" && q.trim() && v.evidence.includes(q))) return null;
+  const tempo = baseTempo(breathing);
+  if (!tempo || tempo.start !== "up" || tempo.up !== 1 || tempo.down !== 2 || tempo.top || tempo.bottom) return null;
+
+  return rows.map(r => r === source ? {
+    ...r, moves: [slot.to], reps: { min: dose.reps, max: dose.reps, unit: "reps" }, reps_from: "week", double: false,
+    breathing, evidence: { [week]: [prescription, breathing] }, quotes: [],
+  } : r);
+}
+
 /** 派生只改模板有明确依据的行。计入前几项时保留纯文字位置，不能自动用后面的动作凑数。 */
 function variantRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: string, input: ExportInput): PlanRow[] | null {
   const { profile, rules, week, day } = input;
@@ -496,6 +538,7 @@ function variantRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: stri
       evidence: { [week]: [v.prescription!, v.breathing!] }, quotes: [],
       reps: { min: dose.reps, max: dose.reps, unit: "reps" }, reps_from: "week", breathing: v.breathing } : r);
   }
+  if (gymSlotSwap(v.id)) return gymSlotRows(v, rows, p, type, input);
   if (v.id.startsWith("swap-")) {
     if (v.kind !== "swap" || !v.from || !v.to || !v.toDay || v.day !== day || !["a18","a40"].includes(p.age)) return null;
     const source = active.find(r => r.order === v.order && r.moves.length === 1 && r.moves[0] === v.from);
@@ -584,6 +627,7 @@ export function exportCourse(input: ExportInput): ExportResult {
   const active = defs.length ? input.addOns ?? addOnsFromLog(profile, typeof weekStart === "string" ? weekStart : "9999-12-31") : [];
   let rows = dayRows(p, rules, profile, ptype, week, day).map((r) => (defs.length ? withAddOns(r, defs, active) : r));
   const v = rules.readiness?.version === 1 ? rules.readiness.byProduct[productName]?.variants.find(x => x.id === input.variant) : undefined;
+  const slot = gymSlotSwap(input.variant);
   if (input.variant) {
     const derived = v && variantRows(v, rows, p, ptype, input);
     if (!v || !derived) {
@@ -591,7 +635,9 @@ export function exportCourse(input: ExportInput): ExportResult {
       return out;
     }
     rows = derived;
-    out.notes.push(v.label + "，本次不当加量依据。", ...v.evidence);
+    out.notes.push(v.label + "，本次不当加量依据。");
+    // 专用替代的处方、要领和逐题核对已在手机单独展示，不把整张替代表和问题再贴一遍。
+    if (!slot) out.notes.push(...v.evidence);
   }
   // 阶段 9：培训期的内容（模板有 training、breathCue 和这一家族的规则才出）
   const tb = trainingBits(rules, plans, p.code);
@@ -765,6 +811,11 @@ export function exportCourse(input: ExportInput): ExportResult {
       exerciseId = lv.exercise;
     }
     const ex = manifest.exercises.find((e) => e.id === exerciseId);
+    const ownSlot = slot?.to === exerciseId;
+    if (!ownSlot && gymSlotForMove(exerciseId)) {
+      err(`plans.${move}`, "此动作只能在对应的器材替代版本中逐次核对后使用");
+      continue;
+    }
     if (!ex || !r.reps) {
       err(`plans.${move}`, `动作索引里没有「${exerciseId}」，或训练单没写次数：先更新模板`);
       continue;
@@ -825,7 +876,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       ...(ex.mode === "reps" ? { reps: amount } : { duration: amount }),
       ...(ex.per_side ? { perSide: true } : {}),
       rest: r.block === "circuit" ? 0 : r.rest ?? 0,
-      quote: v && v.kind !== "bar" && (v.kind !== "swap" || move === v.to)
+      quote: v && !slot && v.kind !== "bar" && (v.kind !== "swap" || move === v.to)
         ? [...v.evidence.slice(0, 2).map(x => x.slice(0, 200)), ...quotesFor(r, week)].slice(0, 4)
         : quotesFor(r, week),
     };
@@ -836,7 +887,14 @@ export function exportCourse(input: ExportInput): ExportResult {
     const own = ex.used_in.filter((u) => u.product === productName).map((u) => u.breathing);
     const useOwn = (lv && lv.exercise !== move) || (r.trim.kind === "choose" && r.block === "sets");
     const breath = (useOwn ? own[0] : r.breathing) ?? r.breathing ?? own[0] ?? "";
-    if (keep) {
+    if (ownSlot) {
+      const c = cueFor(p, ex.id, move, lv, breath);
+      if (!c || ![c.how, c.points, c.errors, c.force, c.breath].every(s => typeof s === "string" && s.trim()) || item.figure !== ex.id) {
+        err(`plans.${move}`, "器材替代缺少完整要领、呼吸或对应图号");
+        continue;
+      }
+      item.cues = c;
+    } else if (keep) {
       const c = cueFor(p, ex.id, move, lv, breath);
       if (c) item.cues = c;
       else out.issues.push({ level: "warning", path: `plans.${move}`, message: `「${ex.name}」没有要领卡（plans.json 的 cues）：这一项不讲解，照成品原文做` });
@@ -850,7 +908,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       {
         const t: Tempo = { ...base, ...(lv?.tempo ?? {}) };
         // 死虫式按伸、收原句。收回不属于递进表里的下放，选做的停顿也不自动加上。
-        for (const s of alternate ? [] : rules.slowdown) {
+        for (const s of alternate || ownSlot ? [] : rules.slowdown) {
           if (!s.products.includes(p.code) || !s.weeks.includes(sourceWeek)) continue;
           if (r.block === "circuit" && !s.circuits) continue;
           if (s.moves ? !s.moves.includes(ex.id) && !s.moves.includes(move) : !base.down) continue;
@@ -887,6 +945,10 @@ export function exportCourse(input: ExportInput): ExportResult {
   }
   if (sets.length) blocks.push({ kind: "sets", items: sets });
   if (circuit) blocks.push({ kind: "circuit", rounds: circuit.rounds, restBetweenRounds: circuit.rest, items: circuit.items });
+  if (slot && (sets[slot.order - 1]?.exercise !== slot.to ||
+      blocks.flatMap(b => b.items).filter(i => i.exercise === slot.to || i.exercise === slot.from).length !== 1)) {
+    err("variant", "替代位置或动作不符，请核对当周训练单");
+  }
   if (out.issues.some((i) => i.level === "error")) return out;
   if (!blocks.length) {
     out.issues.push({ level: "warning", path: "", message: `第 ${week} 周 ${day} 日没有能导出的动作：这一天照成品做（见下面的清单）` });
@@ -1197,7 +1259,9 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
       const tb = tempoText(w.tempo);
       if (ta !== tb) err(`${p}.tempo`, `节奏应该是 ${tb}，课程写 ${ta}`);
       if (JSON.stringify(it.cues ?? null) !== JSON.stringify(w.cues ?? null)) err(`${p}.cues`, w.cues ? "要领卡和模板原文对不上（或者少了）：重新导出" : "这一项不该有要领卡：重新导出");
-      if (it.figure !== undefined && it.figure !== w.figure) err(`${p}.figure`, `动作示意应该是 ${w.figure ?? "（不写）"}，课程写 ${it.figure}`);
+      const slot = gymSlotForMove(w.exercise);
+      if (slot && it.name !== w.name) err(`${p}.name`, `替代动作名称应为「${w.name}」`);
+      if ((it.figure !== undefined || slot) && it.figure !== w.figure) err(`${p}.figure`, `动作示意应该是 ${w.figure ?? "（不写）"}，课程写 ${it.figure ?? "（未填）"}`);
       else if (it.figure === undefined && w.figure !== undefined) {
         // 少了动图只提醒：模板后来给这一级补了图（动作库扩充补图批次），旧课程照常能用，只是这一项不显示；
         // 写错图号仍然报错（上面那一条），不会显示错图

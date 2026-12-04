@@ -207,6 +207,68 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     expect((await f.get()).dayState.starts).toHaveLength(1);
   });
 
+  it("健身房两项替代分别核对，协议 3 仍能补传，其他成品不受影响", async () => {
+    const f = await fixture();
+    const product = "18-39岁-健身房版";
+    const profile = makeA18HomeProfile(f.s.ctx.templates.current().manifest, "测健身", {
+      product, venue: "gym", choices: [], segments: [{ n: 1, type: "标准", week: 1, start: date, product, training: false }],
+    });
+    const { id } = await f.request("/api/profiles", { profile, trainingChoice: false,
+      initialAssessment: { date, kind: "入门", base: 2, tests: [] } }, 201);
+    const path = "/api/profiles/" + id + "/courses/";
+    const today = "/api/mobile/today?profileId=" + id;
+    const old = (url: string, body?: unknown) => f.s.req(url, {
+      headers: { "Content-Type": "application/json", "X-YangXia-Course": "3" }, cookie: f.cookie,
+      csrf: true, origin: "http://localhost", method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+    });
+    expect((await old("/api/mobile/today?profileId=" + f.id)).status).toBe(200);
+    expect((await old(today)).status).toBe(426);
+    for (const day of ["B", "C"]) await f.request(path + "publish", { week: 1, day }, 201);
+    const r = await f.request(today);
+    const find = (id: string) => r.activeCourses.find((c: any) => c.variant === id);
+    for (const [id, other, target] of [["swap-flat", "swap-press", "gym-flat-press"], ["swap-cable", "swap-row", "gym-low-cable-row"]]) {
+      const c = find(id);
+      expect(find(other).batchId).toBe(c.batchId);
+      const questions = c.envelope.checks.filter((q: any) => q.kind === "gear").map((q: any) => q.ask);
+      expect(new Set(questions).size).toBe(4);
+      expect(questions).toEqual(r.readiness.variants.find((v: any) => v.id === id).checks);
+      expect(c.envelope.course.blocks.flatMap((b: any) => b.items)[1]).toMatchObject({ exercise: target, sets: 2, reps: 12, rest: 90 });
+      expect((await old("/api/mobile/courses/" + c.id)).status).toBe(426);
+    }
+    const c = find("swap-cable");
+    const url = "/api/mobile/day-events";
+    const start = f.start(c);
+    const body = { profileId: id, event: { ...start, equipmentChecked: true } };
+    expect((await old(url, body)).status).toBe(426);
+    await f.request(url, { profileId: id, event: start }, 422);
+    await f.request(url, body, 201);
+    const course: Course = c.envelope.course;
+    const session = buildSession(course, {
+      startedAt: new Date(date + "T03:00:00Z"), endedAt: new Date(date + "T03:20:00Z"),
+      feeling: "正好", symptoms, setsDone: Object.fromEntries(course.blocks.flatMap(b => b.items).map((item, i) => [i, item.sets!])),
+    });
+    const upload = { profileId: id, courseRecordId: c.id, courseSnapshotHash: c.snapshotHash,
+      startEventId: start.id, idempotencyKey: "gym-session", session, completed: true };
+    await f.request("/api/mobile/sessions", upload, 201);
+    await f.request(path + c.id + "/invalidate", { reason: "器材变化" });
+    expect((await f.request(today)).activeCourses.map((x: any) => x.day)).toEqual(["B", "B", "B"]);
+    const duplicate = await old("/api/mobile/sessions", upload);
+    expect(await duplicate.json()).toMatchObject({ status: "duplicate", readiness: null, activeCourseRecordIds: [] });
+    const records = loadProfileState(f.db, id).bundle.sessions;
+    expect(records).toHaveLength(1);
+    expect(records[0].raw.items[1].exercise).toBe("gym-low-cable-row");
+    // 一份旧信封漏了一题。读课时应撤下整个 B 批次，保留已交的 C 日事实。
+    const flat = find("swap-flat");
+    const checks = flat.envelope.checks.filter((q: any) => q.kind !== "gear").concat(
+      flat.envelope.checks.filter((q: any) => q.kind === "gear").slice(1));
+    f.db.prepare("UPDATE courses SET checks_json=? WHERE id=?").run(JSON.stringify(checks), flat.id);
+    expect((await f.request(today)).activeCourses).toEqual([]);
+    const receipt = await old(url, { profileId: id, event: stop, offline: true });
+    expect(receipt.status).toBe(201);
+    expect(await receipt.json()).toMatchObject({ dayState: { blocked: true }, canCollectDayEvents: true,
+      readiness: null, activeCourseRecordIds: [] });
+  });
+
   it("同批发布不同强度，不能混用，作废任一版本会撤下同批全部课程", async () => {
     const f = await fixture();
     // 培训机制启用前的合成旧档，第一周也能检验各版本的身份和重发。

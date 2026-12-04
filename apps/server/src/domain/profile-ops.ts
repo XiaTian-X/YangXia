@@ -18,7 +18,7 @@ import {
   sheetMark,
   doctorNeed,
   cleanText,
-  collectProgressIssues,
+  collectProgressIssues, checkProgressLog,
   currentSegment,
   DECLARATION,
   detectInvalidatedCourses,
@@ -312,21 +312,46 @@ export function invalidateCourseDayInTx(db: DatabaseSync, profileId: string, row
   return ids;
 }
 
+function gymConflictHint(issues: Issue[]) {
+  const first = issues.filter(i => i.code === "GYM_SWAP_EVIDENCE" && i.reviewStart)
+    .sort((a, b) => a.reviewStart!.localeCompare(b.reviewStart!))[0];
+  return first ? {
+    reviewStart: first.reviewStart,
+    message: first.message + "。请先同步所有设备，到网页复盘核对。缺少依据时保持停课，保留实际记录。",
+  } : {};
+}
+
 /** 在已有事务内检测当前档案的全部活跃课程，将命中作废条件的置 invalidated 并返回清单。 */
 export function invalidateAffectedCoursesInTx(
   db: DatabaseSync,
   profileId: string,
   templates: TemplatesSnapshot,
   now: Date,
-  stats?: { retiredSheets: number },
+  stats?: { retiredSheets: number; progressConflict?: boolean },
 ): InvalidatedCourse[] {
   const state = loadProfileState(db, profileId);
   const retired = retireExpiredSheets(db, profileId, state.bundle, templates, now);
   if (stats) stats.retiredSheets = retired;
+  // 只收到开练、尚未交练习也会影响加量。升级前已存的替代同样在启动、恢复和取课时复核。
+  const b = state.bundle;
+  const lost = b.publishedProgress && templates.plans && templates.rules
+    ? checkProgressLog(b.profile, templates.plans, templates.rules, b.sessions, b.reviewData, now,
+      b.assessments, b.timeZone, b.dayEvents, b.publishedProgress).filter(i => i.code === "GYM_SWAP_EVIDENCE")
+    : [];
+  if (lost.length && !state.meta.has_conflict) {
+    db.prepare("UPDATE profiles SET has_conflict=1, conflict_json=? WHERE id=?").run(JSON.stringify({
+      kind: "late_session_conflict", staleCourse: false, detectedAt: now.toISOString(),
+      ...gymConflictHint(lost),
+      issues: lost.map(({path, message}) => ({path, message})),
+    }), profileId);
+    if (stats) stats.progressConflict = true;
+  }
   if (!state.activeCourseItems.length) return [];
   // 旧库或拆课的展示文件名可能相同。只用行 ID 定位，把数据库实际改过的每一行各报告一次。
   const candidates = state.activeCourseItems.map(c => ({ ...c, name: c.rowId }));
-  const invalid = detectInvalidatedCourses(state.bundle, templates, candidates, { now });
+  const invalid = lost.length
+    ? candidates.map(c => ({ name: c.name, courseId: String(c.raw.id ?? ""), reason: "器械替代记录影响已记进度，请先核对复盘和加量依据" }))
+    : detectInvalidatedCourses(state.bundle, templates, candidates, { now });
   const missing = missingScreening(templates.manifest, state.bundle.profile).length > 0;
   const product = String(currentSegment(state.bundle.profile)?.product ?? "");
   const ready = readinessFor(templates, product);
@@ -1449,7 +1474,7 @@ export function publishCourseOp(
       throw new AppError(
         409,
         "PROFILE_CONFLICT_UNRESOLVED",
-        "存在未处理的迟到练习记录冲突（可能影响复盘或安全判断），请先核对并修正周复盘后再排课",
+        "记录与复盘或进度有冲突，请先同步所有设备并核对依据，再排课",
         { conflict },
       );
     }
@@ -2151,6 +2176,7 @@ export function submitMobileSessionOp(
             sessionId,
             staleCourse: staleCourse === 1,
             detectedAt: nowIso,
+            ...gymConflictHint(conflictIssues),
             issues: conflictIssues.map((i) => ({ path: i.path, message: i.message })),
           })
         : meta.conflict_json;

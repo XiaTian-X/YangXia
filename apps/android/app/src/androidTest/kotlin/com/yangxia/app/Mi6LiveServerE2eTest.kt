@@ -100,7 +100,7 @@ class Mi6LiveServerE2eTest {
             }
 
             // 4. 启动真实 Android 15 mediaPlayback 前台服务跟练 + 验证推进与 M8 跟练中拦截
-            // 真实联调仅使用自托管的独立合成档案。首次阅读由测试样例预置，绝不代交告知。
+            // 真实联调仅用合成代管档案。告知状态由服务端样例准备，手机不代交。
             check(context.packageName != "com.yangxia.app")
             val view = repo.requireDay(adult.profileId)
             var startId = ""

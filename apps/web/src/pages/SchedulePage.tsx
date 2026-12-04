@@ -7,7 +7,7 @@ import type { ProfileSummary, ScheduleResponse, TabId } from "../types.ts";
 
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
 
-const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "替换坐姿划船" } as Record<string, string>)[id] ?? "其他版本";
+const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
 
 function CourseChecks({ checks }: { checks: import("@yangxia/course-core").CourseDeliveryEnvelope["checks"] }) {
   const required = checks.filter(k => k.kind !== "level");
@@ -249,13 +249,13 @@ export function SchedulePage({
 
       {data?.hasConflict && (
         <div class="banner danger" role="alert">
-          <strong>存在未处理的迟到不适或状态冲突，当前已暂停发布新课程</strong>
+          <strong>存在未处理的不适、进度或当天状态冲突，当前已暂停发布新课程</strong>
           <span>
-            {data.conflict?.message ?? "手机端同步了带疼痛/头晕/胸闷的练习记录，请先前往「评估与复盘」核对复盘或调整周次与进度。"}
+            {data.conflict?.message ?? "请先同步所有设备，到「评估与复盘」核对实际记录和进度依据。仍无法核实时保持停课。"}
           </span>
           <div class="row">
             <button class="btn small danger" onClick={() => onNavigate("assess")}>
-              前往复盘修复冲突
+              前往复盘核对
             </button>
             <button class="btn small" onClick={() => onNavigate("profiles")}>
               查看档案审计
@@ -311,7 +311,7 @@ export function SchedulePage({
             })}
           </div>
 
-          {cur && <p class="hint">{cur.variants?.length ? "一并发布" + cur.variants.join("、") + "。开练前按当天情况选用，作废时同批版本一起作废。" : "这一天没有可单独播放的其他版本。培训、半量或原文无法确定做法时，照对应说明处理。"}</p>}
+          {cur && <p class="hint">{cur.variants?.length ? "一并发布" + cur.variants.join("、") + "。开练前在手机上按当天情况选一个版本。涉及器材时须现场核对。同批版本一起作废。" : "这一天没有可单独播放的其他版本。培训、半量或原文无法确定做法时，照对应说明处理。"}</p>}
           {cur?.parts && (
             <div class="split-box">
               <div class="row" style={{ gap: "10px" }}>

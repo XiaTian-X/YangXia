@@ -6,7 +6,32 @@ export const DAY_FORMAT = "yangxia.day/1" as const;
 export const ACTIVITY_FORMAT = "yangxia.activity/1" as const;
 export const DAY_DECISIONS = ["今天不练", "生病停练", "按非训练日过", "最低可行", "精简版", "照常"] as const;
 export type DayDecision = typeof DAY_DECISIONS[number];
-export const EQUIPMENT_VARIANTS = ["low-bar", "swap-smith", "swap-leg", "swap-press", "swap-row"] as const;
+/** 只在指定位置替换，不借用其他训练日。用量、适用周和现场问题由同版模板给出。 */
+export const GYM_SLOT_SWAPS = {
+  "swap-flat": { day: "B", order: 2, from: "gym-incline-press", to: "gym-flat-press" },
+  "swap-cable": { day: "C", order: 2, from: "gym-seated-row", to: "gym-low-cable-row" },
+} as const;
+
+export function gymSlotSwap(id?: string) {
+  return id && Object.prototype.hasOwnProperty.call(GYM_SLOT_SWAPS, id) ? GYM_SLOT_SWAPS[id as keyof typeof GYM_SLOT_SWAPS] : undefined;
+}
+
+const slots = Object.values(GYM_SLOT_SWAPS);
+export function gymSlotForMove(exercise: string) {
+  return slots.find(s => s.to === exercise);
+}
+
+/** 打包和单文件播放共用。旧文件可能没有版本标记，仍按动作识别。 */
+export function requiresEquipmentCheck(raw: unknown): boolean {
+  const c = raw as { source?: { variant?: string }; blocks?: { items?: { exercise?: string }[] }[] } | null;
+  const variant = c?.source?.variant;
+  return variant === "low-bar" || (typeof variant === "string" && variant.startsWith("swap-")) ||
+    (Array.isArray(c?.blocks) && c.blocks.some(b => Array.isArray(b?.items) &&
+      b.items.some(i => i?.exercise === "a13-bar-row" || i?.exercise === "low-bar-row" || gymSlotForMove(i?.exercise ?? ""))));
+}
+
+const slotIds = Object.keys(GYM_SLOT_SWAPS) as (keyof typeof GYM_SLOT_SWAPS)[];
+export const EQUIPMENT_VARIANTS = ["low-bar", "swap-smith", "swap-leg", "swap-press", "swap-row", ...slotIds] as const;
 export const COURSE_VARIANTS = ["short", "pe", "lower", "minimum-push", "minimum-squat", "grip", ...EQUIPMENT_VARIANTS] as const;
 export type CourseVariant = typeof COURSE_VARIANTS[number];
 export type Recovery = "adult" | "teen" | "senior";
@@ -50,6 +75,7 @@ export interface VariantRule {
   to?: string;
   toDay?: string;
   toOrder?: number;
+  checks?: string[];
   byWeek?: Record<string, { sets: number; reps: number; rest: number }>;
   take?: number;
   sets?: number;

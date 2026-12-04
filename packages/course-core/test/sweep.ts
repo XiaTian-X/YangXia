@@ -8,6 +8,7 @@ import { addOnDefs, allowedLevels, dayRows, maxWeek, mayOmitRow, planDays, stabl
 import { checkCourse } from "../src/check.ts";
 import type { exportCourse } from "../src/plan.ts";
 import type { Manifest } from "../src/manifest.ts";
+import { GYM_SLOT_SWAPS } from "../src/day.ts";
 import { PROFILE_FORMAT } from "../src/profile.ts";
 
 export interface SweepSource {
@@ -25,6 +26,17 @@ export interface SweepCase {
   /** 变化的是什么："默认"、"选项 door-row"、"级 pushup 3"、"半量"、"轮换第 2 次"、"加项 xxx"。 */
   variant: string;
   input: ExportInput;
+}
+
+/** 独立按已有原位判断，不能把规则漏发、资料不全也归入“不适用”。只在普通课代表输入上检查。 */
+export function expectedSlotSwaps(c: SweepCase): string[] {
+  const { plans, rules, profile, week, day } = c.input;
+  const p = plans.products[c.product];
+  if (p.venue !== "gym" || !["a18", "a40"].includes(p.age)) return [];
+  const rows = dayRows(p, rules, profile, c.type, week, day);
+  return Object.entries(GYM_SLOT_SWAPS)
+    .filter(([, s]) => s.day === day && rows.some(r => r.order === s.order && r.moves.includes(s.from)))
+    .map(([id]) => id);
 }
 
 const START = "2025-01-06";
@@ -73,7 +85,7 @@ function segments(name: string, p: ProductPlan, type: string, round: number, wee
   return out;
 }
 
-function makeProfile(src: SweepSource, name: string, p: ProductPlan, type: string, round: number, week: number, side: boolean) {
+export function makeProfile(src: SweepSource, name: string, p: ProductPlan, type: string, round: number, week: number, side: boolean) {
   const prod = src.manifest.products.find((x) => x.name === name)!;
   const items = src.manifest.intake.screening.find((s) => s.age === prod.age)?.items ?? [];
   const segs = segments(name, p, type, round, week);

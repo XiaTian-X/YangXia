@@ -6,7 +6,7 @@
 // - generateProfileSheet / evaluateAssessment / prepareSessionImport：计划单、评估重算与练习记录导入核对
 import { isReceipt, type OfflineReceipt } from "./offline.ts";
 import { adverseDays, weekDaySummary, dayRecordIssues, daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
-import { hasSymptoms } from "./day.ts";
+import { gymSlotSwap, hasSymptoms } from "./day.ts";
 import { trainingExportFor, trainingIssues } from "./training.ts";
 import {
   ASSESS_FORMAT,
@@ -89,6 +89,8 @@ export interface ProfileDocItem {
 
 export interface ProfileBundle {
   dayEvents?: import('./day.ts').DayEvent[];
+  /** 有器械替代历史时，服务端核实的课程发布顺序，含已作废课程。只用于回放同日进度。 */
+  publishedProgress?: ReadonlyMap<string, number>;
   completedRecoveryIds?: string[];
   clearedMedicalIds?: string[];
   dayConflict?: boolean;
@@ -300,7 +302,7 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   const ctx = buildAssessContext(bundle, templates, { now });
   const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments, templates.manifest)];
   if (templates.plans && templates.rules) {
-    out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents)
+    out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents, bundle.publishedProgress)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));
   } else {
     out.push({ level: "warning", path: "档案.json", message: "模板还没有训练单（dist/data/）：个人进度没核对，先更新模板" });
@@ -463,7 +465,7 @@ export function availableCourseVariants(bundle: ProfileBundle, templates: Templa
   const product = currentSegment(bundle.profile)?.product;
   if (!product || input.half) return [];
   const spec = readinessFor(templates, product);
-  return (spec?.variants ?? []).filter(v => (!v.day || v.day === input.day) && !!exportProfileCourse(bundle, templates, { ...input, variant: v.id }).course).map(v => v.id);
+  return (spec?.variants ?? []).filter(v => (!v.day || v.day === input.day) && !!exportProfileCourse(bundle, templates, { ...input, variant: v.id }).envelope).map(v => v.id);
 }
 
 /** 门禁校验、导出一天课程、组装完整交付信封。 */
@@ -481,6 +483,7 @@ export function exportProfileCourse(
     };
   }
   const pre = preExportErrors(bundle, templates, { now });
+  if (input.offline && gymSlotSwap(input.variant)) pre.push({ level: "error", path: "variant", message: "这项替代需在手机逐次核对，不能导出独立课程" });
   const dayState = profileDayState(bundle, templates, dateInZone(now, tz));
   if (dayState.recoveries.length && !input.half) pre.push({ level: "error", path: "当天状态", message: "病后第一次只用半量，先核对恢复条件" });
   if (pre.length) {
@@ -615,7 +618,10 @@ function deliveryInstructions(templates: TemplateBundle, r: ExportResult, course
     const bar = spec?.bars?.find(b => b.move === option.move && b.kind === "low");
     for (const ask of bar?.checks ?? []) checks.push({ kind: "gear", condition: "low", ask });
   } else if (option?.kind === "swap") {
-    checks.push({ kind: "gear", condition: "swap", ask: "这次是原器械被占用，替代器械可安全使用，已核对替代动作的做法和适用条件" });
+    // 专用替代已由训练单逐题核对。不能因缺题退回原有 D 日替换的单问。
+    const questions = gymSlotSwap(option.id) ? option.checks! :
+      ["这次是原器械被占用，替代器械可安全使用，已核对替代动作的做法和适用条件"];
+    for (const ask of questions) checks.push({ kind: "gear", condition: "swap", ask });
   }
   // 拆成几部分的：照成品做的几项照原顺序放进对应的那一部分（和计划单同一个分法），手机上每部分只列自己的
   if (readinessFor(templates, courses[0].source.product)) checks.push({ kind: "readiness", ask: "今天的状态适合这次训练吗" });
@@ -711,6 +717,14 @@ export function detectInvalidatedCourses(
     if (c.createdDate && templates.plans && templates.rules) {
       const baseDate = c.createdDate;
       const baseMs = c.createdAt ? Date.parse(c.createdAt) : Number.NaN;
+      // 原位加量后，旧替代本身的用量可能完全不变。仍须重发，才能区分同日先加量和先换器械。
+      const option = readinessFor(templates, src.product)?.variants.find(v => v.id === src.variant && v.kind === "swap");
+      if (option?.from && (bundle.profile.progressLog ?? []).some((e: Obj, i: number) =>
+          i >= (c.publishedProgressCount ?? 0) && e.date >= baseDate && e.move === option.from &&
+          ["加重", "调重量", "加次数", "加一档"].includes(e.rule))) {
+        out.push({ name: c.name, courseId: cid, reason: "原动作进度已调整，请重新发布后再选择器械替代" });
+        continue;
+      }
       const downAfter = (bundle.profile.progressLog ?? []).some((e: any, i: number) =>
         !(e?.date === baseDate && i < (c.publishedProgressCount ?? 0)) && e?.date >= baseDate && (e.rule === "减量" || e.rule === "退回" || e.rule === "重来" || e.rule === "换版"
         || (e.rule === "找级" && Number(e.to) < Number(progressOn(bundle.profile, templates.plans!, templates.rules!, addDays(baseDate, -1), now, tz)?.[e.move]?.[e.field] ?? Infinity))));
@@ -732,6 +746,9 @@ export function detectInvalidatedCourses(
       ...checkCtx,
       // 沿用发布时选定的轮换动作，按同一套中文展示和拆分规则比较。
       checkDelivery(full, courses, partIndex) {
+        if (gymSlotSwap(src.variant) && !Array.isArray(c.checks)) {
+          return [{ level: "error", path: "delivery", message: "缺少本次器材核对，请重新发布" }];
+        }
         if (!seg || !(c.checks || c.notes || c.follow)) return [];
         const half = courses[0].source.half === true;
         if (!half) currentNotes ??= weeklyNotes(ctx, seg.week, addOns);

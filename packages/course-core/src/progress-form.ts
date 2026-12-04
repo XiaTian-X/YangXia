@@ -42,7 +42,7 @@ const RULE_OPTIONS: Omit<ProgressRuleOption, "up">[] = [
   { rule: "升级", when: "升级周、上一周的复盘里这个动作每组都做到区间上限、最后一组还有余力", fields: ["level"], evidence: "review" },
   { rule: "加次数", when: "上一周的复盘里每组都做满、余力够（健身房稳定期双进阶看最近一次练习记录）", fields: ["reps"], evidence: "session-or-review" },
   { rule: "调重量", when: "起始期调重量周：练习记录里这个动作还能做 6 下以上", fields: ["weight"], evidence: "session" },
-  { rule: "加重", when: "起始期加重周", fields: ["weight"], evidence: null },
+  { rule: "加重", when: "起始期加重周。换过器械的原动作须另有普通全量课做满各组的记录", fields: ["weight"], evidence: null },
   { rule: "加一档", when: "健身房稳定期双进阶：次数做到区间上限、练习记录每组做完、余力够、没有当场退回", fields: ["weight"], evidence: "session" },
   { rule: "重来", when: "65 岁以上从第 1 周重来那一段开始那天，改回起始值", fields: ["level", "reps"], evidence: "assessment" },
 ];

@@ -1,6 +1,7 @@
 package com.yangxia.app.day
 
 import com.yangxia.app.player.CourseDto
+import com.yangxia.app.player.CourseItemDto
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.storage.*
@@ -32,7 +33,11 @@ data class Question(val id: String, val text: String, val outcome: String, val n
     val id: String, val label: String, val evidence: List<String> = emptyList(),
     val day: String? = null, val move: String? = null, val reps: Int? = null, val breathing: String? = null,
     val order: Int? = null,
+    val kind: String? = null, val from: String? = null, val to: String? = null,
+    val prescription: String? = null, val byWeek: Map<String, SwapDose> = emptyMap(),
+    val checks: List<String> = emptyList(),
 )
+@Serializable data class SwapDose(val sets: Int, val reps: Int, val rest: Int)
 @Serializable data class Relax(val id: String, val label: String, val text: String, val seconds: Int? = null, val week3Seconds: Int? = null, val inhaleSeconds: Int = 0, val exhaleSeconds: Int = 0) {
     val kind get() = if (id in listOf("walk30","stroll","slow","mindful")) "walk" else id
     fun duration(week: Int) = if (week >= 3) week3Seconds ?: seconds else seconds
@@ -76,7 +81,7 @@ internal fun Readiness.gripNotice(course: CourseDto): String? {
 internal fun CourseDto.isGripRow(itemIndex: Int) = allItems().getOrNull(itemIndex)?.exercise in gripRows
 
 internal val decisions = setOf("今天不练","生病停练","按非训练日过","最低可行","精简版","照常")
-internal val equipmentVariants = setOf("low-bar","swap-smith","swap-leg","swap-press","swap-row")
+internal val equipmentVariants = setOf("low-bar","swap-smith","swap-leg","swap-press","swap-row") + gymSwaps.keys
 internal val variantIds = equipmentVariants + setOf("short","pe","lower","minimum-push","minimum-squat","grip")
 internal val activities = listOf("球类","跑步","游泳","骑车","跳绳","太极和广场舞","徒步","散步","其他")
 internal fun decisionOf(variant: String) = when (variant) {
@@ -183,10 +188,27 @@ internal fun CachedCourseEntity.sameGroup(c: CachedCourseEntity) =
     profileId == c.profileId && batchId == c.batchId && variant == c.variant && half == c.half &&
         segment == c.segment && week == c.week && day == c.day
 
-internal fun checkEnvelope(c: CachedCourseEntity, all: List<CachedCourseEntity>): DeliveryEnvelopeDto {
+internal data class CheckedLesson(val envelope: DeliveryEnvelopeDto, val replacement: CourseItemDto? = null)
+
+internal fun checkEnvelope(c: CachedCourseEntity, all: List<CachedCourseEntity>, spec: Readiness? = null) =
+    checkedLesson(c, all, spec).envelope
+
+internal fun checkedLesson(c: CachedCourseEntity, all: List<CachedCourseEntity>, spec: Readiness?): CheckedLesson {
     val parts = all.filter { it.status == "active" && it.sameGroup(c) }.sortedBy { it.part }
     check(c.batchId.isNotBlank() && c.snapshotHash.isNotBlank() && c in parts && parts.size == c.parts &&
         parts.withIndex().all { (i,p) -> p.part == i + 1 && p.parts == c.parts }) { "课程不全或已换版，请刷新后再练" }
+    val batch = parts.map(::checkPart)
+    if (c.variant !in gymSwaps) return CheckedLesson(batch[c.part - 1])
+    val ordinary = c.copy(variant = "")
+    val original = all.filter { it.status == "active" && it.sameGroup(ordinary) }.sortedBy { it.part }
+    check(original.isNotEmpty() && original.withIndex().all { (i,p) -> p.part == i + 1 && p.parts == original.size }) {
+        "缺少同批原课，请重新取课"
+    }
+    val item = checkGymSwap(c, checkNotNull(spec) { "缺少本次器材规则，请刷新" }, batch, original.map(::checkPart))
+    return CheckedLesson(batch[c.part - 1], item)
+}
+
+private fun checkPart(c: CachedCourseEntity): DeliveryEnvelopeDto {
     val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(c.envelopeJson)
     check((env.profileId.isEmpty() || env.profileId == c.profileId) &&
         (env.snapshotHash.isEmpty() || env.snapshotHash == c.snapshotHash)) { "课的归属或快照不一致，请重新取课" }
@@ -209,6 +231,9 @@ internal fun checkEnvelope(c: CachedCourseEntity, all: List<CachedCourseEntity>)
             m.sets in 1..10 && m.reps in 1..60 && m.rest in 0..300 && !m.cues.breath.isNullOrBlank() && m.quote.isNotEmpty()) {
             "手动交替卡不完整，请重新取课"
         }
+    }
+    check(items.none { item -> gymSwaps.any { (id, slot) -> item.exercise == slot.to && c.variant != id } }) {
+        "器材替代缺少匹配版本，请重新发布"
     }
     val bar = items.any { it.exercise in setOf("low-bar-row","a13-bar-row") }
     check(!bar || c.variant == "low-bar") { "旧单杠课程须重新发布" }

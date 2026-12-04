@@ -139,6 +139,68 @@ class DayFlowDeviceTest {
         Assert.assertFalse(wire.contains("承重"))
     }
 
+    @Test fun gymSwapNeedsFreshAnswersAfterLostReplyAndUploadsOnlyTheDecision() = runBlocking {
+        val prompts = listOf("占用","承重","退出","选重")
+        val variant = "swap-flat"
+        var seen = ""
+        var online = false
+        val fields = com.yangxia.app.ui.screens.FieldChecks()
+        setup { req ->
+            val body = dayJson.parseToJsonElement(req.body).jsonObject
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(), body.getValue("event"))
+            check(event.variant == variant && event.equipmentChecked == true && prompts.none { it in req.body })
+            if (!online) {
+                if (seen.isNotEmpty()) error("仍然离线")
+                seen = event.id
+                // 发出后改答再改回。回执丢失不得使用旧答案启动。
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    fields.answer(prompts.first(),false)
+                    fields.answer(prompts.first(),true)
+                }
+                error("模拟回执丢失")
+            }
+            check(event.id == seen && body["offline"].toString() == "true")
+            val state = blankDay().copy(starts=listOf(Start(seen,"flat","batch",variant,false,1,1)))
+            200 to """{"ok":true,"status":"duplicate","activeCourseRecordIds":["row","flat"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        val old = repo.requireDay(id)
+        val rule = Variant(variant,"平板卧推",prompts + listOf("原文","呼吸"),"B",breathing="呼吸",order=2,
+            kind="swap",from="gym-incline-press",to="gym-flat-press",prescription="原文",
+            byWeek=mapOf("1" to SwapDose(2,12,90)),checks=prompts)
+        val spec = old.spec.copy(venue="gym",variants=listOf(rule))
+        repo.db.dayDao().store(old.cache.copy(spec=dayJson.encodeToString(spec)))
+        val before = CourseItemDto(exercise=rule.from!!,sets=2,reps=12,rest=90)
+        val after = before.copy(exercise=rule.to!!,name=rule.label,figure=rule.to,tempo=TempoDto("up"),
+            quote=listOf("原文","呼吸"),cues=CuesDto("做法","要点","错误","发力","呼吸"))
+        fun lesson(key: String, alt: Boolean): CachedCourseEntity {
+            val source = CourseSourceDto(product="健身房样例",day="B",segment=1,type="标准",phase="起始",variant=variant.takeIf { alt })
+            val items = listOf(CourseItemDto(exercise="gym-chest-press"),if (alt) after else before)
+            val env = DeliveryEnvelopeDto(course=CourseDto(id=key,source=source,blocks=listOf(CourseBlockDto(items=items))),
+                checks=listOf(PreSessionCheckDto(kind="readiness")) + if (!alt) emptyList() else
+                    prompts.map { PreSessionCheckDto(kind="gear",condition="swap",ask=it) })
+            return course.copy(courseRecordId=key,courseId=key,day="B",variant=source.variant.orEmpty(),envelopeJson=dayJson.encodeToString(env))
+        }
+        val row = lesson("flat",true)
+        repo.db.courseDao().upsertAll(listOf(lesson("row",false),row))
+        val identity = repo.requireDay(id).identity
+        prompts.forEach { fields.answer(it,true) }
+        fun capture() = DayAnswers(identity,safetyChecked=true,equipment=fields.confirmed(prompts))
+        var played = ""
+        Assert.assertTrue(runCatching { repo.startChecked(row,capture()) { played = it } }.isFailure)
+        Assert.assertEquals("",played)
+        Assert.assertTrue(seen.isNotBlank() && repo.db.dayDao().list(owner).single().offline)
+        repo.startChecked(row,capture()) { played = it }
+        Assert.assertEquals(seen,played)
+        Assert.assertTrue(repo.stillPlayable(id,"flat","hash",played,prompts))
+        online = true
+        Assert.assertEquals(1,repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        val current = repo.requireDay(id)
+        val changed = spec.copy(variants=listOf(rule.copy(checks=prompts.reversed())))
+        repo.db.dayDao().store(current.cache.copy(spec=dayJson.encodeToString(changed)))
+        Assert.assertFalse(repo.stillPlayable(id,"flat","hash",played,prompts))
+    }
+
     @Test fun changingConditionDuringReceiptRequiresFreshAnswersForSameStart() = runBlocking {
         val checks = ConditionChecks()
         var accepted = ""

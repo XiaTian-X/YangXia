@@ -217,7 +217,7 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
     if (!newStop) v.afterPractice(rows)?.let {
         val label = if (s.starts.first().parts > 1) "跟做第 ${s.starts.size} 部分练后整理" else "跟做本次练后整理"
         val row = rows.singleOrNull { c -> c.courseRecordId == s.starts.maxBy { start -> start.part }.courseRecordId }
-        val policy = row?.let { c -> runCatching { v.seniorPolicy(checkEnvelope(c,rows).course)?.retaining(s.starts.maxBy { start -> start.part }.supervision) }.getOrNull() }
+        val policy = row?.let { c -> runCatching { v.seniorPolicy(checkEnvelope(c,rows,v.spec).course)?.retaining(s.starts.maxBy { start -> start.part }.supervision) }.getOrNull() }
         if (spec.age != "a65" || policy != null) StretchGuide(v,it,label,a,policy=policy)
     }
     if (ready && !hasStop && !newStop) {
@@ -309,8 +309,9 @@ private fun CourseChoice(
         for (c in choices) Pick(v.spec.label(c.variant), id == c.courseRecordId, !busy, "day-version-${c.variant}") { id = c.courseRecordId }
     }
     val c = choices.firstOrNull { it.courseRecordId == id } ?: return
-    val env = runCatching { checkEnvelope(c, rows) }.getOrNull()
-    if (env == null) { Text("课程不完整或版本不兼容，请更新并重新取课。"); return }
+    val lesson = remember(c, rows, v.spec) { runCatching { checkedLesson(c, rows, v.spec) }.getOrNull() }
+    if (lesson == null) { Text("课程不完整或版本不兼容，请更新并重新取课。"); return }
+    val env = lesson.envelope
     val policy = v.seniorPolicy(env.course)
     if (v.spec.age == "a65" && policy == null) { Text("旧课缺少陪护条件，请重新发布。"); return }
     key(c.courseRecordId, c.snapshotHash) {
@@ -333,6 +334,19 @@ private fun CourseChoice(
         if (group.size > 1) PartsCard(group, minutes,
             s.done, part - 1, false, false)
         LevelCards(v, env.checks.filter { it.kind == "level" })
+        lesson.replacement?.let { item ->
+            val cues = checkNotNull(item.cues)
+            Panel("${c.day}2 · ${item.name}") {
+                Text("${item.sets} 组，每组 ${item.reps} 次，组间休息 ${item.rest} 秒")
+                Text("只换这一项。重新从轻选重，这次替代不能作为原动作加量的依据。")
+                Text(cues.how, modifier = Modifier.testTag("gym-method"))
+                Text(cues.points)
+                Text("常见错误 · ${cues.errors}")
+                Text(cues.force)
+                Text(cues.breath.orEmpty())
+                Text("有不适就停止。器材不合适时可以重选，原课条件也不满足就先等或结束。", color = C.WarnInk)
+            }
+        }
         val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
         val field = remember { FieldChecks() }
         if (gear.isNotEmpty()) FieldQuestions(gear, field, c.variant == "low-bar", v)

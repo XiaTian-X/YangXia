@@ -232,6 +232,25 @@ export function loadProfileState(
   }));
   if (overrides?.extraAssessments) assessments.push(...overrides.extraAssessments);
 
+  // 发布时已纳入哪些进度。只信与当前日志逐条吻合的前缀，同一批各版本共用一次摘要计算。
+  const log = Array.isArray(profile.progressLog) ? profile.progressLog : [];
+  const prefixes = new Map<number, string>();
+  function verifiedCount(r: Pick<CourseDbRow, "progress_count" | "progress_hash">) {
+    const n = r.progress_count;
+    if (n == null || n <= 0 || n > log.length) return 0;
+    if (!prefixes.has(n)) prefixes.set(n, sha256Hex(JSON.stringify(log.slice(0, n))));
+    return prefixes.get(n) === r.progress_hash ? n : 0;
+  }
+  // 作废不改变先后顺序。回看替代记录时只取必要的发布信息，不把已作废的课重新列为可练。
+  let publishedProgress: Map<string, number> | undefined;
+  if (log.length && (days.events.some(e => e.schema === "yangxia.day/1" && e.variant?.startsWith("swap-")) ||
+      sessions.some(s => String(s.raw.course?.source?.variant).startsWith("swap-")))) {
+    // 普通课也要核对。先加重、后发布的普通课不能倒过来证明当时可以加重。
+    publishedProgress = new Map();
+    const rows = db.prepare("SELECT id, progress_count, progress_hash FROM courses WHERE profile_id=? AND progress_count>0")
+      .all(profileId) as unknown as Pick<CourseDbRow, "id" | "progress_count" | "progress_hash">[];
+    for (const r of rows) publishedProgress.set(r.id, verifiedCount(r));
+  }
   const courseRows = db
     .prepare("SELECT * FROM courses WHERE profile_id = ? AND status IN ('active', 'archived') ORDER BY created_at ASC")
     .all(profileId) as unknown as CourseDbRow[];
@@ -256,10 +275,7 @@ export function loadProfileState(
     courses.push(item);
     if (r.status === "active") {
       activeCourseRows.push(r);
-      const log = Array.isArray(profile.progressLog) ? profile.progressLog : [];
-      // 只有前缀仍逐条吻合，才能确认这些调整在发布时已纳入。重写旧项后按原规则再查。
-      const publishedProgressCount = r.progress_count != null && r.progress_count <= log.length
-        && sha256Hex(JSON.stringify(log.slice(0, r.progress_count))) === r.progress_hash ? r.progress_count : 0;
+      const publishedProgressCount = verifiedCount(r);
       activeCourseItems.push({
         ...item, rowId: r.id, publishedProgressCount,
         checks: JSON.parse(r.checks_json), notes: JSON.parse(r.notes_json), follow: JSON.parse(r.follow_json),
@@ -273,7 +289,7 @@ export function loadProfileState(
       profile,
       timeZone,
       sessions,
-      dayEvents: days.events,
+      dayEvents: days.events, publishedProgress,
       dayConflict: days.dayConflict,
       completedRecoveryIds: days.completedRecoveryIds,
       clearedMedicalIds: days.clearedMedicalIds,

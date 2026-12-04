@@ -2,6 +2,7 @@ package com.yangxia.app.service
 
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.isGripRow
+import com.yangxia.app.day.currentGymChecks
 import com.yangxia.app.day.SeniorPolicy
 import com.yangxia.app.day.seniorPolicy
 import kotlinx.coroutines.flow.combine
@@ -314,7 +315,9 @@ class WorkoutPlaybackService : Service() {
             var first = true
             combine(repo.dayScreen(payload.profileId), repo.db.courseDao().observeByProfile(payload.profileId)) { day, courses ->
                 val active = day.view?.state?.active(payload.startEventId, payload.courseRecordId) == true &&
-                    courses.any { it.courseRecordId == payload.courseRecordId && it.status == "active" && it.snapshotHash == payload.courseSnapshotHash }
+                    courses.any { it.courseRecordId == payload.courseRecordId && it.status == "active" &&
+                        it.snapshotHash == payload.courseSnapshotHash && it.variant == payload.course.source.variant.orEmpty() &&
+                        day.view.currentGymChecks(it, courses, payload.gear) }
                 active to day.view?.seniorPolicy(payload.course)
             }.collect { (allowed, latestPolicy) ->
                 withContext(Dispatchers.Main.immediate) {
@@ -379,7 +382,7 @@ class WorkoutPlaybackService : Service() {
             scope.launch(Dispatchers.Main.immediate) {
                 val allowed = runCatching {
                     (!senior || repo.requireDay(st.profileId).seniorPolicy(requireNotNull(st.course))?.allows(supervision) == true) &&
-                        repo.stillPlayable(st.profileId, st.courseRecordId, st.courseSnapshotHash, st.startEventId)
+                        repo.stillPlayable(st.profileId, st.courseRecordId, st.courseSnapshotHash, st.startEventId, st.gear)
                 }.getOrDefault(false)
                 val current = WorkoutPlaybackBus.state.value
                 if (current.startEventId != st.startEventId || current.status != WorkoutPhaseStatus.PAUSED) return@launch

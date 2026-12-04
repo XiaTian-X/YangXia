@@ -88,18 +88,18 @@ export class TemplatesManager {
   /** 启动、在线恢复、重载和手机取课都用当前内容复核。同号的模板也可能改过。 */
   private checkInTx(db: DatabaseSync, pid: string, next: TemplatesSnapshot, now: Date,
     actor?: { userId: string; sessionId: string }): number {
-    const pending = db.prepare(`SELECT 1 FROM courses WHERE profile_id = ? AND status = 'active'
+    const pending = db.prepare(`SELECT 1 FROM courses WHERE profile_id = ? AND (status = 'active' OR variant LIKE 'swap-%')
       UNION ALL SELECT 1 FROM documents WHERE profile_id = ? AND doc_type = 'plan'
         AND archived_segment IS NULL AND readonly_legacy = 0 LIMIT 1`).get(pid, pid);
     if (!pending) return 0;
-    const stats = { retiredSheets: 0 };
+    const stats = { retiredSheets: 0, progressConflict: false };
     const count = invalidateAffectedCoursesInTx(db, pid, next, now, stats).length;
-    if (count || stats.retiredSheets) {
+    if (count || stats.retiredSheets || stats.progressConflict) {
       db.prepare("UPDATE profiles SET version = version + 1, updated_at = ? WHERE id = ?").run(now.toISOString(), pid);
       writeAuditLog(db, {
         actorUserId: actor?.userId, actorSessionId: actor?.sessionId, profileId: pid,
         action: actor ? "courses.invalidated_by_template_reload" : "courses.invalidated_by_recheck",
-        fields: [...(count ? ["courses.status"] : []), ...(stats.retiredSheets ? ["documents.status"] : [])],
+        fields: [...(count ? ["courses.status"] : []), ...(stats.retiredSheets ? ["documents.status"] : []), ...(stats.progressConflict ? ["profiles.has_conflict"] : [])],
         ruleOrReason: `templates:${next.version}`, now,
       });
     }

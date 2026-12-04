@@ -213,7 +213,9 @@
             "swap-smith",
             "swap-leg",
             "swap-press",
-            "swap-row"
+            "swap-row",
+            "swap-flat",
+            "swap-cable"
           ]
         }
       },

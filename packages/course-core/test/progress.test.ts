@@ -1,6 +1,7 @@
 // 段序列和个人进度：不复盘不能进下一周；有不适的那一周之后不能加量；进度只能照成品规则改，每条规则都有拦下 / 放行用例。
 // 只用 contracts/fixtures/（训练单是离线样例节选），模板仓库不在也会跑。
 import { describe, expect, it } from "vitest";
+import { DAY_FORMAT } from "../src/day.ts";
 import { checkProgress, checkProgressLog, FEELS, progressOn, retainProgressConditions, REVIEW_FORMAT, reviewDataName, reviewName, validateProgressShape, validateReview, validateSegments } from "../src/progress.ts";
 import { FIX, clone, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
 
@@ -404,6 +405,49 @@ describe("个人进度：健身房重量", () => {
     expect(run(GYM, [1, 2, 3, 4], [start, { ...w3, date: "2026-11-30" }], { "gym-smith-squat": { weight: 25 } })).toMatch(/不加重/);
     expect(run(GYM, [1, 2, 3], [start, w3, { ...w3, date: "2026-11-25", to: 30 }], { "gym-smith-squat": { weight: 30 } })).toMatch(/已经往上改过|已经加过重/);
     expect(run(GYM, [1, 2, 3], [start, { ...w3, to: 200 }], { "gym-smith-squat": { weight: 200 } })).toMatch(/最多加 25%/);
+  });
+  it.each([["swap-flat", "gym-incline-press", "gym-flat-press"], ["swap-cable", "gym-seated-row", "gym-low-cable-row"]])(
+    "%s 补传按重练的实际周核对，替代不得成为原动作的加重依据", (variant, move, target) => {
+      const entry = { ...start, move };
+      const up = { date: DATES[3], move, field: "weight", to: 25, rule: "加重" };
+      const practice = (date: string, swap = false) => {
+        const s = session(date, [{ exercise: swap ? target : move }]);
+        s.raw.course.source = { product: GYM, segment: 1, week: 2, day: variant === "swap-flat" ? "B" : "C", ...(swap ? { variant } : {}) };
+        return s;
+      };
+      const check = (sessions: ReturnType<typeof practice>[], change: Log = up) =>
+        run(GYM, [1, 2, 2, 3], [entry, change], { [move]: { weight: 25 } }, { sessions });
+      const old = practice(DATES[1]), swap = practice(DATES[2], true), real = practice("2026-11-25");
+      expect(check([old])).toBe("");
+      expect(check([old, swap])).toMatch(/独立记录/);
+      expect(check([swap, practice("2026-12-01")])).toMatch(/独立记录/);
+      expect(check([swap, real])).toBe("");
+      expect(check([swap, real], { ...up, evidence: swap.name })).toMatch(/独立记录/);
+      expect(check([practice("2026-12-01", true)])).toBe("");
+      for (const adjust of [(s: Log) => s.edited = true, (s: Log) => s.course.source.half = true,
+        (s: Log) => s.course.source.week = 1, (s: Log) => s.course.source.segment = 2,
+        (s: Log) => s.course.source.day = "D", (s: Log) => s.items[0].setsDone = s.items[0].setsPlanned = 2,
+        (s: Log) => s.items[0].setsDone--, (s: Log) => s.items[0].skipped = true]) {
+        const copy = structuredClone(real);
+        adjust(copy.raw);
+        expect(check([swap, copy])).toMatch(/独立记录/);
+      }
+    });
+
+  it("减量 C 第 2 周没有原位。第 1 周已有替代开练回执但练习尚未补传时，不能直接给原动作加重", () => {
+    const p = profile(GYM, [1, 2, 3]);
+    for (const s of p.segments) s.type = "减量";
+    const move = "gym-seated-row";
+    p.progressLog = [{ ...start, move }, { ...start, move, date: DATES[2], rule: "加重", to: 25 }];
+    p.progress = { [move]: { weight: 25 } };
+    const check = (variant: string) => msgs(checkProgressLog(p, plans, rules, [], reviewsFor(p), NOW, [], undefined, [{
+      schema: DAY_FORMAT, id: "start", date: DATES[0], decision: "照常", equipmentChecked: true,
+      symptoms: { pain: false, dizzy: false, chest: false }, courseRecordId: "row", batchId: "batch",
+      variant, half: false, part: 1, parts: 1,
+    }]));
+    expect(check("swap-cable")).toMatch(/独立记录/);
+    expect(check("swap-row")).toMatch(/独立记录/);
+    expect(check("swap-flat")).toBe("");
   });
   it("拦下：还没记过起始重量就加重", () => {
     expect(run(GYM, [1, 2, 3], [{ date: "2026-11-23", move: "gym-smith-squat", field: "weight", to: 25, rule: "加重" }], { "gym-smith-squat": { weight: 25 } })).toMatch(/还没记过起始重量/);
