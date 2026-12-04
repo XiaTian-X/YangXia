@@ -6,6 +6,7 @@ import {
   buildAssessContext,
   buildAssessmentRecord,
   buildSheet,
+  buildTimeline,
   checkCourse,
   checkPlanCourse,
   coursePartOf,
@@ -158,6 +159,36 @@ describe("培训期课程的导出", () => {
     const bad = JSON.parse(JSON.stringify(c)) as Course;
     bad.blocks[0].items[0].cues!.points += "；用力时憋气";
     expect(check(t, p, bad).map((i) => i.message).join()).toMatch(/红线词「憋气」/);
+  });
+
+  it("长者培训在坐站起前单独领呼吸，首项计入拆分，后续部分仍从呼吸开始", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const p = profileOf(t, CHAIR, [w1(0, CHAIR)]);
+    const first = exp(t, p, 1, "A");
+    const c = first.course!;
+    const stand = c.coaching!.manualStand!;
+    const ex = c.coaching!.explain!;
+    const timeline = buildTimeline(c);
+    expect(c.coaching!.breathing).toMatchObject({ inhale: 4, exhale: 6, count: 6 });
+    expect(timeline.events.some(e => e.state === "breathing")).toBe(false);
+    expect(timeline.events[0].state).toBe("explain");
+    expect(estimateCourseSeconds(c)).toBeCloseTo(timeline.totalDuration + 60 +
+      explainSeconds(stand.cues, ex.charsPerSecond, ex.reminders) + stand.sets * (stand.reps * (1 + 2 + stand.down) + stand.rest));
+    expect(first.notes.join("")).toContain("自然换气");
+    expect(validateCourse({ ...c, coaching: { ...c.coaching, breathing: undefined } }).course).toBeNull();
+    const segs = [w1(0, CHAIR), w1(1, CHAIR), w1(2, CHAIR),
+      { n: 1, type: "标准", week: 2, start: day(21), product: CHAIR }];
+    const next = profileOf(t, CHAIR, segs);
+    const ctx = ctxOf(t, next, [0, 7, 14].map(d => mastery(day(d), false)));
+    const parts = exp(t, next, 2, "A", ctx).parts!;
+    expect(parts.length).toBeGreaterThan(1);
+    parts.forEach((part, i) => {
+      expect(!!part.coaching?.manualStand).toBe(i === 0);
+      expect(buildTimeline(part).events.filter(e => e.state === "breathing")).toHaveLength(i === 0 ? 0 : 60);
+      expect(estimateCourseSeconds(part)).toBeLessThanOrEqual(18 * 60);
+      expect(check(t, next, part, ctx)).toEqual([]);
+    });
   });
 
   it("真实模板：模板发布了课程上的提醒（头晕就停、坐着听）就照原话带上，讲解时长跟着算", async () => {

@@ -1,7 +1,7 @@
 import { EquipmentChoices, equipmentOptions } from "../components/EquipmentChoices.tsx";
 // 分步建档（设计稿"网页 · 分步建档"）：每走一步把已答的发给服务端，由核心库 intakeForm 照入口问卷、
 // 规则层、训练单算下一步要问什么；不预选、不预填；档案由服务端组装（/api/profiles/from-intake）。
-import { buildAssessmentRecord, missingFields, uncoveredChoiceGroups, type AssessmentForm, type IntakeAnswers, type IntakeForm } from "@yangxia/course-core";
+import { dateInZone, isValidTimeZone, buildAssessmentRecord, missingFields, uncoveredChoiceGroups, type AssessmentForm, type IntakeAnswers, type IntakeForm } from "@yangxia/course-core";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { BmiCheck } from "../components/BmiCheck.tsx";
@@ -34,11 +34,6 @@ const WHO_OPTS: { id: Who; t: string; s: string }[] = [
 ];
 
 const VENUE_NAME: Record<string, string> = { gym: "健身房", home: "居家", bw: "纯徒手", chair: "椅子辅助", play: "户外与游戏" };
-
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }: {
   isAdmin: boolean;
@@ -79,12 +74,16 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const [wake, setWake] = useState("");
   const [bedtimeHint, setBedtimeHint] = useState("");
   const [bedtime, setBedtime] = useState<string | null>(null);
-  const [startDate, setStartDate] = useState(todayIso());
   const [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai");
   const [memberUserId, setMemberUserId] = useState("");
   const [entryForm, setEntryForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
   const [entryValues, setEntryValues] = useState<FormValues>({});
-  const [entryDate, setEntryDate] = useState("");
+  const [manualStart, setStartDate] = useState<string | null>(null);
+  const [manualEntry, setEntryDate] = useState<string | null>(null);
+  const today = isValidTimeZone(timezone) ? dateInZone(new Date(), timezone) : "";
+  const startDate = manualStart ?? today;
+  const entryDate = manualEntry ?? (startDate < today ? startDate : today);
+  const [weightDate, setWeightDate] = useState("");
   const [entryLater, setEntryLater] = useState(false);
   // 阶段 9：入门评估 base 是 2 的，本人选第 1 周要不要做培训期（没答按不要）
   const [trainingChoice, setTrainingChoice] = useState<"" | "要" | "不要">("");
@@ -114,13 +113,14 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
     setSchoolSystem("");
     setSchoolStage(answers.stage === "小学" || answers.stage === "初中" || answers.stage === "高中" ? answers.stage : "");
     setEntryValues({});
+    setWeightDate("");
   }, [answers.stage]);
 
   useEffect(() => {
     setBedtime(null); setBedtimeHint("");
     if (!answers.stage || !/^\d{2}:\d{2}$/.test(wake)) return;
     let live = true;
-    apiRequest<{ bedtime: string; note: string }>(`/api/bedtime?stage=${encodeURIComponent(answers.stage)}&wake=${encodeURIComponent(wake)}`)
+    apiRequest<{ bedtime: string; note: string }>("/api/bedtime", { method: "POST", body: { stage: answers.stage, wake: wake } })
       .then(r => { if (live) { setBedtime(r.bedtime); setBedtimeHint(r.note); } }).catch(() => { if (live) setBedtime(null); });
     return () => { live = false; };
   }, [answers.stage, wake]);
@@ -142,10 +142,10 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
     setAnswers({});
     setBirth("");
     setWake("");
-    setStartDate(todayIso());
+    setStartDate(null);
     setMemberUserId("");
     setEntryLater(false);
-    setEntryDate("");
+    setEntryDate(null);
     setTrainingChoice("");
     setHealthOk("");
     setRiskOk("");
@@ -208,10 +208,12 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
     if (step !== 8) return;
     setEntryForm(null);
     apiRequest<AssessmentFormResponse>("/api/intake/entry-form", { method: "POST", body: { input: input() } })
-      .then((r) => { setEntryForm(r.form); if (!entryDate) setEntryDate(startDate); })
+      .then((r) => setEntryForm(r.form))
       .catch((e) => setError(formatApiError(e)));
   }, [step]);
 
+  const goal = direct && body === "记" && entryValues.eatingCheck !== "只能保持" &&
+    (entryValues.goal === "减脂" || entryValues.goal === "增肌") ? entryValues.goal : "保持";
   const entryMissing = entryForm ? missingFields({ ...entryForm, lines: [] }, entryValues) : [];
   const needDoctor = !!form?.screeningOutcome?.needDoctor;
   const canNext: boolean[] = [
@@ -258,7 +260,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
       const res = await apiRequest<{ id: string }>("/api/profiles/from-intake", {
         method: "POST",
         body: {
-          input: input(), ...(initialAssessment ? { initialAssessment } : {}), isManaged, ...(isManaged && memberUserId ? { memberUserId } : {}),
+          input: input(), ...(goal === "减脂" && weightDate ? { weightDate } : {}), ...(initialAssessment ? { initialAssessment } : {}), isManaged, ...(isManaged && memberUserId ? { memberUserId } : {}),
           consents: [
             ...(health && healthDone ? [{ kind: "健康信息", by: audience, seenVersion: health.version, ...(inPerson ? { inPerson: true } : {}) }] : []),
             ...(risk && riskDone ? [{ kind: "风险告知", by: audience, seenVersion: risk.version, ...(inPerson ? { inPerson: true } : {}) }] : []),
@@ -288,6 +290,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
     ["器材", choices.length ? choices.map((v) => options.find((o) => o.value === v)?.name ?? v).join(" → ") : "这份成品不用选"],
     [bedtimeHint ? "打卡上床时间" : "上床时间", bedtime ? [bedtime, bedtimeHint].filter(Boolean).join(" · ") : "没填起床时间"],
     ["确认", `健康信息：${audience}${inPerson ? "（当面）" : ""}；安全须知：${riskDone ? `${audience}${inPerson ? "（当面）" : ""}` : "以后本人在手机上看"}`],
+    ...(direct ? [["首周期目标", goal === "保持" ? goal : `首轮保持，第二轮起${goal}${goal === "减脂" && weightDate ? "（减重同意 " + weightDate + "）" : ""}`]] as [string, string][] : []),
     ["入门评估", entryLater ? "以后在「评估与复盘」做" : entryForm ? "一起交，结论由服务端重算" : "—"],
   ];
 
@@ -595,10 +598,17 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                 {!entryLater && entryForm && (
                   <>
                     <label class="field2" for="wz-ad" style={{ maxWidth: "240px" }}>评估日期<span class="hint">不晚于开始日期</span>
-                      <input id="wz-ad" type="date" value={entryDate} max={startDate} onInput={(e) => setEntryDate((e.target as HTMLInputElement).value)} />
+                      <input id="wz-ad" type="date" value={entryDate} max={startDate < today ? startDate : today} onInput={(e) => setEntryDate((e.target as HTMLInputElement).value)} />
                     </label>
                     {entryForm.sections.every((s) => !s.fields.length) && <div class="notice plain">这份成品的入门评估不用测，只记一下。</div>}
-                    <FormRenderer sections={entryForm.sections} values={entryValues} onChange={(k, v) => setEntryValues((cur) => ({ ...cur, [k]: v }))} />
+                    <FormRenderer sections={entryForm.sections} values={entryValues} onChange={(k, v) => {
+                      if (k === "goal" || k === "eatingCheck") setWeightDate("");
+                      setEntryValues((cur) => ({ ...cur, [k]: v }));
+                    }} />
+                    {goal === "减脂" && <label class="field2">医生同意按这份计划减重的日期（如适用）
+                      <span class="hint">只填实际同意的日期。一般运动或单独加有氧的同意不能代替。</span>
+                      <input type="date" max={startDate < today ? startDate : today} value={weightDate} onInput={e => setWeightDate(e.currentTarget.value)} />
+                    </label>}
                   </>
                 )}
               </>

@@ -106,7 +106,12 @@ data class ManualAlternateDto(
 )
 
 @Serializable
+data class SeniorGuideDto(val soloAllowed: Boolean, val balance: List<String> = emptyList())
+
+@Serializable
 data class CoachingDto(
+    val seniorGuide: SeniorGuideDto? = null,
+    val manualStand: ManualStandDto? = null,
     val manualAlternate: ManualAlternateDto? = null,
     val floor: String? = null, // "pluck" | null
     val prefs: JsonObject? = null,
@@ -407,3 +412,9 @@ data class DeliveryEnvelopeDto(
         }
     }
 }
+
+@Serializable
+data class ManualStandDto(
+    val exercise: String, val name: String, val sets: Int, val reps: Int, val rest: Int,
+    val down: Int, val cues: CuesDto, val quote: List<String>,
+)

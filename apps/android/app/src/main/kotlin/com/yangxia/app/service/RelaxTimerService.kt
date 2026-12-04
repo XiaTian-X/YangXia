@@ -34,10 +34,10 @@ class RelaxTimerService : Service() {
         fun canScheduleEnd(context: Context) = Build.VERSION.SDK_INT < 31 ||
             context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
-        fun start(context: Context, profile: String, date: String, seconds: Int, inhale: Int, exhale: Int) {
+        fun start(context: Context, profile: String, date: String, seconds: Int, inhale: Int, exhale: Int, item: String) {
             require(seconds > 0)
             context.startForegroundService(Intent(context, RelaxTimerService::class.java)
-                .putExtra("profile", profile).putExtra("date",date)
+                .putExtra("item", item).putExtra("profile", profile).putExtra("date",date)
                 .putExtra("seconds", seconds).putExtra("in", inhale).putExtra("out", exhale))
         }
         fun stop(context: Context) { context.stopService(Intent(context, RelaxTimerService::class.java)) }
@@ -116,10 +116,10 @@ class RelaxTimerService : Service() {
         return selected == id
     }
 
-    private suspend fun allowedDay(profile: String, date: String?) = try {
+    private suspend fun allowedDay(profile: String, date: String?, item: String) = try {
         withTimeoutOrNull(4_000) {
             repo.requireDay(profile).takeIf {
-                it.date == date && !it.state.cannotRelax && selected(profile, repo.prefsStore.prefsFlow.first().activeProfileId)
+                it.date == date && it.permitsRelax(item) && selected(profile, repo.prefsStore.prefsFlow.first().activeProfileId)
             }
         }
     } catch (e: CancellationException) {
@@ -134,6 +134,7 @@ class RelaxTimerService : Service() {
         val seconds = intent?.getIntExtra("seconds", 0) ?: 0
         if (seconds <= 0) { stopSelfResult(startId); return START_NOT_STICKY }
         val profile = intent?.getStringExtra("profile").orEmpty()
+        val item = intent?.getStringExtra("item").orEmpty()
         val date = intent?.getStringExtra("date")
         val inhale = intent?.getIntExtra("in", 0) ?: 0
         val exhale = intent?.getIntExtra("out", 0) ?: 0
@@ -159,14 +160,14 @@ class RelaxTimerService : Service() {
         if (tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 68) }.getOrNull()
         session.scope.launch {
             try {
-                val initial = allowedDay(profile, date) ?: return@launch
+                val initial = allowedDay(profile, date, item) ?: return@launch
                 launch {
                     repo.prefsStore.prefsFlow.collect { if (!selected(profile, it.activeProfileId)) end(session) }
                 }
                 launch {
                     repo.dayScreen(profile).collect { screen ->
                         val v = screen.view
-                        if (v == null || v.identity != initial.identity || v.state.cannotRelax) end(session)
+                        if (v == null || v.identity != initial.identity || !v.permitsRelax(item)) end(session)
                     }
                 }
                 var lastPhase = ""
@@ -180,7 +181,7 @@ class RelaxTimerService : Service() {
                     withTimeoutOrNull(125) { session.tick.receive() }
                 }
                 // 息屏时观察流可能也被暂停。按档案时区和当前身份再读一次。
-                val latest = allowedDay(profile, date) ?: return@launch
+                val latest = allowedDay(profile, date, item) ?: return@launch
                 if (current !== session || latest.identity != initial.identity) return@launch
                 active.value = Timer(0, "到时间了", walking, exact)
                 tone?.startTone(ToneGenerator.TONE_PROP_ACK, 450)

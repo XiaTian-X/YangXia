@@ -1,7 +1,7 @@
 // 练习记录：编排器"跟练了什么"和记录里"完成了几组"要对得上；生成的记录要能通过档案检查。
 import { describe, expect, it } from "vitest";
 import { validateSession } from "../src/profile.ts";
-import { buildSession, setsDoneFromPlayed } from "../src/session.ts";
+import { buildSession, PlayedSets, setsDoneFromPlayed } from "../src/session.ts";
 import { buildTimeline } from "../src/timeline.ts";
 import type { Course } from "../src/types.ts";
 import { courseFixtures } from "./helpers.ts";
@@ -15,11 +15,29 @@ describe("练习记录的完成组数", () => {
     const course = raw as Course;
     it(`${name}：完整跟练一遍，每个动作完成组数 = 计划组数`, () => {
       const tl = buildTimeline(course);
-      const rec = buildSession(course, { ...base, setsDone: setsDoneFromPlayed(tl.events, all(tl.events.length)) }) as any;
+      const done = new PlayedSets(tl.events).finish(tl.totalDuration);
+      expect(setsDoneFromPlayed(tl.events, done)).toEqual(setsDoneFromPlayed(tl.events, all(tl.events.length)));
+      const rec = buildSession(course, { ...base, setsDone: setsDoneFromPlayed(tl.events, done) }) as any;
       for (const it of rec.items) expect(it.setsDone, it.exercise).toBe(it.setsPlanned);
       expect(validateSession(rec)).toEqual([]);
     });
   }
+
+  it("末拍结束才记组，跳走不补算，回看不抹掉也不重复。计时和交替按单独的完成拍", () => {
+    const [, raw] = courseFixtures("ok-").find(([n]) => n === "ok-a18-home-w1-a.json")!;
+    const e = buildTimeline(raw as Course).events.find(e => e.cueType === "rep" && e.isSetFinalRep && !e.isTimedMode)!;
+    const events = [{ ...e, time: 0, beatDur: 2 }, { ...e, time: 5, beatDur: 2 },
+      { ...e, time: 10, isTimedMode: true }, { ...e, time: 15, view: { ...e.view!, done: true } }];
+    const p = new PlayedSets(events);
+    expect([...p.finish(1.99)]).toEqual([]);
+    p.jump(1.99, 1);
+    expect([...p.finish(7)]).toEqual([1]);
+    p.jump(8, 0);
+    expect([...p.finish(0)]).toEqual([1]);
+    expect([...p.finish(2)]).toEqual([1, 0]);
+    expect([...p.finish(10)]).toEqual([1, 0, 2]);
+    expect([...p.finish(15)]).toEqual([1, 0, 2, 3]);
+  });
 
   it("跳过的组不算完成，倒回去重练也只算一次", () => {
     const [, raw] = courseFixtures("ok-").find(([n]) => n === "ok-a18-home-w1-a.json")!;

@@ -89,7 +89,12 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             val time = Instant.parse(now)
             val date = time.atZone(ZoneId.of(zone)).toLocalDate().toString()
             require(raw.keys.containsAll(listOf("medicalIds","fallIds","closedStartIds","completedStartIds")))
-            val state = dayJson.decodeFromJsonElement<DayState>(raw)
+            val incoming = dayJson.decodeFromJsonElement<DayState>(raw)
+            // 补传回执能立即收紧。延长离线期限前，须完整刷新课程、限制和对应规则。
+            val previous = old?.state?.takeIf { !fresh && it.isNotEmpty() }?.let { dayJson.decodeFromString<DayState>(it) }
+            val state = if (previous == null) incoming else incoming.copy(recheckOn =
+                if (previous.recheckOn == null || incoming.recheckOn == null) null
+                else minOf(previous.recheckOn, incoming.recheckOn))
             require(state.date == date && state.decision in decisions)
             require(!state.conflict || state.conflictIds.isNotEmpty())
             dayJson.decodeFromString<Readiness>(spec).checkSupported()
@@ -132,13 +137,21 @@ data class DayAnswers(
     val recovered: Set<String> = emptySet(),
     // 仅这次界面有效。切换场地、退出页面或取消任一条件后，等待中的开练也失效。
     val equipment: (() -> List<String>)? = null,
+    val supervision: (() -> String?)? = null,
 )
 
-internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto) {
+internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
+    check(view.spec.age == env.course.age) { "年龄段已变化，请刷新" }
+    if (view.spec.age == "a65") {
+        val mode = supervision?.invoke()
+        check(view.seniorPolicy(env.course)?.allows(mode) == true) { "请重新核对这次陪护条件" }
+        check(supervisionFits(env.checks,mode)) { "这份课与本次陪护条件不符，请重新核对" }
+    }
     val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
     check(gear.isEmpty() || equipment?.invoke() == gear) { "请逐项核对本次器材" }
     val answers = conditions()
-    val questions = env.checks.filter { it.kind == "condition" }
+    val questions = independentChecks(env.checks, view.spec.age == "a65")
+    check(answers.keys.all { it in questions.indices }) { "请按本次陪护重新核对" }
     check(questions.withIndex().all { (i,q) -> answers[i] != null && !q.blocks(answers[i]) }) {
         "请重新核对每项练前条件"
     }
@@ -148,7 +161,7 @@ internal suspend fun DayRules.openEvent(
     view: DayView, course: CachedCourseEntity, env: DeliveryEnvelopeDto, a: DayAnswers,
 ): DayEvent {
     check(view.identity == a.identity && view.profileId == course.profileId && a.safetyChecked) { "请重新核对当天情况" }
-    a.checkSite(env)
+    a.checkSite(env, view)
     val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
     if (course.variant == "low-bar") {
         val move = if (view.spec.age == "a13") "a13-bar-row" else "low-bar-row"
@@ -165,6 +178,7 @@ internal suspend fun DayRules.openEvent(
     check(state.pendingIds.isEmpty()) { "还有安全问题待补完" }
     check(state.recoveries.map { it.id }.toSet() == a.recovered) { "请重新核对病后恢复要求" }
     return DayEvent(view.date, decision = decisionOf(course.variant), recoveredIds = a.recovered.toList().ifEmpty { null },
+        supervision = a.supervision?.invoke(),
         equipmentChecked = true.takeIf { gear.isNotEmpty() },
         courseRecordId = course.courseRecordId, batchId = course.batchId, variant = course.variant, half = course.half,
         part = course.part, parts = course.parts).also { check(state, it) }

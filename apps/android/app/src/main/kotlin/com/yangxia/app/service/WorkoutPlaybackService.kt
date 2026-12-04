@@ -2,6 +2,8 @@ package com.yangxia.app.service
 
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.isGripRow
+import com.yangxia.app.day.SeniorPolicy
+import com.yangxia.app.day.seniorPolicy
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
@@ -65,8 +67,13 @@ data class WorkoutSessionState(
     val early: Boolean = false,
     val gripText: String? = null,
     val gear: List<String> = emptyList(),
+    val standPending: Boolean = false,
+    val standRecheck: Long = 0,
+    val seniorPolicy: SeniorPolicy? = null,
+    val supervision: String? = null,
     val stopReason: String? = null,
     val jumped: Boolean = false,
+    val sets: PlayedSets = PlayedSets(),
 ) {
     /** 已播过的划船不能再换。循环中只要还有未播的一轮，就保留暂停时的手动替换入口。 */
     fun remainingGripText(): String? {
@@ -80,7 +87,25 @@ data class WorkoutSessionState(
     }
 }
 
+/** 界面和服务都在主线程核对。新请求、撤销或离开页面后，旧回执不能继续播放。 */
+internal class ResumeChecks {
+    private var revision = 0L
+    private var check: (() -> Boolean)? = null
+
+    fun issue(current: () -> Boolean): Long {
+        check = current
+        return ++revision
+    }
+
+    fun valid(id: Long): Boolean = revision == id && check?.invoke() == true
+
+    fun cancel() {
+        check = null
+    }
+}
+
 object WorkoutPlaybackBus {
+    internal val resumeChecks = ResumeChecks()
     private val _state = MutableStateFlow(WorkoutSessionState())
     val state: StateFlow<WorkoutSessionState> = _state.asStateFlow()
 
@@ -103,6 +128,7 @@ object WorkoutPlaybackBus {
         val startEventId: String,
         val gripText: String? = null,
         val gear: List<String> = emptyList(),
+        val supervision: String? = null,
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -120,10 +146,14 @@ object WorkoutPlaybackBus {
         context.startForegroundService(intent)
     }
 
-    fun togglePause(context: Context, checkedStart: String? = null) {
+    fun togglePause(context: Context, checkedStart: String? = null, supervision: String? = null,
+        standRevision: Long = -1, stillConfirmed: (() -> Boolean)? = null) {
         val intent = Intent(context, WorkoutPlaybackService::class.java).apply {
             action = ACTION_TOGGLE_PAUSE
             putExtra("checkedStart",checkedStart)
+            putExtra("supervision",supervision)
+            putExtra("standRevision", standRevision)
+            if (stillConfirmed != null) putExtra("resumeCheck", resumeChecks.issue(stillConfirmed))
         }
         context.startService(intent)
     }
@@ -213,7 +243,7 @@ class WorkoutPlaybackService : Service() {
                 WorkoutPlaybackBus.pendingStartPayload = null
                 startSession(payload)
             }
-            WorkoutPlaybackBus.ACTION_TOGGLE_PAUSE -> togglePause(intent.getStringExtra("checkedStart"))
+            WorkoutPlaybackBus.ACTION_TOGGLE_PAUSE -> togglePause(intent.getStringExtra("checkedStart"), intent.getStringExtra("supervision"), intent.getLongExtra("standRevision", -1), intent.getLongExtra("resumeCheck", -1))
             WorkoutPlaybackBus.ACTION_JUMP_STAGE -> {
                 val delta = intent.getIntExtra(WorkoutPlaybackBus.EXTRA_STAGE_DELTA, 0)
                 if (delta != 0) jumpStage(delta)
@@ -242,12 +272,16 @@ class WorkoutPlaybackService : Service() {
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         nextEventIdx = 0
 
+        // 先登记本次开练并核对可练范围。坐站起只显示原文，不启动计时、语音或自动记组。
+        val manual = payload.course.coaching?.manualStand != null
         WorkoutPlaybackBus.update {
             WorkoutSessionState(
-                status = WorkoutPhaseStatus.PLAYING,
+                standPending = manual,
+                status = if (manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING,
                 startEventId = payload.startEventId,
                 gripText = payload.gripText,
                 gear = payload.gear,
+                supervision = payload.supervision,
                 profileId = payload.profileId,
                 profileCode = payload.profileCode,
                 courseRecordId = payload.courseRecordId,
@@ -266,7 +300,7 @@ class WorkoutPlaybackService : Service() {
 
         val notification = buildNotification(
             title = "${payload.profileCode} · ${payload.course.name}",
-            text = "正在跟练（息屏持续语音播报中）",
+            text = if (manual) "坐站起请看手机提示，坐稳后再开始播放" else "正在跟练（息屏持续语音播报中）",
         )
         ServiceCompat.startForeground(
             this,
@@ -274,34 +308,37 @@ class WorkoutPlaybackService : Service() {
             notification,
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
-        acquireWakeLock()
+        if (!manual) acquireWakeLock()
         permissionJob?.cancel()
         permissionJob = scope.launch {
             var first = true
             combine(repo.dayScreen(payload.profileId), repo.db.courseDao().observeByProfile(payload.profileId)) { day, courses ->
-                day.view?.state?.active(payload.startEventId, payload.courseRecordId) == true &&
+                val active = day.view?.state?.active(payload.startEventId, payload.courseRecordId) == true &&
                     courses.any { it.courseRecordId == payload.courseRecordId && it.status == "active" && it.snapshotHash == payload.courseSnapshotHash }
-            }.collect { allowed ->
+                active to day.view?.seniorPolicy(payload.course)
+            }.collect { (allowed, latestPolicy) ->
                 withContext(Dispatchers.Main.immediate) {
                     val st = WorkoutPlaybackBus.state.value
                     if (st.startEventId != payload.startEventId || st.status == WorkoutPhaseStatus.COMPLETED) return@withContext
-                    if (!allowed) finishSession("档案、日期或可练范围有变化。请回到今天页核对。")
-                    else if (first && st.status == WorkoutPhaseStatus.PLAYING) beginAudio(payload, enforcedSettings)
+                    val policy = latestPolicy?.retaining(st.supervision)
+                    if (policy != st.seniorPolicy) WorkoutPlaybackBus.update { it.copy(seniorPolicy = policy) }
+                    if (!allowed || (payload.course.age == "a65" && policy?.allows(st.supervision) != true)) finishSession("档案、日期或可练范围有变化。请回到今天页核对。")
+                    else if (first && st.status == WorkoutPhaseStatus.PLAYING) beginAudio(payload.plan, enforcedSettings)
                     first = false
                 }
             }
         }
     }
 
-    private fun beginAudio(payload: WorkoutPlaybackBus.StartPayload, enforcedSettings: PlaybackSettingsDto) {
+    private fun beginAudio(plan: PlayerPlanResultDto, enforcedSettings: PlaybackSettingsDto) {
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         // 阶段 9：课里有要念的原文（呼吸练习、讲解）、本机用系统语音的，先等系统语音初始化（最多 2.5 秒）再开始计时，
         // 不然开头 0.08 秒那一拍的原文赶不上、整段只显示
-        val needVoice = payload.plan.timeline.events.any { !it.narration.isNullOrBlank() } &&
+        val needVoice = plan.timeline.events.any { !it.narration.isNullOrBlank() } &&
             !forceOfflineVoice && enforcedSettings.voiceEngine != "embedded" && enforcedSettings.voiceVolume > 0
         if (needVoice && !audioEngine.ttsInitDone) {
             waitingForVoice = true
-            tickerJob = scope.launch {
+            tickerJob = scope.launch(Dispatchers.Main) {
                 val until = SystemClock.elapsedRealtime() + 2_500L
                 while (!audioEngine.ttsInitDone && SystemClock.elapsedRealtime() < until) delay(50L)
                 baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
@@ -313,8 +350,12 @@ class WorkoutPlaybackService : Service() {
         }
     }
 
-    private fun togglePause(checkedStart: String?) {
+    private fun togglePause(checkedStart: String?, supervision: String?, standRevision: Long, resumeCheck: Long) {
         val st = WorkoutPlaybackBus.state.value
+        val checks = WorkoutPlaybackBus.resumeChecks
+        if (checkedStart != null && (checkedStart != st.startEventId || st.status != WorkoutPhaseStatus.PAUSED ||
+                !checks.valid(resumeCheck))) return
+        if (st.standPending != (standRevision >= 0) || (st.standPending && standRevision != st.standRecheck)) return
         if (st.status == WorkoutPhaseStatus.PLAYING) {
             accumulatedSec = currentElapsedSec()
             tickerJob?.cancel()
@@ -325,20 +366,34 @@ class WorkoutPlaybackService : Service() {
             }
             updateNotification("已暂停 · ${st.course?.name.orEmpty()}", "点击返回继续跟练")
         } else if (st.status == WorkoutPhaseStatus.PAUSED) {
+            val senior = st.course?.age == "a65"
+            if (senior && (checkedStart != st.startEventId || st.seniorPolicy?.allows(supervision) != true)) {
+                updateNotification("已暂停", "请回到养夏重新核对这次陪护")
+                return
+            }
             if (st.gear.isNotEmpty() && checkedStart != st.startEventId) {
                 updateNotification("已暂停", "请回到养夏重新核对现场器材")
                 return
             }
             // 通知栏、横竖屏共用这个入口。恢复前重新读取持久限制。
             scope.launch(Dispatchers.Main.immediate) {
-                val allowed = runCatching { repo.stillPlayable(st.profileId, st.courseRecordId, st.courseSnapshotHash, st.startEventId) }.getOrDefault(false)
+                val allowed = runCatching {
+                    (!senior || repo.requireDay(st.profileId).seniorPolicy(requireNotNull(st.course))?.allows(supervision) == true) &&
+                        repo.stillPlayable(st.profileId, st.courseRecordId, st.courseSnapshotHash, st.startEventId)
+                }.getOrDefault(false)
                 val current = WorkoutPlaybackBus.state.value
                 if (current.startEventId != st.startEventId || current.status != WorkoutPhaseStatus.PAUSED) return@launch
+                if (current.standPending && current.standRecheck != standRevision) return@launch
+                if (checkedStart != null) {
+                    if (!checks.valid(resumeCheck)) return@launch
+                    checks.cancel()
+                }
                 if (!allowed) { finishSession("当前不能继续，请重新核对今天的课。"); return@launch }
                 baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PLAYING) }
+                if (senior && current.seniorPolicy?.allows(supervision) != true) return@launch
+                WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PLAYING, supervision = supervision, seniorPolicy = it.seniorPolicy?.retaining(supervision), standPending = false) }
                 acquireWakeLock()
-                startTicker()
+                if (current.standPending) beginAudio(requireNotNull(current.plan), requireNotNull(current.settings)) else startTicker()
                 updateNotification("${st.profileCode} · ${st.course?.name.orEmpty()}", "正在跟练（息屏持续语音播报中）")
             }
         }
@@ -347,6 +402,7 @@ class WorkoutPlaybackService : Service() {
     /** 按段精准跳转（上一段 / 下一段）：落点对齐整段起点，不破坏呼吸节拍，暂停中跳段只刷新画面不播报。 */
     private fun jumpStage(delta: Int) {
         val st = WorkoutPlaybackBus.state.value
+        if (st.standPending) return
         val tl = st.plan?.timeline ?: return
         val cur = if (st.status == WorkoutPhaseStatus.PLAYING) currentElapsedSec() else accumulatedSec
         val (targetEvIdx, targetSec) = LiveViewMath.adjacentStageTarget(tl, cur, delta) ?: return
@@ -354,7 +410,10 @@ class WorkoutPlaybackService : Service() {
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         nextEventIdx = targetEvIdx
         audioEngine.stopAllPlayback()
-        WorkoutPlaybackBus.update { it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx, jumped = true) }
+        WorkoutPlaybackBus.update {
+            it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx, jumped = true,
+                sets = it.sets.jump(tl.events, cur, targetEvIdx))
+        }
     }
 
     private fun finishSession(reason: String? = null) {
@@ -383,10 +442,12 @@ class WorkoutPlaybackService : Service() {
         return accumulatedSec + (deltaMs.coerceAtLeast(0L) / 1000.0)
     }
 
+    // 计时、暂停、跳段和结束共用同一组游标。和服务命令在主线程串行更新，
+    // 避免后台发出的播放帧与界面切换同时生效。音频生成仍交给音频引擎。
     private fun startTicker() {
         waitingForVoice = false
         tickerJob?.cancel()
-        tickerJob = scope.launch {
+        tickerJob = scope.launch(Dispatchers.Main) {
             try {
                 while (isActive) {
                     val st = WorkoutPlaybackBus.state.value
@@ -533,7 +594,9 @@ class WorkoutPlaybackService : Service() {
             .setOngoing(true)
             .apply {
                 val st = WorkoutPlaybackBus.state.value
-                if (st.gear.isNotEmpty() && st.status == WorkoutPhaseStatus.PAUSED)
+                if (st.status == WorkoutPhaseStatus.PAUSED && st.course?.age == "a65")
+                    addAction(0, "回到养夏核对陪护", openIntent)
+                else if (st.gear.isNotEmpty() && st.status == WorkoutPhaseStatus.PAUSED)
                     addAction(0, "回到养夏核对器材", openIntent)
                 else addAction(0, "暂停 / 继续", pauseIntent)
             }

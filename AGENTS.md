@@ -50,6 +50,8 @@
 
 **课程由命令从训练单导出**（`npm run course -- export`），不手写处方；个人进度（难度级、次数、重量）只能照成品规则经档案的 `progressLog` 改，每一条写规则和依据，`profile check` 重放核对。
 
+**长者每次先核对身体情况和陪护。** 只有医生明确同意独练、有相应训练基础、本人确认当天稳定且没有陪护要求时，才可自选独练。其余须有人全程在旁。成品要求家人、停练、就医或独处降级时仍照做。坐站起按原文自行换气，不给换气设秒数。逐组确认和只看提示都不自动计入进阶依据。
+
 **当天状态与其他运动**由本人在设备上填写。先按角色完成 H3 健康告知，旧档按原题补筛。不要问停练的私人原因、代答、改锁或手写导入记录。断网只能执行本机已知限制，同一天只用一台设备。补传后核对不适、重复开练和已作废课程，再做复盘。计数、病后恢复及旧端边界见[数据约定](docs/数据约定.md#当天状态和其他运动)。
 
 ## 隐私
@@ -118,7 +120,7 @@ npm run course -- bedtime <阶段> <HH:MM>              # 算上床时间（不�
 npm run course -- moves <成品名>                      # 这份成品的动作索引、处方原文、呼吸节奏
 npm run profile -- screen profiles/<代号> [--answer]  # 列缺题；完整重筛由使用者逐题回答
 npm run profile -- check profiles/<代号>              # 档案（和模板核对）、周次推进、个人进度日志、练习记录、课程、课程包、计划单、评估、复盘和菜单的检查
-npm run profile -- import profiles/<代号> <记录.json>… [--dry-run] [--replace]   # 导入练习记录：校验格式、核对是这个档案的课、去重，按格式写进 打卡/
+npm run profile -- import profiles/<代号> <记录.json>… [--dry-run] [--replace] [--legacy-owner 代号]   # 导入练习记录：校验格式、核对是这个档案的课、去重，按格式写进 打卡/
 npm run profile -- consent profiles/<代号> <健康信息|风险告知> --by 本人|监护人 [--age 年龄段] [--product 成品名] [--menu]   # 有记录的确认：只由本人或监护人在自己的终端里运行，agent 不能代跑
 npm run build:player                                  # 打包核心库 ES2020 播放器运行时（packages/course-core/dist/player-runtime.js）
 npm run build:web                                     # 构建自托管网页排课管理端（apps/web/dist/）

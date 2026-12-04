@@ -10,9 +10,9 @@ export const CLIENT_HEADER = "x-yangxia-client";
 export function requireClientVersion(c: Context, offlineUpload = false): void {
   const m = /^android\/(\d{1,9})$/.exec(c.req.header(CLIENT_HEADER) ?? "");
   if (m && Number(m[1]) >= MIN_ANDROID_VERSION_CODE) {
-    // 同一开发版本的旧包不识别交替报数和现场器材核对。补传、撤回和退出仍走原接口。
-    if (offlineUpload || c.req.header("x-yangxia-course") === "2") return;
-    throw new AppError(426, "UPGRADE_REQUIRED", "请安装支持交替报数和器材核对的新版养夏，再联网取课。待传记录仍可同步。");
+    // 同一开发版本的旧包不识别离线到期和逐次陪护核对。补传、撤回和退出仍走原接口。
+    if (offlineUpload || c.req.header("x-yangxia-course") === "3") return;
+    throw new AppError(426, "UPGRADE_REQUIRED", "请安装支持离线复核和逐次陪护核对的新版养夏，再联网取课。待传记录仍可同步。");
   }
   throw new AppError(426, "UPGRADE_REQUIRED", "这个版本的养夏太旧了：请装新版再练（没上传的练习记录照常会传）", { minAndroidVersionCode: MIN_ANDROID_VERSION_CODE });
 }

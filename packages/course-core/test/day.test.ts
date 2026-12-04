@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTIVITY_FORMAT, DAY_FORMAT, checkCourse, coursePartOf, dayEventBlock, decideReadiness, exportCourse, foldDay,
-  profileDayState, queryExternalMoves, readinessFor, validateDayEvent, weekDaySummary,
+  adverseDays, buildAssessContext, offlineTiming, profileDayState, queryExternalMoves, readinessFor, validateDayEvent, weekDaySummary,
   type DayEvent, type ProfileBundle, type ReadinessEvent,
 } from "../src/index.ts";
 import { fixtureManifest, fixturePlans, fixtureReadProduct, fixtureRules } from "./helpers.ts";
@@ -45,12 +45,63 @@ describe("当天状态只保留执行限制和实际活动", () => {
     expect(decideReadiness(y, ["cold", "exam"], "A").variants).toEqual([]);
     expect(decideReadiness(readinessFor(t, "18-39岁-健身房版")!, ["time"]).variants).toEqual([]);
   });
+  it("补答核销乱序也只清对应的一条，迟报不适锁住报告日，证据归原周", () => {
+    const original = event({decision:"今天不练", pending:true});
+    const other = {...original,id:"other",date:tomorrow};
+    const reply = {date:"2026-11-10",priorDate:date,priorId:original.id};
+    const clear = event({...reply,id:"clear",checkedIds:[original.id]});
+    const report = event({...reply,id:"late",decision:"今天不练",symptoms:{...symptoms,dizzy:true},fall:"near"});
+    expect(validateDayEvent({...clear,checkedIds:[original.id,other.id]})).not.toEqual([]);
+    const events = [clear,other,original,report];
+    expect(foldDay(reply.date,events)).toMatchObject({pendingDates:{other:tomorrow},blocked:true});
+    expect(weekDaySummary(bundle(events),date)).toMatchObject({dizzy:1,nearFalls:1,symptoms:{dizzy:true}});
+    expect(weekDaySummary(bundle(events),reply.date)).toMatchObject({dizzy:0,nearFalls:0,symptoms:{dizzy:false}});
+    expect(adverseDays(events).map(e=>e.date)).toEqual([date]);
+  });
+
+  it("同一天放松按具体项目取交集，旧限制和完成记录不会扩大范围", () => {
+    const rest = event({decision:"按非训练日过",allowedRelax:["walk30","stretch"]});
+    const done = event({decision:"按非训练日过",id:"done",relax:["walk"],relaxIds:["walk30"]});
+    const state = foldDay(date,[rest,done]);
+    expect(dayEventBlock(state,done)).toBeNull();
+    expect(dayEventBlock(state,{...done,relaxIds:["slow"]})).not.toBeNull();
+    expect(validateDayEvent({...done,relax:["ride"]})).not.toEqual([]);
+    expect(validateDayEvent({...done,allowedRelax:["private"]})).not.toEqual([]);
+    expect(foldDay(date,[{...rest,id:"second",allowedRelax:["slow","stretch"]}],state).allowedRelax).toEqual(["stretch"]);
+    expect(foldDay(date,[{...rest,id:"old",allowedRelax:undefined}],state).allowedRelax).toEqual([]);
+    expect(foldDay(tomorrow,[],state).allowedRelax).toBeUndefined();
+  });
+
+  it("按档案当地日期预告中断、筛查、跨龄与同意失效，已到硬边界不能顺延", () => {
+    const b = bundle([]);
+    b.profile = {age:"a18",birth:"1990-11",timezone:"Asia/Shanghai",screening:{date},
+      segments:[{n:1,week:1,start:date,product:adult}]};
+    const due = (time:string) => offlineTiming(buildAssessContext(b,t,{now:new Date(time)})).recheckOn;
+    expect(due(date+"T04:00Z")).toBe("2026-11-08");
+    b.profile.cardioClear = [{date:"2025-11-02"}];
+    expect(due(date+"T04:00Z")).toBe(tomorrow);
+    b.profile.cardioClear.push({date});
+    expect(due(date+"T04:00Z")).toBe("2026-11-08");
+    expect(offlineTiming(buildAssessContext(b,t,{now:new Date("2026-11-08T04:00Z")})).halfReminder).toBe(true);
+    b.profile.cardioClear = [];
+    b.profile.screening.date = "2025-11-02";
+    expect(due(date+"T15:59:59Z")).toBe(tomorrow);
+    expect(due(tomorrow+"T16:00Z")).toBe("2026-11-04");
+    b.profile.screening.date = date;
+    b.profile.birth = "1961-12";
+    b.profile.segments[0].start = "2026-11-30";
+    expect(due("2026-11-30T15:59Z")).toBe("2026-12-01");
+    expect(due("2026-12-02T00:00Z")).toBe("2026-12-02");
+  });
+
   it("跨日补完待核不解除病后限制，之后只能开关联的半量", () => {
     const stop = event({ pending: true, decision: "今天不练", recovery: "teen" });
     const today = foldDay(date, [stop]);
     const next = foldDay(tomorrow, [], today);
     expect(dayEventBlock(next, start({ date: tomorrow }))).toMatch(/补完/);
-    const check = event({ date: tomorrow, id: "b", checkedIds: [stop.id] });
+    const legacy = event({ date: tomorrow, id: "b", checkedIds: [stop.id] });
+    expect(foldDay(tomorrow,[legacy,stop]).pendingDates).toEqual({e1:date});
+    const check = { ...legacy, priorId: stop.id, priorDate: date };
     const state = foldDay(tomorrow, [check, stop]);
     expect(state.pendingIds).toEqual([]);
     expect(dayEventBlock(state, start({ date: tomorrow }))).toMatch(/半量/);

@@ -104,7 +104,7 @@ export function AssessReviewPage({
       }} />}
       <NextSegmentCard key={profile.id} profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); setShowDoneReview(false); }}
         onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} />
-      {part === "review" && segmentDone && !showDoneReview ? (
+      {part === "review" && !profile.hasConflict && segmentDone && !showDoneReview ? (
         <div class="notice plain row-between">
           <span>这一段最后一周的复盘已经写了。手机后来又传了练习记录、要改复盘的，展开再改。</span>
           <button type="button" class="btn small" onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>

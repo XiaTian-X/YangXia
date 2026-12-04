@@ -192,6 +192,11 @@ describe("写给人的文字过红线", () => {
 describe("生成的计划要带声明（目前没有专业人员审核）", async () => {
   const { checkDeclaration, DECLARATION } = await import("../src/profile.ts");
   it("有声明：通过", () => expect(checkDeclaration("菜单/第1周.md", `# 菜单\n\n${DECLARATION}\n`)).toEqual([]));
+  it("开头须有完整的一行，不能把几段文字拼成声明", () => {
+    expect(checkDeclaration("菜单", "\ufeff  未经专业审核，不是医学建议，不能替代医生的判断。\r\n正文")).toEqual([]);
+    for (const bad of ["未经专业审核，不是医学建议", "先写正文\n" + DECLARATION, "未经专业审核\n不是医学建议，不能替代医生的判断"])
+      expect(checkDeclaration("菜单", bad)).toHaveLength(1);
+  });
   it("只写了不是医学建议、没写未经专业审核：拦下", () => {
     expect(checkDeclaration("复盘/x.md", "# 复盘\n\n> 不是医学建议。\n").map((i) => i.message).join()).toMatch(/未经专业审核/);
   });

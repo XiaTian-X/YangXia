@@ -11,7 +11,7 @@ type Status = {
   need?: { kind: string; by: string; canConfirm: boolean; inPerson: boolean; why?: string; notice: ConsentNotice };
   questions?: { groups: ChoiceGroup[]; crossing: boolean; annual: boolean; preliminary: boolean; prereqs: { id: string; ask: string; note: string }[]; needsBirth: boolean; items: string[]; conditions: { name: string; ask: string; note: string }[] };
 };
-type Form = { form: AssessmentForm; stage: string; bedtime: string };
+type Form = { form: AssessmentForm; stage: string; bedtime: string; note?: string };
 type Preview = { product: string; start: string; type: string; tell: string[]; training: string; why: string; saved: boolean };
 
 export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved: (preliminary: boolean) => void; onReady?: (ready: boolean) => void }) {
@@ -142,6 +142,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
       </fieldset>}
       {form && <fieldset class="stack" disabled={busy}>
         <legend>{q?.preliminary ? "补开工前提" : form.stage + " · 按公式 " + form.bedtime + " 上床"}</legend>
+        {!q?.preliminary && form.note && <p class="hint">{form.note}</p>}
         {!preview ? <>
           <p>请在 {status?.today} 按新成品完成{q?.crossing ? "跨年龄段" : "换场地"}触发评估。只填真实完成的项目。</p>
           <FormRenderer sections={form.form.sections} values={values} onChange={(k, v) => setValues({ ...values, [k]: v })} />

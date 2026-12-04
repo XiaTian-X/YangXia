@@ -222,10 +222,13 @@ class Mi6UiLayoutTest {
         val f = fixture()
         setOrientation(landscape = false)
         val (t1, _) = motionTimes(f)
-        safe { WorkoutScreen(workoutState(f, t1), f.rawMap, f.metaMap, {}, {}, {}, {}) }
+        var pauses = 0
+        safe { WorkoutScreen(workoutState(f, t1), f.rawMap, f.metaMap, { pauses++ }, {}, {}, {}) }
         rule.waitForIdle()
         assertLayout("跟练竖屏", workoutTags + "workout-next-card")
         assertSafetyNote("跟练竖屏")
+        rule.onNodeWithTag("workout-pause").performClick()
+        assertEquals(1, pauses)
     }
 
     @Test
@@ -303,8 +306,8 @@ class Mi6UiLayoutTest {
         {"schema":"yangxia.delivery/1","declaration":"未经专业审核，不是医学建议，不能替代医生的判断",
          "course":{"id":"a65-w1-A","name":"第 1 周 · A 日","age":"a65",
           "source":{"product":"65岁以上-椅子辅助版","week":1,"day":"A","segment":1,"phase":"起始"},
+          "coaching":{"seniorGuide":{"soloAllowed":false},"manualStand":{"exercise":"a65-01-sit-to-stand","name":"坐站起","sets":1,"reps":8,"rest":60,"down":2,"quote":["测试原文"],"cues":{"how":"测试做法","breath":"站直后照常换一口气"}}},
           "blocks":[{"kind":"sets","items":[
-           {"exercise":"a65-sit","name":"坐站起","sets":1,"reps":8,"rest":60,"tempo":{"start":"up","up":2,"down":2},"quote":["坐在椅子前半，双脚踩稳"]},
            {"exercise":"a65-calf","name":"扶椅踮脚","sets":1,"reps":10,"rest":60,"tempo":{"start":"up","up":1,"top":1,"down":2}},
            {"exercise":"a65-side","name":"扶椅侧抬腿","sets":1,"reps":8,"perSide":true,"rest":60,"tempo":{"start":"up","up":2,"down":2}},
            {"exercise":"a65-wall","name":"扶墙俯卧撑","sets":1,"reps":8,"rest":60,"tempo":{"start":"down","down":2,"up":1}},
@@ -337,10 +340,9 @@ class Mi6UiLayoutTest {
         rule.answerSafety()
         val start = rule.onNodeWithTag("day-start")
         start.assertIsNotEnabled()
-        rule.onNodeWithText("是", useUnmergedTree = true).performScrollTo().performClick()
-        rule.onNodeWithText("这节课是照档案排的", substring = true).assertExists()
-        start.assertIsNotEnabled()
-        rule.onNodeWithText("不是", useUnmergedTree = true).performScrollTo().performClick()
+        rule.onNodeWithTag("senior-solo").assertDoesNotExist()
+        rule.onNodeWithTag("senior-accompanied").performScrollTo().performClick()
+        rule.onNodeWithText("改用逐组确认").assertDoesNotExist()
         start.assertIsEnabled().performScrollTo().performClick()
         assertEquals(1, started)
         scrollToEnd()
@@ -350,7 +352,56 @@ class Mi6UiLayoutTest {
 
     }
 
+    @Test
+    fun seatedCounterIsOptionalAndNeverAdvancesPlayback() {
+        val course = Json { ignoreUnknownKeys = true }.decodeFromString(
+            CourseDto.serializer(), Json.parseToJsonElement(seniorEnvelope).jsonObject.getValue("course").toString())
+        val training = course.copy(coaching = course.coaching!!.copy(breathing = com.yangxia.app.player.BreathingDto("课前呼吸")))
+        val st = WorkoutSessionState(status = WorkoutPhaseStatus.PAUSED, course = training, standPending = true,
+            seniorPolicy = com.yangxia.app.day.SeniorPolicy(true, false), supervision = "family")
+        safe { WorkoutScreen(st, emptyMap(), emptyMap(), {}, {}, {}, {}) }
+        rule.onNodeWithText("改用逐组确认").assertDoesNotExist()
+        rule.onNodeWithText("跟提示练习").performScrollTo().performClick()
+        rule.onNodeWithText("停止提示，恢复自然呼吸").performScrollTo().performClick()
+        rule.onNodeWithText("已完成呼吸练习，查看坐站起").performScrollTo().performClick()
+        val play = rule.onNodeWithText("已坐稳，开始后续播放")
+        play.assertIsEnabled()
+        rule.onNodeWithText("已坐稳，确认一组").assertDoesNotExist()
+        rule.onNodeWithText("改用逐组确认").performScrollTo().performClick()
+        val mark = rule.onNodeWithText("已坐稳，确认一组")
+        mark.performScrollTo().performClick()
+        mark.assertIsNotEnabled()
+        rule.onNodeWithText("已确认 1 / 1 组").assertExists()
+        rule.onNodeWithText("撤销上一组").performScrollTo().performClick()
+        mark.assertIsEnabled()
+        play.assertIsEnabled()
+    }
+
     // ---------- 练完：最后一项能滚到底部按钮上面 ----------
+
+    @Test
+    fun balanceRequiresFreshCheckAndDisappearsWhenTheCourseIsNoLongerAllowed() {
+        val raw = Json.parseToJsonElement(seniorEnvelope).jsonObject.getValue("course")
+        val base = Json { ignoreUnknownKeys = true }.decodeFromString(CourseDto.serializer(),raw.toString())
+        val hint = "仅测试本次平衡提示"
+        val course = base.copy(coaching=base.coaching!!.copy(
+            seniorGuide=com.yangxia.app.player.SeniorGuideDto(false,listOf(hint))))
+        var current by androidx.compose.runtime.mutableStateOf<com.yangxia.app.day.SeniorPolicy?>(
+            com.yangxia.app.day.SeniorPolicy(true,false))
+        safe {
+            SummaryScreen(profileCode="样例",course=course,initialSetsDone=course.allItems().map { 1 },
+                busy=false,onSubmit={_,_,_,_ -> },onDiscard={},balancePolicy=current)
+        }
+        rule.onNodeWithText(hint).assertDoesNotExist()
+        rule.onNodeWithTag("senior-solo").assertDoesNotExist()
+        rule.onNodeWithTag("senior-accompanied").performScrollTo().performClick()
+        rule.onNodeWithText(hint).assertExists()
+        rule.runOnIdle { current=null }
+        rule.onNodeWithText(hint).assertDoesNotExist()
+        rule.onNodeWithTag("summary-save").assertExists()
+        rule.runOnIdle { current=com.yangxia.app.day.SeniorPolicy(true,false) }
+        rule.onNodeWithText(hint).assertDoesNotExist()
+    }
 
     @Test
     fun summaryScrollsClearOfBottomBarOnMi6() {

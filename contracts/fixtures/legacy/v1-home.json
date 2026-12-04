@@ -1,0 +1,200 @@
+{
+  "profile": {
+    "schema": "yangxia.profile/1",
+    "code": "样例甲",
+    "stage": "18–39 岁",
+    "age": "a18",
+    "venue": "home",
+    "product": "18-39岁-居家版",
+    "birth": "1996-05",
+    "wake": "06:20",
+    "bedtime": "22:00",
+    "screening": {
+      "answers": [
+        {
+          "item": "心脏病、心律不齐、或未控制的高血压",
+          "answer": "否"
+        },
+        {
+          "item": "最近运动、爬楼或快走时出现过胸闷胸痛、头晕、晕倒，或说不清原因的气短、心慌；或者不活动时也胸痛过",
+          "answer": "否"
+        },
+        {
+          "item": "糖尿病、肾脏疾病（本计划蛋白质偏高）、痛风或高尿酸（红肉量偏高）、高血脂",
+          "answer": "否"
+        },
+        {
+          "item": "哮喘或慢性呼吸道疾病",
+          "answer": "否"
+        },
+        {
+          "item": "腰椎、膝、肩关节有明确伤病或手术史",
+          "answer": "否"
+        },
+        {
+          "item": "正在服用影响心率、血压或平衡的药物",
+          "answer": "否"
+        },
+        {
+          "item": "怀孕，或产后 6 个月内",
+          "answer": "否"
+        },
+        {
+          "item": "BMI ≥ 28",
+          "answer": "否"
+        }
+      ],
+      "doctorCleared": false,
+      "date": "2026-11-09"
+    },
+    "startDate": "2026-11-09",
+    "segments": [
+      {
+        "n": 1,
+        "type": "标准",
+        "week": 1,
+        "start": "2026-11-09",
+        "product": "18-39岁-居家版"
+      }
+    ],
+    "conditions": {
+      "高血压": false
+    },
+    "choices": [
+      "table-row"
+    ],
+    "progress": {},
+    "progressLog": [],
+    "body": "不记"
+  },
+  "course": {
+    "schema": "yangxia.course/1",
+    "id": "c_13qntx6",
+    "name": "18-39 居家 · 第 1 周 · A 日",
+    "age": "a18",
+    "source": {
+      "product": "18-39岁-居家版",
+      "templates": "v1.0.0",
+      "week": 1,
+      "day": "A",
+      "plan": "yangxia.plans/1",
+      "segment": 1,
+      "type": "标准",
+      "phase": "起始"
+    },
+    "blocks": [
+      {
+        "kind": "sets",
+        "items": [
+          {
+            "exercise": "squat",
+            "name": "徒手深蹲",
+            "mode": "reps",
+            "sets": 2,
+            "reps": 15,
+            "rest": 90,
+            "quote": [
+              "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+              "3 组 × 15–20 次",
+              "大动作（深蹲、分腿蹲、俯卧撑、划船）休息 90 秒，小动作 45–60 秒"
+            ],
+            "figure": "squat",
+            "tempo": {
+              "start": "down",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "split-squat",
+            "name": "原地分腿蹲",
+            "mode": "reps",
+            "sets": 2,
+            "reps": 10,
+            "perSide": true,
+            "rest": 90,
+            "quote": [
+              "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+              "每侧 3 组 × 10–12 次",
+              "大动作（深蹲、分腿蹲、俯卧撑、划船）休息 90 秒，小动作 45–60 秒"
+            ],
+            "figure": "split-squat",
+            "tempo": {
+              "start": "down",
+              "up": 1,
+              "down": 2
+            }
+          },
+          {
+            "exercise": "glute-bridge",
+            "name": "臀桥",
+            "mode": "reps",
+            "sets": 2,
+            "reps": 20,
+            "rest": 60,
+            "quote": [
+              "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+              "3 组 × 20 次",
+              "大动作（深蹲、分腿蹲、俯卧撑、划船）休息 90 秒，小动作 45–60 秒"
+            ],
+            "figure": "glute-bridge",
+            "tempo": {
+              "start": "up",
+              "up": 1,
+              "down": 2,
+              "top": 2
+            }
+          },
+          {
+            "exercise": "wall-sit",
+            "name": "靠墙静蹲",
+            "mode": "timed",
+            "sets": 2,
+            "duration": 30,
+            "rest": 60,
+            "quote": [
+              "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+              "3 组 × 30–90 秒（撑到姿势快保持不住就停，不撑到力竭）",
+              "大动作（深蹲、分腿蹲、俯卧撑、划船）休息 90 秒，小动作 45–60 秒"
+            ],
+            "figure": "wall-sit"
+          },
+          {
+            "exercise": "calf-raise",
+            "name": "提踵",
+            "mode": "reps",
+            "sets": 2,
+            "reps": 20,
+            "rest": 60,
+            "quote": [
+              "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+              "3 组 × 20 次（单腿则 15 次）",
+              "大动作（深蹲、分腿蹲、俯卧撑、划船）休息 90 秒，小动作 45–60 秒"
+            ],
+            "figure": "calf-raise",
+            "tempo": {
+              "start": "up",
+              "up": 2,
+              "down": 2,
+              "top": 1
+            }
+          },
+          {
+            "exercise": "plank",
+            "name": "平板支撑",
+            "mode": "timed",
+            "sets": 2,
+            "duration": 30,
+            "rest": 60,
+            "quote": [
+              "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+              "3 组 × 30–60 秒",
+              "大动作（深蹲、分腿蹲、俯卧撑、划船）休息 90 秒，小动作 45–60 秒"
+            ],
+            "figure": "plank"
+          }
+        ]
+      }
+    ]
+  }
+}

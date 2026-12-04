@@ -86,6 +86,33 @@ class DayFlowDeviceTest {
         Assert.assertNull(repo.db.dayDao().ticket(id))
     }
 
+    @Test fun seniorRequiresFreshSupervisionAndCurrentCourseEvenOffline() = runBlocking {
+        setup { error("离线") }
+        server!!.close()
+        val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(course.envelopeJson)
+        suspend fun prepare(family: Boolean?, solo: Boolean?): CachedCourseEntity {
+            repo.db.dayDao().store(dayFixture(id,"a65",owner,blankDay().copy(familyRequired=family)).cache)
+            val data = env.copy(course=env.course.copy(age="a65",coaching=CoachingDto(seniorGuide=solo?.let { SeniorGuideDto(it) })))
+            val row = course.copy(envelopeJson=dayJson.encodeToString(data))
+            repo.db.courseDao().upsertAll(listOf(row))
+            return row
+        }
+        suspend fun attempt(row:CachedCourseEntity, mode:String?) = runCatching {
+            val answers = DayAnswers(repo.requireDay(id).identity,safetyChecked=true,supervision={ mode })
+            repo.startChecked(row,answers) {}
+        }.isSuccess
+        Assert.assertFalse(attempt(prepare(false,null),"family"))
+        Assert.assertFalse(attempt(prepare(null,true),"solo"))
+        Assert.assertFalse(attempt(prepare(true,true),"accompanied"))
+        Assert.assertFalse(attempt(prepare(false,false),"solo"))
+        val row = prepare(false,true)
+        Assert.assertFalse(attempt(row,null))
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        Assert.assertTrue(attempt(row,"solo"))
+        val saved = dayJson.decodeFromString<DayEvent>(repo.db.dayDao().list(owner).single().event)
+        Assert.assertEquals("solo",saved.supervision)
+    }
+
     @Test fun lowBarRequiresAllCurrentChecksEvenOffline() = runBlocking {
         setup { error("离线") }
         server!!.close()
@@ -282,16 +309,30 @@ class DayFlowDeviceTest {
         Assert.assertTrue(runCatching { repo.startChecked(newer,DayAnswers(v.identity,safetyChecked=true)) {} }.isFailure)
     }
 
+    @Test fun narrowerRelaxChoiceStopsTimerWithoutAnOverallStop() = runBlocking {
+        setup { error("无需联网") }
+        val v = repo.requireDay(id)
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            host.onActivity { RelaxTimerService.start(it,id,v.date,60,0,0,"walk30") }
+            withTimeout(10_000) { RelaxTimerService.timer.first { it != null } }
+            repo.recordDay(v,DayEvent(v.date,decision="按非训练日过",allowedRelax=listOf("breathe")))
+            withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
+            val changed = repo.requireDay(id)
+            Assert.assertTrue(changed.permitsRelax("breathe"))
+            Assert.assertFalse(changed.permitsRelax("walk30"))
+        }
+    }
+
     @Test fun timerDoesNotLogActivityAndStopsWhenRestricted() = runBlocking {
         setup { error("计时不应发请求") }
         val v = repo.requireDay(id)
         ActivityScenario.launch(ComponentActivity::class.java).use { host ->
-            host.onActivity { RelaxTimerService.start(it,id,v.date,3,0,0) }
+            host.onActivity { RelaxTimerService.start(it,id,v.date,3,0,0,"walk30") }
             withTimeout(10_000) { RelaxTimerService.timer.first { it?.left == 0 } }
             withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
             Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
             Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
-            host.onActivity { RelaxTimerService.start(it,id,v.date,60,4,6) }
+            host.onActivity { RelaxTimerService.start(it,id,v.date,60,4,6,"breathe") }
             withTimeout(10_000) { RelaxTimerService.timer.first { it?.phase == "吸气" } }
             repo.recordDay(v,DayEvent(v.date,Symptoms(pain=true),decision="今天不练"))
             withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
@@ -303,7 +344,7 @@ class DayFlowDeviceTest {
         setup { error("计时不应发请求") }
         val date = repo.requireDay(id).date
         ActivityScenario.launch(ComponentActivity::class.java).use { host ->
-            host.onActivity { RelaxTimerService.start(it,id,date,60,0,0) }
+            host.onActivity { RelaxTimerService.start(it,id,date,60,0,0,"walk30") }
             withTimeout(10_000) { RelaxTimerService.timer.first { it?.walking == true } }
             repo.prefsStore.setActiveProfileId("other")
             withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
@@ -334,11 +375,11 @@ class DayFlowDeviceTest {
                 val timer = RelaxTimerService.timer
                 if (!dark) {
                     // 旧计时先到期，不能让新计时提前结束或消失。
-                    host.onActivity { RelaxTimerService.start(it,id,date,3,0,0) }
+                    host.onActivity { RelaxTimerService.start(it,id,date,3,0,0,"walk30") }
                     withTimeout(10_000) { timer.first { it != null && it.left in 1..3 } }
                 }
                 val start = SystemClock.elapsedRealtime()
-                host.onActivity { RelaxTimerService.start(it,id,date,seconds,0,0) }
+                host.onActivity { RelaxTimerService.start(it,id,date,seconds,0,0,"walk30") }
                 val current = withTimeout(10_000) { timer.first { it != null && it.left > 3 }!! }
                 if (dark) Assert.assertTrue("请先允许独立测试包使用精确闹钟", current.exactEnd)
                 host.onActivity { check(it.moveTaskToBack(true)) }

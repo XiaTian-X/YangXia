@@ -368,7 +368,7 @@ describe("v4 阶段 8：课程导出写进档案里的播放偏好和呼吸提�
   });
   it("有下限时档案写的\"安静\"按提示音导出，并提醒", () => {
     const r = ex("65岁以上-椅子辅助版", 1, "A", { playback: { breathAfter: "quiet" } });
-    expect(r.course!.coaching).toEqual({ floor: "pluck", prefs: { breathAfter: "pluck" } });
+    expect(r.course!.coaching).toMatchObject({ floor: "pluck", prefs: { breathAfter: "pluck" }, seniorGuide: { soloAllowed: false }, manualStand: { down: 2 } });
     expect(r.issues.some((i) => i.path === "playback.breathAfter" && i.level === "warning")).toBe(true);
   });
   it("成人有高血压：档案写的\"安静\"导出成提示音，并提醒", () => {

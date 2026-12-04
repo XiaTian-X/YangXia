@@ -3,7 +3,8 @@
 // - reset-password <username> <new-password>  管理员/成员离线重置密码并吊销全部会话
 // - backup-export <输出.yxbackup> <备份口令>   导出换机可用加密备份
 // - backup-restore <输入.yxbackup> <备份口令>  离线校验并恢复加密备份（请先停服务）
-import { readFileSync, writeFileSync } from "node:fs";
+import { checkSize } from "./backup/limits.ts";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { decryptAndVerifyBackup, exportEncryptedBackup, atomicStageRestoreSqliteFile } from "./backup/backup.ts";
 import { createInterface } from "node:readline/promises";
 import { stepDownAdmin } from "./domain/admin-handover.ts";
@@ -100,6 +101,7 @@ async function main() {
       console.error("用法：npm run server:cli -- backup-restore <输入.yxbackup> <备份口令>");
       process.exit(2);
     }
+    checkSize("fileBytes", statSync(inFile).size);
     const buf = readFileSync(inFile);
     const { sqliteBytes, header } = await decryptAndVerifyBackup(buf, passphrase);
     // 兼顾原归属和撤回。校验未通过时仍保留原库。

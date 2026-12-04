@@ -13,9 +13,11 @@
 //   npm run course -- next-segment <档案目录> [<选项> <开始日期> --training 要|不要]  段末、周期末之后开下一段：列选项；给了选项和日期才写
 //   npm run profile -- check <档案目录>                            检查档案（和模板核对）、练习记录、课程，以及写给这个人的复盘和菜单
 //   npm run profile -- screen <档案目录> [--answer]   列缺项，或按原题重新筛查整份档案
-//   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]   按格式校验练习记录，写进 打卡/（不让 agent 手抄）
+//   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace] [--legacy-owner 代号]   按格式校验练习记录，写进 打卡/（不让 agent 手抄）
 //   npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]
 //                                 有记录的确认：显示告知全文，本人打字确认才写 确认.json；只在本人自己开的终端里运行（agent 不能代跑，钩子会拦）
+import { createHash, randomBytes } from "node:crypto";
+import { isReceipt, OFFLINE_ID, offlineReceipt, playbackText, RECEIPT_DIR } from "./offline.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -30,7 +32,7 @@ import { assessmentForm } from "./assess-form.ts";
 import { checkCourse } from "./check.ts";
 import { CONSENT_PHRASE, isConsentPhrase } from "./consent.ts";
 import { appendConsent, CONSENTS_FILE, cliConsentBlock, cliConsentTodo, planConsent } from "./consent-file.ts";
-import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, hasSymptoms, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
+import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, hasSymptoms, priorProblem, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
 import { daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import {
@@ -61,6 +63,7 @@ import { currentAddOns } from "./senior.ts";
 import { buildSrt } from "./srt.ts";
 import { buildTimeline, itemSpec } from "./timeline.ts";
 import type { Course, Issue } from "./types.ts";
+import { localFollow } from "./split.ts";
 import { validateCourse } from "./validate.ts";
 
 const USAGE = `用法：
@@ -78,7 +81,7 @@ const USAGE = `用法：
   npm run course -- moves <成品名>
   npm run profile -- check <档案目录>
   npm run profile -- screen <档案目录> [--answer]
-  npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace]
+  npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace] [--legacy-owner 代号]
   npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]`;
 
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
@@ -191,6 +194,7 @@ function loadProfileBundle(dir: string, profile: Record<string, any>): { bundle:
     const name = relative(dir, f);
     if (name === "档案.json" || name === CONSENTS_FILE) continue;
     const norm = name.split(sep).join("/");
+    if (norm.startsWith(RECEIPT_DIR + "/")) continue;
     const archived = norm.startsWith("历史/");
     const archMatch = archived ? /^历史\/第(\d+)段\//.exec(norm) : null;
     const archivedSegment = archMatch ? Number(archMatch[1]) : undefined;
@@ -225,7 +229,7 @@ function loadProfileBundle(dir: string, profile: Record<string, any>): { bundle:
       const text = readFileSync(f, "utf8");
       const isMenu = norm.startsWith("菜单/") || /^历史\/第\d+段\/菜单\//.test(norm);
       const isPlan = norm.startsWith("计划/") || /^历史\/第\d+段\/计划\//.test(norm);
-      const isMonthly = validRevPath && rv![1] === "月度总结.md";
+      const isMonthly = validRevPath && /^月度总结(?:-.+)?\.md$/i.test(rv![1]);
       const kind: ProfileDocItem["kind"] = isMenu ? "menu" : isPlan ? "plan" : isMonthly ? "monthly_summary" : validRevPath ? "review" : "other";
       docs.push({ name, text, kind, archived, archivedSegment });
     } else if (f.endsWith(".html")) {
@@ -306,6 +310,50 @@ function consentGate(dir: string, t: Templates, profile: Record<string, any>, wh
   return 1;
 }
 
+/** 严格沿用本部分的交付文案。手动卡、平衡清单已有专门界面，不能再提示做一遍。 */
+function offlineFollow(r: ReturnType<typeof exportProfileCourse>, part: number): NonNullable<Course["offlineFollow"]> {
+  const env = r.envelopes![part];
+  const rows = localFollow(r.follow, r.courses!, part);
+  return env.follow.flatMap(({ at, name, reason }, i) => {
+    const move = rows[i].name;
+    if ((env.course.coaching?.manualStand && move === "a65-01-sit-to-stand") ||
+        (env.course.coaching?.manualAlternate && move === "shoulder-tap") ||
+        (env.course.coaching?.seniorGuide?.balance && /^a65-0[6789]-/.test(move))) return [];
+    return [{ at: at!, name, reason }];
+  });
+}
+
+function readReceipt(dir: string, id: unknown) {
+  if (typeof id !== "string" || !OFFLINE_ID.test(id)) return;
+  try {
+    const value = readJson(join(dir, RECEIPT_DIR, id + ".json"));
+    if (isReceipt(value)) return value;
+  } catch { /* 缺失或损坏按无凭据处理，导入时仍保留不适提醒 */ }
+}
+
+function receiptFor(c: Course) {
+  return offlineReceipt(c, createHash("sha256").update(playbackText(c)).digest("hex"));
+}
+
+/** 对本周离线提示重跑交付，避免仅核对自动动作而漏掉已经收紧的有氧安排。 */
+function offlineIssues(dir: string, bundle: ProfileBundle, t: Templates, name: string, raw: unknown): Issue[] {
+  const c = validateCourse(raw).course;
+  const seg = currentSegment(bundle.profile);
+  if (!c?.source.plan || !seg || c.source.segment !== seg.n || c.source.week !== seg.week) return [];
+  if (!c.source.offlineId) return [{ level: "warning", path: name, message: "旧课无法核对随课提示和归属，请重新导出" }];
+  const { week, day, picks, half } = c.source;
+  const r = exportProfileCourse(bundle, t, { week, day: day ?? "", picks, half, offline: true });
+  const part = r.courses?.findIndex(x => x.id === c.id) ?? -1;
+  const issues: Issue[] = [];
+  if (part < 0 || !sameJson(c.offlineFollow, offlineFollow(r, part))) {
+    issues.push({ level: "error", path: name, message: "不能核实当前离线课的文字项、位置或用量，请按最新档案重新导出" });
+  }
+  if (!sameJson(readReceipt(dir, c.source.offlineId), receiptFor(c))) {
+    issues.push({ level: "error", path: name, message: "离线课程与本档案导出凭据不符，请核对归属、恢复凭据或重新导出" });
+  }
+  return issues;
+}
+
 async function exportCmd(dir: string, weekArg: string, day: string, rest: string[]): Promise<number> {
   const t = await loadTemplates();
   requirePlans(t);
@@ -322,7 +370,7 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
   });
   if (rest.some(a => a === "--variant" || a.startsWith("--variant="))) { console.log("离线编排器不支持当天调整版，请使用自托管端"); return 2; }
   const half = rest.includes("--half");
-  const r = exportProfileCourse(bundle, t, { week: Number(weekArg), day, picks, half });
+  const r = exportProfileCourse(bundle, t, { week: Number(weekArg), day, picks, half, offline: true });
   if (r.preGateFailed) {
     console.log("档案目录没通过检查（周复盘、个人进度、档案本身），先改好再导出（npm run profile -- check）：");
     return print(r.issues);
@@ -336,7 +384,11 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
     const state = profileDayState(bundle, t, dateInZone(new Date(), resolveTimeZone(undefined, profile)));
     if (state.blocked || state.starts.length || state.decision !== "照常") console.log("今天已有限制或已开练，不再开这节课。导出供之后使用，开练前重新核对。");
   }
-  for (const f of r.follow) console.log(`照成品做：${f.name}（${f.reason}）`);
+  if (r.envelopes?.length) r.envelopes.forEach((env, i) => {
+    if (r.envelopes!.length > 1) console.log(`第 ${i + 1} 部分`);
+    for (const f of env.follow) console.log(`照成品做：${f.name}（${f.reason}）`);
+  });
+  else for (const f of r.follow) console.log(`照成品做：${f.name}（${f.reason}）`);
   for (const n of r.notes) console.log(n);
   if (!r.course || r.issues.some((i) => i.level === "error")) return print(r.issues);
 
@@ -345,12 +397,19 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
   const custom = oi >= 0 && rest[oi + 1] ? rest[oi + 1] : null;
   // 拆成几部分的（培训期的课估算超过上限）：每部分各一个文件，要当天练完、只算一次训练
   const courses = r.courses ?? [r.course];
-  for (const c of courses) {
+  for (const [index, c] of courses.entries()) {
     const part = c.coaching?.part;
     const stem = `第${seg.n}段-第${c.source.week}周-${day}日${c.source.half ? "-半量" : ""}${part ? `-第${part.n}部分` : ""}`;
     const withPart = (f: string) => (part ? f.replace(/(\.json)?$/i, `-第${part.n}部分$1`) : f);
     const out = custom ? withPart(custom) : join(dir, "课程", `${stem}.json`);
     mkdirSync(dirname(out), { recursive: true });
+    const offlineId = randomBytes(16).toString("hex");
+    c.source = { ...c.source, offlineId };
+    c.offlineFollow = offlineFollow(r, index);
+    const receipt = receiptFor(c);
+    const receiptDir = join(dir, RECEIPT_DIR);
+    mkdirSync(receiptDir, { recursive: true });
+    writeFileSync(join(receiptDir, offlineId + ".json"), JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
     writeFileSync(out, JSON.stringify(c, null, 2) + "\n");
     console.log(`已导出：${out}`);
     const pkg = custom
@@ -568,6 +627,7 @@ async function profileCheck(dir: string): Promise<number> {
   const needsHealth = cliConsentBlock(dir, t, profile, "收筛查").length > 0;
   return print([
     ...auditProfileBundle(bundle, t).map(i => needsHealth && i.path.includes("screening.answers") ? { ...i, message: "请先完成健康信息确认，再核对筛查项" } : i),
+    ...bundle.courses.filter(c => !c.archived).flatMap(c => offlineIssues(dir, bundle, t, c.name, c.raw)),
     ...packageIssues(profile, bundle.courses, packages),
   ]);
 }
@@ -655,7 +715,13 @@ async function consentCmd(dir: string, args: string[]): Promise<number> {
 async function importCmd(dir: string, args: string[]): Promise<number> {
   const dry = args.includes("--dry-run");
   const replace = args.includes("--replace");
-  const files = args.filter((a) => !a.startsWith("--"));
+  const ownerIndex = args.indexOf("--legacy-owner");
+  const legacyOwner = ownerIndex < 0 ? undefined : args[ownerIndex + 1];
+  const files = args.filter((a, i) => !a.startsWith("--") && (ownerIndex < 0 || i !== ownerIndex + 1));
+  if (ownerIndex >= 0 && (!legacyOwner || legacyOwner.startsWith("--") || files.length !== 1 || args.lastIndexOf("--legacy-owner") !== ownerIndex)) {
+    console.log("--legacy-owner 后写已由使用者核对的档案代号，每次只导入一份旧记录");
+    return 1;
+  }
   const templates = await loadTemplates();
   const profile = readJson(join(dir, "档案.json")) as Record<string, any>;
   const { bundle } = loadProfileBundle(dir, profile);
@@ -685,6 +751,7 @@ async function importCmd(dir: string, args: string[]): Promise<number> {
     }
     let event = raw as DayEvent;
     if (event?.schema === DAY_FORMAT || event?.schema === ACTIVITY_FORMAT) {
+      if (legacyOwner) { reject("--legacy-owner 仅用于旧练习记录"); continue; }
       const blocked = cliConsentBlock(dir, templates, profile, "收记录");
       if (blocked.length) { reject("请先由本人或监护人确认健康信息：" + blocked.join(" ")); continue; }
       const errors = validateDayEvent(event);
@@ -701,7 +768,7 @@ async function importCmd(dir: string, args: string[]): Promise<number> {
         else reject("事件编号已占用，不能覆盖");
         continue;
       }
-      const rule = dayEventBlock(state, event);
+      const rule = priorProblem(event, bundle.dayEvents ?? []) ?? dayEventBlock(state, event);
       if (rule) { reject(rule + "；如有不适请另记停止事件并在复盘照实核对"); continue; }
       const folder = event.schema === DAY_FORMAT ? "当天状态" : "其他运动";
       const target = join(dir, folder, event.date + "-" + event.id + ".json");
@@ -716,10 +783,12 @@ async function importCmd(dir: string, args: string[]): Promise<number> {
       console.log((dry ? "将导入：" : "已导入：") + relative(dir, target));
       continue;
     }
-    const res = prepareSessionImport(bundle, raw, { replace, now });
+    const id = (raw as { course?: { source?: { offlineId?: unknown } } })?.course?.source?.offlineId;
+    const receipt = readReceipt(dir, id);
+    const res = prepareSessionImport(bundle, raw, { replace, now, receipt, legacyOwner });
     if (res.hurt.length) console.log(`【注意】这次有${res.hurt.map((k) => SYMPTOM_NAMES[k]).join("、")}：下周不加量，按成品"疼了怎么办"处理；胸痛胸闷、头晕站不稳要建议就医。`);
     const hurtNote = () => {
-      if (res.hurt.length) console.log("这份记录没导入：周复盘时把不适照实写进复盘数据的 symptoms。");
+      if (res.hurt.length) console.log("这份记录没导入。先核对实际归属，周复盘时把不适照实写进正确档案的复盘数据 symptoms。");
       else if (res.oddSymptoms) console.log("【注意】这份记录的不适那一栏没写或写法不对：按可能有疼痛、头晕、胸闷问使用者，照实写进周复盘。");
     };
     if (res.status === "rejected" || res.status === "clock_skew_future") {
@@ -743,20 +812,20 @@ async function importCmd(dir: string, args: string[]): Promise<number> {
       relPath = res.suggestedName!;
       let n = 1;
       const baseNoExt = relPath.slice(0, -5);
-      while (existsSync(join(dir, ...relPath.split("/")))) relPath = `${baseNoExt}_${++n}.json`;
+      while (existsSync(join(dir, ...relPath.split("/"))) || bundle.sessions.some(s => s.name === relPath)) relPath = `${baseNoExt}_${++n}.json`;
     }
     const target = join(dir, ...relPath.split("/"));
     if (typeof rec.note === "string" && rec.note.trim()) console.log(`备注（照 AGENTS.md 隐私核对：有病名、用药、血压体重数字的，问使用者删掉再导入）：\n  ${rec.note.replace(CONTROL, "")}`);
     if (dry) {
       console.log(`（--dry-run）会写到：${relative(dir, target)}`);
-      continue;
+    } else {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, JSON.stringify(rec, null, 2) + "\n", { flag: res.replaceTarget ? "w" : "wx" });
+      written++;
     }
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, JSON.stringify(rec, null, 2) + "\n");
-    written++;
     const rel = relative(dir, target).split(sep).join("/");
     bundle.sessions = [...bundle.sessions.filter((s) => s.name !== rel), { name: rel, raw: rec as Record<string, any> }];
-    console.log(`已导入：${rel}`);
+    if (!dry) console.log(`已导入：${rel}`);
   }
   if (written) {
     console.log("\n导入完了。原文件还在下载目录、手机、聊天记录里，可以删（个人数据只放在 profiles/）。");
@@ -866,6 +935,7 @@ async function main(argv: string[]): Promise<number> {
     const issues = checkCourse(raw, { manifest: t.manifest, readProduct: t.readProduct, profile, plans: t.plans, rules: t.rules, addOns, ...(tctx ? { trainingFor: (w: number) => trainingExportFor(tctx, w) } : {}) });
     if (profile) {
       if (bundle) {
+        issues.push(...offlineIssues(dirname(rest[pi + 1]), bundle, t, file, raw));
         issues.push(...[...collectProgressIssues(bundle, t), ...collectRecordIssues(bundle, t)].filter((i) => i.level === "error"));
         const date = dateInZone(new Date(), bundle.timeZone);
         issues.push(...daySafetyIssues(bundle,t,date));

@@ -78,6 +78,7 @@ export interface ReviewDbRow {
   legacy_md_path: string | null;
   review_json: string;
   review_md: string;
+  readonly_legacy: number;
   created_at: string;
   updated_at: string;
 }
@@ -178,6 +179,7 @@ export function loadProfileState(
     docs.push({
       name: mdName,
       text: r.review_md,
+      legacyReadonly: r.readonly_legacy === 1,
       kind: "review",
       archived,
       archivedSegment: r.archived_segment ?? undefined,
@@ -203,6 +205,7 @@ export function loadProfileState(
     const archived = r.archived_segment != null;
     docs.push({
       name: r.legacy_path,
+      title: r.title,
       text: r.content_md,
       kind: r.doc_type,
       archived,

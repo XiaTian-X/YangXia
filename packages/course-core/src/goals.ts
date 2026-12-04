@@ -40,6 +40,11 @@ export function validateGoalFields(p: Obj): Issue[] {
   const out: Issue[] = [];
   const err = (path: string, message: string) => out.push({ level: "error", path, message });
   (Array.isArray(p.segments) ? p.segments : []).forEach((s: Obj, i: number) => {
+    if (s?.priorGoal !== undefined && (!["减脂", "增肌"].includes(s.priorGoal) || s.phase !== "稳定" || s.goal !== "保持" ||
+        !Array.isArray(p.bodyLog) || !p.bodyLog.some((e: Obj, j: number) => e?.body !== "记" && p.bodyLog[j - 1]?.body === "记" &&
+          typeof s.start === "string" && e.date >= s.start && e.date <= addDays(s.start, 6)))) {
+      err(`segments[${i}].priorGoal`, "只保留本周停止记录身体数据而退回保持前的原目标");
+    }
     if (s?.goal !== undefined && !(GOALS as readonly string[]).includes(s.goal)) err(`segments[${i}].goal`, `goal 只能是 ${GOALS.join(" / ")}（没写的是保持）`);
   });
   if (p.bodyLog !== undefined) {
@@ -133,7 +138,7 @@ const roundOf = (w: number) => Math.floor((w - 1) / 4) + 1;
 /** 建档时直接进的稳定期：目标从第 2 轮起才做。 */
 const directEntry = (all: Seg[], s: Seg) => all[0] === s && stable(s);
 /** 这一周实际按的目标（直接进入的第 1 轮按保持）。 */
-export function effectiveGoal(p: Obj, index: number, gr?: GoalRules | null, code?: string): Goal {
+export function effectiveGoal(p: Obj, index: number, gr?: GoalRules | null, code?: string, historical = false): Goal {
   const ss = (p.segments ?? []) as SegmentEntry[];
   const e = ss[index];
   if (!e || e.phase !== "稳定") return "保持";
@@ -141,10 +146,11 @@ export function effectiveGoal(p: Obj, index: number, gr?: GoalRules | null, code
   const seg = all.find((s) => s.first <= index && index < s.first + s.entries.length);
   const from = gr && code ? goalParam(gr, "第几轮起生效（直接进入）", code) ?? 2 : 2;
   if (seg && directEntry(all, seg) && roundOf(e.week) < from) return "保持";
-  return weekGoal(e);
+  return historical ? originalGoal(e) : weekGoal(e);
 }
 
-const fullMaintain = (s: Seg, cycle: number) => stable(s) && s.entries.every((e) => weekGoal(e) === "保持") && s.entries.some((e) => e.week === cycle);
+const originalGoal = (e: SegmentEntry): Goal => e.priorGoal ?? weekGoal(e);
+const fullMaintain = (s: Seg, cycle: number) => stable(s) && s.entries.every((e) => originalGoal(e) === "保持") && s.entries.some((e) => e.week === cycle);
 
 /** 周期开始之前最近的、量了体重和腰围的评估（记录那天是"记"）。 */
 function bodyBefore(ctx: AssessContext, start: string, freshDays: number): AssessFile | null {
@@ -241,7 +247,7 @@ export function goalGate(ctx: AssessContext, index: number): GateResult {
     let run = 0;
     for (let j = k - 1; j >= 0; j--) {
       if (fullMaintain(all[j], cycle)) break;
-      if (stable(all[j]) && weekGoal(all[j].entries[0]) === "减脂") run++;
+      if (stable(all[j]) && originalGoal(all[j].entries[0]) === "减脂") run++;
     }
     const maxRun = goalParam(gr, "连着减脂周期", code) ?? 2;
     const lastStop = stopDates(ctx.profile).filter((d) => d < e.start).pop();
@@ -250,6 +256,13 @@ export function goalGate(ctx: AssessContext, index: number): GateResult {
     else if (!restAfterStop) { allowed.splice(allowed.indexOf("减脂"), 1); why.push(`${lastStop} 停记过体重：先完整练一个保持周期，再选减脂`); }
   }
   return { allowed, why, bmi, waist, body };
+}
+
+export function clearValidityDays(ctx: AssessContext, key: "cardioClear" | "weightClear" | "addClear", code: string) {
+  const gr = goalRules(ctx.rules);
+  // 加项的同意（65 岁以上稳定期，A65_ADD_CLEAR）：有效天数在稳定期规则里；item 给了只看同意了这一项的那几次
+  return key === "addClear" ? stableParam(ctx.rules, code, "加项医生同意有效天数")?.number ?? 365
+    : gr ? goalParam(gr, key === "weightClear" ? "减重医生同意有效天数" : "有氧医生同意有效天数", code) ?? 365 : 365;
 }
 
 /**
@@ -265,10 +278,7 @@ export function goalGate(ctx: AssessContext, index: number): GateResult {
 export function clearValid(ctx: AssessContext, key: "cardioClear" | "weightClear" | "addClear", date: string, code: string,
   opts: { waitDoctor?: boolean; item?: string } = {}): { valid: boolean; after: string } {
   const p = ctx.profile;
-  const gr = goalRules(ctx.rules);
-  // 加项的同意（65 岁以上稳定期，A65_ADD_CLEAR）：有效天数在稳定期规则里；item 给了只看同意了这一项的那几次
-  const keep = key === "addClear" ? stableParam(ctx.rules, code, "加项医生同意有效天数")?.number ?? 365
-    : gr ? goalParam(gr, key === "weightClear" ? "减重医生同意有效天数" : "有氧医生同意有效天数", code) ?? 365 : 365;
+  const keep = clearValidityDays(ctx, key, code);
   const sd = typeof p.screening?.date === "string" ? p.screening.date : "";
   const docEv = doctorEvents(ctx).map((x) => x.date);
   let events: string[];
@@ -477,7 +487,7 @@ export function cycleGoals(ctx: AssessContext, n: number, record?: AssessFile): 
   const info = productInfo(ctx.manifest, seg.entries[0].product);
   if (!info || !["a18", "a40"].includes(info.age)) return null;
   const code = info.code;
-  const g = weekGoal(seg.entries[0]);
+  const g = originalGoal(seg.entries[0]);
   const end = record?.raw.body;
   const h = entryHeight(ctx);
   const bmi = end ? bmiW(end.weight, h) : null;
@@ -490,7 +500,7 @@ export function cycleGoals(ctx: AssessContext, n: number, record?: AssessFile): 
   }
   const stopped = seg.entries.some((x) => weekGoal(x) === "保持");
   if (g === "减脂") {
-    const safety = cutStopFrom(ctx, seg, gr, code) !== null || seg.entries.some((x) => bodyStateOn(ctx.profile, addDays(x.start, 6)) !== "记");
+    const safety = cutStopFrom(ctx, seg, gr, code) !== null || seg.entries.some((x) => x.priorGoal || bodyStateOn(ctx.profile, addDays(x.start, 6)) !== "记");
     if (stopped && safety) return { goals: ["保持"], why: "这个周期因为停记、掉太快或 BMI 太低退回过保持" };
     const over = goalParam(gr, "超重 BMI", code) ?? 24;
     const cutWaist = goalParam(gr, "减脂腰围", code) ?? 90;
@@ -498,7 +508,7 @@ export function cycleGoals(ctx: AssessContext, n: number, record?: AssessFile): 
     let run = 0;
     for (let j = all.indexOf(seg); j >= 0; j--) {
       if (fullMaintain(all[j], cycle)) break;
-      if (stable(all[j]) && weekGoal(all[j].entries[0]) === "减脂") run++;
+      if (stable(all[j]) && originalGoal(all[j].entries[0]) === "减脂") run++;
     }
     if (run >= (goalParam(gr, "连着减脂周期", code) ?? 2)) return { goals: ["保持"], why: `连着 ${run} 个减脂周期：下一周期保持（官方"6 个月内……并维持"）` };
     return { goals: ["保持", "减脂"], why: "可以接着减脂，也可以选保持；体重没降的缺口也不加" };
@@ -541,6 +551,13 @@ export function goalIssues(ctx: AssessContext): Issue[] {
     if (!stable(seg)) {
       seg.entries.forEach((x, j) => { if (x.goal !== undefined && weekGoal(x) !== "保持") err(path(j), "起始期不分目标：减脂、增肌在稳定期选"); });
       continue;
+    }
+    // 停记时保留原目标，供核对已保存的复盘和周期限制。不能用它继续执行。
+    for (const [j, entry] of seg.entries.entries()) if (entry.priorGoal) {
+      const open = openingRecord(ctx, seg.first)?.raw;
+      if (open?.goal !== entry.priorGoal || open?.eatingCheck !== "问过" ||
+          (j > 0 && weekGoal(seg.entries[j - 1]) !== entry.priorGoal))
+        err(path(j), "停止记录前的目标必须与原评估和此前一周一致");
     }
     // 中途只能往保持退，退了不能改回去
     for (let j = 1; j < seg.entries.length; j++) {
@@ -600,11 +617,11 @@ export function goalIssues(ctx: AssessContext): Issue[] {
     seg.entries.forEach((x, j) => {
       const rv = ctx.reviewData[reviewDataName(x)];
       if (!rv) return;
-      const cut = effectiveGoal(p, seg.first + j, gr, code) === "减脂";
+      const cut = effectiveGoal(p, seg.first + j, gr, code, true) === "减脂";
       for (const key of ["weight", "cardioMinutes", "tired"]) {
         if (rv[key] !== undefined && !cut) err(`复盘/${reviewDataName(x)} ${key}`, `${key} 只给这一周按减脂的人（每周称一次体重、记有氧分钟、练完有没有没力气）`);
       }
-      if (cut && rv.weight !== undefined && bodyStateOn(p, x.start) !== "记") err(`复盘/${reviewDataName(x)} weight`, "这一周不记体重腰围：复盘里不能有体重");
+      if (cut && rv.weight !== undefined && !x.priorGoal && bodyStateOn(p, x.start) !== "记") err(`复盘/${reviewDataName(x)} weight`, "这一周不记体重腰围：复盘里不能有体重");
     });
   }
   // 周期末那一周：复盘的体重和周期末评估的体重合起来只算一次

@@ -120,11 +120,11 @@ describe("健身房稳定期：每周照第 4 周练、主项双进阶", () => {
     const p = profile([...run(1, 1, 4, GYM), ...run(2, 1, 5, GYM_S)], { venue: "gym" });
     const c = ctx(p, reviews(p), [rec(START, "入门")]);
     const text = buildSheet(c).text!;
-    expect(text).toMatch(/这一周做\*\*稳态\*\*，\*\*每次 20 分钟\*\*/);
+    expect(text).toMatch(/这一周做稳态，每次 20 分钟/);
     expect(text).toMatch(/健身房每周一样，照第 4 周的组数/);
     expect(text).not.toMatch(/照成品里这一轮第 \d 周做|有氧按当周递进/);
     const h = { ...p, conditions: { 高血压: true } };
-    expect(buildSheet({ ...c, profile: h }).text).toMatch(/\*\*每次 15 分钟，坡度不再往上加\*\*（有高血压（或没确认）而且没问过医生：加时长、加坡度之前先问医生/);
+    expect(buildSheet({ ...c, profile: h }).text).toMatch(/每次 15 分钟，坡度不再往上加（有高血压（或没确认）而且没问过医生：加时长、加坡度之前先问医生/);
   });
 });
 

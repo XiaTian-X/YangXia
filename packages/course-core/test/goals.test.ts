@@ -138,6 +138,21 @@ describe("中途退回保持", () => {
     expect(errs(ctx(profile(3, (w) => (w === 2 ? "保持" : "减脂")), recs({ weight: 75, waist: 80 })))).toMatch(/不能退回以后再改回去/);
     expect(errs(ctx(profile(2, (w) => (w === 1 ? "减脂" : "增肌")), recs({ weight: 75, waist: 80 })))).toMatch(/不能换成增肌/);
   });
+  it("首周停记又改回记，保留原减脂复盘和周期限制，不能把这一周期算成完整保持", () => {
+    const p = profile(12, "保持");
+    const first = p.segments[firstStable];
+    first.goal = "保持";
+    first.priorGoal = "减脂";
+    p.bodyLog.push({ date: stableStart, body: "停记" }, { date: stableStart, body: "记" });
+    const c = ctx(p, recs(), [review(p, firstStable, { weight: 74, cardioMinutes: 90, tired: false })]);
+    expect(validateGoalFields(p)).toEqual([]);
+    expect(errs(c)).toBe("");
+    expect(cycleGoals(c, 2)?.goals).toEqual(["保持"]);
+    expect(goalSheetLines(c, firstStable)).toEqual([]);
+    p.bodyLog.pop();
+    p.bodyLog.pop();
+    expect(validateGoalFields(p).some(i => i.path.endsWith("priorGoal"))).toBe(true);
+  });
   it("停记那一周起要退回保持", () => {
     const stop = plus(stableStart, 9);                 // 第 2 周里
     const p = profile(3, "减脂", { body: "停记", bodyStopDate: stop, bodyLog: [{ date: START, body: "记" }, { date: stop, body: "停记" }] });

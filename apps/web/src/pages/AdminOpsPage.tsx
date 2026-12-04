@@ -204,7 +204,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
         return;
       }
       setMigrateReport(res.report);
-      setNotice("已完成 v1.0.0 档案迁移导入");
+      setNotice("档案已迁入。旧课只作历史保存。请先完成告知，在家庭与档案核对筛查，再重新发布。");
       onRefreshProfiles();
       await loadTotal();
     } catch (err) {
@@ -288,6 +288,10 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
     setNotice(null);
     try {
       const fd = new FormData();
+      if (backup?.limits && restoreFile.size > backup.limits.fileBytes) {
+        setError("加密备份文件超过 " + backup.limits.fileBytes / 1048576 + " MiB 上限，未上传。请保留原库和已有备份。");
+        return;
+      }
       fd.append("file", restoreFile);
       fd.append("passphrase", restorePass);
       const res = await apiRequest<{ restoredFrom: string; notice: string }>("/api/admin/backup/restore", {
@@ -431,6 +435,8 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
                 : `关着：不再备份，以前自动备份的过了"份数 × 间隔"（${keepText(interval, keep)}）也会清掉，一份都不留。手动导出的不受影响。`}
             </div>
             <div class="row">
+              {backup?.lastFailure && <p class="notice danger" role="alert">上次定期备份失败。{backup.lastFailure}</p>}
+              <p class="muted">备份失败时不按份数轮换。到期清理仍按原期限执行，开启定期备份时至少保留最新一份。</p>
               <button type="button" class="btn primary small" onClick={() => void saveBackupSettings()} disabled={busy}>保存备份设置</button>
               {backup && (autoOn !== backup.autoEnabled || interval !== String(backup.intervalHours) || keep !== String(backup.keepCount)) && <span class="tag warn">改了还没保存</span>}
               <button type="button" class="btn small" onClick={() => void triggerAutoBackup()} disabled={busy || !backup?.passphraseConfigured}>现在备一次</button>
@@ -495,11 +501,14 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
           <button class="btn primary" type="submit" disabled={busy}>
             开始校验并导入
           </button>
+          {migrateReport?.warnings?.filter((w: {code?: string}) => w.code === "screening_missing" || w.code === "BEDTIME_MISMATCH")
+            .map((w: {message: string}) => <p key={w.message} class="notice danger" role="alert">{w.message}</p>)}
           {migrateReport && <pre class="code-box">{JSON.stringify(migrateReport, null, 2)}</pre>}
         </form>
 
         <div class="card">
           <h2 class="h2">换机可用加密备份与恢复（.yxbackup）</h2>
+          {backup?.limits && <p>手动和定期备份、恢复使用相同上限。加密文件最多 {backup.limits.fileBytes / 1048576} MiB，解压后的数据库最多 {backup.limits.databaseBytes / 1048576} MiB。</p>}
           <p class="muted" style={{ margin: 0 }}>
             使用独立备份口令（scrypt + AES-256-GCM）加密导出，自动物理剥离原宿主机保存的模型 API Key，支持跨机器无损恢复。
           </p>

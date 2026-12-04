@@ -158,6 +158,55 @@
     },
     "equipmentChecked": {
       "const": true
+    },
+    "priorDate": {
+      "type": "string",
+      "format": "date"
+    },
+    "priorId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "allowedRelax": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "walk30",
+          "stroll",
+          "slow",
+          "mindful",
+          "walk",
+          "stretch",
+          "breathe",
+          "ride",
+          "warmup"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "relaxIds": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "walk30",
+          "stroll",
+          "slow",
+          "mindful",
+          "walk",
+          "stretch",
+          "breathe",
+          "ride",
+          "warmup"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "supervision": {
+      "enum": [
+        "family",
+        "accompanied",
+        "solo"
+      ]
     }
   },
   "dependentRequired": {
@@ -202,6 +251,18 @@
       "variant",
       "half",
       "part"
+    ],
+    "priorDate": [
+      "priorId"
+    ],
+    "priorId": [
+      "priorDate"
+    ],
+    "relaxIds": [
+      "relax"
+    ],
+    "supervision": [
+      "courseRecordId"
     ]
   },
   "allOf": [

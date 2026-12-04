@@ -29,6 +29,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.day.canPlay
+import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConnectScreen
@@ -202,18 +203,20 @@ class MainActivity : ComponentActivity() {
                         AppScreen.SUMMARY -> {
                             val c = workoutState.course
                             if (c != null) {
+                                val current = day.view?.takeIf { view ->
+                                    view.profileId == workoutState.profileId && courses.any { row ->
+                                        row.profileId == workoutState.profileId && row.status == "active" &&
+                                            row.courseRecordId == workoutState.courseRecordId &&
+                                            row.snapshotHash == workoutState.courseSnapshotHash &&
+                                            view.canPlay(row, workoutState.startEventId)
+                                    }
+                                }
                                 SummaryScreen(
                                     profileCode = workoutState.profileCode,
                                     course = c,
                                     initialSetsDone = summarySets,
-                                    manualSets = manualSets.takeIf {
-                                        day.view?.profileId == workoutState.profileId && courses.any { row ->
-                                            row.profileId == workoutState.profileId && row.status == "active" &&
-                                                row.courseRecordId == workoutState.courseRecordId &&
-                                                row.snapshotHash == workoutState.courseSnapshotHash &&
-                                                day.view?.canPlay(row, workoutState.startEventId) == true
-                                        }
-                                    },
+                                    manualSets = manualSets.takeIf { current != null },
+                                    balancePolicy = current?.seniorPolicy(c)?.retaining(workoutState.supervision),
                                     stopReason = workoutState.stopReason,
                                     gripText = workoutState.remainingGripText(),
                                     gripPrompt = gripPrompt,

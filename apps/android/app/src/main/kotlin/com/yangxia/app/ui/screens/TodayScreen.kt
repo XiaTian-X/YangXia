@@ -458,14 +458,9 @@ internal fun FollowCard(followItems: List<Pair<String, String>>, notes: List<Str
                 Text("照成品做", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
                 Text("不在跟练里", fontSize = 13.sp, color = YangXiaColors.Ink2)
             }
-            Text(
-                followItems.map { it.first }.filter { it.isNotBlank() }.distinct().joinToString(" · "),
-                fontSize = 14.sp,
-                lineHeight = 24.sp,
-                color = YangXiaColors.Ink,
-            )
-            followItems.map { it.second }.filter { it.isNotBlank() }.distinct().forEach {
-                Text(it, fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2)
+            followItems.forEach { (name, reason) ->
+                Text(name, fontSize = 14.sp, lineHeight = 24.sp, color = YangXiaColors.Ink)
+                if (reason.isNotBlank()) Text(reason, fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2)
             }
         }
         if (notes.isNotEmpty()) {
@@ -597,7 +592,7 @@ internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, don
             val isDone = c.courseRecordId in done
             val isNext = i == nextIdx
             val locked = !isDone && !isNext
-            val follow = env?.followItems().orEmpty().map { it.first }.filter { it.isNotBlank() }
+            val follow = env?.followItems().orEmpty().map { listOf(it.first, it.second).filter(String::isNotBlank).joinToString(" · ") }.filter { it.isNotBlank() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -618,7 +613,7 @@ internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, don
                 Column(modifier = Modifier.weight(1f)) {
                     Text("第 ${c.part} 部分${minutes.getOrNull(i)?.let { " · 约 $it 分钟" } ?: ""}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (locked) YangXiaColors.Ink2 else YangXiaColors.Ink)
                     if (moves.isNotBlank()) Text(moves, fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
-                    if (follow.isNotEmpty()) Text("练完这一部分照成品做：${follow.joinToString("、")}", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                    if (follow.isNotEmpty()) Text("照成品做：${follow.joinToString("、")}", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
                     // 锁住的那一部分：原因单独一行放在动作下面，不和动作名抢一行的宽度（K60 上挤得把"平板"断成两行）
                     if (locked) Text(if (stopped) "今天不练" else if (incomplete) "先刷新" else "练完第 ${c.part - 1} 部分再开", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Muted)
                 }

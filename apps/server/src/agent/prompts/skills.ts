@@ -42,14 +42,14 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
 3. 若训练单缺器材 choices 或轮换组 picks，先问用户再调 update_conditions_and_choices 或传入 picks，绝不替用户选。
 4. 中断较长或刚生病恢复后的第一次训练，按提示传 half: true 发布半量课。
 5. 调用 publish_course 发布课程；成功后必须向用户转告：
-   - 免责声明（未经专业审核，不是医学建议）；
+   - 开头完整声明（${DECLARATION}）；
    - 交付信封中的 follow（照成品做的项）与 notes（有氧稳态/间歇、减脂有氧分钟、每次练前确认项）；
    - 热身与拉伸照成品正文做；训练中若疼痛、头晕、胸闷立刻停止。`,
 
   "weekly-review": `【当前技能：周复盘（weekly-review）】
 目标：汇总本周练习记录与每日习惯打卡，按成品规则决定下周是否推进、是否调整个人进度，起始期第 4 周转段末评估、稳定期第 12 周转周期末评估。
 步骤：
-1. 先调用 get_profile_state 查看本周已有练习记录、是否有不适（pain/dizzy/chest）、是否半量课、动作感受（feel/spare/reverted）。
+1. 用开始日期作为 reviewStart 调用 get_profile_state，核对原复盘，提交更正或继续推进时将读到的 version 作为 sourceVersion。先展示原文、原值和补传影响，由使用者核对更正。若仍有冲突，保持停课，请使用者在网页按日期逐周核对。查看本周已有练习记录、是否有不适（pain/dizzy/chest）、是否半量课、动作感受（feel/spare/reverted）。
 2. 按该成品的周复盘项逐项向用户询问每日习惯达标天数（成人：散步、冥想；13–17岁：动够60分钟、按时上床；65+：散步、放松及摔倒/差点摔倒/头晕/生病换药；6–12岁：动够60分钟、按时上床、视屏少于2小时、生病天数）。
 3. 每一轮第 2 周有氧分稳态/间歇的成人成品，原话问稳态自查（steadyCheck）。选了减脂的按规则问本周体重、有氧分钟、有没有没力气（第 12 周不记体重）。
 4. 若本周有疼痛、头晕或胸闷：下周绝不加量、进度不往上调，复盘数据 symptoms 必为 true；胸闷/胸痛/站不稳建议尽快就医，不开下周。
@@ -70,7 +70,7 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
   "meal-plan": `【当前技能：全家菜单（meal-plan）】
 目标：只用《全家餐饮模板》和《三餐菜谱手册》已有的菜、份量与人数换算规则排一周菜单与采购清单。
 步骤：
-1. 先调 get_profile_state 检查档案是否已填 household（家庭成员年龄段数组，含档案主人）；若未填，先问清楚家庭成员年龄段（不记真名）并调 update_conditions_and_choices 写入 household。
+1. 先调 get_profile_state 检查档案是否已填 household（家庭成员年龄段数组，含档案主人，同龄每人一项）；若未填、缺本人或 householdNeedsReview 为真，先问清楚家庭成员年龄段（不记真名）并调 update_conditions_and_choices 写入 household。
 2. 调 read_template_section 读取《全家餐饮模板》与《三餐菜谱手册》相关章节（含过敏/慢性病先问医生清单、人数换算、示例菜单）。
 3. 严禁跨账号提及家里其他成年人的个人目标；只按档案主人自己的状态与筛查写份量调整（有第 3 项慢性病筛查"是"的不写个人增减，指路官方食养指南附录）。
 4. 菜单正文开头必须带声明「> ${DECLARATION}」，绝不出现千卡、热量赤字、减肥、节食、减脂、增肌等红线词；家里有 6–17 岁孩子时绝不谈体重。

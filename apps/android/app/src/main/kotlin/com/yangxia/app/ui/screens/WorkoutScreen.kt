@@ -106,6 +106,10 @@ fun WorkoutScreen(
     onGripStop: () -> Unit = onFinish,
     manualSets: androidx.compose.runtime.MutableIntState? = null,
 ) {
+    if (state.standPending && state.status == WorkoutPhaseStatus.PAUSED) {
+        StandScreen(state, onFinish)
+        return
+    }
     val course = state.course
     val timeline = state.plan?.timeline
     val frame: LiveFrame? = remember(timeline, course, state.elapsedSec) {

@@ -23,14 +23,16 @@ import kotlinx.coroutines.delay
 
 /** 只在前台带练。准备、换侧和原文没有时长的动作都由本人推进。 */
 @Composable
-internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, a: DayActions) {
+internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, a: DayActions, relaxId: String? = null, policy: SeniorPolicy? = null) {
     val positions = remember(sequence) { runCatching { sequence.ordered() }.getOrNull() } ?: return
     val otherTimer by RelaxTimerService.timer.collectAsState()
     var open by remember(v.identity,sequence) { mutableStateOf(false) }
-    if (otherTimer != null || v.state.cannotRelax) return
+    if (otherTimer != null || v.state.cannotRelax || (relaxId != null && !v.permitsRelax(relaxId))) return
     OutlinedButton({ open = true }, Modifier.testTag("stretch-open")) { Text(label) }
     if (!open) return
     // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。
+    if (v.spec.age == "a65" && policy == null) return
+    val check = rememberSeniorCheck(policy)
     val openingState = remember { v.state }
     var index by remember { mutableIntStateOf(0) }
     val position = positions[index]
@@ -52,9 +54,10 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
         return current != null && current.identity == v.identity && current.state == openingState &&
-            !current.state.cannotRelax && current.spec.stretches.values.contains(sequence)
+            !current.state.cannotRelax && (relaxId == null || current.permitsRelax(relaxId)) && current.spec.stretches.values.contains(sequence)
     }
-    LaunchedEffect(index,running,resume,v.state) {
+    LaunchedEffect(index,running,resume,v.state,check.ready) {
+        if (!check.ready) { running = false; valid = false; return@LaunchedEffect }
         if (stopped) return@LaunchedEffect
         val base = SystemClock.elapsedRealtime() - elapsed
         var lastPhase = ""
@@ -92,7 +95,9 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
                 onDispose { view.keepScreenOn = old }
             }
             if (stopped) Text("当天状态或档案已变化，请返回重新核对。")
-            else key(index) {
+            else if (!check.ready) {
+                Column(Modifier.verticalScroll(rememberScrollState())) { SeniorFields(check) }
+            } else key(index) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("不适就停。回到安全姿势再操作手机。不会自动打卡。")
                     if (index == 0) sequence.notes.forEach { Text(it) }
@@ -110,9 +115,10 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
             }
         },
         confirmButton = {
-            if (!stopped) {
+            if (!stopped && check.ready) {
+                if (policy != null && !running) TextButton({ check.choose(null) }) { Text("重核陪护") }
                 if (duration != null && !finished) {
-                    Button({ running = !running }, enabled = valid, modifier = Modifier.testTag("stretch-timer")) {
+                    Button({ if (running) check.choose(null); running = !running }, enabled = valid, modifier = Modifier.testTag("stretch-timer")) {
                         Text(if (running) "暂停" else if (elapsed > 0) "继续" else "就位后开始")
                     }
                 } else {

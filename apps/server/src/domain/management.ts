@@ -11,6 +11,7 @@ import { assertConsent, assertNotWithdrawn } from "./consent-ops.ts";
 const date = z.iso.date();
 const item = z.string().min(1).max(80);
 export const ManagementChange = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("cardioClear"), date }).strict(),
   z.object({ kind: z.literal("weightClear"), date }).strict(),
   z.object({ kind: z.literal("dietByPro"), date, pro: z.boolean() }).strict(),
   z.object({ kind: z.literal("addClear"), date, items: z.array(item).min(1) }).strict(),
@@ -48,7 +49,7 @@ export function management(db: DatabaseSync, t: TemplatesSnapshot, meta: Profile
   });
   return {
     today, age, version: meta.version, items,
-    latest: age === "a65" ? { addClear: p.addClear?.at(-1) } : { weightClear: p.weightClear?.at(-1), dietByPro: p.dietByPro?.at(-1) }
+    latest: age === "a65" ? { addClear: p.addClear?.at(-1) } : { cardioClear: p.cardioClear?.at(-1), weightClear: p.weightClear?.at(-1), dietByPro: p.dietByPro?.at(-1) }
   };
 }
 

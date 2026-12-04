@@ -12,8 +12,34 @@ export interface Symptoms {
   chest: boolean;
 }
 
+/** 两次跳段之间连续播放。普通末拍要做完才计，计时和交替动作另有结束提示。 */
+export class PlayedSets {
+  private from = 0;
+  private readonly earned = new Set<number>();
+
+  private readonly events: TimelineEvent[];
+
+  constructor(events: TimelineEvent[]) { this.events = events; }
+
+  /** 先结算之前实际走到的位置，再从目标整段开头重新计算。 */
+  jump(elapsed: number, targetIndex: number): void {
+    this.finish(elapsed);
+    this.from = targetIndex;
+  }
+
+  finish(elapsed: number): ReadonlySet<number> {
+    for (let i = this.from; i < this.events.length; i++) {
+      const e = this.events[i];
+      if (e.time > elapsed) break;
+      if (!e.isSetFinalRep || e.cueType !== "rep") continue;
+      if (e.time + (e.isTimedMode || e.view?.done ? 0 : e.beatDur) <= elapsed) this.earned.add(i);
+    }
+    return this.earned;
+  }
+}
+
 /**
- * 实际播放过的事件里，每个动作完成了几组（循环里是几轮），键是时间轴的 itemIndex。
+ * 已经完成的事件里（实时播放先用 PlayedSets 核对末拍结束时间），每个动作完成了几组（循环里是几轮），键是时间轴的 itemIndex。
  * 只数每组"本组完成 / 全部完成"那一拍（cueType 为 rep 且 isSetFinalRep）；一次动作的其他拍、
  * 用 → 跳过没播的组都不算；倒回去重练同一组也只算一次。
  */
@@ -34,6 +60,8 @@ export interface SessionInput {
   note?: string;
   /** setsDoneFromPlayed 的结果。 */
   setsDone: Record<number, number>;
+  /** 新版离线编排器按开播课程算出的摘要。 */
+  playbackHash?: string;
   /** 课程在编排器里手动改过（和成品原文可能不一致）。 */
   edited?: boolean;
   /**
@@ -67,13 +95,13 @@ export function buildSession(course: Course, input: SessionInput): Record<string
   const note = input.note === undefined ? undefined : [...input.note.trim()].slice(0, 500).join("");
   return {
     schema: SESSION_FORMAT,
-    course: { id: course.id, name: course.name, source: course.source },
+    course: { id: course.id, name: course.name, source: course.source, ...(input.playbackHash ? { playbackHash: input.playbackHash } : {}) },
     startedAt: input.startedAt.toISOString(),
     endedAt: input.endedAt.toISOString(),
     items,
     feeling: input.feeling,
     symptoms: input.symptoms,
-    ...(input.edited ? { edited: true } : {}),
+    ...(input.edited || course.edited ? { edited: true } : {}),
     ...(note ? { note } : {}),
   };
 }

@@ -522,7 +522,10 @@ describe("当天状态影响开段", () => {
     expect(locked()).toEqual([]);
     expect(weekDaySummary(bundle, day(0)).falls).toBe(1);
     expect(weekDaySummary(bundle, day(7))).toMatchObject({ falls: 0, fallReports: 2 });
-    expect(preExportErrors(bundle, t, { now: noon(reported) })).toEqual([]);
+    expect(preExportErrors(bundle, t, { now: noon(reported) }).some(i => i.code === "REVIEW_FALL_COUNT")).toBe(true);
+    const first = bundle.reviewData[Object.keys(bundle.reviewData).sort()[0]];
+    first.falls = 1;
+    expect(preExportErrors(bundle, t, { now: noon(reported) }).some(i => i.message.includes("不能推到"))).toBe(true);
     for (const patch of [{ dayEventIds: ["unknown"] }, { dayEventIds: ["first", "first"] }, { reasons: ["生病住院"] },
       { eventDate: day(10), date: day(12), doctorDate: day(11) }, { doctorDate: day(3) }, { doctorDate: day(6) }, { doctorCleared: false }]) {
       const invalid = { ...raw, ...patch };

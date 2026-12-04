@@ -5,7 +5,7 @@
 // - 拆分：估算超过模板 split.maxMinutes 就在动作之间拆，循环整块不拆；几部分尽量一样长（先求最少几部分，再让最长的一部分最短）。
 import { explainSeconds } from "./explain.ts";
 import { buildTimeline } from "./timeline.ts";
-import type { Block, Course, CourseItem } from "./types.ts";
+import type { Block, Course, CourseItem, ManualStand } from "./types.ts";
 
 export { EXPLAIN_MARGIN, explainSeconds, explainText } from "./explain.ts";
 
@@ -21,16 +21,31 @@ export function explainedItems(course: Course): CourseItem[] {
   return course.blocks.flatMap((b) => b.items).filter((it) => !!it.cues);
 }
 
-/** 培训期多出来的时长：呼吸练习加讲解（时间轴按同样的秒数排这两段）。 */
+/** 原文只给前倾、站起和坐下用时。每组之后坐下歇，包括最后一组转入踮脚前。
+ * 自然换气和本人操作没有固定时长，不能拿这里的估算做自动节拍。 */
+export function standEstimate(m: ManualStand): number | null {
+  const phases = m.cues.breath?.match(/前倾（约 (\d+) 秒）→ 呼气，双腿用力站起来、站直（约 (\d+) 秒）/);
+  if (!phases) return null;
+  return m.sets * (m.reps * (Number(phases[1]) + Number(phases[2]) + m.down) + m.rest);
+}
+
+function standExplanation(course: Course) {
+  const { manualStand, explain } = course.coaching ?? {};
+  return manualStand && explain ? explainSeconds(manualStand.cues, explain.charsPerSecond, explain.reminders) : 0;
+}
+
+/** 培训期多出来的时长，包括移到手动卡上的呼吸练习和首项讲解。 */
 export function trainingExtraSeconds(course: Course): number {
   const ex = course.coaching?.explain;
   const explain = ex ? explainedItems(course).reduce((s, it) => s + explainSeconds(it.cues!, ex.charsPerSecond, ex.reminders), 0) : 0;
-  return breathingSeconds(course) + explain;
+  return breathingSeconds(course) + standExplanation(course) + explain;
 }
 
-/** 一节课估算多长（秒）：时间轴总长（培训期的课里时间轴已经排了呼吸练习和讲解）。 */
+/** 拆分用时含自动播放和手动坐站起的已知部分。 */
 export function estimateCourseSeconds(course: Course): number {
-  return buildTimeline(course).totalDuration;
+  const stand = course.coaching?.manualStand;
+  const outside = stand ? breathingSeconds(course) + standExplanation(course) + (standEstimate(stand) ?? 0) : 0;
+  return buildTimeline(course).totalDuration + outside;
 }
 
 /** 拆分的单位：逐个动作的块里每个动作一个，循环整块一个。 */
@@ -62,7 +77,14 @@ export function splitUnits(course: Course, maxSeconds: number): Course[] | null 
   const units = unitsOf(course);
   const n = units.length;
   if (n < 2) return null;
-  const partOf = (i: number, j: number): Course => ({ ...course, blocks: blocksOf(units.slice(i, j)) });
+  const partOf = (i: number, j: number): Course => {
+    const part = { ...course, blocks: blocksOf(units.slice(i, j)) };
+    if (i > 0 && part.coaching?.manualStand) {
+      part.coaching = { ...part.coaching };
+      delete part.coaching.manualStand;
+    }
+    return part;
+  };
   const cost = new Map<string, number>();
   const est = (i: number, j: number) => {
     const k = `${i}-${j}`;
@@ -102,6 +124,21 @@ function inPart<T>(items: T[], parts: Course[], k: number, index: (x: T) => numb
 
 export function followOfPart<T extends { at?: number }>(follow: T[], parts: Course[], k: number): T[] {
   return inPart(follow, parts, k, x => Math.max(0, (x.at ?? 0) - 1));
+}
+
+/** 手动项用本部分的自动动作数定位。边界的项目在上一部分末尾完成。 */
+export function localFollow<T extends { at?: number }>(follow: T[], parts: Course[], k: number) {
+  const offset = parts.slice(0, k).flatMap(p => p.blocks.flatMap(b => b.items)).length;
+  const rows = parts.length > 1 ? followOfPart(follow, parts, k) : follow;
+  return rows.map(f => ({ ...f, at: (f.at ?? 0) - offset }));
+}
+
+export function positionedFollow<T extends { at?: number; reason: string }>(follow: T[], parts: Course[], k: number) {
+  const items = parts[k].blocks.flatMap(b => b.items);
+  return localFollow(follow, parts, k).map(f => {
+    const where = !f.at ? "播放开始前" : items[f.at] ? `在「${items[f.at].name}」前暂停` : "本部分播放结束后";
+    return { ...f, reason: `${where} · ${f.reason}` };
+  });
 }
 
 export function cardsOfPart<T extends { at: number }>(cards: T[], parts: Course[], k: number): T[] {

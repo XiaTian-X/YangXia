@@ -7,6 +7,7 @@ import { detectInvalidatedCourses, exportProfileCourse, generateProfileSheet } f
 import { checkCourse } from "../src/check.ts";
 import { SESSION_FORMAT, validateProfile } from "../src/profile.ts";
 import { checkProgressLog, FEELS, REVIEW_FORMAT, validateSegments } from "../src/progress.ts";
+import { weeklyCardio } from "../src/day-context.ts";
 import { buildSheet, checkSheet } from "../src/sheet.ts";
 import { FIX, clone, fitAge, fixtureManifest, fixturePlans, fixtureReadProduct, fixtureRules, readJson } from "./helpers.ts";
 
@@ -569,12 +570,49 @@ describe("周期末结论和下一段", () => {
 });
 
 describe("有氧：每一轮先稳态、再间歇", () => {
+  it("两成人年龄段逐场地核对，跨轮只看本轮自查，未知和受限时保留稳态", () => {
+    for (const age of ["18-39", "40-64"]) for (const venue of ["纯徒手", "居家", "健身房"]) {
+      for (const phase of ["起始", "稳定"] as const) {
+        const week = phase === "稳定" ? 7 : 3;
+        const name = age + "岁-" + venue + "版" + (phase === "稳定" ? "（稳定期）" : "");
+        const entries = weeks(1, phase, 1, week);
+        for (const row of entries) row[4] = name;
+        const p = profile(entries);
+        const read = (conditions: Record<string, boolean>, passed?: boolean) => {
+          p.conditions = conditions;
+          const rv = reviews(p, i => i === week - 2 ? { steadyCheck: passed } : { steadyCheck: true });
+          return weeklyCardio(ctx(p, rv, []), week);
+        };
+        const clear = { 高血压: false, 重度肥胖: false };
+        expect(read({}, true)).toContain("这一周做稳态");
+        if (venue === "健身房") {
+          expect(read(clear, true)).toContain(phase === "稳定" ? "20 分钟" : "15 分钟");
+          expect(read({ 高血压: true }, true)).toContain("坡度不再往上加");
+        } else {
+          expect(read(clear, true)).toContain("这一周做间歇");
+          expect(read(clear)).toContain("稳态，不做间歇");
+          expect(read(clear, false)).toContain("20 分钟");
+          expect(read({ ...clear, 重度肥胖: true }, true)).toContain("稳态，不做间歇");
+        }
+      }
+    }
+  });
   it("更正稳态自查后，动作没变也要作废仍提示间歇的旧课。普通中断提醒不作废", () => {
     const p = profile(weeks(1, "起始", 1, 3), { conditions: { 高血压: false, 重度肥胖: false } });
     const c = ctx(p, reviews(p, i => i === 1 ? { steadyCheck: true } : {}), [entry(p, { base: 0 })]);
     const t = { manifest, plans, rules, readProduct: fixtureReadProduct };
     const b = { ...c, reviews: Object.keys(c.reviewData).map(k => k.replace(".json", ".md")), docs: [], courses: [] };
     const run = () => exportProfileCourse(b, t, { week: 3, day: "A", now: c.now }).envelope!;
+    const cardio = () => exportProfileCourse(b, t, { week: 3, day: "D", now: c.now }).envelope!;
+    const half = exportProfileCourse(b, t, { week: 3, day: "D", half: true, now: c.now }).envelope!;
+    expect(half.follow[0].reason).toContain("先跳过");
+    expect(half.notes.join()).not.toContain("这一周做间歇");
+    expect(detectInvalidatedCourses(b, t, [{ name: "半量", raw: half.course, checks: half.checks,
+      notes: half.notes, follow: half.follow }], { now: c.now })).toEqual([]);
+    const before = cardio();
+    expect(before.follow[0]).toMatchObject({ at: 0, reason: expect.stringMatching(/播放开始前.*这一周做间歇/) });
+    const delivered = [{ name: "D", raw: before.course, checks: before.checks, notes: before.notes, follow: before.follow }];
+    expect(detectInvalidatedCourses(b, t, delivered, { now: c.now })).toEqual([]);
     const old = run();
     expect(old.notes.join()).toContain("这一周做间歇");
     const active = [{ name: "A", raw: old.course, checks: old.checks, follow: old.follow, notes: old.notes }];
@@ -583,6 +621,9 @@ describe("有氧：每一轮先稳态、再间歇", () => {
     const next = run();
     expect(next.course).toEqual(old.course);
     expect(next.notes.join()).toContain("稳态，不做间歇");
+    const after = cardio();
+    expect(after.follow[0].reason).toMatch(/播放开始前.*稳态，不做间歇/);
+    expect(detectInvalidatedCourses(b, t, [{ ...delivered[0], notes: after.notes }], { now: c.now })).toHaveLength(1);
     expect(detectInvalidatedCourses(b, t, active, { now: c.now })).toHaveLength(1);
     expect(detectInvalidatedCourses(b, t, [{ ...active[0], notes: next.notes }], { now: c.now })).toEqual([]);
   });
@@ -641,7 +682,7 @@ describe("个人计划单", () => {
     expect(text).toMatch(/<!-- 养夏计划单 段=1 周=7 开始=\d{4}-\d{2}-\d{2} 模板=\S+ 进度=\d{4}-\d{2}-\d{2}\/\d+ -->/);
     expect(text).toMatch(/第 2 轮 · 第 3 周/);
     expect(text).toMatch(/### A 日[\s\S]*### D 日/);
-    expect(text).toMatch(/照成品做：徒手有氧——这一周做\*\*间歇\*\*/);
+    expect(text).toMatch(/照成品做：徒手有氧（有氧：这一周做间歇/);
     expect(text).toMatch(/散步：每周 ≥ 5 天/);
     expect(text).toMatch(/周期末评估：第 12 周的周复盘之后/);
     expect(text).not.toMatch(/[：（、] ?[a-z]+(-[a-z]+)+/);   // 不留动作编号（sl-rdl 这类）
@@ -651,10 +692,10 @@ describe("个人计划单", () => {
     h.conditions = { 高血压: true };
     const hc = { ...c, profile: h };
     const text = buildSheet(hc).text!;
-    expect(text).toMatch(/这一周做\*\*稳态\*\*，不做间歇（有高血压（或没确认）而且没问过医生/);
+    expect(text).toMatch(/这一周做稳态，不做间歇（有高血压（或没确认）而且没问过医生/);
     expect(text).not.toMatch(/按 D 日第一部分的时长和间歇做/);
     expect(checkSheet(hc, NAME, text)).toEqual([]);
-    expect(levels(hc, NAME, text.replace("**稳态**", "**间歇**"))).toEqual(["error"]);
+    expect(levels(hc, NAME, text.replace("这一周做稳态", "这一周做间歇"))).toEqual(["error"]);
   });
   it("和档案重新生成的一样：通过；手改过、没有标记：拦下", () => {
     const text = buildSheet(c).text!;

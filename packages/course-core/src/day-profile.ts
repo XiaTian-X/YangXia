@@ -4,7 +4,7 @@ import { ageAt, assessRules } from "./assess.ts";
 import type { ProfileBundle, TemplateBundle } from "./engine.ts";
 import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
 import { hasTraining, trainingCount } from "./plan.ts";
-import { ACTIVITY_FORMAT, DAY_FORMAT, foldDay, hasSymptoms, validateDayEvent, type ActivityKind, type DayDecision, type DayEvent, type ReadinessSpec, type RelaxKind } from "./day.ts";
+import { ACTIVITY_FORMAT, DAY_FORMAT, foldDay, hasSymptoms, priorProblem, validateDayEvent, type ActivityKind, type DayDecision, type DayEvent, type ReadinessSpec, type RelaxKind } from "./day.ts";
 import type { Issue } from "./types.ts";
 import type { SessionFile } from "./progress.ts";
 
@@ -25,6 +25,13 @@ export function profileDayState(bundle: ProfileBundle, templates: TemplateBundle
   const events = (bundle.dayEvents ?? []).filter(e => !validateDayEvent(e).length);
   const state = foldDay(date, events);
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
+  if (bundle.profile.age === "a65") {
+    const product = bundle.profile.segments?.at(-1)?.product ?? bundle.profile.product;
+    const question = readinessFor(templates, product)?.companionQuestion;
+    const answers = bundle.profile.screening?.answers;
+    const found = question && Array.isArray(answers) ? answers.filter(x => x?.item === question) : [];
+    state.familyRequired = found.length !== 1 || found[0].answer !== "否";
+  }
   const proof = new Set(bundle.completedRecoveryIds ?? []);
   const reviews = bundle.assessments.map(a => a.raw);
   if (state.conflict) state.blocked = true;
@@ -84,6 +91,8 @@ export function dayRecordIssues(bundle: ProfileBundle, date: string): Issue[] {
   }
   if (issues.length) return issues;
   for (const e of seen.values()) if (e.schema === DAY_FORMAT) {
+    const prior = priorProblem(e, bundle.dayEvents ?? []);
+    if (prior) err(prior);
     for (const id of e.recoveredIds ?? []) {
       const prior = seen.get(id);
       if (prior?.schema !== DAY_FORMAT || !prior.recovery || prior.recovery === "senior" || prior.date >= e.date) err("病后恢复须对应此前的停练记录");
@@ -111,7 +120,9 @@ export function daySafetyIssues(bundle: ProfileBundle, templates: TemplateBundle
 export function weekDaySummary(bundle: Pick<ProfileBundle, "dayEvents" | "sessions" | "profile" | "timeZone"> & { assessments?: { raw: Record<string, any> }[] }, start: string) {
   const end = addDays(start, 6);
   const inside = (date: string) => start <= date && date <= end;
-  const events = (bundle.dayEvents ?? []).filter(e => !validateDayEvent(e).length && inside(e.date));
+  const all = (bundle.dayEvents ?? []).filter(e => !validateDayEvent(e).length);
+  const events = all.filter(e => inside(e.date));
+  const facts = all.map(asReportedDay).filter(e => inside(e.date));
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   const dated = bundle.sessions.filter(s => Number.isFinite(Date.parse(s.raw?.startedAt)))
     .map(({ raw }) => ({ raw, date: dateInZone(new Date(raw.startedAt), tz) })).filter(x => inside(x.date));
@@ -132,10 +143,10 @@ export function weekDaySummary(bundle: Pick<ProfileBundle, "dayEvents" | "sessio
     total.count++;
     byCategory.set(e.category, total);
   }
-  for (const s of [...events.map(e => e.symptoms), ...dated.map(d => d.raw?.symptoms)]) {
+  for (const s of [...facts.map(e => e.symptoms), ...dated.map(d => d.raw?.symptoms)]) {
     for (const k of ["pain", "dizzy", "chest"] as const) if (s?.[k] === true) symptoms[k] = true;
   }
-  const distinct = (test: (e: DayEvent) => boolean) => new Set(events.filter(test).map(e => e.date)).size;
+  const distinct = (test: (e: DayEvent) => boolean) => new Set(facts.filter(test).map(e => e.date)).size;
   const minutes = new Map<string, number>();
   for (const e of events) if (e.schema === ACTIVITY_FORMAT) minutes.set(e.date, (minutes.get(e.date) ?? 0) + e.minutes);
   return {
@@ -143,7 +154,7 @@ export function weekDaySummary(bundle: Pick<ProfileBundle, "dayEvents" | "sessio
     activityDaysAt60: bundle.profile.age === "a13" ? [...minutes.values()].filter(n => n >= 60).length : undefined,
     dizzy: distinct(e => e.symptoms.dizzy),
     // 报告日只供核对，不作为发生日或发生次数。未关联前由本人照实填写，锁仍有效。
-    fallReports: events.filter(e => e.schema === DAY_FORMAT && e.fall === "fall").length,
+    fallReports: facts.filter(e => e.schema === DAY_FORMAT && e.fall === "fall").length,
     falls: linkedFallDates(bundle.assessments ?? [], bundle.dayEvents ?? []).filter(inside).length,
     nearFalls: distinct(e => e.schema === DAY_FORMAT && e.fall === "near"),
     minimumTrainings: trainingCount(dated.filter(x => String(x.raw.course?.source?.variant).startsWith("minimum-"))),
@@ -151,15 +162,21 @@ export function weekDaySummary(bundle: Pick<ProfileBundle, "dayEvents" | "sessio
   };
 }
 
+// 补答的停练决定仍在提交日生效。复盘按原来被问的那天归属，实际摔倒日另以触发评估为准。
+function asReportedDay(e: DayEvent): DayEvent {
+  return e.schema === DAY_FORMAT && e.priorDate ? { ...e, date: e.priorDate } : e;
+}
+
 // 仅用于需要时间顺序的安全核对，不得混入 sessions、轮换、达标和中断计数。
 export function adverseDays(events: DayEvent[] = [], assessments: { raw: Record<string, any> }[] = []): DayEvent[] {
-  return events.flatMap(e => {
-    if (!e?.date) return [];
+  return events.flatMap(raw => {
+    if (!raw?.date) return [];
+    const e = asReportedDay(raw);
     if (e.schema === DAY_FORMAT && e.fall === "fall") {
       const linked = assessments.filter(a => linkedTrigger(a.raw, events, e.id, "摔倒", "9999-12-31"));
       if (linked.length) {
-        const actual = linkedFallDates(linked, events).map(date => ({ ...e, date }));
-        if (hasSymptoms(e.symptoms) || e.medical) actual.push(e);
+        const actual: DayEvent[] = linkedFallDates(linked, events).map(date => ({ ...e, date, symptoms: { pain:false, dizzy:false, chest:false }, medical:false }));
+        if (hasSymptoms(e.symptoms) || e.medical) actual.push({ ...e, fall: undefined });
         return actual;
       }
     }

@@ -328,7 +328,7 @@ export function SchedulePage({
                       {cur.training && <li class="breath"><span class="n">·</span>呼吸练习</li>}
                       {pt.moves.map((m, i) => <li key={m}><span class="n num">{from + i + 1}</span>{m}{cur.training ? <span class="muted"> · 先讲解</span> : null}</li>)}
                     </ol>
-                    {pt.follow.length > 0 && <div class="split-follow">练完这一部分照成品做：{pt.follow.join("、")}（不在跟练里）</div>}
+                    {pt.follow.length > 0 && <div class="split-follow">照成品做{pt.follow.map((f,i) => <p key={i}>{f}</p>)}</div>}
                   </div>
                   );
                 })}
@@ -337,6 +337,9 @@ export function SchedulePage({
             </div>
           )}
 
+          {cur && !cur.parts && cur.follow.length > 0 && <div class="split-follow">照成品做
+            {cur.follow.map((f,i) => <p key={i}>{f}</p>)}
+          </div>}
           <div class="grid-3">
             {Object.entries(rotateGroups).map(([group, moves]) => (
               <label class="field" key={group}>
@@ -469,7 +472,7 @@ export function SchedulePage({
                         <span class="muted" style={{ fontSize: "13px" }}>{r.envelope.course.blocks.flatMap((b) => b.items.map((it) => it.name)).join("、")}</span>
                         <CourseChecks checks={(r.envelope.checks ?? []).filter(k => k.kind === "level")} />
                         {r.envelope.follow.length > 0 && (
-                          <span class="muted" style={{ flexBasis: "100%", fontSize: "13px" }}>练完这一部分照成品做：{r.envelope.follow.map((f: any) => (typeof f === "string" ? f : f?.name)).filter(Boolean).join("、")}</span>
+                          <span class="muted" style={{ flexBasis: "100%", fontSize: "13px" }}>照成品做：{r.envelope.follow.map((f: any) => (typeof f === "string" ? f : [f?.name, f?.reason].join(" · "))).filter(Boolean).join("、")}</span>
                         )}
                       </div>
                     ))}
@@ -503,6 +506,7 @@ export function SchedulePage({
         <div class="card">
           <div class="row-between">
             <h2 class="h2">本周个人计划单</h2>
+            <button class="btn small" onClick={() => onNavigate("docs")}>查看历史计划和资料</button>
             {canManage && (
               <button class="btn small" onClick={handleGeneratePlan} disabled={busy}>
                 重新生成
@@ -512,7 +516,7 @@ export function SchedulePage({
           {planDoc ? (
             <MarkdownView content={planDoc} />
           ) : (
-            <p class="muted">尚未生成本周计划单。完成入门评估后点击「生成 / 更新本周计划单」，系统将自动按规则生成每日安排、有氧要求与习惯达标线。</p>
+            <p class="muted">暂无适用的本周计划单。旧单可在历史资料中查看。{canManage && "完成入门评估后，可重新生成本周安排。"}</p>
           )}
         </div>
       </div>

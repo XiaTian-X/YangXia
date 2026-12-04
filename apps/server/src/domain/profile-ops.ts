@@ -5,7 +5,7 @@ import {
   ASSESS_FORMAT,
   advanceBlockedBy, advanceSchool, annualFrom, preserveSwitchScreening, retainProgressConditions,
   activeAddOns, choiceGroups, uncoveredChoiceGroups, type ChoiceGroup,
-  addOnIssues,
+  addOnIssues, addDays, bodyStateOn,
   ageAt,
   assessRules,
   param,
@@ -36,7 +36,7 @@ import {
   dateInZone,
   estimateCourseSeconds,
   exportCourse, planDays, planType,
-  followOfPart,
+  positionedFollow,
   nextSegmentOptions,
   dayContext,
   trainingWeekOf,
@@ -47,7 +47,7 @@ import {
   PROFILE_FORMAT,
   progressOn,
   REVIEW_FORMAT,
-  reviewDataName,
+  reviewDataName, weekDaySummary, type SegmentEntry,
   reviewForm,
   reviewName,
   validateProfile,
@@ -64,6 +64,7 @@ import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
+import { repeatBlocked, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
@@ -97,6 +98,40 @@ function currentWeekStart(profile: Obj): string | null {
   return typeof last?.start === "string" ? last.start : null;
 }
 
+// 旧档没有变更日志时，原有测量（含早于开段的入门评估）仍按当时的选择解释。
+function initialBodyLog(profile: Obj, bundle: Bundle) {
+  const first = [profile.startDate, ...bundle.assessments.filter(a => a.raw.body).map(a => a.raw.date)].sort()[0];
+  return profile.bodyLog ?? (profile.body === "停记"
+    ? [{ date: first, body: "记" }, { date: profile.bodyStopDate, body: "停记" }]
+    : [{ date: first, body: profile.body ?? "不记" }]);
+}
+
+function retainBodyHistory(bundle: Bundle, before: Obj, today: string, save?: (path: string, raw: Obj) => void) {
+  const after = bundle.profile;
+  const changed = ["a18", "a40"].includes(before.age) && (after.body ?? "不记") !== (before.body ?? "不记");
+  const stopping = changed && before.body === "记";
+  if (changed) {
+    after.bodyLog = [...initialBodyLog(before, bundle), { date: today, body: after.body ?? "不记" }];
+    if (after.body === "停记") after.bodyStopDate = today;
+  } else if (before.bodyLog && !sameJson(before.bodyLog, after.bodyLog)) {
+    throw new AppError(422, "BODY_HISTORY", "保留原来的记数选择记录。更改选择时系统按档案今天追加");
+  }
+  if (stopping) for (const file of bundle.assessments) {
+    if (file.raw.date !== today || !file.raw.body) continue;
+    file.raw.bodyBeforeStop = true;
+    save?.(file.name, file.raw);
+  }
+  if (!Array.isArray(after.segments)) return;
+  after.segments = after.segments.map((s: Obj) => {
+    if (!s || typeof s !== "object") return s;
+    const old = before.segments?.find((x: Obj) => x.n === s.n && x.start === s.start && x.product === s.product);
+    if (s.priorGoal !== old?.priorGoal || (old?.priorGoal && s.goal !== "保持"))
+      throw new AppError(422, "BODY_HISTORY", "停止记录前的目标只供历史核对，不能改回");
+    if (!stopping || s.phase !== "稳定" || addDays(s.start, 6) < today || weekGoal(s) === "保持") return s;
+    return { ...s, goal: "保持", ...(old && s.start <= today ? { priorGoal: old.goal } : {}) };
+  });
+}
+
 // 只从事务开始时已保存的事实保留历史依据。整档替换和复盘附带的修改也走这里。
 export function retainConditionHistory(bundle: Bundle, before: Obj, t: TemplatesSnapshot, now: Date, save?: (path: string, raw: Obj) => void) {
   const after = bundle.profile;
@@ -122,6 +157,7 @@ export function retainConditionHistory(bundle: Bundle, before: Obj, t: Templates
   });
   const old = before.conditions ?? {}, next = after.conditions ?? {};
   const today = dateInZone(now, after.timezone ?? before.timezone);
+  retainBodyHistory(bundle, before, today, save);
   delete after.boneKnownSince;
   if (next.骨质疏松 === true) {
     if (old.骨质疏松 === true && before.boneKnownSince) after.boneKnownSince = before.boneKnownSince;
@@ -181,6 +217,14 @@ function updateConditionHistory(db: DatabaseSync, id: string, before: Obj, bundl
   retainConditionHistory(bundle, before, t, now, (path, raw) => {
     db.prepare("UPDATE assessments SET assessment_json = ? WHERE profile_id = ? AND logical_path = ?").run(JSON.stringify(raw), id, path);
   });
+}
+
+function keepWeekHistory(before: Obj, after: Obj) {
+  // 后续复盘、练习和评估都按原周归属。已排周只能通过核对证据的专门操作撤回。
+  if (!Array.isArray(after.segments) || before.segments?.some((s: Obj, i: number) => {
+    const next = after.segments[i];
+    return !next || ["n", "week", "start", "product", "type", "phase"].some(k => s[k] !== next[k]);
+  })) throw new AppError(422, "REVIEW_HISTORY", "请保留原有周次和日期。需要更正时按开始日期进入周复盘核对");
 }
 
 // 推进前用已保存的周次检查最新记录。候选档案里这一周已变成历史，会误把新证据当成推进后补传。
@@ -368,6 +412,8 @@ export function createProfileOp(
   }
   profile.timezone = tz;
   delete profile.boneKnownSince;
+  if (Array.isArray(profile.segments) && profile.segments.some((s: Obj) => s?.priorGoal !== undefined))
+    throw new AppError(422, "PROFILE_VALIDATION_FAILED", "新建档案不能带停止记录前的历史目标");
   if (Array.isArray(profile.addOnLog) && profile.addOnLog.some((e: Obj) => e?.hadCompany !== undefined)) {
     throw new AppError(422, "PROFILE_VALIDATION_FAILED", "新建档案不能带历史加项条件");
   }
@@ -558,6 +604,16 @@ export function updateProfileOp(
     const candidate: Obj = input.replaceProfile
       ? { ...input.replaceProfile, schema: PROFILE_FORMAT }
       : { ...before, ...(patch ?? {}), schema: PROFILE_FORMAT };
+    if (patch?.household !== undefined && !input.replaceProfile) {
+      if (!Array.isArray(candidate.household) || (candidate.household.length && !candidate.household.includes(candidate.age))) {
+        throw new AppError(422, "HOUSEHOLD_INCOMPLETE", "家庭人数须含本人，同龄每人记一次");
+      }
+      delete candidate.householdNeedsReview;
+    } else if (before.householdNeedsReview) candidate.householdNeedsReview = true;
+    if (!sameJson(before.household ?? [], candidate.household ?? [])) {
+      // 同一事务，更新未通过时原菜单仍有效。旧人数下的菜单不能继续当新菜单使用。
+      db.prepare("UPDATE documents SET readonly_legacy=1 WHERE profile_id=? AND doc_type='menu'").run(profileId);
+    }
     if (patch && "choices" in patch && templates.plans && !sameJson(before.choices, patch.choices)) {
       checkEquipmentChoices(choiceGroups(templates.plans, templates.manifest, candidate.product), patch.choices);
     }
@@ -575,15 +631,7 @@ export function updateProfileOp(
       throw new AppError(409, "DAY_TIMEZONE_LOCKED", "当天已有状态或活动，等原时区和新时区都过了这一天再修改时区");
     }
     if (candidate.age !== before.age) throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请用换版入口核对新角色和告知");
-    if (candidate.body !== before.body && !input.patch?.bodyLog && !input.replaceProfile && ["a18","a40"].includes(before.age)) {
-      assertConsent(db,templates,meta,"收记录");
-      const today = dateInZone(now,nextTz);
-      const initial = before.body === "停记"
-        ? [{date:before.startDate,body:"记"},{date:before.bodyStopDate,body:"停记"}]
-        : [{date:before.startDate,body:before.body ?? "不记"}];
-      candidate.bodyLog = [...(before.bodyLog ?? initial),{date:today,body:candidate.body}];
-      if (candidate.body === "停记") candidate.bodyStopDate = today;
-    }
+    if (candidate.body !== before.body && ["a18","a40"].includes(before.age)) assertConsent(db,templates,meta,"收记录");
     if (!sameJson(before.screening, candidate.screening)) {
       assertConsent(db, templates, meta, "收筛查");
       const wasYes = new Set((before.screening?.answers ?? []).filter((a: Obj) => a.answer === "是").map((a: Obj) => a.item));
@@ -618,6 +666,10 @@ export function updateProfileOp(
       nextMemberUserId = input.memberUserId;
     }
 
+    keepWeekHistory(before, candidate);
+    if (meta.has_conflict && (!Array.isArray(candidate.progressLog ?? []) ||
+        !sameJson(before.progressLog ?? [], (candidate.progressLog ?? []).slice(0, before.progressLog?.length ?? 0))))
+      throw new AppError(422, "REVIEW_HISTORY", "冲突核对期间保留实际进度记录");
     checkBeforeAdvance(db, profileId, before, candidate, templates, now);
     const state = loadProfileState(db, profileId, { profile: candidate });
     state.bundle.timeZone = nextTz;
@@ -636,7 +688,12 @@ export function updateProfileOp(
       Object.keys(patch ?? {}).every(k => k === "progress" || k === "progressLog") &&
       appended.length > 0 && appended.every((e: Obj) => e?.rule === "减量") &&
       sameJson(priorLog, candidate.progressLog.slice(0, priorLog.length));
+    // 停止采集不应被此前尚未解决的冲突卡住。只接受原有错误，仍保留告警与停课。
+    const stopOnly = preparing && before.body === "记" && ["不记", "停记"].includes(candidate.body) &&
+      Object.entries(patch ?? {}).every(([k, v]) => k === "body" || k === "bodyStopDate" || sameJson(before[k], v));
+    const priorIssues = stopOnly ? onlyErrors(auditProfileForMutation(loadProfileState(db, profileId).bundle, templates, now)) : [];
     const errs = onlyErrors(auditIssues).filter(i => {
+      if (stopOnly && priorIssues.some(old => old.path === i.path && old.message === i.message)) return false;
       if (needsFollowup(i)) return !preparing && !reducing;
       if (i.code !== "PROGRESS_RANGE") return true;
       if (preparing) return false;
@@ -650,9 +707,10 @@ export function updateProfileOp(
     const nextVersion = meta.version + 1;
     db.prepare(
       `UPDATE profiles
-       SET code = ?, member_user_id = ?, timezone = ?, profile_json = ?, version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ?
+       SET code = ?, member_user_id = ?, timezone = ?, profile_json = ?, version = ?, has_conflict = ?, conflict_json = ?, updated_at = ?
        WHERE id = ?`,
-    ).run(String(candidate.code), nextMemberUserId, nextTz, JSON.stringify(candidate), nextVersion, nowIso, profileId);
+    ).run(String(candidate.code), nextMemberUserId, nextTz, JSON.stringify(candidate), nextVersion,
+      stopOnly ? meta.has_conflict : 0, stopOnly ? meta.conflict_json : null, nowIso, profileId);
 
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);
     const changedFields = diffTopKeys(before, candidate);
@@ -761,10 +819,21 @@ function checkLinks(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta
   }
 }
 
+// 真实摔倒日期可能推翻已经保存的复盘和后续推进。先保留经核对的关联，
+// 把复盘与原有进度的冲突留给逐周更正。新评估本身仍须通过整档核对。
+function linkedReviewHold(record: Obj, path: string, errors: Issue[], now: Date): string | null {
+  if (!record.dayEventIds?.length || !record.reasons?.includes("摔倒") ||
+      !errors.some(i => i.code === "REVIEW_FALL_COUNT")) return null;
+  if (errors.some(i => !(i.code === "REVIEW_FALL_COUNT" || i.path.startsWith("segments[") ||
+      i.path.startsWith("档案.json progress") || (i.code === "CONCLUSION_MISMATCH" && !i.path.startsWith(path))))) return null;
+  return JSON.stringify({ kind: "late_session_conflict", detectedAt: now.toISOString(), issues: errors,
+    message: "已关联摔倒报告。请按实际日期核对复盘和后续安排，核对通过前停课。" });
+}
+
 export function linkExistingAssessment(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
   expectedVersion: number, assessmentId: string, ids: string[], now: Date) {
   return withProfileLock(db, profileId, expectedVersion, meta => {
-    const row = db.prepare("SELECT assessment_json FROM assessments WHERE id=? AND profile_id=? AND kind='触发' AND archived_segment IS NULL").get(assessmentId, profileId);
+    const row = db.prepare("SELECT logical_path,assessment_json FROM assessments WHERE id=? AND profile_id=? AND kind='触发' AND archived_segment IS NULL").get(assessmentId, profileId);
     if (!row) throw new AppError(404, "ASSESSMENT_NOT_FOUND", "找不到这份触发评估");
     const record = JSON.parse(String(row.assessment_json));
     checkLinks(db, t, meta, loadProfileState(db, profileId).bundle, record, ids, now);
@@ -772,14 +841,16 @@ export function linkExistingAssessment(db: DatabaseSync, t: TemplatesSnapshot, a
     db.prepare("UPDATE assessments SET assessment_json=? WHERE id=?").run(JSON.stringify(record), assessmentId);
     const after = loadProfileState(db, profileId).bundle;
     const issues = onlyErrors(auditProfileForMutation(after, t, now));
-    if (issues.length) throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "关联后未通过核对", { issues });
-    db.prepare("UPDATE profiles SET version=version+1,updated_at=? WHERE id=?").run(now.toISOString(), profileId);
+    const hold = linkedReviewHold(record, String(row.logical_path), issues, now);
+    if (issues.length && !hold) throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "关联后未通过核对", { issues });
+    db.prepare("UPDATE profiles SET version=version+1,updated_at=?,has_conflict=?,conflict_json=? WHERE id=?")
+      .run(now.toISOString(), hold ? 1 : meta.has_conflict, hold ?? meta.conflict_json, profileId);
     invalidateAffectedCoursesInTx(db, profileId, t, now);
     writeAuditLog(db, {
       actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId, action: "assessment.link",
       fields: ["dayEventIds"], ruleOrReason: "reported_event", now
     });
-    return { ok: true, version: meta.version + 1 };
+    return { ok: true, version: meta.version + 1, reviewRequired: !!hold };
   });
 }
 
@@ -821,7 +892,7 @@ export function submitAssessmentOp(
     // 旧档一直选择“记”却没有变更日志。沿用原规则 bodyStateOn 对整段历史的解释。
     if ((rawRecord.goal === "减脂" || rawRecord.goal === "增肌") && state.bundle.profile.body === "记" && !state.bundle.profile.bodyLog?.length) {
       assertConsent(db,templates,meta,"收记录");
-      state.bundle.profile.bodyLog = [{date:state.bundle.profile.startDate,body:"记"}];
+      state.bundle.profile.bodyLog = initialBodyLog(state.bundle.profile, state.bundle);
       db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(state.bundle.profile),profileId);
     }
     const logicalPath = uniqueAssessmentPath(db, profileId, String(rawRecord.date ?? ""), kind, input.logicalPath);
@@ -845,7 +916,8 @@ export function submitAssessmentOp(
     );
     // 到换版或中断重开边界后，仍须先保存复盘和评估。该时间门禁对开课、推周及开段继续有效。
     const fullErrs = onlyErrors(fullAudit).filter(i=>!needsFollowup(i));
-    if (fullErrs.length) {
+    const hold = linkedReviewHold(finalRecord, logicalPath, fullErrs, now);
+    if (fullErrs.length && !hold) {
       throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "评估记录与档案整体规则冲突", { issues: fullAudit });
     }
 
@@ -865,8 +937,8 @@ export function submitAssessmentOp(
       nowIso,
     );
     db.prepare(
-      "UPDATE profiles SET version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ? WHERE id = ?",
-    ).run(nextVersion, nowIso, profileId);
+      "UPDATE profiles SET version = ?, has_conflict = ?, conflict_json = ?, updated_at = ? WHERE id = ?",
+    ).run(nextVersion, hold ? 1 : 0, hold, nowIso, profileId);
 
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);
     writeAuditLog(db, {
@@ -883,6 +955,7 @@ export function submitAssessmentOp(
       id,
       logicalPath,
       assessment: finalRecord,
+      reviewRequired: !!hold,
       version: nextVersion,
       invalidatedCourses,
       warnings: onlyWarnings([...ev.issues, ...fullAudit]),
@@ -891,6 +964,8 @@ export function submitAssessmentOp(
 }
 
 export interface SubmitReviewInput {
+  repeatInstead?: boolean;
+  confirmation?: string;
   expectedVersion?: number;
   startDate: string;
   week: number;
@@ -910,14 +985,22 @@ export function submitReviewOp(
   profileId: string,
   input: SubmitReviewInput,
   now = new Date(),
+  previewOnly = false,
 ) {
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    // 预览也运行同一套整档校验、历史保留、计划退役及撤课，只回滚这次写入。
+    if (previewOnly) db.exec("SAVEPOINT review_preview");
+    assertNotWithdrawn(meta);
     const beforeProfile = JSON.parse(meta.profile_json) as Obj;
     if (meta.adult_pending) {
       assertHandoverReview(db,templates,meta);
       if (input.next || input.nextSegmentEntry || input.profilePatch) throw new AppError(409,"ADULT_CHANGE_REQUIRED","只保存旧段复盘，再从换版入口开成人版");
     }
     const safePatch: Obj = input.profilePatch ? { ...input.profilePatch } : {};
+    if ("segments" in safePatch || (meta.has_conflict && "progressLog" in safePatch))
+      throw new AppError(422, "REVIEW_HISTORY", "请通过周复盘选择下一周，实际进度单独核对");
+    if ("household" in safePatch || "householdNeedsReview" in safePatch)
+      throw new AppError(422, "HOUSEHOLD_SEPARATELY", "请到家庭与档案单独核对用餐成员");
     if ("screening" in safePatch && !sameJson(safePatch.screening, beforeProfile.screening)) {
       throw new AppError(422, "SCREEN_SEPARATELY", "请先在家庭与档案中单独核对筛查和医生同意");
     }
@@ -935,7 +1018,24 @@ export function submitReviewOp(
     }
     const beforeSegs: Obj[] = Array.isArray(beforeProfile.segments) ? beforeProfile.segments : [];
     const last = beforeSegs[beforeSegs.length - 1];
-    const isCurrentWeek = !!last && last.start === input.startDate && last.week === input.week;
+    const index = beforeSegs.findIndex(s => s.start === input.startDate && s.week === input.week);
+    if (index < 0) throw new AppError(422, "REVIEW_WEEK_UNKNOWN", "找不到这一周，请核对开始日期和周次");
+    const segMatch = beforeSegs[index] as SegmentEntry;
+    const isCurrentWeek = index === beforeSegs.length - 1;
+    const existing = savedReview(db, profileId, segMatch);
+    if ((existing || !isCurrentWeek || input.repeatInstead) && input.expectedVersion === undefined)
+      throw new AppError(409, "VERSION_CONFLICT", "请先读取这一周保存的复盘和档案版本，再更正或推进");
+    if (!isCurrentWeek && (input.nextSegmentEntry || Object.keys(safePatch).length))
+      throw new AppError(422, "REVIEW_HISTORY_ONLY", "历史更正不能附带修改档案或推进下一周");
+    const current = loadProfileState(db, profileId).bundle;
+    keepWeekHistory(beforeProfile, candidateProfile);
+    if (input.repeatInstead) {
+      const reason = repeatBlocked(current, index);
+      if (reason || !existing || !advanceBlockedBy(input.reviewJson))
+        throw new AppError(422, "REVIEW_REPEAT_UNAVAILABLE", reason || "只对因不适不能推周的既有安排办理重练");
+      // 保留后续已经生效的减量、退回保持等限制。只改未练的错误周次。
+      candidateProfile.segments = [...beforeSegs.slice(0, -1), { ...last, week: segMatch.week }];
+    }
     if (input.next && !isCurrentWeek) {
       throw new AppError(422, "REVIEW_NOT_CURRENT_WEEK", "只有现在这一周的复盘才能决定下一周怎么走");
     }
@@ -949,10 +1049,7 @@ export function submitReviewOp(
     }
 
     checkBeforeAdvance(db, profileId, beforeProfile, candidateProfile, templates, now);
-    const segMatch = (Array.isArray(beforeProfile.segments) ? beforeProfile.segments : []).find(
-      (s: Obj) => s.start === input.startDate && s.week === input.week,
-    );
-    const segmentNum = segMatch?.n ?? currentSegment(beforeProfile)?.n ?? 1;
+    const segmentNum = segMatch.n;
 
     const reviewJson: Obj = {
       ...input.reviewJson,
@@ -960,17 +1057,34 @@ export function submitReviewOp(
       start: input.startDate,
       week: input.week,
     };
-    // 这一周单独核对（整档核对会跳过最后一周）：训练次数不少于练习记录数；记录里有不适，复盘也要写有不适；有不适不往上推
-    if (isCurrentWeek) {
-      const cur = loadProfileState(db, profileId, { profile: beforeProfile });
-      const rf = reviewForm(cur.bundle, templates, { symptoms: reviewJson.symptoms === true, now });
-      if (!("error" in rf)) {
-        if (!(Number.isInteger(reviewJson.trainings) && reviewJson.trainings >= rf.minTrainings)) {
-          throw new AppError(422, "REVIEW_TRAININGS_TOO_FEW", `这一周手机回传的练习记录合 ${rf.minTrainings} 次训练（拆成几部分的课同一天算一次）：训练次数不能少于它`);
-        }
-        if (rf.symptomsLocked && reviewJson.symptoms !== true) {
-          throw new AppError(422, "REVIEW_SYMPTOMS_MISMATCH", "这一周的练习记录里有疼痛、头晕或胸闷：复盘要写有不适");
-        }
+    // 仍可修订复盘，但停止记录后只保留原来已经保存的数字，不能借补录或编辑新增。
+    const today = dateInZone(now, meta.timezone);
+    const rules = assessRules(templates.rules);
+    const senior = rules && ageAt(beforeProfile, today, rules.assess).age === "a65";
+    if (senior && beforeProfile.age !== "a65" && nextEntry)
+      throw new AppError(422, "USE_CHANGE_PLAN", "满 65 岁后只保存旧周复盘，从换版入口办理跨龄");
+    if (segMatch?.priorGoal || senior || bodyStateOn(candidateProfile, today) !== "记" || candidateProfile.body !== "记") {
+      const saved = current.reviewData[reviewDataName(segMatch)] as Obj | undefined;
+      for (const key of segMatch?.priorGoal ? ["weight", "cardioMinutes", "tired"] : ["weight"]) {
+        if (reviewJson[key] !== undefined && reviewJson[key] !== saved?.[key])
+          throw new AppError(422, "REVIEW_BODY_STOPPED", "已停止收集这项数据，原复盘记录保留，不能补录或改写");
+        if (saved?.[key] !== undefined) reviewJson[key] = saved[key];
+      }
+    }
+    // 历史更正也按对应的日历周重算，重练同一周不串记录。
+    {
+      const rf = reviewForm(weekBundle(current, index), templates, { symptoms: reviewJson.symptoms === true, now });
+      if ("error" in rf) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", rf.error);
+      const facts = weekDaySummary(current, segMatch.start);
+      if (rf.half && reviewJson.half !== true) throw new AppError(422, "REVIEW_HALF", "本周有半量练习，不能取消");
+      if (rf.age === "a65" && ["falls", "nearFalls", "dizzy"].some(k =>
+          Number(reviewJson[k] ?? 0) < facts[k as "falls" | "nearFalls" | "dizzy"]))
+        throw new AppError(422, "REVIEW_EVIDENCE", "不能少记已有的摔倒、差点摔倒或头晕，请核对原记录");
+      if (!(Number.isInteger(reviewJson.trainings) && reviewJson.trainings >= rf.minTrainings)) {
+        throw new AppError(422, "REVIEW_TRAININGS_TOO_FEW", `这一周手机回传的练习记录合 ${rf.minTrainings} 次训练（拆成几部分的课同一天算一次）：训练次数不能少于它`);
+      }
+      if (rf.symptomsLocked && reviewJson.symptoms !== true) {
+        throw new AppError(422, "REVIEW_SYMPTOMS_MISMATCH", "这一周的练习记录里有疼痛、头晕或胸闷：复盘要写有不适");
       }
     }
     // 成品"不适优先"：疼痛、头晕、胸闷、摔倒、差点摔倒的那一周，下周不往上走（网页和 Agent 走同一道）
@@ -979,8 +1093,9 @@ export function submitReviewOp(
       throw new AppError(422, "REVIEW_ADVANCE_BLOCKED", blocked);
     }
     const segRef = { start: input.startDate, week: input.week };
-    const legacyJsonPath = `复盘/${reviewDataName(segRef)}`;
-    const legacyMdPath = `复盘/${reviewName(segRef)}`;
+    const dir = existing?.archived_segment ? `历史/第${existing.archived_segment}段/复盘` : "复盘";
+    const legacyJsonPath = existing?.legacy_json_path ?? `${dir}/${reviewDataName(segRef)}`;
+    const legacyMdPath = existing?.legacy_md_path ?? `${dir}/${reviewName(segRef)}`;
 
     const loadCandidate = () => loadProfileState(db, profileId, {
       profile: candidateProfile,
@@ -1016,19 +1131,24 @@ export function submitReviewOp(
       { now },
     );
     const errs = onlyErrors(auditIssues).filter(i=>!needsFollowup(i) || !!nextEntry || Object.keys(safePatch).length > 0);
-    if (errs.length) {
+    // 只允许在单独更正已保存事实时保留后续待核错误。目标周本身、声明和隐私仍须通过。
+    const canHold = existing && !input.repeatInstead && !input.next && !input.nextSegmentEntry &&
+      !Object.keys(safePatch).length && (!isCurrentWeek || meta.has_conflict === 1);
+    if (errs.length && (!canHold || errs.some(i => i.path.includes(reviewDataName(segRef)) || i.path.includes(reviewName(segRef))))) {
       throw new AppError(422, "REVIEW_VALIDATION_FAILED", "周复盘或推进下一周未通过校验", { issues: auditIssues });
     }
-
     const nowIso = now.toISOString();
-    const existing = db
-      .prepare("SELECT id FROM reviews WHERE profile_id = ? AND segment = ? AND week = ? AND start_date = ?")
-      .get(profileId, segmentNum, input.week, input.startDate) as { id: string } | undefined;
     const reviewId = existing?.id ?? newId();
 
     if (existing) {
+      if (input.repeatInstead || existing.readonly_legacy || existing.review_md !== input.reviewMd ||
+          !sameJson(JSON.parse(existing.review_json), reviewJson)) {
+        db.prepare(`INSERT INTO review_versions
+        (review_id,profile_version,review_json,review_md,changed_at,replaced_week_json) VALUES (?,?,?,?,?,?)`)
+          .run(existing.id, meta.version, existing.review_json, existing.review_md, nowIso, input.repeatInstead ? JSON.stringify(last) : null);
+      }
       db.prepare(
-        `UPDATE reviews SET review_json = ?, review_md = ?, legacy_json_path = ?, legacy_md_path = ?, updated_at = ?
+        `UPDATE reviews SET readonly_legacy = 0, review_json = ?, review_md = ?, legacy_json_path = ?, legacy_md_path = ?, updated_at = ?
          WHERE id = ?`,
       ).run(JSON.stringify(reviewJson), input.reviewMd, legacyJsonPath, legacyMdPath, nowIso, reviewId);
     } else {
@@ -1052,11 +1172,31 @@ export function submitReviewOp(
     }
 
     const nextVersion = meta.version + 1;
-    db.prepare(
-      "UPDATE profiles SET profile_json = ?, version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ? WHERE id = ?",
-    ).run(JSON.stringify(candidateProfile), nextVersion, nowIso, profileId);
+    const unresolved = errs.map(({ path, message }) => ({ path, message }));
+    const conflict = unresolved.length ? JSON.stringify({
+      kind: "late_session_conflict", reviewStart: segMatch.start, detectedAt: nowIso,
+      message: "已保留真实复盘，后续安排仍需逐周核对。核对通过前停课。", issues: unresolved,
+    }) : null;
+    db.prepare("UPDATE profiles SET profile_json=?,version=?,has_conflict=?,conflict_json=?,updated_at=? WHERE id=?")
+      .run(JSON.stringify(candidateProfile), nextVersion, conflict ? 1 : 0, conflict, nowIso, profileId);
 
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);
+    if (conflict || input.repeatInstead) {
+      for (const c of loadProfileState(db, profileId).activeCourseRows) {
+        const reason = conflict ? "周复盘仍有待核限制，暂停跟练" : "已撤回未练的错误安排，按重练周重新发课";
+        for (const name of invalidateCourseDayInTx(db, profileId, c.id, reason, nowIso))
+          invalidatedCourses.push({ name, courseId: c.course_id, reason });
+      }
+    }
+    const changes = existing ? reviewChanges(JSON.parse(existing.review_json), reviewJson) : [];
+    if (existing && existing.review_md !== input.reviewMd) changes.push("复盘正文有修改，请核对本页原文和新内容");
+    if (input.repeatInstead) changes.push(`撤回 ${last.start} 起未练的第 ${last.week} 周，改为重练第 ${segMatch.week} 周。请确认没有未同步或未记录的后续练习`);
+    const requiresConfirmation = !!existing && (changes.length > 0 || !isCurrentWeek || !!conflict);
+    const confirmation = sha256Hex(JSON.stringify([profileId, meta.version, today, reviewJson, input.reviewMd,
+      input.next, input.nextSegmentEntry, input.profilePatch, !!input.repeatInstead, changes, unresolved, invalidatedCourses.map(c => c.courseId)]));
+    const preview = { changes, unresolved, requiresConfirmation, confirmation, retired: invalidatedCourses.length };
+    if (!previewOnly && requiresConfirmation && input.confirmation !== confirmation)
+      throw new AppError(409, "REVIEW_CONFIRM_REQUIRED", "请先预览这次更正，核对原值、新值及后续影响后单独确认");
     writeAuditLog(db, {
       actorUserId: actor.userId,
       actorSessionId: actor.sessionId,
@@ -1067,7 +1207,9 @@ export function submitReviewOp(
       now,
     });
 
+    if (previewOnly) db.exec("ROLLBACK TO review_preview; RELEASE review_preview");
     return {
+      preview,
       id: reviewId,
       version: nextVersion,
       reviewJson,
@@ -1141,21 +1283,7 @@ export function generatePlanSheetOp(
     const weekStart = currentWeekStart(state.bundle.profile);
     const nowIso = now.toISOString();
     retireExpiredSheets(db, profileId, state.bundle, templates, now);
-    const existing = db
-      .prepare("SELECT id, week_start FROM documents WHERE profile_id = ? AND legacy_path = ?")
-      .get(profileId, res.file) as { id: string; week_start: string | null } | undefined;
-
-    // 若同段同周次为重复周（week_start 改变），先把旧周的计划单重命名标只读归档保留，再写入最新一周
-    if (existing && existing.week_start && weekStart && existing.week_start !== weekStart) {
-      const oldStem = res.file.replace(/\.md$/i, "");
-      const oldPath = `${oldStem}-${existing.week_start}.md`;
-      db.prepare("UPDATE documents SET legacy_path = ?, readonly_legacy = 1, updated_at = ? WHERE id = ?").run(
-        oldPath,
-        nowIso,
-        existing.id,
-      );
-    }
-
+    preserveDocument(db, profileId, res.file, res.text, weekStart);
     const existingSame = db
       .prepare("SELECT id FROM documents WHERE profile_id = ? AND legacy_path = ?")
       .get(profileId, res.file) as { id: string } | undefined;
@@ -1211,6 +1339,15 @@ export function generatePlanSheetOp(
   });
 }
 
+/** 在调用方的档案事务内保留旧稿及其原始更新时间。相同的现行计划允许就地刷新。 */
+function preserveDocument(db: DatabaseSync, id: string, path: string, plan?: string, start?: string | null) {
+  const old = db.prepare("SELECT readonly_legacy, archived_segment, content_md, week_start FROM documents WHERE profile_id=? AND legacy_path=?")
+    .get(id, path);
+  if (!old || (plan !== undefined && !old.readonly_legacy && old.archived_segment == null && old.content_md === plan && old.week_start === start)) return;
+  const archive = path.replace(/\.md$/i, "") + "-历史-" + newId() + ".md";
+  db.prepare("UPDATE documents SET legacy_path=?, readonly_legacy=1 WHERE profile_id=? AND legacy_path=?").run(archive, id, path);
+}
+
 export function saveDocumentOp(
   db: DatabaseSync,
   templates: TemplatesSnapshot,
@@ -1228,10 +1365,11 @@ export function saveDocumentOp(
     const cleanTitle = input.title.trim().replace(/[/\\]+/g, "-").slice(0, 80);
     if (!cleanTitle) throw new AppError(400, "INVALID_TITLE", "文档标题不能为空");
     if (input.docType === "menu") assertConsent(db, templates, meta, "出课", "菜单");
-    const legacyPath = input.docType === "monthly_summary" ? "复盘/月度总结.md" : `菜单/${cleanTitle}.md`;
+    else assertConsent(db, templates, meta, "收记录");
+    const legacyPath = input.docType === "monthly_summary" ? `复盘/月度总结-${cleanTitle}.md` : `菜单/${cleanTitle}.md`;
 
     const state = loadProfileState(db, profileId, {
-      extraDocs: [{ name: legacyPath, text: input.contentMd, kind: input.docType }],
+      extraDocs: [{ name: legacyPath, title: cleanTitle, text: input.contentMd, kind: input.docType }],
     });
     const auditIssues = auditProfileBundle(
       { ...state.bundle, courses: state.bundle.courses.filter((c) => c.archived) },
@@ -1246,35 +1384,26 @@ export function saveDocumentOp(
     const seg = currentSegment(state.bundle.profile);
     const weekStart = currentWeekStart(state.bundle.profile);
     const nowIso = now.toISOString();
-    const existing = db
-      .prepare("SELECT id FROM documents WHERE profile_id = ? AND legacy_path = ?")
-      .get(profileId, legacyPath) as { id: string } | undefined;
-    const docId = existing?.id ?? newId();
-
-    if (existing) {
-      db.prepare(
-        "UPDATE documents SET title = ?, segment = ?, week = ?, content_md = ?, template_version = ?, updated_at = ? WHERE id = ?",
-      ).run(cleanTitle, seg?.n ?? null, seg?.week ?? null, input.contentMd, templates.version, nowIso, docId);
-    } else {
-      db.prepare(
-        `INSERT INTO documents
-          (id, profile_id, doc_type, title, segment, week, week_start, legacy_path, readonly_legacy, content_md, template_version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-      ).run(
-        docId,
-        profileId,
-        input.docType,
-        cleanTitle,
-        seg?.n ?? null,
-        seg?.week ?? null,
-        weekStart,
-        legacyPath,
-        input.contentMd,
-        templates.version,
-        nowIso,
-        nowIso,
-      );
-    }
+    preserveDocument(db, profileId, legacyPath);
+    const docId = newId();
+    db.prepare(
+      `INSERT INTO documents
+        (id, profile_id, doc_type, title, segment, week, week_start, legacy_path, readonly_legacy, content_md, template_version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+    ).run(
+      docId,
+      profileId,
+      input.docType,
+      cleanTitle,
+      seg?.n ?? null,
+      seg?.week ?? null,
+      weekStart,
+      legacyPath,
+      input.contentMd,
+      templates.version,
+      nowIso,
+      nowIso,
+    );
 
     const nextVersion = meta.version + 1;
     db.prepare("UPDATE profiles SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, nowIso, profileId);
@@ -1798,6 +1927,7 @@ export function submitMobileSessionOp(
 
     const state = loadProfileState(db, profileId);
     const prep = prepareSessionImport(state.bundle, input.session, {
+      hosted: true,
       replace: input.replace === true,
       now,
     });
@@ -2094,8 +2224,8 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
         minutes: minutesOf(r.course),
         training: r.course.coaching?.training === true,
         moves: movesOf(r.course),
-        parts: parts ? parts.map((c, k) => ({ n: k + 1, minutes: minutesOf(c), moves: movesOf(c), follow: followOfPart(r.follow, parts, k).map((f) => named(f.name)) })) : null,
-        follow: parts ? [] : r.follow.map((f) => named(f.name)),
+        parts: parts ? parts.map((c, k) => ({ n: k + 1, minutes: minutesOf(c), moves: movesOf(c), follow: positionedFollow(r.follow, parts, k).map(f => named(f.name + " · " + f.reason)) })) : null,
+        follow: parts ? [] : positionedFollow(r.follow, [r.course], 0).map(f => named(f.name + " · " + f.reason)),
       };
     } catch {
       // 预览算不出来不挡发布：发布时照样走全套门禁

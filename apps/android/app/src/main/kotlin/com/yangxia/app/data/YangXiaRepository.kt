@@ -480,9 +480,23 @@ class YangXiaRepository(context: Context) {
         checkedDay(id, tokenStore.loadCredentials() ?: error(REFRESH_DAY))
     }
 
-    /** 页面订阅缓存、两条队列和告知门；每分钟复算档案时区的日期，提交与播放时另行即时复核。 */
+    /** 页面订阅缓存、两条队列和告知门；按档案时区在换日时复算，提交与播放时另行即时复核。 */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun dayScreen(id: String): Flow<DayScreen> {
-        val tick = flow { while (true) { emit(Unit); delay(30_000) } }
+        val tick = days.observe(id).transformLatest { cache ->
+            while (true) {
+                emit(Unit)
+                // 只等到档案所在地的下一次午夜。也定期检查改钟、重启和设备时区变化。
+                val wait = cache?.let {
+                    runCatching {
+                        val millis = it.syncedAt + android.os.SystemClock.elapsedRealtime() - it.elapsedAtSync
+                        val local = Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.of(it.timezone))
+                        local.toLocalDate().plusDays(1).atStartOfDay(local.zone).toInstant().toEpochMilli() - millis
+                    }.getOrNull()
+                }
+                delay((wait ?: 30_000L).coerceIn(1L,30_000L))
+            }
+        }
         return combine(days.observe(id), days.observePending(id), db.pendingSessionDao().observeByProfile(id),
             combine(prefsStore.lookOkFlow, prefsStore.withdrawnFlow) { a,b -> a to b }, tick) { _,_,_,_,_ ->
             try {
@@ -528,7 +542,7 @@ class YangXiaRepository(context: Context) {
             val checkView = if (ticket == null) now else now.copy(state = now.state.copy(starts = now.state.starts.filterNot { it.id == ticket.id }))
             val envelope = checkEnvelope(course, rows)
             val candidate = dayRules.openEvent(checkView, course, envelope, answers)
-            answers.checkSite(envelope)
+            answers.checkSite(envelope, now)
             if (ticket != null) {
                 check(ticket == candidate.copy(id = ticket.id) && ticket.id !in now.state.closedStartIds) { "开练条件已变，请先刷新" }
                 ticket
@@ -540,7 +554,7 @@ class YangXiaRepository(context: Context) {
                     days.reserve(StartTicket(id, owner, body))
                     days.add(PendingDay(candidate.id, id, owner, body, System.currentTimeMillis(), false))
                     // 规则计算和入队都可能挂起。此时已改答就一并撤销这次本地预约。
-                    answers.checkSite(envelope)
+                    answers.checkSite(envelope, now)
                 }
                 candidate
             }
@@ -562,12 +576,12 @@ class YangXiaRepository(context: Context) {
             check(ticket != null && ticket.owner == owner && ticket.event == event.wire().toString()) { "请重新核对今天的安排" }
             val changed = "页面或档案已切换，请回到原档案重新核对"
             check(stillSelected()) { changed }
-            answers.checkSite(envelope)
+            answers.checkSite(envelope, view)
             // 删除预约也会挂起。只在确定还没交给播放器时恢复原编号，重试仍走全部核对。
             try {
                 days.cancel(id)
                 check(stillSelected()) { changed }
-                answers.checkSite(envelope)
+                answers.checkSite(envelope, view)
             } catch (e: Exception) {
                 withContext(NonCancellable) { days.reserve(ticket) }
                 throw e

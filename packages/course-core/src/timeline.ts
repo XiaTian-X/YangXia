@@ -193,7 +193,8 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
   const unit = (seg: Segment) => (seg.circuit ? "轮" : "组");
   // 阶段 9：培训期的呼吸练习、讲解、按秒数的动作逐项下限
   const co = course.coaching;
-  const practice = co?.breathing;
+  // 带手动坐站起的部分在卡上先完成呼吸练习。后续部分没有这张卡，仍由时间轴领做。
+  const practice = co?.manualStand ? undefined : co?.breathing;
   const explain = co?.explain;
   const timedFloor = co?.timedFloor === "pluck";
   const explainable = (i: number) => !!explain && !!items[i]?.cues;

@@ -2,7 +2,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
-  addDays, ageAt, annualFrom, assessRules, assessmentForm, bedtimeFor, buildAssessmentRecord, buildAssessContext, checkProfileWithTemplates, doctorNeed, profileDayState,
+  addDays, ageAt, annualFrom, assessRules, assessmentForm, bedtimeFor, bedtimeNote, buildAssessmentRecord, buildAssessContext, checkProfileWithTemplates, doctorNeed, profileDayState,
   dateInZone, evaluateAssessment, missingFields, nextSegmentOptions, openNextSegment, productInfo,
   choiceGroups, screeningFor, type AssessmentForm, type ProfileBundle,
 } from "@yangxia/course-core";
@@ -116,6 +116,7 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
   const q = changeQuestions(db, t, meta, now, d.product);
   if (d.asOf !== q.today) return invalid("已跨日，请重新核对今天的筛查、告知和开段条件");
   let p: Obj = { ...before, age: q.age, wake: d.wake, venue: t.manifest.products.find(x => x.name === d.product)!.venue };
+  if (q.crossing && p.household?.length) p.householdNeedsReview = true;
   if (q.needsBirth) p.birth = d.birth;
   else if (d.birth) return invalid("本次无需补出生年月");
   const at = ageAt(p, q.today, ar.assess);
@@ -160,6 +161,7 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
   const issues = checkProfileWithTemplates(q.preliminary ? p : { ...p, product: d.product }, t.manifest).filter(i => i.level === "error");
   if (issues.length) return invalid(issues[0].message);
   const bundle = loadProfileState(db, meta.id, { profile: p }).bundle;
+  if (q.crossing) for (const doc of bundle.docs) if (doc.kind === "menu") doc.legacyReadonly = true;
   const state = profileDayState(bundle, t, q.today);
   if (state.blocked || state.medicalIds.length || state.fallIds.length || state.pendingIds.length || state.conflict)
     return invalid("先核对当天停练、补传和医生要求，再做换版评估");
@@ -186,7 +188,7 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
 export function changeForm(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date, d: z.infer<typeof ChangeDraft>) {
   return withProfileLock(db, id, d.expectedVersion, meta => {
     const { form, p } = prepare(db, t, meta, now, d);
-    return { form, stage: p.stage, bedtime: p.bedtime };
+    return { form, stage: p.stage, bedtime: p.bedtime, note: bedtimeNote(t.manifest, p.stage) };
   });
 }
 
@@ -240,6 +242,7 @@ export function changePlan(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthAc
     if (q.age === "a13" && !d.outsideExamWeek) return invalid("请先核对开始日期避开考试周");
     const opened = openNextSegment(bundle, t, { optionId: option.id, start: q.today, trainingChoice: d.trainingChoice, now, audit });
     if ("error" in opened) return invalid(opened.error);
+    if (q.crossing) db.prepare("UPDATE documents SET readonly_legacy=1 WHERE profile_id=? AND doc_type='menu'").run(id);
     checkBeforeAdvance(db, id, before, opened.profile, t, now);
     db.prepare("INSERT INTO assessments (id,profile_id,kind,assess_date,logical_path,assessment_json,created_at) VALUES (?,?,?,?,?,?,?)")
       .run(newId(), id, "触发", q.today, name, JSON.stringify(raw), now.toISOString());

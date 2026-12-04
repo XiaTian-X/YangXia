@@ -151,6 +151,7 @@
         }
       }
     },
+    "bodyBeforeStop": { "const": true, "description": "仅在停止记录当天保留此前已经保存的身体测量" },
     "wallSitWithoutHypertension": { "const": true, "description": "保留历史静蹲测量时已明确没有高血压的依据，不能用于新测量" },
     "companion": {
       "type": "boolean",

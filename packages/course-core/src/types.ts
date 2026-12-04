@@ -59,6 +59,8 @@ export interface CircuitBlock {
 export type Block = SetsBlock | CircuitBlock;
 
 export interface CourseSource {
+  /** 仅离线导出使用，每次、每部分独立生成。 */
+  offlineId?: string;
   product: string;
   templates?: string;
   week: number;
@@ -79,6 +81,10 @@ export interface CourseSource {
 }
 
 export interface Course {
+  /** 离线导出的本部分文字项。at 为此前的自动动作数，reason 含位置及用量。 */
+  offlineFollow?: { at: number; name: string; reason: string }[];
+  /** 在编排器里调整过。随本机方案和 JSON 保存，不能用作加量依据。 */
+  edited?: true;
   schema: "yangxia.course/1";
   id: string;
   name: string;
@@ -106,7 +112,20 @@ export interface ManualAlternate {
   quote: string[];
 }
 
+export interface ManualStand {
+  exercise: "a65-01-sit-to-stand";
+  name: string;
+  sets: number;
+  reps: number;
+  rest: number;
+  down: number;
+  cues: CourseCues;
+  quote: string[];
+}
+
 export interface Coaching {
+  manualStand?: ManualStand;
+  seniorGuide?: { soloAllowed: boolean; balance?: string[] };
   /** 本人掌握停顿和换侧。单独提示，不进入播放时间轴或自动完成组数。 */
   manualAlternate?: ManualAlternate;
   floor?: BreathFloor;

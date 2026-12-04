@@ -25,6 +25,8 @@ export interface SegmentEntry {
   phase?: string;
   /** 这一周的目标（阶段 4，稳定期才有）：保持（默认）/ 减脂 / 增肌。一段里只能往保持退。 */
   goal?: string;
+  /** 已开始的这一周因不再记身体数据而改为保持。只用于核对历史。 */
+  priorGoal?: "减脂" | "增肌";
   /** 阶段 9：这一段有没有培训期（只写在一段的第一项，开段时照规则判定一次；`choose` 的照本人选的）。 */
   training?: boolean;
 }
@@ -201,11 +203,14 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       const n = count.get(i) ?? 0;
       const path = "复盘/" + reviewDataName(e);
       const bad = (message: string) => out.push({ level: "error", path, message });
+      if (Number.isInteger(rv.trainings) && rv.trainings < n)
+        out.push({ level: "error", code: "REVIEW_COUNT", path, message: `复盘写练了 ${rv.trainings} 次，这一周的练习记录就有 ${n} 份：训练次数不能少于练习记录数` });
+      if (halfWeeks.has(i) && rv.half !== true) bad("这一周练过半量课（练习记录的课程是 half），复盘数据要写 half: true：这一周不当加量依据");
       if (minimum < summary.minimumTrainings || minimum + n - summary.minimumTrainings > rv.trainings && minimum > 0) bad("最低可行和其他训练次数要分别覆盖已记录的次数");
       if (hasSymptoms(summary.symptoms) && rv.symptoms !== true) bad("当天状态、练习或其他运动中已有不适，请核对复盘");
       if (profile.age === "a65") for (const key of ["falls", "nearFalls", "dizzy"] as const) {
-        if (key === "falls" && i < ss.length - 1 && (rv.falls ?? 0) < summary.falls) {
-          out.push({ level: "warning", path, message: "补报摔倒后按触发评估的实际日期计入本周，请核对历史复盘" });
+        if (key === "falls" && (rv.falls ?? 0) < summary.falls) {
+          out.push({ level: "error", code: "REVIEW_FALL_COUNT", path, message: "摔倒按触发评估中的实际日期计入本周，请更正次数并核对后续安排" });
         } else if ((rv[key] ?? 0) < summary[key]) bad("复盘不得少记已记录的摔倒、差点摔倒和头晕");
       }
     }
@@ -220,19 +225,14 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       out.push({ level: "error", path: `复盘/${js}`, message: `第 ${e.n} 段第 ${e.week} 周没有复盘数据（和 ${md} 成对的 .json）：训练次数、不适、逐个动作的表现要写进去` });
     } else {
       if (data.start !== e.start || data.week !== e.week) out.push({ level: "error", path: `复盘/${js}`, message: `复盘数据写的是 ${data.start} 第 ${data.week} 周，文件名是 ${e.start} 第 ${e.week} 周` });
-      const n = count.get(i) ?? 0;
-      if (Number.isInteger(data.trainings) && data.trainings < n) {
-        out.push({ level: "error", path: `复盘/${js}`, message: `复盘写练了 ${data.trainings} 次，这一周的练习记录就有 ${n} 份：训练次数不能少于练习记录数` });
-      }
       if (sick.has(i) && data.symptoms === false) {
         out.push({ level: "error", path: `复盘/${js}`, message: "这一周的练习记录里有疼痛、头晕或胸闷，复盘数据不能写没有不适" });
-      }
-      if (halfWeeks.has(i) && data.half !== true) {
-        out.push({ level: "error", path: `复盘/${js}`, message: "这一周练过半量课（练习记录的课程是 half），复盘数据要写 half: true：这一周不当加量依据" });
       }
       if (data.symptoms === true) sick.add(i);
     }
     const next = ss[i + 1];
+    if (data && ["falls", "nearFalls", "dizzy"].some(k => Number(data[k]) > 0) && next.n === e.n && next.week > e.week)
+      out.push({ level: "error", path: `segments[${i + 1}]`, message: `${e.start} 起这一周有摔倒、差点摔倒或头晕，不能推到第 ${next.week} 周，先按成品核对` });
     if (sick.has(i) && next.n === e.n && next.week > e.week) {
       out.push({ level: "error", path: `segments[${i + 1}]`, message: `第 ${e.week} 周（${e.start} 起）有疼痛、头晕或胸闷的记录，下一周不能加到第 ${next.week} 周：按成品"疼了怎么办"处理，这一周重来或者先就医` });
     }

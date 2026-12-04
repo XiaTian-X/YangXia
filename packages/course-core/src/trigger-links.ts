@@ -27,10 +27,10 @@ export function triggerLinkShape(r: RecordData): string | null {
 
 function matches(r: RecordData, event: DayEvent, reason: Reason): boolean {
   if (event.schema !== DAY_FORMAT || !r.reasons.includes(reason)) return false;
-  if (reason === "生病住院") return !!event.recovery && r.eventDate <= event.date;
+  if (reason === "生病住院") return !!event.recovery && r.eventDate <= (event.priorDate ?? event.date);
   // 同一次摔倒可能在多台设备或隔天重报。一份评估也能按实际日期登记多次摔倒。
   const dates: string[] = r.eventDates ?? [r.eventDate];
-  return event.fall === "fall" && dates.some(d => d <= event.date);
+  return event.fall === "fall" && dates.some(d => d <= (event.priorDate ?? event.date));
 }
 
 export function triggerLinkProblem(r: RecordData, events: DayEvent[] = []): string | null {

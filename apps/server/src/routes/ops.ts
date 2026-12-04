@@ -2,7 +2,8 @@
 import { Hono } from "hono";
 import type { BackupStatusResponse } from "../api/contracts.ts";
 import { autoBackupFiles } from "../backup/auto.ts";
-import { backupSettings, checkSettingsPatch, consentChannel } from "../db/settings.ts";
+import { backupLimits, checkSize, tooLarge } from "../backup/limits.ts";
+import { readSetting, backupSettings, checkSettingsPatch, consentChannel } from "../db/settings.ts";
 import { z } from "zod";
 import { isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
 import { decryptAndVerifyBackup, exportEncryptedBackup, RESTORE_NOTICE_TEXT, runAutoBackup } from "../backup/backup.ts";
@@ -13,9 +14,8 @@ import { AppError, withTransaction } from "../db/lock.ts";
 import { importV1Directory, importV1Zip } from "../migrate/v1-importer.ts";
 
 const MAX_UPLOAD_ZIP_BYTES = 55 * 1024 * 1024;
-const MAX_UPLOAD_BACKUP_BYTES = 60 * 1024 * 1024;
 const MAX_ZIP_B64_LEN = Math.ceil((MAX_UPLOAD_ZIP_BYTES * 4) / 3) + 16;
-const MAX_BACKUP_B64_LEN = Math.ceil((MAX_UPLOAD_BACKUP_BYTES * 4) / 3) + 16;
+const MAX_BACKUP_B64_LEN = 4 * Math.ceil(backupLimits.fileBytes / 3);
 
 const SECRET_KEY_RE = /api[_-]?key|secret|token|password|credential|private[_-]?key/i;
 
@@ -25,7 +25,7 @@ const BackupExportSchema = z.object({
 
 const BackupRestoreJsonSchema = z.object({
   passphrase: z.string().min(8).max(128),
-  backupBase64: z.string().min(16).max(MAX_BACKUP_B64_LEN),
+  backupBase64: z.string().min(16),
 });
 
 const ImportV1JsonSchema = z.object({
@@ -179,6 +179,8 @@ export function registerOpsRoutes(
     return c.json({
       passphraseConfigured: !!ctx.config.backupPassphrase,
       ...backupSettings(ctx.getDb()),
+      limits: backupLimits,
+      lastFailure: readSetting(ctx.getDb(), "backup.lastFailure"),
       files: files.length,
       newest: files.at(-1) ? new Date(files.at(-1)!.at).toISOString() : null,
     } satisfies BackupStatusResponse);
@@ -199,17 +201,13 @@ export function registerOpsRoutes(
       if (!(file instanceof File) || typeof pass !== "string") {
         throw new AppError(400, "INVALID_RESTORE_INPUT", "请上传 .yxbackup 文件并填写备份口令");
       }
-      if (file.size > MAX_UPLOAD_BACKUP_BYTES) {
-        throw new AppError(413, "FILE_TOO_LARGE", "备份文件超过 60 MB 上限");
-      }
+      checkSize("fileBytes", file.size);
       backupBuf = Buffer.from(await file.arrayBuffer());
       passphrase = pass;
     } else {
       const body = BackupRestoreJsonSchema.parse(await c.req.json());
+      if (body.backupBase64.length > MAX_BACKUP_B64_LEN) throw tooLarge("fileBytes");
       backupBuf = Buffer.from(body.backupBase64, "base64");
-      if (backupBuf.length > MAX_UPLOAD_BACKUP_BYTES) {
-        throw new AppError(413, "FILE_TOO_LARGE", "备份文件超过 60 MB 上限");
-      }
       passphrase = body.passphrase;
     }
 

@@ -131,26 +131,44 @@ internal fun LevelCards(v: DayView, cards: List<PreSessionCheckDto>) {
 internal fun equipmentToggle(st: WorkoutSessionState): () -> Unit {
     val ctx = LocalContext.current
     var open by remember(st.startEventId,st.status) { mutableStateOf(false) }
-    val needsCheck = st.status == WorkoutPhaseStatus.PAUSED && st.gear.isNotEmpty()
+    val senior = st.course?.age == "a65"
+    val needsCheck = st.status == WorkoutPhaseStatus.PAUSED && (st.gear.isNotEmpty() || senior)
     if (open && needsCheck) {
         val fields = remember { FieldChecks() }
+        val check = rememberSeniorCheck(st.seniorPolicy)
+        fun ready() = (st.gear.isEmpty() || fields.confirmed(st.gear) != null) &&
+            (!senior || (st.seniorPolicy != null && check.ready))
+        fun cancel() {
+            WorkoutPlaybackBus.resumeChecks.cancel()
+            open = false
+        }
+        DisposableEffect(st.startEventId) { onDispose { WorkoutPlaybackBus.resumeChecks.cancel() } }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { cancel() }
         AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text("继续前核对器材") },
+            onDismissRequest = { cancel() },
+            title = { Text(if (senior) "继续前重新核对陪护" else "继续前核对器材") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    FieldQuestions(st.gear,fields,false)
+                    SeniorFields(check)
+                    if (st.gear.isNotEmpty()) FieldQuestions(st.gear,fields,false)
                 }
             },
             confirmButton = {
-                Button(enabled = fields.confirmed(st.gear) != null, onClick = {
-                    if (fields.confirmed(st.gear) != null) {
-                        open = false
-                        WorkoutPlaybackBus.togglePause(ctx,st.startEventId)
+                Button(enabled = ready(), onClick = {
+                    if (ready()) {
+                        // 保持弹窗到实际恢复，期间仍可取消或改答。只有这次提交的原选择仍有效才继续。
+                        val gear = st.gear
+                        val equipment = fields.confirmed(gear)
+                        val mode = check.mode
+                        val supervision = check.capture()
+                        WorkoutPlaybackBus.togglePause(ctx, st.startEventId, mode) {
+                            (gear.isEmpty() || equipment?.invoke() == gear) &&
+                                (!senior || (mode != null && supervision() == mode))
+                        }
                     }
                 }) { Text("继续跟练") }
             },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("保持暂停") } },
+            dismissButton = { TextButton(onClick = { cancel() }) { Text("保持暂停") } },
         )
     }
     return { if (needsCheck) open = true else WorkoutPlaybackBus.togglePause(ctx) }

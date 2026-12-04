@@ -1,6 +1,7 @@
 package com.yangxia.app.day
 
 import com.yangxia.app.player.CourseItemDto
+import com.yangxia.app.service.completionTime
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.CachedCourseEntity
@@ -14,15 +15,6 @@ data class GripRemainder(
 
 /** -1 表示还未确认无不适。只在当前总结页使用。 */
 data class GripPrompt(val guide: GripRemainder, val index: Int = -1)
-
-/** 末次报数有时落在最后一拍开始。改用手动卡时，没走完这一拍不能算一组。 */
-internal fun WorkoutSessionState.finishedBeforeSwitch(): List<Int> {
-    val events = plan?.timeline?.events ?: return emptyList()
-    return playedEventIndices.filter { index ->
-        val e = events.getOrNull(index) ?: return@filter false
-        !e.isSetFinalRep || e.isTimedMode || e.time + e.beatDur <= elapsedSec
-    }
-}
 
 internal fun gripRemainder(st: WorkoutSessionState, day: DayView, rows: List<CachedCourseEntity>): GripRemainder? {
     if (!st.early || st.status != WorkoutPhaseStatus.COMPLETED || st.jumped || st.remainingGripText() == null ||
@@ -80,7 +72,7 @@ internal fun gripRemainder(st: WorkoutSessionState, day: DayView, rows: List<Cac
             !end.isSetFinalRep || end.cueType != "rep") return null
         if (beats.first().time <= st.elapsedSec) {
             started++
-            interrupted = end.time > st.elapsedSec || (!end.isTimedMode && end.time + end.beatDur > st.elapsedSec)
+            interrupted = end.completionTime() > st.elapsedSec
         }
     }
     val first = started / size

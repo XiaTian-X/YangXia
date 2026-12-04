@@ -7,7 +7,7 @@ import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
 import type { Manifest } from "./manifest.ts";
 import { habitPassWeeks, type PlansData, ROUND_WEEKS, roundWeek, type RulesData, stableParam } from "./plan.ts";
 import { fallRiskConclusion, fallRiskIssues, fallRiskRules, validateFallRisk, validateOfficial } from "./fallrisk.ts";
-import { bodyStateOn, cycleGoals, goalRules, lastWeighed, validateGoalFields, validateGoalRecord } from "./goals.ts";
+import { bodyStateOn, clearValidityDays, cycleGoals, goalRules, lastWeighed, validateGoalFields, validateGoalRecord } from "./goals.ts";
 import { validateAddFields } from "./senior.ts";
 import { triggerLinkProblem, triggerLinkShape } from "./trigger-links.ts";
 import { gapBefore, longGapDays, reviewDataName, type SegmentEntry, type SessionFile, trainingDates } from "./progress.ts";
@@ -18,7 +18,7 @@ export const ASSESS_FORMAT = "yangxia.assessment/1";
 export const KINDS = ["入门", "段末", "触发", "周期末", "培训"] as const;
 export const REASONS = ["跨段", "满一年", "身体变化", "生病住院", "生病", "摔倒", "换场地", "中断", "看完医生回来", "回起始期", "跌倒自查到期"] as const;
 const SWITCH_REASONS = ["跨段", "换场地"];
-const TOP_KEYS = ["wallSitWithoutHypertension", "schema", "date", "kind", "product", "segment", "start", "reasons", "base", "prereqs", "body", "tests", "companion", "doctorCleared", "doctorDate",
+const TOP_KEYS = ["bodyBeforeStop", "wallSitWithoutHypertension", "schema", "date", "kind", "product", "segment", "start", "reasons", "base", "prereqs", "body", "tests", "companion", "doctorCleared", "doctorDate",
   "eventDate", "eventDates", "dayEventIds", "fallAssessDone", "weightDrop", "doctorRestart", "fallRisk", "fallRiskSeen", "official", "goal", "eatingCheck", "goalConsent", "conclusion", "note"];
 const HANDS = ["不用手", "扶椅子", "手撑"];
 const STOPS = ["头晕", "腿软", "身体晃"];
@@ -231,6 +231,8 @@ export function validateAssessment(raw: unknown): Issue[] {
     else if (typeof raw.date === "string" && ds.some((d: string) => d > raw.date)) err("eventDates", "摔倒的日期不能晚于这份评估的日期");
   }
   if (raw.base !== undefined && ![0, 1, 2].includes(raw.base)) err("base", "base 是最近 3 个月平均每周几天力量练习：0、1、2（2 及以上）");
+  if (raw.bodyBeforeStop !== undefined && (raw.bodyBeforeStop !== true || !raw.body))
+    err("bodyBeforeStop", "仅保留同日停止记录前已存的身体测量");
   if (raw.wallSitWithoutHypertension !== undefined &&
       (raw.wallSitWithoutHypertension !== true || !Array.isArray(raw.tests) || !raw.tests.some((t: Obj) => t?.id === "wallsit-test"))) {
     err("wallSitWithoutHypertension", "只给已存静蹲测量保留当时明确没有高血压的依据");
@@ -608,6 +610,11 @@ export function checkRecord(ctx: AssessContext, f: AssessFile, product: string, 
   // 周期末测的和段末一样（同一批测试项）
   const timing = asEntry ? "入门" : r.kind === "段末" || r.kind === "周期末" ? "段末" : null;
   const tests = (r.tests ?? []) as Obj[];
+  const a65Then = info.age === "a65" || personAge(ctx, r.date) === "a65";
+  if (a65Then && info.age !== "a65" && (timing || tests.length)) {
+    err("tests", "满 65 岁当月起不要补测旧版项目。完成本周复盘后按长者版做跨龄核对，测试前须医生同意并有家人在场");
+    return out;
+  }
   for (const [i, t] of tests.entries()) {
     const def = ar.assess.tests.find((x) => x.id === t.id && x.products.includes(info.code));
     if (!def) { err(`tests[${i}]`, `测试项「${t.id}」不属于${product}（模板 评估.md 的测试项表）`); continue; }
@@ -637,12 +644,15 @@ export function checkRecord(ctx: AssessContext, f: AssessFile, product: string, 
   }
   // 身体数据
   const b = r.body;
-  const a65Then = info.age === "a65" || personAge(ctx, r.date) === "a65";
+  const log = Array.isArray(ctx.profile.bodyLog) ? ctx.profile.bodyLog : [];
+  const saved = r.bodyBeforeStop === true && log.some((e: Obj, i: number) =>
+    e?.date === r.date && e.body !== "记" && log[i - 1]?.body === "记");
+  if (r.bodyBeforeStop && !saved) err("bodyBeforeStop", "没有同日停止记录的依据");
   if (b !== undefined) {
     if (a65Then && info.age !== "a65") err("body", "满 65 岁当月起不记身高、体重、腰围的数字（只问体重有没有明显下降）");
     else if (!BODY_AGES.includes(info.age)) err("body", info.age === "a65" ? "65 岁以上不记身高、体重、腰围的数字（只问体重有没有明显下降）" : "6–17 岁不记身高、体重、腰围、BMI");
     // 按记录那天"记 / 不记 / 停记"判断（bodyLog；没有的由 body、bodyStopDate 推：停记以前记的保留）
-    else if (bodyStateOn(ctx.profile, r.date) !== "记") err("body", `${r.date} 那天档案是"${bodyStateOn(ctx.profile, r.date)}"体重腰围，评估里不能有身体数据`);
+    else if (!saved && bodyStateOn(ctx.profile, r.date) !== "记") err("body", `${r.date} 那天档案是"${bodyStateOn(ctx.profile, r.date)}"体重腰围，评估里不能有身体数据`);
     else if (!timing && !hasReason(f, "中断")) err("body", "身体数据只在入门、段末、周期末评估里记（\"记\"的人中断回来的触发评估也可以记一次）");
     // 身高只记一次：入门、换成品的触发评估；建档时没记、改成记以后的第一份评估
     if (typeof b?.height === "number" && !asEntry && !isSwitch(f)) {
@@ -846,6 +856,30 @@ export function lastEndRecord(assessments: AssessFile[], kind: "段末" | "周�
 }
 
 
+/**
+ * 满 65 岁须停旧版。若到旧版末周还未做末评，只在有实际跨龄评估时按原复盘重算段型。
+ * 此处不产生旧版评估。跨龄记录的医生、陪同、跌倒和复筛要求仍由整档逐项核对。
+ */
+export function seniorSwitchEnd(ctx: AssessContext, prev: SegmentEntry, product: string, start: string):
+  { type: string; result: string } | { error: string } | null {
+  const old = productInfo(ctx.manifest, prev.product);
+  const target = productInfo(ctx.manifest, product);
+  const ar = assessRules(ctx.rules);
+  if (!ar || old?.age !== "a40" || target?.age !== "a65" || target.phase !== "起始" ||
+      personAge(ctx, start) !== "a65" || !ctx.assessments.some(a =>
+        hasReason(a, "跨段") && a.raw.product === product && a.raw.date >= prev.start && a.raw.date <= start &&
+        personAge(ctx, a.raw.date) === "a65")) return null;
+  const stable = phaseOf(prev) === "稳定";
+  if (prev.week !== (stable ? ctx.rules?.stable?.cycleWeeks ?? 12 : 4) ||
+      lastEndRecord(ctx.assessments, stable ? "周期末" : "段末", prev.n)) return null;
+  const c = stable ? cycleEnd(ctx, prev.n) : segmentEnd(ctx.profile, prev.n, ctx.reviewData, ar, old.code);
+  if ("error" in c) return c;
+  const next = typeof c.next === "string" ? c.next : c.next.phase;
+  if (next === "不开") return { error: "旧段结论要求先看医生，核对后才能换版" };
+  const reduced = typeof c.next === "string" ? c.next === "减量" : c.next.type === "减量";
+  return { type: reduced ? "减量" : "标准", result: c.result };
+}
+
 /** 重筛会改写 screening.date，仍须核对上次逾期后的满一年触发评估。 */
 export function annualFrom(profile:Obj, manifest:Manifest, rules:RulesData|null, date:string): string|undefined {
   const a=assessRules(rules);
@@ -932,6 +966,61 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
     }
   }
   return out;
+}
+
+/** 手机只需最早重新同步的档案日期。跨龄当日变更，含截止日的有效期从次日重查。
+ * 提示或处方变化也要刷新，是否能练仍由联网时原来的检查判定。
+ */
+export function offlineTiming(ctx: AssessContext) {
+  const today = ctxToday(ctx);
+  const hold = { recheckOn: today, halfReminder: false };
+  const ar = assessRules(ctx.rules);
+  const p = ctx.profile;
+  const last = (p.segments as SegmentEntry[] | undefined)?.at(-1);
+  if (!ar || !last || !productInfo(ctx.manifest, last.product) || !doctorNeed(ctx).ok || courseTimeIssues(ctx).some(x => x.level === "error")) return hold;
+  const code = segCode(ctx.manifest, last.product);
+  const year = param(ar.assess, "筛查有效天数", code)?.number;
+  const screened = p.screening?.date;
+  if (!DATE.test(screened) || year === undefined) return hold;
+  let due = addDays(screened, year + 1);
+  function consider(date: string) {
+    if (date > today && date < due) due = date;
+  }
+  function after(date?: string, days?: number) {
+    if (date && DATE.test(date) && days !== undefined) consider(addDays(date, days + 1));
+  }
+  // 沿用学段、出生月和跨龄规则，不下发个人资料。
+  const current = ageAt(p, today, ar.assess);
+  const nextMonth = (d: string) => addDays(d.slice(0,7) + "-01", 32).slice(0,7) + "-01";
+  for (let d = nextMonth(today); d < due; d = nextMonth(d)) {
+    const age = ageAt(p, d, ar.assess);
+    if (current.age !== age.age || current.stage !== age.stage) consider(d);
+  }
+  const fr = fallRiskList(ctx).at(-1);
+  if (fr) {
+    after(fr.askedOn, year);
+    after(fr.conclusion.reassessBy ?? undefined, 0);
+    for (const a of ctx.assessments) after(a.raw?.official?.date, 365);
+  }
+  const g = gap(ctx, code, today);
+  if (g) {
+    after(g.last, g.remindDays);
+    after(g.last, g.longDays);
+    if (phaseOf(last) === "稳定") after(g.last, stableParam(ctx.rules, code, "回起始期的中断天数")?.number);
+  }
+  for (const key of ["cardioClear","weightClear","addClear"] as const) {
+    // 续过的同意只看最近一次。加项逐项计算，不能用一项的新日期延长另一项。
+    const latest = new Map<string,string>();
+    if (Array.isArray(p[key])) for (const entry of p[key]) {
+      if (!entry?.date || entry.date > today) continue;
+      const items = key === "addClear" ? entry.items : [key];
+      if (Array.isArray(items)) for (const item of items) {
+        if (entry.date > (latest.get(item) ?? "")) latest.set(item, entry.date);
+      }
+    }
+    for (const date of latest.values()) after(date, clearValidityDays(ctx, key, code));
+  }
+  return { recheckOn: due, halfReminder: !!g && g.days > g.remindDays };
 }
 
 /**
@@ -1037,7 +1126,12 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       err(`segments[${i}]`, "进稳定期只有两条路：同一版本的起始期练完一段、段末到了进阶线；或者有基础的人建档时直接进入。换场地、换成品不能直接进稳定期（先走新版本的起始期）");
       continue;
     }
-    if (prevStable) {
+    const seniorEnd = seniorSwitchEnd(ctx, prev, s.product, s.start);
+    if (seniorEnd) {
+      if ("error" in seniorEnd) err(`segments[${i}]`, seniorEnd.error);
+      else if (s.type !== seniorEnd.type) err(`segments[${i}].type`, `满 65 岁跨龄按旧段复盘应开${seniorEnd.type}段`);
+      if (Object.keys((s as Obj).habitTargets ?? {}).length) err(`segments[${i}].habitTargets`, "跨龄不带入原习惯目标");
+    } else if (prevStable) {
       if ((s as Obj).habitTargets !== undefined && Object.keys((s as Obj).habitTargets).length) err(`segments[${i}].habitTargets`, "稳定期之后的这一段没有习惯目标（习惯目标只来自起始期的段末结论）");
       if (prev.week === cycleWeeks) {
         // 一个周期练完：要有周期末评估，下一段照结论开
@@ -1540,7 +1634,7 @@ export function cardioMode(rules: RulesData | null, profile: Obj, product: { cod
   const ss = (profile.segments as SegmentEntry[]).filter((s) => s.n === n && s.week === week - k + 2);
   const rv = ss.length ? reviewData[reviewDataName(ss[ss.length - 1])] : undefined;
   if (rv?.steadyCheck === true) return out(rows.find((c) => c.when === "selfCheckPassed"), "这一轮第 2 周的稳态自查过了");
-  return out(rows.find((c) => c.when === "selfCheckFailed"), rv?.steadyCheck === false ? "这一轮第 2 周的稳态自查没过：第 3–4 周继续稳态 20 分钟" : "这一轮第 2 周的稳态自查还没记：先自查，过了再上间歇");
+  return out(rows.find((c) => c.when === "selfCheckFailed"), rv?.steadyCheck === false ? "这一轮第 2 周的稳态自查没过，继续稳态" : "这一轮第 2 周的稳态自查还没记：先自查，过了再上间歇");
 }
 
 /** 65 岁以上摔倒以后、医生同意之前：平衡动作不练。 */

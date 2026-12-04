@@ -1,14 +1,14 @@
 // 练完（或中途结束）：这次练了多久、几组，填整体感受、每个动作的感受、有没有不适，存成练习记录文件交给 agent。
 // 记录只存成使用者自己的文件；能分享的设备（手机）可以直接分享回电脑，不能就下载。
-import { FEELS, type Course, type ItemNote } from "@yangxia/course-core";
-import { useEffect, useRef } from "preact/hooks";
+import { FEELS, playbackText, type Course, type ItemNote } from "@yangxia/course-core";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { unitsOf } from "../live/view.ts";
 import { download, sessionRecord, type Feeling } from "../export/exporters.ts";
 import { ManualCounter } from "./ManualAlternate.tsx";
 import { Check, Share, Warn } from "./icons.tsx";
 
 /** 一次跟练：练的是哪份课程（开始时的快照）、开始结束时间、有没有练完、每个动作实际完成了几组（核心库 setsDoneFromPlayed 算）。 */
-export type Session = { course: Course; edited: boolean; startedAt: Date; endedAt: Date; completed: boolean; setsDone: Record<number, number> };
+export type Session = { course: Course; edited: boolean; startedAt: Date; endedAt: Date; completed: boolean; setsDone: Record<number, number>; stopReason?: string; manualOnly?: boolean };
 
 /** 本地日期 YYYY-MM-DD（toISOString 是 UTC，北京时间凌晨会差一天）。 */
 const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -71,16 +71,41 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
   const setsDone = rows.reduce((n, r, i) => n + Math.min(r.planned, session.setsDone[i] ?? 0), 0);
   const setsPlanned = rows.reduce((n, r) => n + r.planned, 0);
   const src = session.course.source;
-  const blob = () => sessionRecord(session.course, { ...session, feeling, symptoms, note, perItem });
+  // 只算开播时冻结的课程。旧浏览器没有 Web Crypto 时仍可带回不适，按已调整导入。
+  const [hash, setHash] = useState<string | null>(null);
+  useEffect(() => {
+    if (!session.course.source.offlineId) return;
+    let active = true;
+    void (async () => {
+      try {
+        const bytes = new TextEncoder().encode(playbackText(session.course));
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        if (active) setHash(Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join(""));
+      } catch {
+        if (active) setHash("");
+      }
+    })();
+    return () => { active = false; };
+  }, [session.course]);
+  const pending = !!src.offlineId && hash === null;
+  const blob = () => sessionRecord(session.course, { ...session, playbackHash: hash || undefined,
+    edited: session.edited || hash === "", feeling, symptoms, note, perItem });
 
   return (
     <div class="page with-dock" data-done>
+      {hash === "" && <p class="issue warning">浏览器无法核对课程内容。仍可保存，不作加量依据。</p>}
       <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ width: 52, height: 52, borderRadius: 18, background: "var(--accent-soft)", display: "flex", alignItems: "center", justifyContent: "center" }}>
           <Check size={28} color="var(--accent)" />
         </div>
         <div>
-          <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{session.completed ? (session.course.coaching?.manualAlternate ? "自动跟练已结束" : "练完了") : "这次先练到这里"}</h1>
+          <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{session.completed ? (session.course.coaching?.manualAlternate || session.course.coaching?.seniorGuide ? "自动跟练已结束" : "练完了") : "这次先练到这里"}</h1>
+          {session.stopReason && <p class="issue warning" role="status">{session.stopReason}</p>}
+          {session.completed && !anySymptom && session.course.coaching?.seniorGuide?.balance?.length ? <>
+            <p>平衡练习只做一次。先按成品核对仍能练、陪护和扶法。有限制或不适就停，吃力按成品退回。</p>
+            {session.course.coaching.seniorGuide.balance.map(line => <p key={line}>{line}</p>)}
+          </> : null}
+          {session.course.coaching?.manualStand && <p>这里只统计自动跟练。坐站起按实际情况告诉复盘的人，已做过的不用重复。</p>}
           {session.course.coaching?.manualAlternate && <p>这里只统计自动跟练部分。手动肩点不写进记录，做过的不用重复。</p>}
           {session.completed && !anySymptom && session.course.coaching?.manualAlternate?.at === rows.length &&
             <ManualCounter course={session.course} paused={false} finished />}
@@ -89,7 +114,7 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
         <div class="stats">
           <div><b>{`${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`}</b><span>用时</span></div>
           <div><b>{setsDone}<small style={{ fontSize: 14, color: "var(--ink-2)" }}> / {setsPlanned}</small></b><span>{allCircuit ? "轮" : "组"}</span></div>
-          <div><b>{rows.length}</b><span>个动作</span></div>
+          <div><b>{session.manualOnly ? 0 : rows.length}</b><span>{session.manualOnly ? "个已播放动作" : "个动作"}</span></div>
         </div>
       </section>
 
@@ -114,7 +139,7 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
         )}
       </section>
 
-      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {!session.manualOnly && <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div>
           <h2 class="h2">每个动作（可不填）</h2>
           <div class="note" style={{ marginTop: 2 }}>第 1–2 周找级：照计划原话选最接近的一句，下次训练按它调一级；升级后做不到下限，勾"当场退回"，下次用原来那一级。</div>
@@ -144,7 +169,7 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
             </div>
           </div>
         ))}
-      </section>
+      </section>}
 
       <label class="field"><span>备注（可不填）</span>
         <textarea rows={2} maxLength={500} value={note} onInput={(e) => setNote(e.currentTarget.value)} aria-describedby="note-hint" />
@@ -153,8 +178,8 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
 
       <div class="dock done-dock">
         <div class="row" style={{ flexWrap: "nowrap", width: "100%" }}>
-          <button class="btn primary big" style={{ flex: 1 }} data-save-record onClick={() => { download(blob(), recordName(session)); onNotice("练习记录已保存：发回电脑（发给自己，不要发到群里），交给 agent 导入。"); onDone(); }}>保存练习记录</button>
-          <button class="icon-btn big" aria-label="分享练习记录" data-share-record onClick={async () => {
+          <button class="btn primary big" style={{ flex: 1 }} data-save-record disabled={pending} onClick={() => { download(blob(), recordName(session)); onNotice("练习记录已保存：发回电脑（发给自己，不要发到群里），交给 agent 导入。"); onDone(); }}>保存练习记录</button>
+          <button class="icon-btn big" aria-label="分享练习记录" data-share-record disabled={pending} onClick={async () => {
             const r = await shareOrDownload(blob(), recordName(session));
             if (r === "cancelled") return;
             onNotice(r === "shared" ? "练习记录已分享：发给自己，交给 agent 导入。" : "这台设备不能直接分享，已改成下载练习记录。");

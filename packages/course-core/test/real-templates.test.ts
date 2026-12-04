@@ -93,8 +93,7 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用
 
   it("坐站起加到 12 次的用例确实用到了新上限", () => {
     const c = cases.find((x) => x.variant === "加项 sit12")!;
-    const count = (addOns: string[]) => exportCourse({ ...c.input, addOns }).course?.blocks.flatMap((b) => b.items)
-      .find((i) => i.exercise === "a65-01-sit-to-stand")?.reps;
+    const count = (addOns: string[]) => exportCourse({ ...c.input, addOns }).course?.coaching?.manualStand?.reps;
     expect(count(["sit12"])).toBe(12);
     expect(count([])).toBeLessThan(12);
   });

@@ -131,7 +131,7 @@ export async function createTestServer(opts: {
     const url = path.startsWith("http") ? path : `http://localhost${path}`;
     const env = init.remoteIp ? { incoming: { socket: { remoteAddress: init.remoteIp } } } : { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
     if (/^\/api\/(mobile\/|auth\/(pair|login))/.test(path) && init.client !== "") headers.set("X-YangXia-Client", init.client ?? `android/${MIN_ANDROID_VERSION_CODE}`);
-    if (!headers.has("X-YangXia-Course")) headers.set("X-YangXia-Course", "2");
+    if (!headers.has("X-YangXia-Course")) headers.set("X-YangXia-Course", "3");
     const creating = init.method === "POST" && /^\/api\/profiles(\/from-intake|\/import-v1)?$/.test(path) && !init.rawConsent;
     const body = creating && typeof init.body === "string" && !path.endsWith("import-v1") ? withConsents(init.body, healthVersion(consentChannel(ctx.getDb()))) : init.body;
     const res = (await app.request(url, { ...init, body, headers }, env)) as TestResponse;

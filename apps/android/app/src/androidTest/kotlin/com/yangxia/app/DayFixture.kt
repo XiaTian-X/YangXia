@@ -13,7 +13,7 @@ import kotlinx.serialization.encodeToString
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal fun blankDay() = DayState(LocalDate.now(ZoneId.of("Asia/Shanghai")).toString(), "照常", Symptoms(), false, emptyList(), emptyList(), emptyList())
+internal fun blankDay() = DayState(LocalDate.now(ZoneId.of("Asia/Shanghai")).toString(), "照常", Symptoms(), false, emptyList(), emptyList(), emptyList(), recheckOn="2099-01-01")
 
 internal fun dayFixture(id: String, age: String, owner: String, state: DayState = blankDay()): DayView {
     val questions = listOf("pain","calf","dizzy","chest","ill").map {
@@ -21,7 +21,7 @@ internal fun dayFixture(id: String, age: String, owner: String, state: DayState 
             if (it == "ill") null else if (it == "calf") "pain" else it,
             if (it == "ill") (if (age == "a65") "senior" else "adult") else null)
     }
-    val spec = Readiness(age,"home",questions,emptyList(),emptyList(),version=1)
+    val spec = Readiness(age,"home",questions,emptyList(),listOf(Relax("walk30","散步","散步"), Relax("breathe","呼吸","呼吸")),version=1)
     val cache = DayCache(id,owner,"Asia/Shanghai",System.currentTimeMillis(),android.os.SystemClock.elapsedRealtime(),
         1,dayJson.encodeToString(spec),dayJson.encodeToString(state),null)
     return DayView(cache,spec,state,0)

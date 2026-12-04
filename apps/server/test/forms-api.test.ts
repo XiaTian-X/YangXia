@@ -1,6 +1,6 @@
 // 第一轮审查修复（F2）：表单接口、复盘这一周的核对、不适不能推周、网页写个人进度、返回的报错不露命令行字样。
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, buildAssessmentRecord, buildReviewRecord, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT, type AssessmentForm, type ReviewForm } from "@yangxia/course-core";
+import { DAY_FORMAT, reviewValues, ASSESS_FORMAT, buildAssessmentRecord, buildReviewRecord, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT, type AssessmentForm, type ReviewForm } from "@yangxia/course-core";
 import { createTestServer, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
 let srv: TestServerHandle | null = null;
@@ -109,6 +109,85 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
     expect(segs[segs.length - 1]).not.toHaveProperty("habitTargets");
   });
 
+  it.each([false, true])("先存后推，迟到补答归原周，单事务预览和更正，后续已练为 %s", async practiced => {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const db = s.ctx.getDb(), startDate = "2026-11-02", today = "2026-11-09";
+    const { id } = await (await call("/api/profiles", "POST", {
+      profile: makeA18HomeProfile(s.ctx.templates.current().manifest, "复核甲"),
+      initialAssessment: { schema: ASSESS_FORMAT, date: startDate, kind: "入门", base: 2,
+        tests: [{ id: "pushup-test", level: 3, value: 10 }], conclusion: {} },
+    })).json();
+    const base = "/api/profiles/" + id;
+    const post = async (path: string, data: object, status = 201) => {
+      const r = await call(path, "POST", data);
+      const body = await r.json();
+      expect(r.status, JSON.stringify(body).slice(0, 500)).toBe(status);
+      return body;
+    };
+    const form = () => post(base + "/reviews/form", { focusConflict: true }, 200);
+    const save = (data: object, status = 201) => post(base + "/reviews", data, status);
+    s.setNow(new Date(today + "T01:00Z")); await relogin();
+    const record = { schema: REVIEW_FORMAT, start: startDate, week: 1, trainings: 3, symptoms: false, habits: { 散步: 5, 冥想: 5 },
+      moves: [{ move: "pushup", allAtTop: false, spare: 2 }] };
+    const original = { startDate, week: 1, reviewJson: record, reviewMd: DECLARATION + "\n\n保留这段原文" };
+    await save(original);
+    const first = await form();
+    expect(first.saved).toMatchObject({ record, md: original.reviewMd });
+    expect(buildReviewRecord(first.form, reviewValues(first.form, first.saved.record), first.saved.record)).toEqual(record);
+    const reduced = { ...original, expectedVersion: first.version, reviewJson: { ...record, trainings: 2 } };
+    await save(reduced, 409);
+    const plan = (await save({ ...reduced, preview: true }, 200)).preview;
+    expect(plan.changes).toContain("训练次数从3改为2");
+    expect((await form()).history).toHaveLength(0);
+    await save({ ...reduced, reviewMd: original.reviewMd + "又改了", confirmation: plan.confirmation }, 409);
+    await save({ ...original, next: "advance", expectedVersion: first.version });
+    await save({ ...reduced, confirmation: plan.confirmation }, 409);
+    const pub = await post(base + "/courses/publish", { week: 2, day: "A" });
+    const symptoms = { pain: false, dizzy: false, chest: false };
+    if (practiced) await post("/api/mobile/sessions", { profileId: id, session: {
+      schema: SESSION_FORMAT,
+      course: { id: pub.envelope.course.id, name: pub.envelope.course.name, source: pub.envelope.course.source },
+      startedAt: today + "T00:00:00Z", endedAt: today + "T00:30:00Z",
+      items: [{ exercise: pub.envelope.course.blocks[0].items[0].exercise, setsPlanned: 2, setsDone: 2 }], feeling: "正好", symptoms,
+    } });
+    const event = (e: object) => post("/api/mobile/day-events", { profileId: id, offline: true,
+      event: { schema: DAY_FORMAT, decision: "今天不练", symptoms, date: today, ...e } });
+    await event({ id: "prior", date: startDate, pending: true });
+    const pair = { priorId: "prior", priorDate: startDate };
+    await event({ id: "late", ...pair, symptoms: { ...symptoms, pain: true } });
+    await event({ id: "done", ...pair, decision: "照常", checkedIds: ["prior"] });
+    const old = await form();
+    expect(old).toMatchObject({ historical: true, focus: startDate, form: { start: startDate, symptomsLocked: true },
+      evidence: { symptoms: { pain: true } }, saved: { record, md: original.reviewMd } });
+    expect(!!old.repeatBlocked).toBe(practiced);
+    await save({ ...original, expectedVersion: old.version }, 422);
+    const corrected = { ...original, expectedVersion: old.version, reviewJson: { ...record, symptoms: true },
+      reviewMd: DECLARATION + "\n\n更正为有不适", repeatInstead: !practiced };
+    if (practiced) await save({ ...corrected, repeatInstead: true, preview: true }, 422);
+    const { preview } = await save({ ...corrected, preview: true }, 200);
+    expect(preview.requiresConfirmation).toBe(true);
+    expect(preview.unresolved.length > 0).toBe(practiced);
+    expect((await form()).saved.md).toBe(original.reviewMd);
+    const submit = { ...corrected, confirmation: preview.confirmation };
+    const result = await save(submit);
+    await save(submit, 409);
+    expect(result.profile.segments.at(-1)).toMatchObject({ start: today, week: practiced ? 2 : 1 });
+    const after = await post(base + "/reviews/form", { startDate }, 200);
+    expect(after.history[0]).toMatchObject({ record, md: original.reviewMd });
+    expect(after.saved.record.symptoms).toBe(true);
+    expect((await (await call(base)).json()).hasConflict).toBe(practiced);
+    if (practiced) {
+      expect((await call(base + "/courses/publish", "POST", { week: 2, day: "A" })).ok).toBe(false);
+      expect((await (await call(base + "/reviews")).json()).sessions).toHaveLength(1);
+    } else {
+      expect(after.history[0].replaced).toMatchObject({ start: today, week: 2 });
+      expect((await form()).form).toMatchObject({ start: today, week: 1 });
+    }
+    db.prepare("DELETE FROM profiles WHERE id=?").run(id);
+    expect(db.prepare("SELECT count(*) AS n FROM review_versions").get()?.n).toBe(0);
+  });
+
   it("网页写个人进度：表单列出动作和规则；不合规则的整批拒，报错是界面说法；合规则的重放通过", async () => {
     const { s, call } = await setup();
     srv = s;
@@ -180,7 +259,45 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
     expect((await down.json()).progress[move].level).toBe(1);
   });
 
-  it("减脂的人这一周称的 BMI 不到 18.5：推到下一周时目标照规则改回保持，返回原因，整档核对通过", async () => {
+  it("直接入稳定期核对目标和减重日期，按档案当地日停记，保留同日旧测量，重开记录不恢复目标", async () => {
+    const { s, call } = await setup();
+    srv = s;
+    const p = makeA18HomeProfile(s.ctx.templates.current().manifest);
+    const date = "2026-11-01"; // 服务器时刻在上海已是 11 月 2 日
+    const input = {
+      code: "目标甲", startDate: date, timezone: "America/Los_Angeles", birth: p.birth, body: "记", choices: p.choices, focus: ["训练"],
+      answers: { stage: p.stage, venue: p.venue, product: p.product, direct: true, conditions: p.conditions,
+        screening: Object.fromEntries(p.screening.answers.map(a => [a.item, /BMI/.test(a.item) ? "是" : a.answer])) },
+      doctorCleared: true, doctorDate: date
+    };
+    const { form } = await (await call("/api/intake/entry-form", "POST", { input })).json();
+    expect(form.sections.map((x: { id: string }) => x.id)).toContain("goal");
+    const values = { base: 2, goal: "减脂", eatingCheck: "问过", "body.height": 175, "body.weight": 88, "body.waist": 95,
+      "tests.pushup-test.level": 3, "tests.pushup-test.value": 10 };
+    const record = buildAssessmentRecord(form, values, date);
+    expect(buildAssessmentRecord(form, { ...values, eatingCheck: "只能保持" }, date)).toMatchObject({ goal: "保持", eatingCheck: "只能保持" });
+    const create = (weightDate?: string) => call("/api/profiles/from-intake", "POST", { input, initialAssessment: record, weightDate });
+    expect((await create()).status).toBe(422);
+    expect((await create("2026-11-02")).status).toBe(422);
+    const created = await create(date);
+    expect(created.status, await created.clone().text()).toBe(201);
+    const base = "/api/profiles/" + (await created.json()).id;
+    const profile = async () => (await (await call(base)).json()).profile;
+    expect(await profile()).toMatchObject({ segments: [{ goal: "减脂" }], weightClear: [{ date }] });
+    const patch = (body: string) => call(base, "PATCH", { patch: { body } });
+    const stop = await patch("停记");
+    expect(stop.status, await stop.clone().text()).toBe(200);
+    expect(await profile()).toMatchObject({ bodyStopDate: date, segments: [{ goal: "保持", priorGoal: "减脂" }] });
+    const saved = JSON.parse(String(s.ctx.getDb().prepare("SELECT assessment_json FROM assessments").get()!.assessment_json));
+    expect(saved).toMatchObject({ bodyBeforeStop: true, body: { weight: 88 }, goal: "减脂" });
+    const forge = () => call(base + "/assessments", "POST", { record: { kind: "触发", date, reasons: ["身体变化"], bodyBeforeStop: true, body: { weight: 90, waist: 95 } } });
+    expect((await forge()).status).toBe(422);
+    expect((await patch("记")).status).toBe(200);
+    expect((await forge()).status).toBe(422);
+    expect((await profile()).segments[0].goal).toBe("保持");
+  });
+
+  it.each([false, true])("减脂按规则退回保持，核对低 BMI 和已保存体重后改为不记（当周改为不记 %s）", async stopped => {
     const { s, call, relogin } = await setup();
     srv = s;
     const manifest = s.ctx.templates.current().manifest;
@@ -214,7 +331,27 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
         values[f.key] = inp.type === "yesno" ? false : inp.type === "enum" ? inp.options![0].value : inp.min ?? 0;
       }
       const reviewJson = buildReviewRecord(rf, values);
-      const r = await call(`/api/profiles/${pid}/reviews`, "POST", { startDate: start, week: w, reviewJson, reviewMd: `${DECLARATION}\n\n第 ${w} 周`, next: "advance" });
+      const base = `/api/profiles/${pid}`, original = { startDate: start, week: w, reviewJson, reviewMd: `${DECLARATION}\n\n第 ${w} 周` };
+      if (stopped && w === 5) {
+        s.setNow(new Date(day(34) + "T02:00Z"));
+        await relogin();
+        expect((await call(base + "/reviews", "POST", original)).status).toBe(201);
+        const stop = await call(base, "PATCH", { patch: { body: "不记" } });
+        expect(stop.status, await stop.clone().text()).toBe(200);
+        const { version, profile } = await stop.json();
+        expect(profile.segments.at(-2).goal).toBe("减脂");
+        expect(profile.segments.at(-1)).toMatchObject({ goal: "保持", priorGoal: "减脂" });
+        const next = { ...original, expectedVersion: version, next: "advance" };
+        expect((await call(base + "/reviews", "POST", { ...next, reviewJson: { ...reviewJson, weight: 60 } })).status).toBe(422);
+        const advance = await call(base + "/reviews", "POST", { ...next, reviewJson: { ...reviewJson, weight: undefined } });
+        expect(advance.status, await advance.clone().text()).toBe(201);
+        const result = await advance.json();
+        expect(result.reviewJson.weight).toBe(55);
+        expect(result.profile.segments.at(-1)).toMatchObject({ week: 6, goal: "保持" });
+        expect(result.profile.segments.at(-1)).not.toHaveProperty("priorGoal");
+        return;
+      }
+      const r = await call(base + "/reviews", "POST", { ...original, next: "advance" });
       body = await r.json();
       expect(r.status).toBe(201);
       if (w < 5) expect(body.goalReverted).toBeNull();

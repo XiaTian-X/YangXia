@@ -109,7 +109,7 @@ export function App() {
   const visibleNav = NAV_ITEMS.filter((item) => !item.adminOnly || me.user.role === "admin");
 
   const handleNavigate = (nextTab: TabId, nextDocHint?: string) => {
-    if (nextDocHint) setDocHint(nextDocHint);
+    setDocHint(nextDocHint ?? null);
     setTab(nextTab);
   };
 
@@ -120,6 +120,7 @@ export function App() {
   ];
   const moreItems = visibleNav.filter((n) => !BOTTOM.some((b) => b.id === n.id));
   const go = (id: TabId) => {
+    setDocHint(null);
     setTab(id);
     setMoreOpen(false);
   };
@@ -189,7 +190,7 @@ export function App() {
               sendsTo={sendsTo}
             />
           )}
-          {tab === "docs" && <DocsMealPage profile={selectedProfile} initialDocHint={docHint} />}
+          {tab === "docs" && <DocsMealPage profile={selectedProfile} initialDocHint={docHint} onNavigate={handleNavigate} />}
           {tab === "agent" && (
             <AgentChatPage
               me={me}

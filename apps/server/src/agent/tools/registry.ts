@@ -16,18 +16,17 @@ import {
   inspectEndSummary,
   isValidTimeZone,
   PROFILE_FORMAT,
-  REVIEW_FORMAT,
   screeningFor, weekDaySummary,
   type Issue,
 } from "@yangxia/course-core";
 import { assertProfileAccess, canPerformOnProfile } from "../../auth/permissions.ts";
+import { reviewWorkspace } from "../../domain/review-history.ts";
 import { loadProfileState } from "../../db/bundle.ts";
 import { AppError } from "../../db/lock.ts";
 import {
   appendProgressLogOp,
   archiveSegmentOp,
   auditProfileForMutation,
-  checkBeforeAdvance,
   retainConditionHistory,
   forMutation,
   uniqueAssessmentPath,
@@ -154,12 +153,12 @@ function summarizeScreening(sc: Obj | undefined) {
 
 // ---------- 只读工具（3 个对所有可读成员开放；inspect_assessment 需 manage 权限） ----------
 
-const getProfileStateTool: BusinessToolDef<Record<string, never>> = {
+const getProfileStateTool: BusinessToolDef<{ reviewStart?: string }> = {
   name: "get_profile_state",
   description: "读取当前对话绑定档案的摘要与当前段周次；具管理权限者额外返回条件、偏好、进度与规则核对提示。",
   readOnly: true,
-  parameters: z.object({}),
-  async execute(_args, tctx) {
+  parameters: z.object({ reviewStart: DATE_STR.optional() }),
+  async execute(args, tctx) {
     try {
       const pid = requireBoundProfileId(tctx);
       const db = tctx.ctx.getDb();
@@ -191,6 +190,12 @@ const getProfileStateTool: BusinessToolDef<Record<string, never>> = {
 
       const snap = tctx.ctx.templates.current();
       const issues = auditProfileBundle(state.bundle, snap, { now: tctx.ctx.now() });
+      let review;
+      if (args.reviewStart) {
+        assertProfileAccess(db, tctx.actor, pid, "manage");
+        const r = reviewWorkspace(db, state, snap, tctx.ctx.now(), { startDate: args.reviewStart });
+        review = { saved: r.saved, historical: r.historical, evidence: r.evidence, issues: r.issues };
+      }
       return {
         ok: true,
         data: {
@@ -210,10 +215,12 @@ const getProfileStateTool: BusinessToolDef<Record<string, never>> = {
           conditions: profile.conditions ?? {},
           choices: profile.choices ?? [],
           household: profile.household ?? null,
+          householdNeedsReview: !!profile.householdNeedsReview,
           playback: profile.playback ?? {},
           progress: profile.progress ?? {},
           screeningSummary: summarizeScreening(profile.screening),
           dayConflict: !!state.bundle.dayConflict,
+          ...(review ? { review } : {}),
           weeklyActivity: profile.segments?.length ? weekDaySummary(state.bundle, profile.segments.at(-1).start) : null,
           activeCourseCount: state.activeCourseRows.length,
           recentSessionsCount: state.bundle.sessions.filter((s) => !s.archived).length,
@@ -516,7 +523,7 @@ const updateConditionsAndChoicesTool: BusinessToolDef<{
   household?: ("a06" | "a13" | "a18" | "a40" | "a65")[];
 }> = {
   name: "update_conditions_and_choices",
-  description: "更新训练单条件（conditions，每项仅 true/false）、器材优先列表（choices）或全家成员年龄段（household）；若放松健康安全限制须走确认卡。",
+  description: "更新训练单条件（conditions，每项仅 true/false）、器材优先列表（choices）或全家成员年龄段（household，先问清人数，含本人，每人一项，同龄重复）；若放松健康安全限制须走确认卡。",
   parameters: z.object({
     conditions: z.record(z.string(), z.boolean()).optional(),
     choices: z.array(z.string()).optional(),
@@ -907,6 +914,8 @@ const submitWeeklyReviewTool: BusinessToolDef<{
   week: number;
   reviewJson: Record<string, unknown>;
   reviewMd: string;
+  confirmation?: string;
+  sourceVersion?: number;
   nextSegmentEntry?: Record<string, unknown>;
 }> = {
   name: "submit_weekly_review",
@@ -917,6 +926,8 @@ const submitWeeklyReviewTool: BusinessToolDef<{
     week: z.number().int().min(1).max(12),
     reviewJson: z.record(z.string(), z.unknown()),
     reviewMd: z.string().min(1),
+    confirmation: z.string().length(64).optional(),
+    sourceVersion: z.number().int().positive().optional(),
     nextSegmentEntry: z.record(z.string(), z.unknown()).optional(),
   }),
   async execute(args, tctx) {
@@ -931,24 +942,11 @@ const submitWeeklyReviewTool: BusinessToolDef<{
         () => {
           const db = tctx.ctx.getDb();
           const meta = assertProfileAccess(db, tctx.actor, pid, "manage");
-          const before = JSON.parse(meta.profile_json) as Obj;
-          const candidate: Obj = { ...before };
-          if (args.nextSegmentEntry) {
-            candidate.segments = [...(Array.isArray(before.segments) ? before.segments : []), args.nextSegmentEntry];
-          }
-          checkBeforeAdvance(db, pid, before, candidate, tctx.ctx.templates.current(), tctx.ctx.now());
-          const rj: Obj = { ...args.reviewJson, schema: REVIEW_FORMAT, start: args.startDate, week: args.week };
-          const state = loadProfileState(db, pid, {
-            profile: candidate,
-            extraReviews: [{ startDate: args.startDate, week: args.week, json: rj, md: args.reviewMd }],
-          });
-          const issues = auditProfileBundle(
-            forMutation(state.bundle, tctx.ctx.templates.current(), tctx.ctx.now()),
-            tctx.ctx.templates.current(),
-            { now: tctx.ctx.now() },
-          );
-          const errs = issues.filter((i) => i.level === "error");
-          if (errs.length) throw new AppError(422, "REVIEW_VALIDATION_FAILED", "周复盘未通过规则校验", { issues });
+          const result = submitReviewOp(db, tctx.ctx.templates.current(), tctx.actor, pid,
+            { ...args, expectedVersion: args.sourceVersion }, tctx.ctx.now(), true);
+          const rj = result.reviewJson;
+          // 只有用户核对并批准本次确认卡后，绑定的档案版本与预览摘要才随这份请求提交。
+          args.confirmation = result.preview.confirmation;
           const symLabel = rj.symptoms ? "有不适" : "无不适";
           const nextLabel = args.nextSegmentEntry
             ? `，并推进至第 ${String(args.nextSegmentEntry.n ?? "")} 段第 ${String(args.nextSegmentEntry.week ?? "")} 周（${String(args.nextSegmentEntry.start ?? "")} 起）`
@@ -963,8 +961,13 @@ const submitWeeklyReviewTool: BusinessToolDef<{
               trainings: rj.trainings ?? null,
               symptoms: !!rj.symptoms,
               nextSegmentEntry: args.nextSegmentEntry ?? null,
+              changes: result.preview.changes,
+              unresolved: result.preview.unresolved,
+              retired: result.preview.retired,
+              review: rj,
+              text: args.reviewMd,
             },
-            warnings: issues.filter((i) => i.level === "warning"),
+            warnings: result.warnings,
           };
         },
         () => {
@@ -978,7 +981,7 @@ const submitWeeklyReviewTool: BusinessToolDef<{
             { ...args, expectedVersion: tctx.expectedVersion },
             tctx.ctx.now(),
           );
-          return { ok: true, data: { id: res.id, version: res.version, invalidatedCourses: res.invalidatedCourses } };
+          return { ok: true, data: { id: res.id, version: res.version, invalidatedCourses: res.invalidatedCourses, unresolved: res.preview.unresolved } };
         },
       );
     } catch (err) {

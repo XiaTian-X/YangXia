@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { uncoveredChoiceGroups, type ChoiceGroup } from "@yangxia/course-core";
+import { dateInZone, uncoveredChoiceGroups, type ChoiceGroup } from "@yangxia/course-core";
 import { EquipmentChoices, equipmentOptions } from "../components/EquipmentChoices.tsx";
 import { BmiCheck } from "../components/BmiCheck.tsx";
 import { Pills } from "../components/Pills.tsx";
@@ -13,13 +13,7 @@ import { ConsentPanel } from "./ConsentPanel.tsx";
 import { OnboardWizard } from "./OnboardWizard.tsx";
 import { WithdrawView } from "./WithdrawView.tsx";
 
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** 家里还有谁（全家餐饮模板按人数换算用）：年龄段的说法。 */
-const HOUSEHOLD: [string, string][] = [["a06", "6–12 岁"], ["a13", "13–17 岁"], ["a18", "18–39 岁"], ["a40", "40–64 岁"], ["a65", "65 岁以上"]];
+import { ages, countsOf, householdFrom } from "../lib/household.ts";
 
 /** 操作留痕的代号换成说法（不认识的照原样）。 */
 const ACTIONS: Record<string, string> = {
@@ -97,7 +91,13 @@ export function FamilyProfilesPage({
   const [notice, setNotice] = useState<string | null>(null);
 
   // 当前档案能改的设置
-  const [editHousehold, setEditHousehold] = useState<string[]>([]);
+  const [counts, setCounts] = useState<Record<string, string> | null>(null);
+  const [verified, setVerified] = useState(false);
+  const savedMembers: string[] = profileDetail?.profile?.household ?? [];
+  const shown = counts ?? countsOf(savedMembers);
+  const household = householdFrom(shown, selectedProfile?.age ?? "");
+  const changingMembers = counts !== null || verified;
+  const incomplete = changingMembers && (!verified || !household.members);
   const [editBody, setEditBody] = useState<"记" | "不记" | "停记">("不记");
   // 训练条件：这份成品要问的（规则层原话）；"没确认"不写进档案，按保守版本导出
   const [conds, setConds] = useState<{ name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[]>([]);
@@ -155,7 +155,8 @@ export function FamilyProfilesPage({
       setEditConds(Object.fromEntries(cs.conditions.map((x) => [x.name, typeof det.profile?.conditions?.[x.name] !== "boolean" ? "没确认" : det.profile.conditions[x.name] ? "是" : "否"])));
       setProfileDetail(det);
       setAuditData(aud);
-      setEditHousehold(Array.isArray(det.profile?.household) ? det.profile.household : []);
+      setCounts(null);
+      setVerified(false);
       setEditBody(det.profile?.body ?? "不记");
       setEditWake(det.profile?.wake ?? "");
       setEditBedtime(det.profile?.bedtime ?? "");
@@ -183,7 +184,7 @@ export function FamilyProfilesPage({
     setBedtimeHint("");
     if (!selectedProfile?.stage || !/^\d{2}:\d{2}$/.test(editWake)) return;
     let live = true;
-    apiRequest<{ bedtime: string; note: string }>(`/api/bedtime?stage=${encodeURIComponent(selectedProfile.stage)}&wake=${encodeURIComponent(editWake)}`)
+    apiRequest<{ bedtime: string; note: string }>("/api/bedtime", { method: "POST", body: { stage: selectedProfile.stage, wake: editWake } })
       .then((r) => { if (live) { setEditBedtime(r.bedtime); setBedtimeHint(r.note); } })
       .catch(() => {});
     return () => { live = false; };
@@ -191,7 +192,7 @@ export function FamilyProfilesPage({
 
   const handleSaveEdit = async (e: Event) => {
     e.preventDefault();
-    if (missingChoices || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
+    if (incomplete || missingChoices || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
     const ticket = request.current;
     setBusy(true);
     setError(null);
@@ -200,11 +201,10 @@ export function FamilyProfilesPage({
       const patch: Record<string, any> = {};
       if (editWake) patch.wake = editWake;
       if (editBedtime) patch.bedtime = editBedtime;
-      patch.household = editHousehold;
+      if (verified && household.members) patch.household = household.members;
       if (editedChoices !== null) patch.choices = editedChoices;
       if (selectedProfile.age === "a18" || selectedProfile.age === "a40") {
         patch.body = editBody;
-        if (editBody === "停记" && profileDetail.profile?.body !== "停记") patch.bodyStopDate = todayIso();
       }
       // 训练条件：只改这份成品问的那几项，别的照留；"没确认"的不写
       if (conds.length) {
@@ -413,7 +413,7 @@ export function FamilyProfilesPage({
 
                 {(selectedProfile.age === "a18" || selectedProfile.age === "a40") && (
                   <div class="field2">
-                    体重、腰围记不记<span class="hint">出现节食、焦虑就停记：以前记的保留，之后不再记</span>
+                    体重、腰围记不记<span class="hint">出现节食、焦虑就停记：以前记的保留，之后不再记。改为不记或停记时，涉及的本周目标退回保持。保存后请重新核对计划和课程</span>
                     <Pills label="体重、腰围记不记" value={editBody} options={[{ value: "记", label: "记" }, { value: "不记", label: "不记" }, { value: "停记", label: "停记" }]}
                       onChange={(v) => setEditBody(v as "记" | "不记" | "停记")} />
                   </div>
@@ -426,7 +426,7 @@ export function FamilyProfilesPage({
                 {editDoctor === "是" && (
                   <label class="field2" for="ed-dd" style={{ maxWidth: "240px" }}>
                     医生同意的日期
-                    <input id="ed-dd" type="date" value={editDoctorDate} max={todayIso()} onInput={(e) => setEditDoctorDate((e.target as HTMLInputElement).value)} />
+                    <input id="ed-dd" type="date" value={editDoctorDate} max={dateInZone(new Date(), selectedProfile.timezone)} onInput={(e) => setEditDoctorDate((e.target as HTMLInputElement).value)} />
                   </label>
                 )}
 
@@ -451,16 +451,29 @@ export function FamilyProfilesPage({
                 )}
 
                 <div class="field2">
-                  家里一起吃饭的还有谁<span class="hint">全家菜单按人数换算用，只记年龄段</span>
-                  <div class="pills" role="group" aria-label="家里一起吃饭的还有谁">
-                    {HOUSEHOLD.map(([a, label]) => (
-                      <button key={a} type="button" class="pill" aria-pressed={editHousehold.includes(a)}
-                        onClick={() => setEditHousehold((cur) => (cur.includes(a) ? cur.filter((x) => x !== a) : [...cur, a]))}>{label}</button>
+                  一起吃饭的人数（含本人）
+                  <p class="hint">只记各年龄段人数。同一年龄段有几人就填几人。改动后旧菜单留作历史，使用前要按新人数核对。</p>
+                  {profileDetail.profile?.householdNeedsReview && <p class="banner warn">旧记录不能确定同龄人数和是否含本人。请逐项核对，即使人数相同也要勾选后保存。</p>}
+                  {!savedMembers.includes(selectedProfile.age ?? "") && <p>保存菜单前请补齐人数，包含本人。其他设置可以单独保存。</p>}
+                  <div role="group" aria-label="一起吃饭的人数（含本人）" style={{ display:"flex", flexWrap:"wrap", gap:"12px" }}>
+                    {ages.map(([age, label]) => (
+                      <label key={age} class="field">
+                        <span>{label}{age === selectedProfile.age ? "（含本人）" : ""}</span>
+                        <input type="number" min="0" max="20" step="1" inputMode="numeric" value={shown[age]} disabled={busy}
+                          onInput={e => { setCounts({...shown, [age]: e.currentTarget.value}); setVerified(false); }} />
+                      </label>
                     ))}
                   </div>
+                  <p aria-live="polite">{household.error ?? `共 ${household.members?.length} 人，含本人。`}</p>
+                  <label>
+                    <input type="checkbox" checked={verified} disabled={busy || !!household.error}
+                      onChange={e => setVerified(e.currentTarget.checked)} /> 已核对各年龄段人数，含本人，随设置一起保存
+                  </label>
+                  {changingMembers && <button type="button" class="btn small" disabled={busy}
+                    onClick={() => { setCounts(null); setVerified(false); }}>放弃人数修改</button>}
                 </div>
 
-                <button class="btn primary big" type="submit" disabled={busy || missingChoices || (editDoctor === "是" && !editDoctorDate)} style={{ alignSelf: "flex-start" }}>
+                <button class="btn primary big" type="submit" disabled={busy || incomplete || missingChoices || (editDoctor === "是" && !editDoctorDate)} style={{ alignSelf: "flex-start" }}>
                   保存设置
                 </button>
               </form>
