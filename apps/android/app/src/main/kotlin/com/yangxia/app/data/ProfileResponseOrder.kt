@@ -1,5 +1,15 @@
 package com.yangxia.app.data
 
+import com.yangxia.app.network.MobileActiveCourseDto
+
+/** 同一份档案的发布批次包括原课、替代和各部分。旧清单缺批号时按训练日和半量范围核对。 */
+internal fun MobileActiveCourseDto.samePublication(other: MobileActiveCourseDto): Boolean {
+    if (id == other.id) return true
+    if (batchId.isNotBlank() && other.batchId.isNotBlank()) return batchId == other.batchId
+    return segment == other.segment && week == other.week && day == other.day && half == other.half &&
+        (day.isNotBlank() || parts > 1 || other.parts > 1)
+}
+
 /**
  * 每份档案各一份，由仓库在同一把锁里使用。
  * 今天页按发出顺序落地，后一次已返回，前一次就不能再写缓存。

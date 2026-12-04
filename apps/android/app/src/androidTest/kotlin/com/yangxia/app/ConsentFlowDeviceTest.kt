@@ -661,6 +661,38 @@ class ConsentFlowDeviceTest {
     }
 
     @Test
+    fun 单部分替代最后才报作废_整批撤销且后续断网不能恢复旧缓存() = runBlocking {
+        fun row(id: String, day: String, variant: String = "") =
+            """{"id":"$id","day":"$day","batchId":"batch-$day","variant":"$variant","envelope":{"course":{"id":"$id","name":"课"}}}"""
+        val courses = listOf(row("base","C"), row("cable","C","swap-cable"), row("row","C","swap-row"), row("other","B"))
+        val srv = start {
+            when (it.path) {
+                "/api/mobile/today" -> ok("""{"profile":{"id":"$idA"},"supported":true,"activeCourses":[${courses.joinToString()}]}""")
+                "/api/mobile/courses/row" -> err(409, "COURSE_INVALIDATED")
+                "/api/mobile/courses/other" -> throw java.io.IOException("模拟作废之后断网")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val old = repo.prefsStore.prefsFlow.first().useServerPrecomputed
+        try {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = false) }
+            repo.refreshTodayForProfile(idA)
+            val dao = repo.db.courseDao()
+            assertEquals(4, dao.listByProfile(idA).count { it.status == "active" })
+            repo.prefsStore.update { it.copy(useServerPrecomputed = true) }
+            repo.refreshTodayForProfile(idA)
+            assertTrue(srv.log.any { it.path == "/api/mobile/courses/other" })
+            for (id in listOf("base", "cable", "row")) assertEquals("invalidated", dao.getByRecordId(id)?.status)
+            assertEquals("active", dao.getByRecordId("other")?.status)
+        } finally {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = old) }
+        }
+    }
+
+    @Test
     fun 单课预计算已作废或已撤回_不能回退成可练() = runBlocking {
         var code = "COURSE_INVALIDATED"
         val srv = start {
