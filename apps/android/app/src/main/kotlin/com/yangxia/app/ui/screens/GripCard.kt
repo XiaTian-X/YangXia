@@ -9,6 +9,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yangxia.app.day.GripPrompt
 import com.yangxia.app.player.CourseItemDto
+import com.yangxia.app.player.tempoSecondsText
 
 /** 只列同批替换版中还没开始的整组。整轮做完再操作，不打断循环。 */
 @Composable
@@ -43,10 +44,10 @@ private fun instructions(item: CourseItemDto, breath: String): String {
     val amount = "${item.name} · ${item.reps} 次"
     if (item.exercise == "superman") return "替换划船 → $amount\n$breath"
     val t = item.tempo ?: return amount
-    val up = (if (item.exercise == "glute-bridge") "抬起" else "起") + " ${t.up} 秒呼气"
-    val down = "下放 ${t.down} 秒吸气"
-    val top = t.top?.takeIf { it > 0 }?.let { "顶端停 $it 秒，自然呼吸" }
-    val bottom = t.bottom?.takeIf { it > 0 }?.let { "底部停 $it 秒，自然呼吸" }
-    val phases = if (t.start == "down") listOfNotNull(down,bottom,up,top) else listOfNotNull(up,top,down,bottom)
+    val up = (if (item.exercise == "glute-bridge") "抬起" else "起") + " ${t.up.tempoSecondsText()}呼气"
+    val down = "下放 ${t.down.tempoSecondsText()}吸气"
+    val top = t.top?.takeIf { it > 0 }?.let { "顶端停 ${it.tempoSecondsText()}，自然呼吸" }
+    val bottom = t.bottom?.takeIf { it > 0 }?.let { "底部停 ${it.tempoSecondsText()}，自然呼吸" }
+    val phases = t.ordered(up, top, down, bottom)
     return "$amount · ${phases.joinToString("，")}"
 }

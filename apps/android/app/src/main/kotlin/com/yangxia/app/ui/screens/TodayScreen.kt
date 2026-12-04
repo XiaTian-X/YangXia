@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseBlockDto
 import com.yangxia.app.player.CourseItemDto
+import com.yangxia.app.player.tempoSecondsText
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.player.PreSessionCheckDto
 import com.yangxia.app.storage.CachedCourseEntity
@@ -367,12 +368,12 @@ private enum class Beat { IN, OUT, HOLD }
 private fun beatsOf(item: CourseItemDto): List<Pair<String, Beat>> {
     if (item.mode == "timed") return listOf("保持 ${item.duration ?: 0} 秒" to Beat.HOLD)
     val tp = item.tempo ?: return emptyList()
-    if (item.mode == "alternating") return listOf("伸 ${tp.up} 秒 · 呼" to Beat.OUT, "收 ${tp.down} 秒 · 吸" to Beat.IN)
-    val up = "起 ${tp.up} 秒 · 呼" to Beat.OUT
-    val down = "下 ${tp.down} 秒 · 吸" to Beat.IN
-    val top = tp.top?.takeIf { it > 0 }?.let { "停 $it 秒" to Beat.HOLD }
-    val bottom = tp.bottom?.takeIf { it > 0 }?.let { "停 $it 秒" to Beat.HOLD }
-    return if (tp.start == "down") listOfNotNull(down, bottom, up, top) else listOfNotNull(up, top, down, bottom)
+    if (item.mode == "alternating") return listOf("伸 ${tp.up.tempoSecondsText()} · 呼" to Beat.OUT, "收 ${tp.down.tempoSecondsText()} · 吸" to Beat.IN)
+    val up = "起 ${tp.up.tempoSecondsText()} · 呼" to Beat.OUT
+    val down = "下 ${tp.down.tempoSecondsText()} · 吸" to Beat.IN
+    val top = tp.top?.takeIf { it > 0 }?.let { "停 ${it.tempoSecondsText()}" to Beat.HOLD }
+    val bottom = tp.bottom?.takeIf { it > 0 }?.let { "停 ${it.tempoSecondsText()}" to Beat.HOLD }
+    return tp.ordered(up, top, down, bottom)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

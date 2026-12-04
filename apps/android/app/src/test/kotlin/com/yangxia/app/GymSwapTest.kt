@@ -53,7 +53,7 @@ class GymSwapTest {
             spec.copy(variants=listOf(rule.copy(byWeek=emptyMap()))))) {
             assertTrue(runCatching { checkedLesson(alt,listOf(base,alt),changed) }.isFailure)
         }
-        val damaged = listOf(replacement.copy(sets=4),replacement.copy(reps=12),replacement.copy(tempo=TempoDto("up",top=1)),
+        val damaged = listOf(replacement.copy(sets=4),replacement.copy(reps=12),replacement.copy(tempo=TempoDto("up",top=0.5)),
             replacement.copy(cues=null),replacement.copy(figure=before.exercise),replacement.copy(quote=emptyList()))
         for (bad in damaged.map { row(listOf(first,it),true) } + listOf(
             row(listOf(replacement,first),true), row(listOf(before,replacement),true),

@@ -85,7 +85,7 @@ object LiveViewMath {
     private fun breathPhrase(ev: TimelineEventDto): String =
         if (ev.view.lead) (if (ev.view.breath == "inhale") "吸气" else "呼气") else stripLead(ev.breathText)
 
-    private fun tempoSeconds(item: CourseItemDto?, tempo: String?): String {
+    internal fun tempoSeconds(item: CourseItemDto?, tempo: String?): String {
         val tp = item?.tempo ?: return ""
         val sec = when (tempo) {
             "down" -> tp.down
@@ -94,18 +94,19 @@ object LiveViewMath {
             "bottom" -> tp.bottom
             else -> null
         }
-        return if (sec != null && sec > 0) "$sec 秒" else ""
+        return if (sec != null && sec > 0) sec.tempoSecondsText() else ""
     }
 
-    private fun tempoText(item: CourseItemDto): String {
+    internal fun tempoText(item: CourseItemDto): String {
         val tp = item.tempo
         if (item.mode == "timed" || tp == null) return "${item.duration ?: ""} 秒"
-        if (item.mode == "alternating") return "交替每侧 ${item.reps} 次 · 伸 ${tp.up} 秒、收 ${tp.down} 秒"
-        val parts = if (tp.start == "down") {
-            listOfNotNull("下 ${tp.down} 秒", tp.bottom?.takeIf { it > 0 }?.let { "停 $it 秒" }, "起 ${tp.up} 秒")
-        } else {
-            listOfNotNull("起 ${tp.up} 秒", tp.top?.takeIf { it > 0 }?.let { "停 $it 秒" }, "下 ${tp.down} 秒")
-        }
+        if (item.mode == "alternating") return "交替每侧 ${item.reps} 次 · 伸 ${tp.up.tempoSecondsText()}、收 ${tp.down.tempoSecondsText()}"
+        val parts = tp.ordered(
+            up = "起 ${tp.up.tempoSecondsText()}",
+            top = tp.top?.takeIf { it > 0 }?.let { "停 ${it.tempoSecondsText()}" },
+            down = "下 ${tp.down.tempoSecondsText()}",
+            bottom = tp.bottom?.takeIf { it > 0 }?.let { "停 ${it.tempoSecondsText()}" },
+        )
         return "${item.reps ?: ""} 次 · ${parts.joinToString("、")}"
     }
 

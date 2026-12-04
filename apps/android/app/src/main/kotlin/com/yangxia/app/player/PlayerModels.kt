@@ -1,5 +1,6 @@
 package com.yangxia.app.player
 
+import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -9,12 +10,24 @@ import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 data class TempoDto(
-    val start: String = "down", // "down" | "up"
-    val down: Int = 2,
-    val up: Int = 1,
-    val top: Int? = null,
-    val bottom: Int? = null,
-)
+    @Required val start: String = "down", // "down" | "up"
+    @Required val down: Double = 2.0,
+    @Required val up: Double = 1.0,
+    val top: Double? = null,
+    val bottom: Double? = null,
+) {
+    // 与课程协议一致。用力和还原至少半秒，停顿可以省略或为零。
+    init {
+        require(start == "up" || start == "down")
+        require(up in 0.5..10.0 && down in 0.5..10.0)
+        require(listOfNotNull(up, down, top, bottom).all { it in 0.0..10.0 && it % 0.5 == 0.0 })
+    }
+
+    fun <T : Any> ordered(up: T, top: T?, down: T, bottom: T?): List<T> =
+        if (start == "up") listOfNotNull(up, top, down, bottom) else listOfNotNull(down, bottom, up, top)
+}
+
+internal fun Double.tempoSecondsText(): String = toString().removeSuffix(".0") + " 秒"
 
 @Serializable
 data class CourseSourceDto(

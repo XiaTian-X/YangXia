@@ -47,7 +47,7 @@ private val sampleCourse = CourseDto(
                     mode = "reps",
                     sets = 3,
                     reps = 8,
-                    tempo = TempoDto(start = "down", down = 2, up = 1),
+                    tempo = TempoDto(start = "down"),
                 ),
             ),
         ),
