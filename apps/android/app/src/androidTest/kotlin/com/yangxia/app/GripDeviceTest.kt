@@ -166,7 +166,7 @@ class GripDeviceTest {
         val c = checkNotNull(st.course)
         check(c.source.variant=="grip" && c.source.day=="D")
         val item = c.allItems()[2]
-        check(item.exercise=="superman" && item.reps==15 && item.tempo?.up==1 && item.tempo?.down==1 && item.tempo?.top==null)
+        check(item.exercise=="superman" && item.reps==15 && item.tempo?.up==1.0 && item.tempo?.down==1.0 && item.tempo?.top==null)
         check(st.remainingGripText()==null)
         rule.onNodeWithText("停播，保留已练部分").assertDoesNotExist()
         val start = runBlocking { repo.requireDay(id).state.starts.single() }

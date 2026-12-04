@@ -52,7 +52,7 @@ internal fun checkGymSwap(
     check(item.name.isNotBlank() && item.figure == slot.to && item.mode == "reps" && !item.perSide &&
         dose.sets > 0 && dose.reps > 0 && dose.rest > 0 &&
         item.sets == dose.sets && item.reps == dose.reps && item.rest == dose.rest &&
-        tempo.start == "up" && tempo.up == 1 && tempo.down == 2 && (tempo.top ?: 0) == 0 && (tempo.bottom ?: 0) == 0 &&
+        tempo.start == "up" && tempo.up == 1.0 && tempo.down == 2.0 && (tempo.top ?: 0.0) == 0.0 && (tempo.bottom ?: 0.0) == 0.0 &&
         item.quote.containsAll(listOf(rule.prescription,rule.breathing)) && cues.breath == rule.breathing &&
         listOf(cues.how,cues.points,cues.errors,cues.force).none { it.isBlank() }) { changed }
     return item

@@ -80,6 +80,11 @@ class GymSwapDeviceTest {
                 check(clip in raw && clip in meta)
                 val (env,json,plan) = repo.buildPlanForCachedCourse(row,repo.prefsStore.prefsFlow.first(),profile.playbackJson)
                 check(plan.timeline.events.isNotEmpty())
+                // B 日替换卧推后，绳索下压仍按原课停半秒。取课和 QuickJS 排程都必须保留它。
+                if (d == "B") {
+                    check(env.course.allItems().single { it.exercise == "gym-pushdown" }.tempo?.top == 0.5)
+                    check(plan.timeline.events.any { it.view.tempo == "top" && it.beatDur == 0.5 })
+                }
 
                 rule.answerSafety()
                 if (view.spec.questions.any { !it.safety }) tap("day-arrange")
