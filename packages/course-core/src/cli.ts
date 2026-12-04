@@ -32,7 +32,7 @@ import { assessmentForm } from "./assess-form.ts";
 import { checkCourse } from "./check.ts";
 import { CONSENT_PHRASE, isConsentPhrase } from "./consent.ts";
 import { appendConsent, CONSENTS_FILE, cliConsentBlock, cliConsentTodo, planConsent } from "./consent-file.ts";
-import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, hasSymptoms, priorProblem, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
+import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, gymSlotForMove, hasSymptoms, priorProblem, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
 import { daySafetyIssues, familyRequiredFor, profileDayState, readinessFor } from "./day-profile.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import {
@@ -153,6 +153,8 @@ async function moves(product: string): Promise<number> {
   for (const e of list) {
     console.log(`\n${e.id} · ${e.short}（${e.mode === "timed" ? "计时" : "按次"}${e.per_side ? "，每侧" : ""}）`);
     if (e.id === "low-bar-row" || e.id === "a13-bar-row") console.log("  仅限新版安卓按次核对通过后选用。不能按档案器材选择直接导出低杠课。");
+    const slot = gymSlotForMove(e.id);
+    if (slot) console.log(`  仅当本周有 ${slot.day}${slot.order} 且原器械被占时，可在新版安卓逐次核对后选用。重新从轻选重，不作原动作加量依据。培训、半量及其他调整不叠加。`);
     if (e.id === "shoulder-tap") console.log("  按手动卡自行换侧，不自动报数。");
     if (e.id === "dead-bug") console.log("  左右交替，每侧次数按训练单，语音报总数。");
     for (const u of e.used_in.filter((x) => x.product === product)) {

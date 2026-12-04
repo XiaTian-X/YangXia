@@ -1,7 +1,7 @@
 // 养夏 · 跟练：导入课程 → 今天的课 → 跟练（全屏，可暂停）→ 练完填练习记录；设置；更多里是导出、编辑、方案库、录报数声。
 // 界面照设计画布"养夏跟练界面设计"（v4 阶段 8b）。手机导航在底部，平板在顶部，电脑在左边；跟练页盖住整个屏幕。
 import {
-  breathFloor, buildTimeline, courseClips, DEFAULT_SETTINGS, mergeSettings, normalizeSettings, setsDoneFromPlayed, settingsOf, validateCourse,
+  breathFloor, buildTimeline, courseClips, DEFAULT_SETTINGS, mergeSettings, normalizeSettings, requiresEquipmentCheck, setsDoneFromPlayed, settingsOf, validateCourse,
   type Course, type Issue, type MotionClip, type PlaybackSettings, type Timeline, type TimelineEvent,
 } from "@yangxia/course-core";
 import { notices } from "virtual:yangxia-figures";
@@ -36,10 +36,6 @@ import { Today } from "./Today.tsx";
 type View = "today" | "settings" | "more";
 const READY_TEXT = "点\"开始跟练\"，或导出音频、字幕、视频";
 const EQUIPMENT_WARNING = "这节课需要每次核对器材和场地。请在新版安卓端选课，离线编排器不能播放或导出。";
-function requiresEquipmentCheck(course: Course): boolean {
-  return course.source.variant === "low-bar" || course.source.variant?.startsWith("swap-") || course.blocks.some(b =>
-    b.items.some(it => it.exercise === "a13-bar-row" || it.exercise === "low-bar-row"));
-}
 /** 普通编排器的标题（课程包打开时换成课程名） */
 const PLAIN_TITLE = typeof document !== "undefined" ? document.title : "养夏 · 跟练编排器";
 const DAY_CHANGED = "设备日期已变，本次已结束。请按实际情况记录，下一次先核对当天状态和陪护。";

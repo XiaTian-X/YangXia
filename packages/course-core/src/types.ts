@@ -31,7 +31,7 @@ export interface CourseItem {
   quote: string[];
   /** 动作示意动图的片段号（course export 写，这一级有合适的动图才有；手写课程不用）。 */
   figure?: string;
-  /** 要领卡（阶段 9 培训期，course export 照模板 plans.json 的 cues 写；手写课程不用）。讲解文字不进 voice。 */
+  /** 培训或器材替代的要领卡，按模板 plans.json 的 cues 导出。讲解文字不进 voice。 */
   cues?: CourseCues;
 }
 
@@ -190,6 +190,8 @@ export interface PlaybackSettings {
 }
 
 export interface Issue {
+  /** 需要回看某个实际训练周时，用开始日期区分重练。 */
+  reviewStart?: string;
   level: "error" | "warning";
   path: string;
   message: string;

@@ -3,8 +3,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadTemplates, templatesDir } from "../src/node.ts";
+import { gymSlotSwap } from "../src/day.ts";
 import { dayRows, exportCourse, figureFor, NO_TEMPO_REASON, stableParam } from "../src/plan.ts";
-import { checkParts, expectsCourse, outputErrors, directEntry, reducedFirstRound, sweepCases, type SweepCase, type SweepSource } from "./sweep.ts";
+import { checkParts, expectedSlotSwaps, expectsCourse, outputErrors, directEntry, reducedFirstRound, sweepCases, type SweepCase, type SweepSource } from "./sweep.ts";
 
 const t = (await templatesDir()) ? await loadTemplates() : null;
 // 分层：日常只跑下面这些（全部情形导出，每个选项、每个可用级过一次课程检查）；
@@ -78,8 +79,10 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用
       const p = src.plans.products[c.product];
       const rows = dayRows(p, src.rules, profile, c.type, week, day);
       const variants = src.rules.readiness?.byProduct[c.product]?.variants ?? [];
+      const slots = expectedSlotSwaps(c);
+      for (const id of slots) if (!variants.some(v => v.id === id && v.kind === "swap")) failures.push(c.key + " 缺 " + id);
       for (const v of variants.filter(v => v.kind === "bar" || v.kind === "swap")) {
-        const required = v.kind === "swap"
+        const required = gymSlotSwap(v.id) ? slots.includes(v.id) : v.kind === "swap"
           ? day === v.day && rows.some(r => r.moves.includes(v.from!)) &&
             dayRows(p, src.rules, profile, c.type, week, v.toDay!).some(r => r.moves.includes(v.to!))
           : p.age === "a13" ? rows.some(r => r.moves.includes("a13-bar-row")) : day === "C" && c.type !== "减量";
@@ -167,6 +170,10 @@ describe.skipIf(!t?.plans || !t?.rules || !t?.motions)("真模板：动作示意
     for (const [name, p] of Object.entries(plans.products)) {
       for (const bar of rules.readiness?.byProduct[name]?.bars ?? []) {
         see(name, bar.move, bar.move, null, null, { condition: null });
+      }
+      for (const v of rules.readiness?.byProduct[name]?.variants ?? []) {
+        const slot = gymSlotSwap(v.id);
+        if (slot) see(name, slot.to, slot.to, null, null, { condition: null });
       }
       for (const r of p.rows) {
         if (!r.export.ok) continue;

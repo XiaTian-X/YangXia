@@ -279,7 +279,7 @@ class YangXiaApiClient(
     ): String = withContext(Dispatchers.IO) {
         val url = buildUrl(serverUrl, pathSegments, query)
         // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
-        val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "3")
+        val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "4")
         if (!token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
         }

@@ -93,7 +93,10 @@ internal fun FieldQuestions(questions: List<String>, state: FieldChecks, isBar: 
             return
         }
     }
-    Text("换地方要重新核对。有一项不确定就不用这一版。")
+    Text("只有能答“是”才点选，再点可取消。有一项不符合或不确定就不用这一版。换地方要重新核对。")
+    if (!isBar) TextButton(onClick = { state.clear() }, modifier = Modifier.testTag("gear-clear")) {
+        Text("换场地，重新核对")
+    }
     for ((i,q) in questions.withIndex()) {
         FilterChip(state.has(q), { state.answer(q,!state.has(q)) },
             label = { Text((if (state.has(q)) "已核对 · " else "") + q, modifier = Modifier.padding(vertical=6.dp)) },

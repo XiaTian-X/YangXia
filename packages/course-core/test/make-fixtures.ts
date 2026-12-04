@@ -3,6 +3,7 @@
 // 保留各份训练单和规则，正文只摘风险告知章节及课程核对所需的原文。
 // 动图只留 MOTION_CLIPS 这几段，模板不在时测试和 e2e 使用。
 import { safetySection } from "../src/consent.ts";
+import { GYM_SLOT_SWAPS } from "../src/day.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadTemplates, requirePlans } from "../src/node.ts";
@@ -80,13 +81,17 @@ for (const { name, phase } of m.products as (typeof m.products[number] & { phase
 mkdirSync(join(FIX, "data"), { recursive: true });
 writeFileSync(join(FIX, "data", "plans.json"), JSON.stringify(plans) + "\n");
 writeFileSync(join(FIX, "data", "rules.json"), JSON.stringify(rules, null, 1) + "\n");
-const MOTION_CLIPS = ["squat", "plank", "gym-farmer-walk"];
+const MOTION_CLIPS = ["squat", "plank", "gym-farmer-walk", ...Object.values(GYM_SLOT_SWAPS).map(s => s.to)];
 if (!t.motions) {
   throw new Error(existsSync(join(t.dir, "dist", "data", "motions.json"))
     ? "模板的 dist/data/motions.json 读不出（格式不认识或文件坏了）：先更新模板仓库，再运行 python3 tpl.py all"
     : "模板没有 dist/data/motions.json：先在模板仓库运行 python3 tpl.py all");
 }
-const motionRows = MOTION_CLIPS.map((id) => `${JSON.stringify(id)}:${JSON.stringify(t.motions!.clips[id])}`);
+const motionRows = MOTION_CLIPS.map((id) => {
+  const clip = t.motions!.clips[id];
+  if (!clip) throw new Error("模板缺少样例动图：" + id);
+  return `${JSON.stringify(id)}:${JSON.stringify(clip)}`;
+});
 writeFileSync(join(FIX, "data", "motions.json"),
   `{"format":${JSON.stringify(t.motions.format)},"version":${JSON.stringify(t.motions.version)},"clips":{\n${motionRows.join(",\n")}\n}}\n`);
 console.log(`manifest：${manifest.products.length} 份成品、${manifest.exercises.length} 个动作，模板版本 ${m.version}`);

@@ -540,7 +540,7 @@ class YangXiaRepository(context: Context) {
             val previous = days.ticket(id)?.takeIf { it.owner == owner }?.let { dayJson.decodeFromString<DayEvent>(it.event) }
             val ticket = previous?.takeIf { it.date == now.date && it.courseRecordId == course.courseRecordId }
             val checkView = if (ticket == null) now else now.copy(state = now.state.copy(starts = now.state.starts.filterNot { it.id == ticket.id }))
-            val envelope = checkEnvelope(course, rows)
+            val envelope = checkEnvelope(course, rows, now.spec)
             val candidate = dayRules.openEvent(checkView, course, envelope, answers)
             answers.checkSite(envelope, now)
             if (ticket != null) {
@@ -570,7 +570,7 @@ class YangXiaRepository(context: Context) {
             check(pending == null || pending.offline) { report.lastError ?: "先同步待传记录，再开练" }
             val view = checkedDay(id, creds)
             check(view.identity == answers.identity && view.canPlay(course, event.id)) { "今天的限制已变化，请刷新核对" }
-            val envelope = checkEnvelope(course, db.courseDao().listByProfile(id))
+            val envelope = checkEnvelope(course, db.courseDao().listByProfile(id), view.spec)
             val ticket = days.ticket(id)
             check(ticket != null && ticket.owner == owner && ticket.event == event.wire().toString()) { "请重新核对今天的安排" }
             val changed = "页面或档案已切换，请回到原档案重新核对"
@@ -590,10 +590,12 @@ class YangXiaRepository(context: Context) {
     }
 
     /** 前台播放服务在开播、恢复和限制更新时复核，包含通知栏上的恢复入口。 */
-    suspend fun stillPlayable(id: String, courseId: String, hash: String, startId: String): Boolean = stateLock.withLock {
+    suspend fun stillPlayable(id: String, courseId: String, hash: String, startId: String, gear: List<String> = emptyList()): Boolean = stateLock.withLock {
         val creds = tokenStore.loadCredentials() ?: return@withLock false
         val c = db.courseDao().getByRecordId(courseId) ?: return@withLock false
-        c.profileId == id && c.status == "active" && c.snapshotHash == hash && checkedDay(id, creds).canPlay(c, startId)
+        if (c.profileId != id || c.status != "active" || c.snapshotHash != hash) return@withLock false
+        val view = checkedDay(id, creds)
+        view.canPlay(c, startId) && (c.variant !in gymSwaps || view.currentGymChecks(c, db.courseDao().listByProfile(id), gear))
     }
 
     /** 在手机上确认一条；记下这台手机看过这一版。 */
@@ -718,7 +720,7 @@ class YangXiaRepository(context: Context) {
             runCatching { fetchConsents(resolvedPid, false, request, creds) }
         }
         val conflictMsg = prof.conflict?.get("message")?.jsonPrimitive?.content
-            ?: if (prof.hasConflict) "检测到迟到不适记录或规则冲突，请前往网页端复盘处理" else null
+            ?: if (prof.hasConflict) "请先同步所有设备，到网页复盘核对。处理前暂停发课。" else null
 
         val cachedProfile = CachedProfileEntity(
             profileId = resolvedPid,

@@ -459,7 +459,7 @@ function evaluateDraft(bundle: ProfileBundle, templates: TemplateBundle, ctx: As
   if (d.switchAssessment && templates.plans && templates.rules) {
     const shape = validateProgressShape(bundle.profile);
     const prior = shape.length ? shape : checkProgressLog(bundle.profile, templates.plans, templates.rules,
-      bundle.sessions, bundle.reviewData, ctx.now, bundle.assessments, ctx.timeZone, bundle.dayEvents);
+      bundle.sessions, bundle.reviewData, ctx.now, bundle.assessments, ctx.timeZone, bundle.dayEvents, bundle.publishedProgress);
     // 当前范围是目标条件下的限制，旧进度不会带入。新段的有效范围已由上方整档核对。
     errors.push(...errorsOf(prior).filter(i => i.code !== "PROGRESS_RANGE"));
   }

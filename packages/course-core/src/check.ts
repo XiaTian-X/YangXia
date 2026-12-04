@@ -9,6 +9,7 @@
 //   安全筛查有"是"而医生没同意、或 65 岁以上医生没同意，直接拒绝
 import { checkProfileWithTemplates } from "./intake.ts";
 import { boneDoctorEvent } from "./assess.ts";
+import { gymSlotForMove, gymSlotSwap } from "./day.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import { validateProfile } from "./profile.ts";
 import { type Manifest, MANIFEST_FORMAT, productCode } from "./manifest.ts";
@@ -268,7 +269,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   }
   if (course.source.variant) {
     const rule = ctx.rules?.readiness?.byProduct[product.name]?.variants.find(v => v.id === course.source.variant);
-    if (!rule?.evidence.length || !rule.evidence.every(q => text.includes(q))) err("source.variant", "找不到当天调整版的成品原文依据");
+    if (!Array.isArray(rule?.evidence) || !rule.evidence.length || !rule.evidence.every(q => typeof q === "string" && q.trim() && text.includes(q))) err("source.variant", "找不到当天调整版的成品原文依据");
   }
   const week = course.source.week;
   // 由 course export 从训练单导出的课程：按训练单和档案进度逐项核对；原文核对只给起点课程
@@ -293,11 +294,12 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     warn("source.plan", "这份课程不是用 course export 从训练单导出的：用 npm run course -- export 重新导出，不要手写处方", "COURSE_NOT_EXPORTED");
   }
   if (!fromPlan) {
+    if (gymSlotSwap(course.source.variant)) err("source.variant", "专用器材替代须按训练单导出并在手机核对");
     if (course.coaching?.manualStand || course.coaching?.seniorGuide) err("coaching.seniorGuide", "长者陪护要求和坐站起须从训练单导出");
     if (course.coaching?.manualAlternate) err("coaching.manualAlternate", "手动交替卡只给训练单导出的课程");
     course.blocks.forEach((b, bi) => b.items.forEach((it, ii) => {
       if (it.figure !== undefined) err(`blocks[${bi}].items[${ii}].figure`, "手写的课程不能写 figure（动作示意动图只给 course export 导出的课程）");
-      if (it.cues !== undefined) err(`blocks[${bi}].items[${ii}].cues`, "手写的课程不能写 cues（要领卡只给 course export 照模板导出的培训期课程）");
+      if (it.cues !== undefined) err(`blocks[${bi}].items[${ii}].cues`, "手写的课程不能写 cues，要领卡须从模板导出");
     }));
     for (const k of ["training", "breathing", "explain", "part"] as const) {
       if (course.coaching?.[k] !== undefined) err(`coaching.${k}`, `手写的课程不能写 coaching.${k}（培训期的内容只给 course export 照模板导出）`);
@@ -337,6 +339,9 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
         return;
       }
       if (!ex.used.includes(code)) err(`${p}.exercise`, `「${ex.name}」不在成品「${product.name}」里（它用在 ${ex.used.join("、")}）`);
+      const slot = gymSlotForMove(item.exercise);
+      if (slot && gymSlotSwap(course.source.variant) !== slot)
+        err(`${p}.exercise`, "专用器材替代缺少对应版本，不能作为普通动作使用");
       if (item.mode === "alternating" && !fromPlan) err(`${p}.mode`, "交替动作须按训练单导出并核对");
       if (item.exercise === "shoulder-tap") err(`${p}.exercise`, "平板肩点的碰肩停顿未写秒数，不能自动报数");
       if (ex.mode !== (item.mode === "alternating" ? "reps" : item.mode)) err(`${p}.mode`, `「${ex.name}」在动作索引里是${ex.mode === "timed" ? "计时" : "按次计数"}动作`);
@@ -344,7 +349,10 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
       // 从训练单导出的课程，难度级不是起始级时名称是"短名·级名"
       if (![ex.short, ex.name, ...ex.aliases].includes(item.name) && !(fromPlan && item.name.startsWith(`${ex.short}·`))) warn(`${p}.name`, `名称建议用动作索引里的短名「${ex.short}」`);
 
-      const quotes = item.quote.map(plain);
+      // 专用替代的完整处方已随版本逐字核对。一句含多周，第二层只从本周那一小句和共用休息取数。
+      const uses = ex.used_in.filter((u) => u.product === product.name);
+      const quotes = item.quote.flatMap(q => slot && fromPlan && uses.some(u => u.prescription === q)
+        ? q.split("，").filter(part => !weekIssue(part, week)) : [q]).map(plain);
       const weekQ: string[] = [];   // 本周的原文：写着本周（"第 N 周"），或出自"一列一周"表格的本周那一列
       const ownQ: string[] = [];    // 这个动作自己的原文：它在本成品的处方、标题，或写着它的名字
       const own = ownTexts(ex, product.name);
@@ -368,7 +376,6 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
         if (!foreign && (own.texts.some((x) => x.includes(q)) || own.names.some((n) => q.includes(n)))) ownQ.push(q);
       });
       // 成品写明"第 N 周开始做""下一轮才用"的动作，不能提前导出
-      const uses = ex.used_in.filter((u) => u.product === product.name);
       const round = ctx.plans ? roundOf((ctx.profile ?? {}) as Record<string, any>, ctx.plans) : currentSegment((ctx.profile ?? {}) as Record<string, any>)?.n ?? 1;
       if (uses.length && uses.every((u) => (u.from_week ?? 1) > week)) {
         err(`${p}.exercise`, `「${ex.name}」成品写明第 ${Math.min(...uses.map((u) => u.from_week ?? 1))} 周开始做，现在是第 ${week} 周`);

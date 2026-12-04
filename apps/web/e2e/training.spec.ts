@@ -48,6 +48,15 @@ async function review(page: Page, pid: string, week: number, next: "advance" | "
   await api(page, `/api/profiles/${pid}/reviews`, { startDate: rf.start, week, reviewJson, reviewMd: `${DECLARATION}\n\n第 ${week} 周`, next });
 }
 
+async function init(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
+  await page.goto(srv.baseUrl);
+  await page.locator('input[name="setupCode"]').fill(srv.setupCode);
+  await page.locator('input[name="password"]').fill(PASS);
+  await page.locator('input[name="confirmPassword"]').fill(PASS);
+  await page.getByRole("button", { name: "创建管理员并进入" }).click();
+  await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+}
+
 test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部分一次发布整天作废；0 外部请求", async ({ page }) => {
   const srv = await startLiveTestServer();
   const external: string[] = [];
@@ -56,12 +65,7 @@ test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部�
   });
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(srv.baseUrl);
-    await page.locator('input[name="setupCode"]').fill(srv.setupCode);
-    await page.locator('input[name="password"]').fill(PASS);
-    await page.locator('input[name="confirmPassword"]').fill(PASS);
-    await page.getByRole("button", { name: "创建管理员并进入" }).click();
-    await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+    await init(page, srv);
     const f = await api(page, "/api/intake/form", { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" });
     expect(f.form.training).toBeTruthy();
 
@@ -139,6 +143,34 @@ test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部�
     expect(sched.invalidatedCourses.filter((c: Obj) => c.week === 3)).toHaveLength(n);
     expect(await page.locator("main").innerText()).not.toMatch(CLI);
     expect(external).toEqual([]);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("健身房排课预览和发布后都能区分同一天的两种替代", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    const answers = { stage: "18–39 岁", venue: "gym", product: "18-39岁-健身房版" };
+    const { form } = await api(page, "/api/intake/form", answers);
+    const screening = Object.fromEntries(form.screening.items.map((x: string) => [x, "否"]));
+    await createByApi(page, api, "/api/profiles/from-intake", {
+      input: { answers: { ...answers, conditions: { 高血压: false }, screening }, startDate: day(0),
+        timezone: "Asia/Shanghai", wake: "07:00", code: "健身甲", birth: "1995-05", body: "不记", choices: [] },
+      initialAssessment: { date: day(0), kind: "入门", base: 2, tests: [] }, trainingChoice: false,
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "排课中心" }).click();
+    for (const [d, label] of [["B", "上斜哑铃卧推换哑铃平板卧推"], ["C", "坐姿划船换龙门架低位划船"]]) {
+      await page.locator(".day-card").filter({ hasText: d + " 日" }).click();
+      await expect(page.getByText(/一并发布.*现场核对/)).toContainText(label);
+      await page.getByRole("button", { name: "发布第 1 周 " + d + " 日课程" }).click();
+      const card = page.locator(".card-soft").filter({ has: page.getByText("第 1 周 · " + d + " 日 · " + label, { exact: true }) });
+      await expect(card).toContainText("每次练之前确认");
+      await expect(card).toContainText("承重");
+    }
+    await expect(page.getByText("第 1 周 · C 日 · 坐姿划船换支撑划船", { exact: true })).toBeVisible();
   } finally {
     await srv.close();
   }

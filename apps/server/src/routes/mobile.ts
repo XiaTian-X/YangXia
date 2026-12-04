@@ -1,10 +1,10 @@
 // 移动端同步专用端点（同时支持账号登录态与扫码绑定 mobile_bound 严格白名单）。
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
+import { buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../auth/permissions.ts";
-import { requireClientVersion } from "../auth/client-version.ts";
+import { requireClientVersion, supportsGymSwaps } from "../auth/client-version.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
@@ -84,6 +84,23 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
     } : null,
     activeCourseRecordIds: readiness ? activeCourseRows.filter(r => r.batch_id).map(r => r.id).sort() : [],
   };
+}
+
+// 协议 3 会拒绝包含陌生版本的整份当天规则，包括还没有发布替代课的档案。
+function needsUpgrade(c: Context, spec: ReturnType<typeof readinessFor>) {
+  return !supportsGymSwaps(c) && !!spec?.variants.some(v => gymSlotSwap(v.id));
+}
+
+function requireReadable(c: Context, spec: ReturnType<typeof readinessFor>) {
+  if (needsUpgrade(c, spec)) {
+    throw new AppError(426, "UPGRADE_REQUIRED", "请安装支持健身房逐项器材核对的新版养夏，再联网取课。待传记录仍可同步。");
+  }
+}
+
+function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string) {
+  const snapshot = daySnapshot(ctx, actor, id);
+  // 旧端仍需当天限制和版本才能确认补传并出队。不给新规则，也不保留旧缓存的开练资格。
+  return needsUpgrade(c, snapshot.readiness) ? { ...snapshot, readiness: null, activeCourseRecordIds: [] } : snapshot;
 }
 
 export function registerMobileRoutes(
@@ -196,6 +213,7 @@ export function registerMobileRoutes(
     // 缺确认（或者本人撤回了）：不给课，手机先显示确认页；换了服务商的不停课，只提示可以重新确认
     const consent = mobileConsent(db, ctx.templates.current(), actor, meta);
     const daily = daySnapshot(ctx, actor, profileId);
+    requireReadable(c, daily.readiness);
     const activeRows = consent.blocked || !daily.readiness
       ? []
       : (db
@@ -279,7 +297,9 @@ export function registerMobileRoutes(
     const meta = assertProfileAccess(db, actor, row.profile_id, "read_basic");
     assertConsent(db, ctx.templates.current(), meta, "出课");
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
-    if (!row.batch_id || !daySnapshot(ctx, actor, row.profile_id).activeCourseRecordIds.includes(id)) {
+    const daily = daySnapshot(ctx, actor, row.profile_id);
+    requireReadable(c, daily.readiness);
+    if (!row.batch_id || !daily.activeCourseRecordIds.includes(id)) {
       throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
     }
     const payload = courseRowToEnvelope(row);
@@ -333,10 +353,14 @@ export function registerMobileRoutes(
     requireClientVersion(c, body.offline);
     const id = resolveTargetProfileId(actor, body.profileId);
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "submit_session");
+    const meta = assertProfileAccess(db, actor, id, "submit_session");
+    if (!body.offline && (body.event as { courseRecordId?: unknown } | null)?.courseRecordId) {
+      const product = currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
+      requireReadable(c, readinessFor(ctx.templates.current(), product));
+    }
     ctx.templates.recheckProfile(db, id, ctx.now());
     const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now());
-    return c.json({ ok: true, ...result, ...daySnapshot(ctx, actor, id) }, result.status === "accepted" ? 201 : 200);
+    return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id) }, result.status === "accepted" ? 201 : 200);
   });
 
   app.post("/api/mobile/sessions", async (c) => {
@@ -378,7 +402,7 @@ export function registerMobileRoutes(
     // 补传和幂等重试都要带回此刻可保留的课程行。原记录的 staleCourse 只代表首次入库时的状态。
     // 正常写入已在事务内复核。重复请求也要按今天的规则检查一次。
     if (res.status === "duplicate") ctx.templates.recheckProfile(db, profileId, ctx.now());
-    return c.json({ ok: true, ...res, ...daySnapshot(ctx, actor, profileId) }, res.status === "accepted" ? 201 : 200);
+    return c.json({ ok: true, ...res, ...uploadReceipt(c, ctx, actor, profileId) }, res.status === "accepted" ? 201 : 200);
   });
 
   app.patch("/api/mobile/playback", async (c) => {

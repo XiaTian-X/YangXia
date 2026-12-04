@@ -7,7 +7,7 @@ const sample = (): Course => JSON.parse(readFileSync(new URL("../../../contracts
 
 test("器材专属课程和旧低杠动作只在能现场核对的手机上开练", async ({ page }) => {
   await page.goto(APP);
-  for (const [id, variant] of [["a13-bar-row"], ["low-bar-row"], ["squat", "low-bar"], ["squat", "swap-row"]]) {
+  for (const [id, variant] of [["a13-bar-row"], ["low-bar-row"], ["gym-flat-press"], ["gym-low-cable-row"], ["squat", "low-bar"], ["squat", "swap-row"]]) {
     const c = sample();
     c.blocks[0].items[0] = { exercise: id, name: "测试", mode: "reps", reps: 2, rest: 60, tempo: { start: "up", up: 1, down: 2 }, quote: ["样例"] };
     if (variant) c.source.variant = variant;

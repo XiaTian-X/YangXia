@@ -4,9 +4,9 @@
 // - 一周里有疼痛、头晕、胸闷，下一周不能往上走，这一周之后的进度也不能往上加；
 // - 进度只能照成品的规则改（找级、升级、加次数、加重各有允许的周和依据），一次只改一样，重放日志要等于档案的 progress。
 import { adverseDays, isVariantSession, weekDaySummary } from "./day-profile.ts";
-import { hasSymptoms, type DayEvent } from "./day.ts";
+import { DAY_FORMAT, hasSymptoms, type DayEvent } from "./day.ts";
 import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
-import { hasTraining, addOnsFromLog, allowedLevels, currentSegment, partLessonKey, planType, type PlansData, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
+import { hasTraining, addOnsFromLog, allowedLevels, currentSegment, dayRows, partLessonKey, planType, type PlansData, type ProductPlan, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
 import { validateGoalReview } from "./goals.ts";
 import type { Manifest } from "./manifest.ts";
 import type { Issue } from "./types.ts";
@@ -354,8 +354,8 @@ export function retainProgressConditions(before: Obj, after: Obj, plans: PlansDa
  * - 练习记录当依据：日期不晚于这条改动，在规定的周里，不是手改过的课程（edited），这个动作练过（setsDone > 0）；
  * - 复盘数据当依据：必须是紧挨着的上一周的复盘，那一周不能有不适。
  */
-export function checkProgressLog(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now = new Date(), assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = []): Issue[] {
-  return replayProgress(profile, plans, rules, sessions, reviewData, now, false, assessments, timeZone, dayEvents).issues;
+export function checkProgressLog(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now = new Date(), assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = [], publishedProgress?: ReadonlyMap<string, number>): Issue[] {
+  return replayProgress(profile, plans, rules, sessions, reviewData, now, false, assessments, timeZone, dayEvents, publishedProgress).issues;
 }
 
 /** 重放到某一天为止的进度（不核对规则），给"档案进度变了，旧课程是按哪一天的进度导出的"用。 */
@@ -364,7 +364,50 @@ export function progressOn(profile: Obj, plans: PlansData, rules: RulesData, dat
   return replayProgress(p, plans, rules, [], {}, now, true, [], timeZone).state;
 }
 
-function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now: Date, quiet = false, assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = []): { issues: Issue[]; state: Obj } {
+/** 第 3 周加重原本不要求指定记录。换过器械时须另有原位普通课做满的依据。
+ * 按实际周起日区分重练。补传只看发生日期，发布日志能证明改动在先的同日课程也排除。 */
+function gymEvidence(args: {
+  e: Obj; index: number; period: SegmentEntry; ss: SegmentEntry[]; p: ProductPlan; profile: Obj; rules: RulesData;
+  sessions: SessionFile[]; dayEvents: DayEvent[]; publishedProgress?: ReadonlyMap<string, number>;
+  sessionDate: (s: SessionFile) => string | null; completedOrdinary: (s: SessionFile) => boolean; evidence?: SessionFile;
+}): Pick<Issue, "message" | "reviewStart"> | undefined {
+  const { e, index, period, ss, p, profile, rules, sessions, dayEvents, publishedProgress, sessionDate, completedOrdinary, evidence } = args;
+  const swaps = rules.readiness?.byProduct[period.product]?.variants.filter(v => v.kind === "swap" && v.from === e.move) ?? [];
+  if (!swaps.length) return;
+  const replaced = (variant?: string) => swaps.some(v => v.id === variant);
+  const beforeChange = (date: string | null, courseId?: string): SegmentEntry | undefined => {
+    if (!date || date > e.date || (date === e.date && courseId && (publishedProgress?.get(courseId) ?? 0) > index)) return;
+    const at = ss[periodIndexForDate(ss, date)];
+    return at?.n === period.n ? at : undefined;
+  };
+  let since = "";
+  const noteSwap = (at?: SegmentEntry) => { if (at && at.start > since) since = at.start; };
+  for (const s of sessions) if (replaced(s.raw.course?.source?.variant)) noteSwap(beforeChange(sessionDate(s), s.courseRecordId));
+  for (const d of dayEvents) {
+    if (d.schema === DAY_FORMAT && d.courseRecordId && replaced(d.variant)) noteSwap(beforeChange(d.date, d.courseRecordId));
+  }
+  if (!since) {
+    if (e.rule === "加重" && evidence && !completedOrdinary(evidence)) return { message: "加重不能引用调整版、半量或未做满原动作的记录" };
+    return;
+  }
+  const eligible = (s: SessionFile) => {
+    const at = beforeChange(sessionDate(s), s.courseRecordId);
+    const src = s.raw.course?.source;
+    if (!at || at.start < since || src?.product !== period.product || src.segment !== at.n || src.week !== at.week ||
+        (src.type ?? "标准") !== at.type || (src.phase ?? "起始") !== (at.phase ?? "起始") || !completedOrdinary(s)) return false;
+    // 旧周、缺日或少组的课可作为实际记录保留，不能只按记录自报的计划组数放行。
+    const rows = dayRows(p, rules, profile, planType(at), at.week, src.day);
+    const item = s.raw.items.find((x: Obj) => x.exercise === e.move);
+    return swaps.some(v => v.day === src.day && rows.some(r => r.order === v.order && r.moves.includes(e.move) &&
+      r.trim.kind === "keep" && r.sets === item?.setsPlanned));
+  };
+  if (!(e.evidence ? evidence && eligible(evidence) : sessions.some(eligible))) {
+    const name = p.cues?.[e.move]?.name ?? e.move;
+    return { reviewStart: since, message: `「${name}」用过器械替代。加量前要有从 ${since} 起该原动作在普通全量课中做满各组的独立记录` };
+  }
+}
+
+function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now: Date, quiet = false, assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = [], publishedProgress?: ReadonlyMap<string, number>): { issues: Issue[]; state: Obj } {
   const tz = resolveTimeZone(timeZone, profile);
   const today = dateInZone(now, tz);
   const tomorrow = addDays(today, 1);
@@ -499,13 +542,17 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (!it || !(it.setsDone > 0)) return "依据的练习记录里这个动作没练（完成 0 组）";
       return null;
     };
+    const completedOrdinary = (s: SessionFile) => {
+      const item = itemOf(s.raw);
+      return !isVariantSession(s) && !s.raw.edited && !s.raw.course?.source?.half &&
+        item?.setsDone > 0 && item.setsDone === item.setsPlanned && !item.skipped;
+    };
     // 练中换成手动引导仍保留原课来源，只有 edited 标记。混合周需有同动作普通课的独立完成记录。
     const ordinaryEvidence = (index: number, rv: Obj) => {
       const records = sessions.filter(s => sessionPeriod(s) === index);
       if (!records.some(s => s.raw.edited || (isVariantSession(s) && hasTraining(s.raw))) && !(rv.minimumTrainings > 0)) return true;
       const needed = rv.moves?.find((x: Obj) => x.move === e.move)?.easyTwice ? 2 : 1;
-      return new Set(records.filter(s => !isVariantSession(s) && !s.raw.edited && !s.raw.course?.source?.half &&
-        itemOf(s.raw)?.setsDone > 0 && itemOf(s.raw).setsDone === itemOf(s.raw).setsPlanned && !itemOf(s.raw).skipped).map(sessionDate)).size >= needed;
+      return new Set(records.filter(completedOrdinary).map(sessionDate)).size >= needed;
     };
     const prevReview = () => {
       if (pi < 1) return { error: "依据要写上一周的复盘数据（evidence 写 复盘/….json），第一周之前没有复盘" };
@@ -615,6 +662,13 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       // 不适：这一段里出现过（稳定期按轮：这 4 周里出现过），或者上一周有，都不往上加
       if (sickBefore()) err(i, `${stable ? "这一轮（4 周）里" : "这一段里"}（或上一周）有疼痛、头晕或胸闷的记录：不加量、不升级（可以降）`);
       else if (stable && carryBlocked(pi)) err(i, "上一轮有过疼痛、头晕或胸闷：这一轮要先有一周没有不适的复盘，才接着往上走");
+      if (p.venue === "gym") {
+        const issue = gymEvidence({
+          e, index: i, period, ss, p, profile, rules, sessions, dayEvents, publishedProgress,
+          sessionDate, completedOrdinary, evidence: sess,
+        });
+        if (issue) out.push({ level: "error", code: "GYM_SWAP_EVIDENCE", path: `progressLog[${i}]`, ...issue });
+      }
       if (holdRound() && (e.rule === "升级" || gymDouble)) err(i, "上一个周期习惯没达标：这个周期的第一轮（头 4 周）不升级、不加量");
       const k = `${e.move}|${e.date}`;
       upOnDate.set(k, (upOnDate.get(k) ?? 0) + 1);

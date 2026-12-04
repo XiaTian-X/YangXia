@@ -1,5 +1,5 @@
 // 给网页、安卓渲染表单用的结构化数据：要问什么、能选什么都从训练单和规则层推出来，
-// 前端只渲染，不自己挑选项（第一轮审查修复方案第二节）。
+// 前端只渲染，不自己挑选项。
 import { bedtimeFor, notCoveredItems, screeningFor } from "./intake.ts";
 import { productCode, type Manifest, type ManifestProduct } from "./manifest.ts";
 import { goalParam, goalRules } from "./goals.ts";

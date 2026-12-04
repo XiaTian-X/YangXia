@@ -136,8 +136,8 @@ fun TodayScreen(
             }
             if (activeProfile?.hasConflict == true) {
                 Banner(
-                    title = "有一条练习记录要先处理",
-                    body = activeProfile.conflictMessage ?: "在网页上的周复盘里处理最近的不适记录；处理之前不发新课。",
+                    title = "请先核对记录和进度",
+                    body = activeProfile.conflictMessage ?: "请先同步所有设备，到网页复盘核对。处理前暂停发课。",
                     bg = YangXiaColors.WarnSoft, fg = YangXiaColors.Warn,
                 )
             }

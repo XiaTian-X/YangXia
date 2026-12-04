@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { loadTemplates, requirePlans } from "../src/node.ts";
 import { exportCourse } from "../src/plan.ts";
-import { checkParts, outputErrors, sweepCases, type SweepCase, type SweepSource } from "./sweep.ts";
+import { checkParts, expectedSlotSwaps, outputErrors, sweepCases, type SweepCase, type SweepSource } from "./sweep.ts";
 
 const FORMAT = "yangxia.export-snapshot/1";
 type Obj = Record<string, unknown>;
@@ -128,10 +128,12 @@ function check(src: SweepSource & { readProduct: (name: string) => string | null
     // 变体与普通导出分列。按成品、段型、周日和两边条件取代表，排除不存在的变体。
     if (c.variant !== "默认") continue;
     const spec = src.rules.readiness?.byProduct[c.product];
+    const required = new Set(expectedSlotSwaps(c));
     for (const v of spec?.variants ?? []) {
       if (v.day && v.day !== c.input.day) continue;
       const variant = exportCourse({ ...c.input, variant: v.id });
       const failures = variant.issues.filter(i => i.level === "error");
+      if (variant.course) required.delete(v.id);
       if (!variant.course && failures.length && failures.every(i => i.path === "variant")) { unsupported++; continue; }
       if (!variant.course && variant.follow.length && !failures.length) { variantText++; continue; }
       const cross = checkParts(c, variant, src.readProduct);
@@ -140,6 +142,7 @@ function check(src: SweepSource & { readProduct: (name: string) => string | null
       }
       variants += cross.count;
     }
+    for (const id of required) bad.push(c.key + " 缺少应有的器材版本 " + id);
   }
   console.log(`导出输入 ${n} 项，有课 ${withCourse} 项（其中拆分 ${split} 项），仅文字 ${textOnly} 项，逐课核对 ${checked} 份，错误 ${bad.length} 项。整档拒绝用例另跑 npm test。`);
   console.log(`当天调整版另核对 ${variants} 份，只有文字 ${variantText} 项，不适用 ${unsupported} 项。`);

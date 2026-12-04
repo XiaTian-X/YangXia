@@ -131,7 +131,9 @@
             "swap-smith",
             "swap-leg",
             "swap-press",
-            "swap-row"
+            "swap-row",
+            "swap-flat",
+            "swap-cable"
           ]
         }
       },
@@ -636,7 +638,7 @@
             "errors",
             "force"
           ],
-          "description": "要领卡（阶段 9 培训期，course export 照模板写；手写课程不用）：做法、要点、常见错误、发力，breath 是定节奏的那条呼吸节奏原文",
+          "description": "培训或器材替代的要领卡，从模板导出做法、要点、常见错误、发力。breath 是定节奏的呼吸原文",
           "properties": {
             "how": {
               "type": "string",
