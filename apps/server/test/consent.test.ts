@@ -1055,6 +1055,8 @@ describe("最低客户端版本（决定 8）", () => {
         expect(await res.json()).toMatchObject({ code: "UPGRADE_REQUIRED", details: { minAndroidVersionCode: 3 } });
       }
     }
+    const oldBuild = await srv.req("/api/mobile/today", { token: dev.token, headers: { "X-YangXia-Course": "" } });
+    expect(oldBuild.status).toBe(426);
     // 旧版扫了真的码：426，码没用掉；登录被 426 也不算失败次数
     const real = (await (await call(admin, `/api/profiles/${p}/pairing-code`, "POST", {})).json()).code;
     const redeem = (client: string) => srv.req("/api/auth/pair", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ code: real }), client });

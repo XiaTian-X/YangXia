@@ -39,7 +39,7 @@ import { checkProgress, checkProgressLog, progressOn, REVIEW_FORMAT, type Sessio
 import { dayContext } from "./day-context.ts";
 import { currentAddOns, addOnIssues, STEP_CONDITION, STEP_HINT } from "./senior.ts";
 import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
-import { followOfPart } from "./split.ts";
+import { cardsOfPart, followOfPart } from "./split.ts";
 import type { Course, Issue } from "./types.ts";
 import { SOURCE_KEYS, validateCourse } from "./validate.ts";
 
@@ -111,6 +111,8 @@ export interface ProfileBundle {
  * - condition：训练单写了"每次练之前确认"的条件（规则层 per_session）；当天和档案记的不一样，照 hint 换做法。
  */
 export type PreSessionCheck =
+  | { kind: "gear"; ask: string; condition: string }
+  | { kind: "level"; ask: string; condition: string; hint: string }
   | { kind: "readiness"; ask: string }
   | { kind: "fall"; ask: string; stop: string }
   | {
@@ -118,6 +120,8 @@ export type PreSessionCheck =
       condition: string;
       ask: string;
       recorded: boolean | null;
+      /** 只看现场回答，不从档案推定。 */
+      requiresYes?: true;
       /** 没确认时按哪一边（保守的一边）。档案记的不是这一边、当天答成这一边：这节课是照不保守的版本排的，当天不能照它练。 */
       conservative: boolean;
       hint: string;
@@ -466,7 +470,7 @@ export function exportProfileCourse(
   const seg = currentSegment(bundle.profile)!;
   const half = input.half === true;
   const ctx = buildAssessContext(bundle, templates, { now });
-  const { sessionsDone, addOns, training } = dayContext(ctx, input.week, input.day);
+  const { sessionsDone, lastRotation, addOns, training } = dayContext(ctx, input.week, input.day);
   const r = exportCourse({
     plans: templates.plans,
     rules: templates.rules,
@@ -475,7 +479,7 @@ export function exportProfileCourse(
     week: input.week,
     day: input.day,
     picks: input.picks,
-    sessionsDone,
+    sessionsDone, lastRotation,
     variant: input.variant,
     half,
     addOns,
@@ -585,13 +589,30 @@ function deliveryInstructions(templates: TemplateBundle, r: ExportResult, course
       stop: `今天和档案记的不一样，这节课是照档案排的：先在网页上的「家庭与档案」把「${c.condition}」改成今天的情况、重新发课，再来练`,
     })),
   ];
+  const source = courses[0].source;
+  const spec = readinessFor(templates, source.product);
+  const option = spec?.variants.find(v => v.id === source.variant);
+  if (r.support) checks.push({
+    kind: "condition", condition: "本次划船支撑", ask: r.support.ask, hint: r.support.hint,
+    recorded: null, conservative: false, requiresYes: true, stop: "现场支撑不合适，不能播放这节课。",
+  });
+  // 同一批次的每一部分重新核对。不得因换了场地或只取后一部分沿用旧回答。
+  if (option?.kind === "bar") {
+    const bar = spec?.bars?.find(b => b.move === option.move && b.kind === "low");
+    for (const ask of bar?.checks ?? []) checks.push({ kind: "gear", condition: "low", ask });
+  } else if (option?.kind === "swap") {
+    checks.push({ kind: "gear", condition: "swap", ask: "这次是原器械被占用，替代器械可安全使用，已核对替代动作的做法和适用条件" });
+  }
   // 拆成几部分的：照成品做的几项照原顺序放进对应的那一部分（和计划单同一个分法），手机上每部分只列自己的
   if (readinessFor(templates, courses[0].source.product)) checks.push({ kind: "readiness", ask: "今天的状态适合这次训练吗" });
+  if (r.support) checkLines.add(r.support.ask + "？" + r.support.hint);
   const notes = r.notes.filter(n => !checkLines.has(n)).map(named);
   return courses.map((_, k) => ({
     follow: (courses.length > 1 ? followOfPart(r.follow, courses, k) : r.follow).map(f => ({ name: named(f.name), reason: named(f.reason) })),
     notes,
-    checks,
+    checks: [...checks, ...cardsOfPart(r.levelCards ?? [], courses, k).map(card => ({
+      kind: "level" as const, ask: card.title, condition: card.key, hint: card.text,
+    }))],
   }));
 }
 

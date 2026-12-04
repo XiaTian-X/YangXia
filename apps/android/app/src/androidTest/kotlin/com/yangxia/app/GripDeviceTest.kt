@@ -57,12 +57,14 @@ class GripDeviceTest {
         val env = DeliveryEnvelopeDto(profileId=id, week=2, day="D", snapshotHash=key, course=c,
             checks=listOf(PreSessionCheckDto(kind="readiness")))
         // 第一个动作已完成一组，第 3 项还没开始。在两拍间通过真实暂停入口换动作。
-        val beats = listOf(0,2).mapIndexed { i,item ->
-            TimelineEventDto(time=i*90.0, state="action", itemIndex=item, cueType="rep",
-                isSetFinalRep=true, phaseGroup="ex-$item-set-1")
+        val count = c.allItems().size
+        val beats = List(count * c.blocks.single().rounds!!) { i ->
+            val item = i % count
+            TimelineEventDto(time=i*90.0, beatDur=0.01, state="action", itemIndex=item, cueType="rep",
+                isSetFinalRep=true, phaseGroup="ex-$item-set-${i / count + 1}")
         }
         val stages = beats.mapIndexed { i,e -> StageDto(e.phaseGroup,"测试",firstEventIdx=i) }
-        val plan = PlayerPlanResultDto(c, PlaybackSettingsDto(), timeline=TimelineDto(beats,stages,120.0), units=c.units())
+        val plan = PlayerPlanResultDto(c, PlaybackSettingsDto(), timeline=TimelineDto(beats,stages,beats.last().time + 30), units=c.units())
         return CachedCourseEntity(key,id,c.id,c.name,1,2,"D",false,key,dayJson.encodeToString(env),
             dayJson.encodeToString(plan),"active",null,"t",batchId="batch",variant=variant)
     }
@@ -98,11 +100,18 @@ class GripDeviceTest {
             val day by vm.dayScreen.collectAsState()
             val busy by vm.busy.collectAsState()
             val state by bus.state.collectAsState()
+            val prompt by vm.gripPrompt.collectAsState()
             YangXiaTheme {
                 when (screen) {
                     AppScreen.TODAY -> TodayScreen(listOf(profile),profile,true,rows,emptyList(),null,busy,null,null,
                         {},{},{},{}, dayActions=DayActions(day,vm.repo.dayRules,vm::saveDay,vm::answerDay,vm::startCourse,{}))
-                    AppScreen.WORKOUT -> WorkoutScreen(state,emptyMap(),emptyMap(),{bus.togglePause(app)},{},{},vm::finishWorkoutEarly)
+                    AppScreen.WORKOUT -> WorkoutScreen(state,emptyMap(),emptyMap(),{bus.togglePause(app)},{},{},vm::finishWorkoutEarly,vm::stopForGrip)
+                    AppScreen.SUMMARY -> SummaryScreen(
+                        profileCode = "样例", course = state.course!!, initialSetsDone = vm.summarySetsDone.value,
+                        busy = busy, endedEarly = state.early, gripText = state.remainingGripText(),
+                        gripPrompt = prompt, onAdvanceGrip = vm::advanceGrip,
+                        onSubmit = { _,_,_,_ -> }, onDiscard = {},
+                    )
                     else -> Unit
                 }
             }
@@ -193,17 +202,43 @@ class GripDeviceTest {
         val paused = bus.state.value
         check(paused.courseRecordId=="d-normal")
         check(paused.remainingGripText().orEmpty().contains("超人式"))
-        check(paused.copy(playedEventIndices=listOf(0,1)).remainingGripText()==null)
+        check(paused.copy(playedEventIndices=paused.plan!!.timeline.events.indices.toList()).remainingGripText()==null)
         rule.onNodeWithText("停播，保留已练部分").performClick()
         rule.waitUntil(8_000) { vm.screen.value==AppScreen.SUMMARY }
         val ended = bus.state.value
         check(ended.early && ended.status==WorkoutPhaseStatus.COMPLETED && ended.playedEventIndices==listOf(0))
         check(ended.remainingGripText().orEmpty().contains("超人式"))
+        rule.waitUntil(5_000) { vm.gripPrompt.value != null }
+        val guide = vm.gripPrompt.value!!.guide
+        check(guide.rounds.size == 3 && guide.rounds[0].first().exercise == "pushup")
+        check(guide.rounds.all { moves -> moves.single { it.exercise == "superman" }.reps == 15 })
+        check(guide.rest == 90)
+        rule.onNodeWithTag("grip-open").performScrollTo().performClick()
+        rule.waitUntil(5_000) { vm.gripPrompt.value?.index == 0 }
+        rule.onNodeWithText("替换划船 → 超人式 · 15 次", substring = true).assertExists()
+        rule.onNodeWithTag("grip-next").performScrollTo().performClick()
+        rule.waitUntil(5_000) { vm.gripPrompt.value?.index == 1 }
+        runBlocking {
+            val day = repo.requireDay(id)
+            val rows = repo.db.courseDao().listByProfile(id)
+            check(gripRemainder(ended.copy(jumped = true),day,rows) == null)
+            check(gripRemainder(ended,day,rows.map { if (it.variant == "grip") it.copy(batchId="other") else it }) == null)
+            check(gripRemainder(ended,day.copy(state=day.state.copy(blocked=true)),rows) == null)
+            val halfRow = ended.copy(elapsedSec=180.001,playedEventIndices=listOf(0,1,2))
+            check(halfRow.finishedBeforeSwitch() == listOf(0,1))
+            val later = checkNotNull(gripRemainder(halfRow,day,rows))
+            check(later.interrupted && later.rounds.first().first().exercise == "glute-bridge")
+            check(later.rounds.first().none { it.exercise == "superman" })
+            repo.db.courseDao().markInvalidated(listOf("d-grip"),"已作废","t2")
+        }
+        rule.waitUntil(5_000) { vm.gripPrompt.value == null }
+        rule.onNodeWithTag("grip-next").assertDoesNotExist()
         rule.runOnIdle { vm.submitSummary(emptyList(),"正好","",emptyMap()) }
         rule.waitUntil(15_000) { vm.screen.value==AppScreen.TODAY && !vm.busy.value }
         runBlocking {
             val saved = repo.db.pendingSessionDao().listAll().single()
             check(saved.startEventId==ended.startEventId && saved.courseRecordId=="d-normal" && saved.completed==false)
+            check(dayJson.parseToJsonElement(saved.sessionJson).jsonObject.getValue("edited").jsonPrimitive.boolean)
             val items = dayJson.parseToJsonElement(saved.sessionJson).jsonObject.getValue("items").jsonArray.map { it.jsonObject }
             check(items.first().getValue("setsDone").jsonPrimitive.int==1)
             val row = items.single { it.getValue("exercise").jsonPrimitive.content=="table-row" }

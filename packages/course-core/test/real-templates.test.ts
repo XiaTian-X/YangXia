@@ -57,7 +57,9 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用
     expect(cases.filter((c) => {
       const p = src.plans.products[c.product];
       if (p.phase === "稳定") return false;
-      if (p.code.endsWith("·gym") && c.type === "减量") return !!c.input.training?.keep;
+      if (p.code.endsWith("·gym") && c.type === "减量") {
+        return !["ABC","DAB","CDA","BCD"][c.input.week - 1].includes(c.input.day);
+      }
       return c.input.week === 1 && c.input.training?.group === "after"
         && (p.age === "a65" || (p.age === "a13" && c.key.includes("|第1轮|")));
     })).toHaveLength(0);
@@ -66,6 +68,27 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用
     }
     const mixed = cases.filter((c) => c.variant === "单独切换骨质疏松");
     expect(new Set(mixed.map((c) => [c.input.profile.conditions.高血压, c.input.profile.conditions.骨质疏松].join()))).toEqual(new Set(["true,false", "false,true"]));
+  });
+
+  it("按当周实际位置核对每个器材版本，不把应有版本的缺失算作不适用", () => {
+    const failures: string[] = [];
+    for (const c of cases) {
+      if (c.variant !== "默认") continue;
+      const { profile, week, day } = c.input;
+      const p = src.plans.products[c.product];
+      const rows = dayRows(p, src.rules, profile, c.type, week, day);
+      const variants = src.rules.readiness?.byProduct[c.product]?.variants ?? [];
+      for (const v of variants.filter(v => v.kind === "bar" || v.kind === "swap")) {
+        const required = v.kind === "swap"
+          ? day === v.day && rows.some(r => r.moves.includes(v.from!)) &&
+            dayRows(p, src.rules, profile, c.type, week, v.toDay!).some(r => r.moves.includes(v.to!))
+          : p.age === "a13" ? rows.some(r => r.moves.includes("a13-bar-row")) : day === "C" && c.type !== "减量";
+        const result = exportCourse({ ...c.input, variant: v.id });
+        const count = result.course?.blocks.flatMap(b => b.items).filter(i => i.exercise === (v.to ?? v.move)).length;
+        if (required ? count !== 1 : result.course !== null) failures.push(c.key + " " + v.id);
+      }
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
   });
 
   it("坐站起加到 12 次的用例确实用到了新上限", () => {
@@ -78,8 +101,17 @@ describe.skipIf(!t?.plans || !t?.rules)("真模板：每个选项、每个可用
 
   it("检查缺课、缺文字和拆分缺失，按周轮换不随同周次数改变", () => {
     const yes = cases.find(expectsCourse)!;
-    const no = cases.find((c) => !expectsCourse(c))!;
+    // 先前只有文字的减量日已可播放。保留一个明确只有文字的训练单，继续检验漏项。
+    const plan = structuredClone(yes.input.plans.products[yes.product]);
+    for (const row of plan.rows) {
+      delete row.alternate;
+      delete row.manualAlternate;
+      row.export = { ok: false, reason: "仅文字测试" };
+    }
+    const no = { ...yes, input: { ...yes.input, plans: { ...yes.input.plans, products: { [yes.product]: plan } } } };
     const empty = exportCourse(no.input);
+    expect(empty.course).toBeNull();
+    expect(outputErrors(no, empty)).toEqual([]);
     expect(outputErrors(yes, empty)).not.toEqual([]);
     expect(outputErrors(no, { ...empty, follow: [] })).not.toEqual([]);
     expect(outputErrors(yes, { ...exportCourse(yes.input), parts: [] })).not.toEqual([]);
@@ -134,6 +166,9 @@ describe.skipIf(!t?.plans || !t?.rules || !t?.motions)("真模板：动作示意
       else if (ex.mode === "reps" ? !(clip.phases?.up && clip.phases?.down) : !(clip.loop || Number.isFinite(clip.hold))) bad.push(`${name} ${id}：片段 ${fig} 计次方式不对`);
     };
     for (const [name, p] of Object.entries(plans.products)) {
+      for (const bar of rules.readiness?.byProduct[name]?.bars ?? []) {
+        see(name, bar.move, bar.move, null, null, { condition: null });
+      }
       for (const r of p.rows) {
         if (!r.export.ok) continue;
         for (const m of r.moves) {

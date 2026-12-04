@@ -85,6 +85,32 @@ class DayFlowDeviceTest {
         Assert.assertNull(repo.db.dayDao().ticket(id))
     }
 
+    @Test fun lowBarRequiresAllCurrentChecksEvenOffline() = runBlocking {
+        setup { error("离线") }
+        server!!.close()
+        val prompts = listOf("承重", "高度", "场地")
+        val old = repo.requireDay(id)
+        val spec = old.spec.copy(variants=listOf(Variant("low-bar","低杠")),bars=listOf(BarRule("low-bar-row","low",prompts,"原文")))
+        repo.db.dayDao().store(old.cache.copy(spec=dayJson.encodeToString(spec)))
+        val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(course.envelopeJson)
+        val updated = env.copy(course=env.course.copy(source=env.course.source.copy(variant="low-bar"),
+            blocks=listOf(CourseBlockDto(items=listOf(CourseItemDto(exercise="low-bar-row"))))),
+            checks=env.checks+prompts.map { PreSessionCheckDto(kind="gear",condition="low",ask=it) })
+        val row = course.copy(variant="low-bar",envelopeJson=dayJson.encodeToString(updated))
+        repo.db.courseDao().upsertAll(listOf(row))
+        val answer = DayAnswers(repo.requireDay(id).identity,safetyChecked=true)
+        for (partial in listOf(emptyList(),prompts.dropLast(1))) {
+            Assert.assertTrue(runCatching { repo.startChecked(row,answer.copy(equipment={partial})) {} }.isFailure)
+            Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        }
+        var started = false
+        repo.startChecked(row,answer.copy(equipment={prompts})) { started = true }
+        Assert.assertTrue(started)
+        val wire = repo.db.dayDao().list(owner).single().event
+        Assert.assertTrue(wire.contains("equipmentChecked"))
+        Assert.assertFalse(wire.contains("承重"))
+    }
+
     @Test fun leavingBeforePlaybackKeepsAcceptedStartForCheckedRetryOnly() = runBlocking {
         var accepted = ""
         setup { req ->

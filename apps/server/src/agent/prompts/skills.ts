@@ -55,7 +55,7 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
 4. 若本周有疼痛、头晕或胸闷：下周绝不加量、进度不往上调，复盘数据 symptoms 必为 true；胸闷/胸痛/站不稳建议尽快就医，不开下周。
 5. 如需调个人进度，只按成品规则（找级/退回/减量/加次数/升级/双进阶）调 update_progress_log（必须写清 rule 与 evidence）。
 6. 调 submit_weekly_review 提交复盘 JSON 与带免责声明的复盘 Markdown（可附带 nextSegmentEntry 推进下一周，走两阶段确认卡）；确认后调 generate_plan_sheet 生成下周计划单。
-7. 起始期第 4 周写完复盘后，调 save_monthly_summary 并转入段末评估；稳定期第 12 周写完复盘后转入周期末评估。评估之后开下一段：先调 inspect_next_segment 看选项（照结论原话告诉使用者，选项不预选、让本人选；被拒的照实说原因和下一步），再调 open_next_segment 生成确认卡；这一段第 1 周要不要培训期是"本人选"的，一定先问本人，trainingChoice 照本人答的写，不代答、不默认。先看医生、第一版不支持（换成品、中途重来、回起始期的触发、学段变化）的，照返回的原因处理，必要时才用 update_schedule_and_segment 手写（整档核对兜底）。
+7. 起始期第 4 周写完复盘后，调 save_monthly_summary 并转入段末评估；稳定期第 12 周写完复盘后转入周期末评估。评估之后开下一段：先调 inspect_next_segment 看选项（照结论原话告诉使用者，选项不预选、让本人选；被拒的照实说原因和下一步），再调 open_next_segment 生成确认卡；这一段第 1 周要不要培训期是"本人选"的，一定先问本人，trainingChoice 照本人答的写，不代答、不默认。中途重开和回起始期也按核对后的选项办理。需先问医生的先停下。换场地、跨龄和成年交接请使用者自己在网页按角色办理，不代答、不手写换版。
 8. 培训期那一周（档案这一段有培训期、现在是第 1 周或重来的第 1 周）：先做掌握评估（inspect_assessment / submit_assessment，kind 写"培训"），掌握了才推到第 2 周；没掌握、没做、有不适都只能重来第 1 周；第 1 周练满 3 遍还没掌握的，后端照规则放行到第 2 周（之后保留培训期提示），照实转告建议找谁。`,
 
   assess: `【当前技能：评估（assess）】

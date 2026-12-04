@@ -520,7 +520,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
 
           <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
 
-          <div class="muted">撤回并删除过的档案，恢复以后会再删一遍；手机上撤回过的照样停着。换一台机器恢复，把数据目录里的 withdrawals.jsonl 一起带过去。</div>
+          <div class="muted">撤回并删除过的档案，恢复以后会再删一遍；手机上撤回过的照样停着。换一台机器恢复，把数据目录里的 withdrawals.jsonl 和 ownership/ 一起带过去。成年交接以前的备份不能覆盖交接后的归属。</div>
           <form class="stack" onSubmit={restoreBackup}>
             <label class="field">
               <span>从加密备份恢复（将覆盖当前数据库，并在失败时自动回滚）</span>

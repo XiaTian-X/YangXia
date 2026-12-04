@@ -134,6 +134,10 @@
             }
           }
         },
+        "annualFrom": {
+          "type": "string", "format": "date",
+          "description": "逾期重筛前的年度复评起算日，须有此日或之后的满一年触发评估"
+        },
         "doctorCleared": {
           "type": "boolean",
           "description": "使用者说医生已经同意开始。65 岁以上必须为 true；其余年龄段有任何一项\"是\"时必须为 true"
@@ -229,6 +233,10 @@
                 }
               }
             }
+          },
+          "screenedOn": {
+            "type": "string", "format": "date",
+            "description": "仅跨年龄段的首周保留当时的筛查日期，供后续重新筛查时核对历史"
           },
           "restart": {
             "type": "string",

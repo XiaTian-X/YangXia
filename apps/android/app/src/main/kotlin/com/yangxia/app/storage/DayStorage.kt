@@ -144,3 +144,11 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         db.execSQL("CREATE TABLE pending_day (id TEXT NOT NULL PRIMARY KEY, profileId TEXT NOT NULL, owner TEXT NOT NULL, event TEXT NOT NULL, createdAt INTEGER NOT NULL, offline INTEGER NOT NULL)")
     }
 }
+
+/** 旧课没有逐次器材检查。只清可播放副本，保留限制、预约、待传内容和作废历史。 */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DELETE FROM cached_courses WHERE status='active'")
+        db.execSQL("UPDATE day_cache SET blocked='升级后请先联网同步，再核对今天的安排'")
+    }
+}

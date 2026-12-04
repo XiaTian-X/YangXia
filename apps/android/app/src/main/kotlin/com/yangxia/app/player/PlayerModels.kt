@@ -32,10 +32,13 @@ data class CourseSourceDto(
 )
 
 @Serializable
+data class AlternateDto(val first: String)
+
+@Serializable
 data class CourseItemDto(
     val exercise: String = "",
     val name: String = "",
-    val mode: String = "reps", // "reps" | "timed"
+    val mode: String = "reps", // "reps" | "timed" | "alternating"
     val sets: Int? = null,
     val reps: Int? = null,
     val duration: Int? = null,
@@ -47,6 +50,7 @@ data class CourseItemDto(
     val quote: List<String> = emptyList(),
     /** 阶段 9：要领卡（做法、要点、常见错误、发力、呼吸原文）。 */
     val cues: CuesDto? = null,
+    val alternate: AlternateDto? = null,
 )
 
 @Serializable
@@ -96,7 +100,14 @@ data class CourseBlockDto(
 )
 
 @Serializable
+data class ManualAlternateDto(
+    val exercise: String, val at: Int, val name: String, val level: Int,
+    val sets: Int, val reps: Int, val rest: Int, val cues: CuesDto, val quote: List<String>,
+)
+
+@Serializable
 data class CoachingDto(
+    val manualAlternate: ManualAlternateDto? = null,
     val floor: String? = null, // "pluck" | null
     val prefs: JsonObject? = null,
     /** 阶段 9：按秒数的动作逐项下限（"pluck"）；培训期的内容；呼吸练习；讲解字速；第几部分。 */
@@ -166,7 +177,7 @@ data class EventViewDto(
     val secLeft: Int? = null,
     val restTotal: Int? = null,
     val count: Int? = null,
-    val side: String? = null, // "左侧" | "右侧" | null
+    val side: String? = null, // 当前侧或交替动作的手腿配对
     val sideSwitch: Boolean = false,
     val done: Boolean = false,
     /** 阶段 9：开头的呼吸练习（这一口吸还是呼、第几次、一共几次、这一口还剩几秒）。 */
@@ -316,6 +327,7 @@ data class PreSessionCheckDto(
     val stop: String? = null,
     val condition: String? = null,
     val recorded: Boolean? = null,
+    val requiresYes: Boolean = false,
     /** 没确认时按哪一边（保守的一边）。档案记的是另一边、当天答成这一边：这节课是照不保守的版本排的，不开练，照 stop 做。 */
     val conservative: Boolean? = null,
     val hint: String? = null,
@@ -323,11 +335,12 @@ data class PreSessionCheckDto(
     /** 这个回答下能不能照这节课练。 */
     fun blocks(answer: Boolean?): Boolean = when (kind) {
         "fall" -> answer == true
-        else -> answer != null && recorded != null && conservative != null && recorded != conservative && answer != recorded
+        else -> if (requiresYes) answer != true else answer != null && recorded != null && conservative != null && recorded != conservative && answer != recorded
     }
 
     /** 每次单独问陪同，回答不写进档案，缺陪同只跳过文字项。 */
     fun conditionHint(): String {
+        if (requiresYes) return hint.orEmpty()
         if (condition == "本次上下台阶陪同") return hint ?: "每次都要家人在旁边，没有就不做上下台阶。"
         val rec = when (recorded) { true -> "是"; false -> "否"; null -> "没确认（按保守版本）" }
         return "档案记的是：$rec。${hint ?: "和档案记的不一样时，照成品原文换做法"}"

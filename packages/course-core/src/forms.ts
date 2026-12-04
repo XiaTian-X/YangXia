@@ -4,7 +4,7 @@ import { bedtimeFor, notCoveredItems, screeningFor } from "./intake.ts";
 import { productCode, type Manifest, type ManifestProduct } from "./manifest.ts";
 import { goalParam, goalRules } from "./goals.ts";
 import { trainingRule, trainingRules, trainingText } from "./training.ts";
-import { stableParam, type PlansData, type RulesData } from "./plan.ts";
+import { mayOmitRow, stableParam, type PlansData, type RulesData } from "./plan.ts";
 import { PROFILE_FORMAT } from "./profile.ts";
 
 /** "按器材选一个"里的一个选项。 */
@@ -49,6 +49,9 @@ export function choiceGroups(plans: PlansData, manifest: Manifest, productName: 
         condition: r.condition ? { name: r.condition.name, value: r.condition.value } : null,
         days: [],
       };
+      if (mayOmitRow(product, r)) {
+        g.options.push({ value: "no-row-support", name: "没有适用的桌子或门框，原课略过该项", exportable: false });
+      }
       groups.set(key, g);
     }
     if (!g.days.includes(r.day)) g.days.push(r.day);

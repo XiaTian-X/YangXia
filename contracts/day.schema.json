@@ -112,7 +112,12 @@
           "lower",
           "minimum-push",
           "minimum-squat",
-          "grip"
+          "grip",
+          "low-bar",
+          "swap-smith",
+          "swap-leg",
+          "swap-press",
+          "swap-row"
         ]
       }
     },
@@ -132,7 +137,12 @@
         "lower",
         "minimum-push",
         "minimum-squat",
-        "grip"
+        "grip",
+        "low-bar",
+        "swap-smith",
+        "swap-leg",
+        "swap-press",
+        "swap-row"
       ]
     },
     "half": {
@@ -145,6 +155,9 @@
     "parts": {
       "type": "integer",
       "minimum": 1
+    },
+    "equipmentChecked": {
+      "const": true
     }
   },
   "dependentRequired": {
@@ -222,6 +235,36 @@
           "variant": {
             "const": ""
           }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "variant"
+        ],
+        "properties": {
+          "variant": {
+            "enum": [
+              "low-bar",
+              "swap-smith",
+              "swap-leg",
+              "swap-press",
+              "swap-row"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "equipmentChecked"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "equipmentChecked"
+          ]
         }
       }
     }

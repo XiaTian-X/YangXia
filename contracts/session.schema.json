@@ -202,7 +202,12 @@
             "lower",
             "minimum-push",
             "minimum-squat",
-            "grip"
+            "grip",
+            "low-bar",
+            "swap-smith",
+            "swap-leg",
+            "swap-press",
+            "swap-row"
           ]
         }
       },

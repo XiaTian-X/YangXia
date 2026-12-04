@@ -44,6 +44,11 @@ export interface RunAgentTurnOptions {
 const activeThreadTurns = new Set<string>();
 const turnAborts = new Map<string, AbortController>();
 
+export function hasActiveProfileTurn(db: DatabaseSync, id: string) {
+  const rows = db.prepare("SELECT id FROM agent_threads WHERE profile_id=?").all(id) as {id:string}[];
+  return rows.some(row=>activeThreadTurns.has(row.id));
+}
+
 /** 中止绑着这份档案、正在生成回复的对话（撤回、删档案时用），返回中止了几个。 */
 export function abortTurnsForProfile(db: DatabaseSync, profileId: string): number {
   const ids = (db.prepare("SELECT id FROM agent_threads WHERE profile_id = ?").all(profileId) as { id: string }[]).map((r) => r.id);

@@ -139,3 +139,74 @@ describe("按适用训练单派生并逐课重算", () => {
     expect(lesson("18-39岁-健身房版", "A", "short").course).toBeNull();
   });
 });
+
+describe("场地只在现场核对，版本不能替代其他限制", () => {
+  it("成人低杠只替换标准 C1，按基础下限，不能借用档案里的重量或难度", () => {
+    const p = {product:adult,choices:["no-row-support"],conditions:{高血压:false},progress:{"table-row":{level:3,reps:15}},
+      segments:[{ n:1,start:date,product:adult,type:"标准",week:3 }]};
+    const course = lesson(adult,"C","low-bar",{profile:p,week:3}).course!;
+    expect(course.blocks[0].items[0]).toMatchObject({exercise:"low-bar-row",figure:"low-bar-row",reps:8,sets:4,rest:90,tempo:{up:1,top:1,down:3}});
+    expect(lesson(adult,"C","",{profile:p}).follow.some(x=>x.name.includes("略过划船"))).toBe(true);
+    for (const patch of [{half:true},{training:{keep:true,group:"training"}},{day:"D"},{variant:"high-bar"}])
+      expect(lesson(adult,"C","low-bar",patch).course).toBeNull();
+    const spec = readinessFor(t,adult)!;
+    expect(decideReadiness(spec,[],"C").variants).toContain("low-bar");
+    expect(decideReadiness(spec,["reluctant"],"C").variants).not.toContain("low-bar");
+    expect(validateDayEvent(start({variant:"low-bar"}))).not.toEqual([]);
+    expect(validateDayEvent(start({variant:"low-bar",equipmentChecked:true}))).toEqual([]);
+    expect(validateDayEvent(start({equipmentChecked:true}))).not.toEqual([]);
+  });
+
+  it.each([1, 3, 5])("成人第 %i 周只引用低杠处方，其他动作保留自身依据", (week) => {
+    const stable = week > 4;
+    const product = stable ? adult + "（稳定期）" : adult;
+    const profile = { product, choices: ["door-row"], segments: [
+      { n: 1, start: date, product, type: stable ? "稳定" : "标准", phase: stable ? "稳定" : "起始", week },
+    ] };
+    const items = (variant: string) => lesson(product, "C", variant, { profile, week }).course!.blocks.flatMap(b => b.items);
+    const [row, ...rest] = items("low-bar");
+    expect(row).toMatchObject({ sets: week === 3 ? 4 : 3, reps: 8, tempo: { down: week === 3 ? 3 : 2 } });
+    expect(row.quote.join("")).toContain("固定低杠反向划船");
+    expect(row.quote.join("")).not.toMatch(/桌下|8–15/);
+    expect(rest.map(i => i.quote)).toEqual(items("").slice(1).map(i => i.quote));
+    expect(readinessFor(t, product)!.bars![0].checks.join("")).toContain("不加背包");
+  });
+
+  it.each([true, false])("家长压桌条件为 %s 时，低杠和门框不再问压桌，桌下仍须确认", present => {
+    const profile = { product: teen, choices: ["door-row"], conditions: { 家长在旁边: present },
+      segments: [{ n: 1, start: date, product: teen, type: "标准", week: 2 }] };
+    for (const variant of ["", "low-bar"]) {
+      const r = lesson(teen, "C", variant, { profile });
+      expect(r.course!.blocks[0].items[0].exercise).toBe(variant ? "a13-bar-row" : "door-row");
+      expect(r.checks!.some(c => c.condition === "家长在旁边")).toBe(false);
+    }
+    profile.choices.unshift("table-row");
+    const c = lesson(teen, "C", "", { profile });
+    expect(c.checks!.some(x => x.condition === "家长在旁边")).toBe(present);
+  });
+
+  it("旧档选择低杠也能退回无杠安排，C5 不重复毛巾；单选低杠仍按青少年条件", () => {
+    const p = {product:teen,choices:["a13-bar-row"],conditions:{家长在旁边:false},segments:[{n:1,start:date,product:teen,type:"标准",week:2}]};
+    const base = lesson(teen,"C","",{profile:p});
+    expect(base.follow.filter(x=>x.name.includes("毛巾"))).toHaveLength(1);
+    expect(base.follow.some(x=>x.name.includes("墙面天使"))).toBe(true);
+    expect(base.course!.blocks.flatMap(b=>b.items).some(x=>x.exercise==="a13-bar-row")).toBe(false);
+    const bar = lesson(teen,"C","low-bar",{profile:p});
+    expect(bar.course!.blocks.flatMap(b=>b.items).some(x=>x.exercise==="a13-bar-row")).toBe(true);
+    expect(bar.follow.some(x=>x.name==="a13-towel-row-seated")).toBe(true);
+    expect(lesson(teen,"A","low-bar",{profile:p}).course).toBeNull();
+  });
+
+  it.each([["A","swap-smith","gym-smith-squat","gym-goblet-squat"],["A","swap-leg","gym-leg-press","gym-goblet-squat"],
+    ["B","swap-press","gym-seated-press","gym-standing-press"],["C","swap-row","gym-seated-row","gym-cs-row"]])(
+    "健身房 %s 日 %s 单独替换，不在其他训练日沿用", (day,variant,from,to)=>{
+      const gym = "18-39岁-健身房版";
+      const r=lesson(gym,day,variant);
+      expect(r.issues.filter(x=>x.level==="error")).toEqual([]);
+      const items=r.course!.blocks.flatMap(b=>b.items);
+      expect(items.filter(x=>x.exercise===to)).toHaveLength(1);
+      expect(items.some(x=>x.exercise===from)).toBe(false);
+      expect(lesson(gym,"D",variant).course).toBeNull();
+      expect(lesson(gym,day,variant,{half:true}).course).toBeNull();
+    });
+});

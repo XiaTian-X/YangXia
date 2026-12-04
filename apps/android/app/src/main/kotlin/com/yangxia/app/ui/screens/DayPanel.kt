@@ -35,6 +35,7 @@ class DayActions(
     val prepare: (CachedCourseEntity) -> Unit = {},
     val offline: Boolean = false,
     val append: (DayView, DayEvent, () -> Unit) -> Unit = { v,e,done -> save(v,e); done() },
+    val freshDay: suspend (String) -> DayView? = { null },
 )
 
 @Composable
@@ -208,6 +209,10 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
     val ready = checked && (extrasChecked || continuation || spec.questions.all { it.safety }) && s.pendingIds.isEmpty()
     val newStop = result.symptoms.any || result.recovery != null || result.medical || fall != null ||
         result.decision in setOf("今天不练","生病停练")
+    if (!newStop) v.afterPractice(rows)?.let {
+        val label = if (s.starts.first().parts > 1) "跟做第 ${s.starts.size} 部分练后整理" else "跟做本次练后整理"
+        StretchGuide(v,it,label,a)
+    }
     if (ready && !hasStop && !newStop) {
         if (rows.isEmpty()) {
             Text("还没有可播放的课。仅文字日也可在这里记录当天状态。")
@@ -280,6 +285,7 @@ private fun CourseChoice(
         LaunchedEffect(c.courseRecordId, c.snapshotHash) { a.prepare(c) }
         val checks = env.checks.filter { it.kind == "condition" }
         val conditions = remember { mutableStateMapOf<Int, Boolean>() }
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { conditions.clear() }
         val ok = checks.withIndex().all { (i,q) -> conditions[i] != null && !q.blocks(conditions[i]) }
         val recovered = answers.recovered == s.recoveries.map { it.id }.toSet()
         val minutes = group.map(::partMinutesOf)
@@ -292,18 +298,26 @@ private fun CourseChoice(
         })
         if (group.size > 1) PartsCard(group, minutes,
             s.done, part - 1, false, false)
+        LevelCards(v, env.checks.filter { it.kind == "level" })
+        val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
+        val field = remember { FieldChecks() }
+        if (gear.isNotEmpty()) FieldQuestions(gear, field, c.variant == "low-bar", v)
+        val proof = field.confirmed(gear)
+        val here = gear.isEmpty() || proof != null
         if (checks.isNotEmpty()) ChecksCard(checks, conditions) { i,value -> conditions[i] = value }
+        ManualAlternatePreview(env.course)
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
         if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
         if (v.spec.gripNotice(env.course) != null)
-            Text("握力累了请先暂停。结束播放后查看本次安排的替换说明，不沿用划船报数。", color = C.WarnInk)
+            Text("握力累了请先暂停。停播后核对剩余整组，能确认时可手动替换。不要沿用划船报数。", color = C.WarnInk)
         Action(when {
+            !here -> "先核对现场器材"
             !ok -> "先核对练前条件"
             !recovered -> "先核对病后恢复要求"
             c.part > 1 -> "接着练第 ${c.part} 部分"
             c.parts > 1 -> "开始第 1 部分"
             else -> "核对完毕，开始跟练"
-        }, !busy && ok && recovered, "day-start") { a.open(c, answers.copy(conditions = conditions.toMap())) }
+        }, !busy && ok && recovered && here, "day-start") { a.open(c, answers.copy(conditions = conditions.toMap(), equipment = proof)) }
     }
 }
 
@@ -342,6 +356,7 @@ private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boo
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)
+            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a) }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)

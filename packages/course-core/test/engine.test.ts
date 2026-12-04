@@ -261,6 +261,19 @@ describe("engine.ts 存储无关核心引擎", () => {
 });
 
 describe("零完成仍保留安全依据", () => {
+  it("按次轮换只接着最近一次实际做过的选择，首周、跳过、手改都不推进", () => {
+    const t = fixtureTemplates();
+    const profile = baseProfile(t.manifest);
+    const row = (day:number, move:string, done:number, edited=false) => ({
+      name:String(day),raw:{startedAt:`2026-11-0${day}T08:00:00Z`,edited,
+        course:{source:{segment:1,day:"A",week:2,picks:move ? {A6A7:move} : {}}},
+        items:[{exercise:move || "plank",setsDone:done}]}
+    });
+    const b:ProfileBundle={profile, sessions:[row(4,"dead-bug",0),row(2,"dead-bug",2),row(1,"",2),row(5,"dead-bug",1,true),row(3,"plank",1)],
+      reviewData:{}, assessments:[], courses:[],docs:[]};
+    expect(dayContext(coreIndex.buildAssessContext(b,t,{now:new Date("2026-11-06")}),2,"A").lastRotation).toEqual({A6A7:"plank"});
+  });
+
   it("全跳过、空清单和零组不算训练，旧记录缺字段沿用原口径", () => {
     const raw = [{ items: [] }, { items: [{ setsDone: 0 }] }, { items: [{ skipped: true }] }, { items: [{ setsDone: 0 }, { setsDone: 1 }] }, { items: [{}] }, {}];
     expect(raw.map(coreIndex.hasTraining)).toEqual([false, false, false, true, true, true]);

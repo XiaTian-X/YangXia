@@ -25,9 +25,6 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   onGoReview?: () => void;
 }) {
   const [kind, setKind] = useState<Kind>(initialKind ?? "入门");
-  const [product, setProduct] = useState<string>("");
-  // 能换成的成品：按没换之前的那份表单记住（换了以后新表单的列表不含它自己，选择框不能跟着变）
-  const [switchList, setSwitchList] = useState<string[]>([]);
   const [form, setForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [values, setValues] = useState<FormValues>({});
@@ -52,7 +49,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     setFormError(null);
     setForm(null);
     try {
-      const q = `kind=${encodeURIComponent(kind)}${product ? `&product=${encodeURIComponent(product)}` : ""}`;
+      const q = `kind=${encodeURIComponent(kind)}`;
       const [f, l, d] = await Promise.all([
         apiRequest<AssessmentFormResponse>(`/api/profiles/${profile.id}/assessments/form?${q}`).catch((e) => { setFormError(formatApiError(e)); return null; }),
         apiRequest<{ assessments: AssessmentListItem[] }>(`/api/profiles/${profile.id}/assessments`),
@@ -62,7 +59,6 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
       setReports(f?.reports ?? []);
       if (f) {
         setForm(f.form);
-        if (!product) setSwitchList(f.form.switchProducts);
       }
       setList(l.assessments ?? []);
       setVersion(f?.version ?? d.version);
@@ -71,19 +67,14 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     }
   };
 
-  // 换档案、换评估种类才清空已填的；触发评估里换了成品，已选的原因、日期这些照留
+  // 切换档案或评估种类后清空原输入
   useEffect(() => {
     setValues({});
     setResult(null);
   }, [profile.id, kind]);
-  // 换了档案：上一份档案选的新成品不带过来
-  useEffect(() => {
-    setProduct("");
-    setSwitchList([]);
-  }, [profile.id]);
   useEffect(() => {
     void load();
-  }, [profile.id, kind, product]);
+  }, [profile.id, kind]);
 
   const missing = form ? missingFields({ ...form, lines: [] }, values) : [];
   const switching = kind === "触发" && Array.isArray(values.reasons) && (values.reasons as string[]).some((r) => r === "跨段" || r === "换场地");
@@ -99,7 +90,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
         setResult(["已关联原评估。请核对其他恢复要求。"]);
         onChanged(); await load(); return;
       }
-      const record = advanced ? JSON.parse(rawJson) : buildAssessmentRecord({ ...form!, lines: [] }, values, date, { switched: !!product });
+      const record = advanced ? JSON.parse(rawJson) : buildAssessmentRecord({ ...form!, lines: [] }, values, date, { switched: false });
       const res = await apiRequest<{ assessment: { conclusion: Record<string, any> } }>(`/api/profiles/${profile.id}/assessments`, {
         method: "POST",
         body: { expectedVersion: version, record: { ...record, dayEventIds: kind === "触发" && selected.length ? selected : undefined } },
@@ -119,13 +110,13 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     <div class="stack" style={{ gap: "18px" }}>
       <div class="page-head">
         <div>
-          <div class="crumb">评估与复盘 · {profile.code} · {product || form?.product || profile.product}</div>
+          <div class="crumb">评估与复盘 · {profile.code} · {form?.product || profile.product}</div>
           <h1>{kind}评估</h1>
         </div>
         <div class="pills" role="tablist" aria-label="评估种类" style={{ background: "var(--surface-2)", padding: "4px", borderRadius: "14px" }}>
           {KINDS.map((k) => (
             <button key={k} type="button" role="tab" aria-selected={k === kind} class="pill" aria-pressed={k === kind}
-              style={{ minHeight: "40px", border: 0 }} onClick={() => { setKind(k); setProduct(""); }}>{k}</button>
+              style={{ minHeight: "40px", border: 0 }} onClick={() => { setKind(k); }}>{k}</button>
           ))}
         </div>
       </div>
@@ -172,15 +163,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
                 哪天做的
                 <input id="as-date" type="date" value={date} onInput={(e) => setDate((e.target as HTMLInputElement).value)} />
               </label>
-              {switching && switchList.length > 0 && (
-                <label class="field2" for="as-prod" style={{ maxWidth: "360px" }}>
-                  换成哪份成品<span class="hint">跨段、换场地：选了以后列出新成品要问、要测的项</span>
-                  <select id="as-prod" value={product} onChange={(e) => setProduct((e.target as HTMLSelectElement).value)}>
-                    <option value="">请选择</option>
-                    {switchList.map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </label>
-              )}
+              {switching && <p class="notice plain">跨年龄段或换场地请用本页上方的“换场地或年龄段”，先核对新成品告知。其他触发原因仍可在这里单独登记。</p>}
             </section>
             {!advanced && (
               <FormRenderer sections={form.sections} values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
@@ -205,7 +188,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
                   {missing.slice(0, 6).map((f) => <li key={f.key}>{f.label}</li>)}
                 </ul>
               )}
-              <button class="btn primary big" disabled={busy || (existing ? !selected.length : !date || (!advanced && missing.length > 0))} onClick={() => void submit()}>
+              <button class="btn primary big" disabled={busy || switching || (existing ? !selected.length : !date || (!advanced && missing.length > 0))} onClick={() => void submit()}>
                 {busy ? "正在提交…" : existing ? "核对后关联已有评估" : "提交，由服务端重算结论"}
               </button>
             </section>

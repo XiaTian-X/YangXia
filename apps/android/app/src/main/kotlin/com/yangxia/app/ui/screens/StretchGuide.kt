@@ -1,0 +1,133 @@
+package com.yangxia.app.ui.screens
+
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.SystemClock
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.yangxia.app.day.*
+import com.yangxia.app.service.RelaxTimerService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+/** 只在前台带练。准备、换侧和原文没有时长的动作都由本人推进。 */
+@Composable
+internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, a: DayActions) {
+    val positions = remember(sequence) { runCatching { sequence.ordered() }.getOrNull() } ?: return
+    val otherTimer by RelaxTimerService.timer.collectAsState()
+    var open by remember(v.identity,sequence) { mutableStateOf(false) }
+    if (otherTimer != null || v.state.cannotRelax) return
+    OutlinedButton({ open = true }, Modifier.testTag("stretch-open")) { Text(label) }
+    if (!open) return
+    // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。
+    val openingState = remember { v.state }
+    var index by remember { mutableIntStateOf(0) }
+    val position = positions[index]
+    val step = position.step
+    val duration = step.seconds
+    var elapsed by remember(index) { mutableLongStateOf(0L) }
+    var running by remember(index) { mutableStateOf(false) }
+    var valid by remember(index) { mutableStateOf(false) }
+    var stopped by remember { mutableStateOf(false) }
+    val finished = duration != null && elapsed >= duration * 1000L
+    val latest by rememberUpdatedState(a)
+    val tone = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC,65) }.getOrNull() }
+    DisposableEffect(tone) { onDispose { tone?.release() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { running = false; valid = false }
+    var resume by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resume++ }
+    suspend fun allowed(): Boolean {
+        val current = try { latest.freshDay(v.profileId) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        return current != null && current.identity == v.identity && current.state == openingState &&
+            !current.state.cannotRelax && current.spec.stretches.values.contains(sequence)
+    }
+    LaunchedEffect(index,running,resume,v.state) {
+        if (stopped) return@LaunchedEffect
+        val base = SystemClock.elapsedRealtime() - elapsed
+        var lastPhase = ""
+        var checked = -1L
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            val end = running && duration != null && now - base >= duration * 1000L
+            if (checked < 0 || now - checked >= 1000 || end) {
+                if (!allowed()) { stopped = true; running = false; valid = false; break }
+                checked = now
+                valid = true
+            }
+            if (running && duration != null) {
+                elapsed = (now - base).coerceAtMost(duration * 1000L)
+                if (end) {
+                    tone?.startTone(ToneGenerator.TONE_PROP_ACK,450)
+                    running = false
+                    break
+                }
+                val phase = step.phase((elapsed / 1000).toInt())
+                if (phase != lastPhase) tone?.startTone(if (phase == "吸气") ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_BEEP2,140)
+                lastPhase = phase
+            }
+            delay(if (running) 100 else 1000)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text(if (stopped) "已停止" else "${index+1} / ${positions.size}  ${position.title}") },
+        text = {
+            val view = LocalView.current
+            DisposableEffect(view,running) {
+                val old = view.keepScreenOn
+                if (running) view.keepScreenOn = true
+                onDispose { view.keepScreenOn = old }
+            }
+            if (stopped) Text("当天状态或档案已变化，请返回重新核对。")
+            else key(index) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("不适就停。回到安全姿势再操作手机。不会自动打卡。")
+                    if (index == 0) sequence.notes.forEach { Text(it) }
+                    Text(step.text, fontWeight = FontWeight.Bold)
+                    step.sideLabel?.let { Text(it) }
+                    Text(step.breathing)
+                    if (duration == null) Text("按原文自行掌握，做完再继续。")
+                    else {
+                        val phase = step.phase((elapsed / 1000).toInt())
+                        if (phase.isNotEmpty()) Text("单声吸气，双声呼气。")
+                        Text(if (finished) "到时间了，慢慢回位" else "${duration - elapsed / 1000} 秒  ${if (running) phase else ""}", fontSize = 24.sp)
+                    }
+                    Text(sequence.source, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            if (!stopped) {
+                if (duration != null && !finished) {
+                    Button({ running = !running }, enabled = valid, modifier = Modifier.testTag("stretch-timer")) {
+                        Text(if (running) "暂停" else if (elapsed > 0) "继续" else "就位后开始")
+                    }
+                } else {
+                    Button({
+                        if (index == positions.lastIndex) open = false else index++
+                    }, enabled = valid, modifier = Modifier.testTag("stretch-next")) {
+                        Text(when {
+                            index == positions.lastIndex -> "结束"
+                            position.side == 1 -> "换侧"
+                            else -> "下一项"
+                        })
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton({ open = false }) { Text(if (stopped) "返回" else "提前结束") } },
+    )
+}

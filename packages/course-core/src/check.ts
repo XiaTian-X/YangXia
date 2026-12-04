@@ -293,6 +293,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     warn("source.plan", "这份课程不是用 course export 从训练单导出的：用 npm run course -- export 重新导出，不要手写处方", "COURSE_NOT_EXPORTED");
   }
   if (!fromPlan) {
+    if (course.coaching?.manualAlternate) err("coaching.manualAlternate", "手动交替卡只给训练单导出的课程");
     course.blocks.forEach((b, bi) => b.items.forEach((it, ii) => {
       if (it.figure !== undefined) err(`blocks[${bi}].items[${ii}].figure`, "手写的课程不能写 figure（动作示意动图只给 course export 导出的课程）");
       if (it.cues !== undefined) err(`blocks[${bi}].items[${ii}].cues`, "手写的课程不能写 cues（要领卡只给 course export 照模板导出的培训期课程）");
@@ -335,7 +336,9 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
         return;
       }
       if (!ex.used.includes(code)) err(`${p}.exercise`, `「${ex.name}」不在成品「${product.name}」里（它用在 ${ex.used.join("、")}）`);
-      if (ex.mode !== item.mode) err(`${p}.mode`, `「${ex.name}」在动作索引里是${ex.mode === "timed" ? "计时" : "按次计数"}动作`);
+      if (item.mode === "alternating" && !fromPlan) err(`${p}.mode`, "交替动作须按训练单导出并核对");
+      if (item.exercise === "shoulder-tap") err(`${p}.exercise`, "平板肩点的碰肩停顿未写秒数，不能自动报数");
+      if (ex.mode !== (item.mode === "alternating" ? "reps" : item.mode)) err(`${p}.mode`, `「${ex.name}」在动作索引里是${ex.mode === "timed" ? "计时" : "按次计数"}动作`);
       if (ex.per_side !== (item.perSide ?? false)) err(`${p}.perSide`, `「${ex.name}」在动作索引里${ex.per_side ? "要" : "不"}分左右侧`);
       // 从训练单导出的课程，难度级不是起始级时名称是"短名·级名"
       if (![ex.short, ex.name, ...ex.aliases].includes(item.name) && !(fromPlan && item.name.startsWith(`${ex.short}·`))) warn(`${p}.name`, `名称建议用动作索引里的短名「${ex.short}」`);
@@ -383,7 +386,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
           textErr(`${p}.sets`, `${sets} 组在本周的原文里找不到出处（组数要摘写着"第 ${week} 周"的原文，或"一列一周"表格里本周那一列）`);
         }
       }
-      if (item.mode === "reps") {
+      if (item.mode !== "timed") {
         const n = numbersBefore(NQ.join(" "), "次");
         const x = timesNumbers(NQ.join(" "));
         x.singles.forEach((v) => n.singles.add(v));
@@ -414,7 +417,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
         const ok = n.singles.has(item.rest) || n.highs.has(item.rest) || marks.has(item.rest);
         if (!ok) textErr(`${p}.rest`, n.lows.has(item.rest) ? `休息 ${item.rest} 秒是区间的下限，休息要取上限` : `休息 ${item.rest} 秒在原文里找不到出处（quote 里要带上写休息时间的原文）`);
       }
-      if (item.mode === "reps" && item.tempo) {
+      if (item.mode !== "timed" && item.tempo) {
         // 呼吸节奏原文里"第 3 周起放慢到 3 秒""下放 3 秒那一级"这类有条件的写法，只有本周的原文写了才算
         const breath = ex.used_in.filter((u) => u.product === product.name).map((u) => u.breathing).join("。");
         const base = tempoSeconds(breath, week);
@@ -434,6 +437,13 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
   const seen = new Set<string>();
   // 上屏的要领卡、呼吸练习原文也跑不带白名单的红线（65 岁以上不出现憋气、屏息；13–17 岁照它的上屏红线）
   const cueTexts = course.blocks.flatMap((b) => b.items).flatMap((it) => (it.cues ? [it.cues.how, it.cues.points, it.cues.errors, it.cues.force, it.cues.breath ?? ""] : []));
+  const manual = course.coaching?.manualAlternate;
+  if (manual) {
+    cueTexts.push(manual.name, ...Object.values(manual.cues), ...manual.quote);
+    if (textLevel) for (const quote of manual.quote) {
+      if (!body.includes(plain(quote))) err("coaching.manualAlternate.quote", `原文在「${product.name}」里找不到：${quote}`);
+    }
+  }
   const texts = [course.name, ...tl.events.flatMap((e) => [e.tag, e.label, e.breathText, e.display, e.srtText ?? ""]), ...cueTexts, course.coaching?.breathing?.text ?? "", course.coaching?.breathing?.posture ?? "",
     ...(course.coaching?.breathing?.reminders ?? []).map((r) => r.text), ...(course.coaching?.explain?.reminders ?? []).map((r) => r.text)];
   for (const s of texts) {

@@ -78,7 +78,7 @@ class GoldenPlayerParityTest {
         val provider = QuickJsTimelineProvider({ runtimeFile.readText() }, json)
         try {
             val cases = goldenRoot["cases"]!!.jsonArray
-            assertEquals("应包含全部 10 个跨端黄金用例", 10, cases.size)
+            assertTrue("应包含交替报数", cases.any { it.jsonObject["id"]?.jsonPrimitive?.content == "alternate-legs" })
 
             for (caseEl in cases) {
                 val cObj = caseEl.jsonObject

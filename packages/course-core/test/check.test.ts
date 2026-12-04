@@ -26,6 +26,11 @@ describe("合格的课程通过（8 份训练成品各一份样例）", () => {
 
 describe("自编处方被拦下", () => {
   const expectError = (c: Course, pattern: RegExp) => expect(run(c).join("\n")).toMatch(pattern);
+  it("改成手写出处不能绕过交替动作核对", () => {
+    const c = okCourse("alternating.json");
+    delete c.source.plan;
+    expectError(c, /交替动作须按训练单导出/);
+  });
   it("原文在成品里找不到", () => {
     const c = A();
     c.blocks[0].items[0].quote[1] = "3 组 × 25 次";

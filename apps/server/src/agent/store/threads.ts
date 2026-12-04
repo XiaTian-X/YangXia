@@ -56,16 +56,16 @@ export function createThread(
 export function listThreads(db: DatabaseSync, userId: string, profileId?: string): ThreadRow[] {
   if (profileId) {
     return db
-      .prepare("SELECT * FROM agent_threads WHERE user_id = ? AND profile_id = ? ORDER BY updated_at DESC LIMIT 50")
+      .prepare("SELECT * FROM agent_threads WHERE sealed=0 AND user_id = ? AND profile_id = ? ORDER BY updated_at DESC LIMIT 50")
       .all(userId, profileId) as unknown as ThreadRow[];
   }
   return db
-    .prepare("SELECT * FROM agent_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50")
+    .prepare("SELECT * FROM agent_threads WHERE sealed=0 AND user_id = ? ORDER BY updated_at DESC LIMIT 50")
     .all(userId) as unknown as ThreadRow[];
 }
 
 export function getOwnedThread(db: DatabaseSync, threadId: string, userId: string): ThreadRow {
-  const row = db.prepare("SELECT * FROM agent_threads WHERE id = ?").get(threadId) as ThreadRow | undefined;
+  const row = db.prepare("SELECT * FROM agent_threads WHERE sealed=0 AND id = ?").get(threadId) as ThreadRow | undefined;
   if (!row) throw new AppError(404, "THREAD_NOT_FOUND", "找不到对应对话");
   if (row.user_id !== userId) throw new AppError(403, "FORBIDDEN", "无权访问其他账号的对话记录");
   return row;

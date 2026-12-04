@@ -189,4 +189,71 @@ class MenuConsentUiDeviceTest {
             }
         }
     }
+
+    @Test
+    fun 换版只签本人_版本冲突清空勾选_下一条交给监护人() = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue("只在独立测试包运行", ctx.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(ctx)
+        var ready = false
+        var server: ConsentFlowDeviceTest.FakeServer? = null
+        try {
+            assumeTrue("测试包应为空", repo.tokenStore.loadCredentials() == null &&
+                repo.db.profileDao().listAll().isEmpty() && repo.db.pendingSessionDao().listAll().isEmpty())
+            ready = true
+            repo.logout()
+            val revision = java.util.concurrent.atomic.AtomicInteger(1)
+            val base = """"profileId":"$id","products":["新成品"]"""
+            val srv = ConsentFlowDeviceTest.FakeServer { r ->
+                val v = revision.get()
+                when {
+                    r.path == "/api/mobile/profiles" -> 200 to """{"profiles":[$profile]}"""
+                    r.path == "/api/mobile/today" -> 200 to """{"profile":$profile,"supported":true,"activeCourses":[],"invalidatedCourses":[]}"""
+                    r.path == "/api/mobile/consents" -> 200 to status(false, false, false)
+                    r.path != "/api/mobile/change-notice" -> 200 to """{"ok":true}"""
+                    r.method == "GET" && !r.query.contains("product=") -> 200 to """{$base,"version":$v}"""
+                    r.method == "GET" -> 200 to """{$base,"version":$v,"product":"新成品","age":"a13",
+                        "need":{"kind":"健康信息","by":"本人","canConfirm":true,
+                        "notice":{"kind":"健康信息","audience":"本人","scope":"训练","version":"H$v","text":"换版正文$v"}}}"""
+                    Json.parseToJsonElement(r.body) != Json.parseToJsonElement(
+                        """{"profileId":"$id","product":"新成品","expectedVersion":$v,"kind":"健康信息","seenVersion":"H$v"}""",
+                    ) -> 400 to """{"code":"BAD_REQUEST","message":"换版请求不符"}"""
+                    revision.getAndIncrement() == 1 -> 409 to """{"code":"CONSENT_CHANGED","message":"换版告知已更新"}"""
+                    else -> 200 to """{$base,"version":3,"product":"新成品","age":"a13",
+                        "need":{"kind":"风险告知","by":"监护人","canConfirm":false}}"""
+                }
+            }
+            server = srv
+            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test"))
+            repo.prefsStore.setActiveProfileId(id)
+            val seen = ConsentLogic.seenKey(id, "训练旧版")
+            repo.prefsStore.markNoticeSeen(seen)
+            repo.prefsStore.finishReminderSetup()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                await("刷新")
+                rule.onNodeWithText("设置").performClick()
+                for (version in 1..2) {
+                    await("换场地或年龄段的告知")
+                    rule.onNodeWithText("换场地或年龄段的告知").performScrollTo().performClick()
+                    await("新成品")
+                    rule.onNodeWithText("新成品").performClick()
+                    await("换版正文$version")
+                    rule.onNodeWithTag("consent-check").assertIsOff().assertIsEnabled().performClick()
+                    rule.onNodeWithTag("consent-ok").performClick()
+                    await(if (version == 1) "换版告知已更新" else "请监护人自己在网页确认，再回来查看。")
+                    rule.onNodeWithTag("consent-ok").assertDoesNotExist()
+                    rule.onNodeWithText("返回设置").performClick()
+                }
+                assertEquals(3, revision.get())
+                assertEquals(setOf(seen), repo.prefsStore.seenNoticesFlow.first())
+            }
+        } finally {
+            try {
+                if (ready) repo.logout()
+            } finally {
+                server?.close()
+                repo.quickJsProvider.close()
+            }
+        }
+    }
 }

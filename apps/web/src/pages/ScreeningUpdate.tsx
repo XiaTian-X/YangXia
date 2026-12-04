@@ -6,8 +6,8 @@ type Screen = { answers: { item: string; answer: Answer }[]; date: string; docto
 type Form = { items: string[]; missing: string[]; version: number; date: string };
 
 // 以题目原文匹配旧答案。新增题没有默认值，核对页面只在告知有效后打开。
-export function ScreeningUpdate({ id, version, screening, onSaved }: {
-  id: string; version: number; screening: Screen; onSaved: () => void;
+export function ScreeningUpdate({ id, version, screening, onSaved, missing }: {
+  id: string; version: number; screening: Screen; missing:boolean; onSaved: () => void;
 }) {
   const [form, setForm] = useState<Form | null>(null);
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
@@ -38,9 +38,10 @@ export function ScreeningUpdate({ id, version, screening, onSaved }: {
     finally { setBusy(false); }
   }
   return <section class="section stack">
-    <h2>请补齐安全筛查</h2>
+    <h2>{missing?"请补齐安全筛查":"重新核对安全筛查"}</h2>
+    {!missing && <p>上次筛查在 {screening.date}。情况变化时请重新核对，超过一年还要在评估与复盘做满一年触发评估。</p>}
     <p>先按身份阅读并确认最新健康信息告知，再逐项核对。旧答案按原题显示。只记是或否，不填写病情细节。原医生同意日期仅作历史依据。仍需医生同意的，请在补筛后另填本次实际日期。</p>
-    {!form ? <button type="button" class="btn" disabled={busy} onClick={open}>打开筛查</button> : <>
+    {!form ? <button type="button" class="btn" disabled={busy} onClick={open}>{missing?"打开筛查":"重新筛查"}</button> : <>
       {form.items.map((item, i) => <fieldset key={item}>
         <legend>{form.missing.includes(item) ? "需补答 · " : ""}{item}</legend>
         {(["是", "否"] as const).map(a => <label key={a} style={{ display: "inline-flex", padding: "10px", gap: "6px" }}>

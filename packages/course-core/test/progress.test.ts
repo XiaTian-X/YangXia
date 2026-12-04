@@ -230,12 +230,14 @@ describe("个人进度：升级（达标、允许的周、紧挨着的上一周�
     // 臀桥是"3 组 × 20 次"，次数就是上限
     expect(run(BW, [1, 2, 3, 4], [lvUp("2026-11-30", 3)], { "glute-bridge": { level: 2, reps: 20 } }, { reviews: easy(3) })).toBe("");
   });
-  it("同一周只有调整版不能加量，另有该动作普通课的独立依据才放行", () => {
+  it.each(["当天调整版", "练中停播手动替换"])("同一周只有%s不能加量，另有该动作普通课的独立依据才放行", kind => {
     const adjusted = session("2026-11-24", [{ exercise: "glute-bridge" }]);
-    adjusted.raw.course.source.variant = "short";
+    if (kind === "当天调整版") adjusted.raw.course.source.variant = "short";
+    else adjusted.raw.edited = true;
     const change = (sessions: typeof adjusted[]) => run(BW, [1, 2, 3, 4], [lvUp("2026-11-30", 3)], { "glute-bridge": { level: 2, reps: 20 } }, { reviews: easy(3), sessions });
     expect(change([adjusted])).toMatch(/普通课/);
     expect(change([adjusted, session("2026-11-25", [{ exercise: "pushup" }])])).toMatch(/普通课/);
+    expect(change([adjusted, session("2026-11-26", [{ exercise: "glute-bridge", setsDone: 2 }])])).toMatch(/普通课/);
     expect(change([adjusted, session("2026-11-26", [{ exercise: "glute-bridge" }])])).toBe("");
   });
   it("放行：俯卧撑 8–15 次，档案次数还没加到 15，上一周复盘每组都做到上限就能升（18–39 岁第 4 周的正常路径）", () => {

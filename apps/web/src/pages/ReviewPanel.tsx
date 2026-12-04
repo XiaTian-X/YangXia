@@ -3,7 +3,7 @@
 // 个人进度照核心 progressForm 选动作、规则、依据，写入后服务端重放核对，不合规则的拒。
 import { DayPanel } from "./DayPanel.tsx";
 import { advanceBlockedBy, buildReviewRecord, partialMoveFields, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -27,7 +27,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   const [values, setValues] = useState<FormValues>({});
   const [selfSymptoms, setSelfSymptoms] = useState<"" | "有" | "没有">("");
   const [md, setMd] = useState(`${DECLARATION_TEXT}\n\n`);
-  const [next, setNext] = useState<NextChoice | "">("");
+  const [next, setNext] = useState<NextChoice | "save" | "">("");
   const [version, setVersion] = useState<number | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -50,12 +50,19 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   const symptoms = !!form?.symptomsLocked || selfSymptoms === "有";
   const noAdvance = symptoms || eventSym;
 
+  const [reviewVersion,setReviewVersion] = useState<number>();
+  const request=useRef(0);
   const loadForm = async (sym: boolean) => {
+    const token=++request.current;
+    setReviewVersion(undefined);
     try {
       const r = await apiRequest<ReviewFormResponse>(`/api/profiles/${profile.id}/reviews/form`, { method: "POST", body: { symptoms: sym } });
+      if (token!==request.current) return;
+      setReviewVersion(r.version);
       setForm(r.form);
       setFormError(null);
     } catch (e) {
+      if(token!==request.current) return;
       setForm(null);
       setFormError(formatApiError(e));
     }
@@ -93,7 +100,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
     // 动作表现填了一部分的：每组都做到上限、最后一组余力都要补上，不然这个动作不记
     ...(form ? partialMoveFields(form, values) : []),
   ];
-  const ready = !!form && !!next && (form.symptomsLocked || selfSymptoms !== "") && missing.length === 0 && typeof trainings === "number" && trainings >= form.minTrainings;
+  const ready = reviewVersion!==undefined && !!form && !!next && (form.symptomsLocked || selfSymptoms !== "") && missing.length === 0 && typeof trainings === "number" && trainings >= form.minTrainings;
 
   const save = async () => {
     if (!form || !next) return;
@@ -102,12 +109,11 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
     setNotice(null);
     try {
       const reviewJson = buildReviewRecord(form, { ...values, trainings, symptoms });
-      const d = await apiRequest<{ version: number }>(`/api/profiles/${profile.id}`);
       const res = await apiRequest<{ goalReverted?: string | null }>(`/api/profiles/${profile.id}/reviews`, {
         method: "POST",
-        body: { expectedVersion: d.version, startDate: form.start, week: form.week, reviewJson, reviewMd: md, next },
+        body: { expectedVersion: reviewVersion, startDate: form.start, week: form.week, reviewJson, reviewMd: md, next: next === "save" ? undefined : next },
       });
-      const done = next === "advance" ? `已保存第 ${form.week} 周复盘，推到第 ${form.week + 1} 周。到"排课中心"发布这一周的课程。`
+      const done = next === "save" ? "已保存复盘，未推进周次。请继续完成换版或重开所需的评估。" : next === "advance" ? `已保存第 ${form.week} 周复盘，推到第 ${form.week + 1} 周。到"排课中心"发布这一周的课程。`
         : next === "repeat" ? `已保存第 ${form.week} 周复盘，第 ${form.week} 周重来一次。到"排课中心"重新发布课程。`
         : `已保存第 ${form.week} 周复盘。接着做${form.phase === "稳定" ? "周期末" : "段末"}评估。`;
       setNotice(res.goalReverted ? `${done}\n${res.goalReverted}` : done);
@@ -147,6 +153,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
       setTo("");
       setEvidence("");
       onChanged();
+      await loadForm(selfSymptoms==="有" || eventSym);
       await loadProgress();
     } catch (e) {
       setPError(formatApiError(e));
@@ -204,7 +211,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
                     {s.symptoms.length ? s.symptoms.map((x) => <span key={x} class="tag danger">{x}</span>) : <span class="tag ok">无不适</span>}
                     {s.feeling && <span class="tag">整体：{s.feeling}</span>}
                     {s.half && <span class="tag warn">半量课</span>}
-                    {s.edited && <span class="tag warn">手改过的课</span>}
+                    {s.edited && <span class="tag warn">已调整，不作加量依据</span>}
                   </span>
                 </div>
                 <div class="items">
@@ -263,7 +270,10 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
               </div>
             )}
             <div class="next-opts" role="group" aria-label="下一周怎么走">
-              {form.next.map((o) => (
+              <button type="button" class="next-opt" aria-pressed={next === "save"} onClick={() => setNext("save")}>
+                <span class="t">暂不安排下一周</span><span class="s">先记本周复盘，再决定换版、重开或下一周安排</span>
+              </button>
+              {!profile.adultPending && form.next.map((o) => (
                 <button key={o.value} type="button" class="next-opt" aria-pressed={next === o.value} disabled={!o.allowed || (o.value === "advance" && noAdvance)}
                   onClick={() => setNext(o.value)}>
                   <span class="t">{o.label}</span>

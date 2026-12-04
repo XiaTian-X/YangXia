@@ -4,6 +4,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { exportedLabel } from "../live/embedded.ts";
 import type { FigurePlayer } from "../figure/player.ts";
 import { Chevron, Clock, Download, File, Info, Play } from "./icons.tsx";
+import { ManualInstructions } from "./ManualAlternate.tsx";
 
 interface Props {
   course: Course | null;
@@ -33,6 +34,7 @@ const minutes = (s: number) => Math.max(1, Math.round(s / 60));
 function tempoTags(it: CourseItem): { text: string; cls: string }[] {
   if (it.mode === "timed" || !it.tempo) return [{ text: "呼 2 秒", cls: "exhale" }, { text: "吸 2 秒", cls: "inhale" }];
   const t = it.tempo;
+  if (it.mode === "alternating") return [{ text: `伸 ${t.up} 秒 · 呼`, cls: "exhale" }, { text: `收 ${t.down} 秒 · 吸`, cls: "inhale" }];
   const down = { text: `下 ${t.down} 秒 · 吸`, cls: "inhale" };
   const up = { text: `起 ${t.up} 秒 · 呼`, cls: "exhale" };
   const hold = (n?: number) => (n ? [{ text: `停 ${n} 秒`, cls: "" }] : []);
@@ -133,6 +135,8 @@ export function Today(p: Props) {
             </div>
           </section>
 
+          {items.some(({ it }) => it.alternate) && <p class="note">左右交替的动作每次换边，语音报总数，不念左右。开始前先看哪边先做。</p>}
+          {course.coaching?.manualAlternate && <div class="card"><ManualInstructions course={course} /></div>}
           <div class="dock">
             <button class="btn primary big" data-start disabled={p.busy} onClick={p.onStart}><Play size={20} />开始跟练</button>
             <button class="icon-btn big" aria-label="导出视频、音频、字幕" data-open-export onClick={p.onExport}><Download size={22} /></button>

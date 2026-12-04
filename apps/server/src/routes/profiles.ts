@@ -2,14 +2,14 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import {
-  assessmentForm,
+  assessmentForm, ageAt,
   presentAssessmentForm,
   assessRules,
   auditProfileBundle,
   bedtimeFor, bedtimeNote, missingScreening, dateInZone, queryExternalMoves, readinessFor, weekDaySummary,
   choiceGroups,
   currentSegment,
-  dayRows,
+  dayRows, planDays,
   DECLARATION,
   conclusionLines,
   inspectEndSummary,
@@ -48,8 +48,10 @@ import { loadProfileState, type CourseDbRow, type DocumentDbRow } from "../db/bu
 import { AppError } from "../db/lock.ts";
 import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
+import { ChangeDraft, ChangeSubmit, ChangeTarget, changeQuestions, changeNotice, confirmChange, changeForm, changePlan } from "../domain/change-plan.ts";
+import { management, managementPatch, ManagementChange } from "../domain/management.ts";
 import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
-import { assertConsent, assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
+import { assertHandoverReview, assertConsent, assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
 import { memberToDelete, withdrawalsPath, withdrawProfile } from "../domain/withdraw.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import {
@@ -85,7 +87,7 @@ const WithdrawSchema = z.object({ code: z.string().min(1).max(40), scopeHash: z.
 
 function withdrawalPreview(ctx: ServerContext, actor: AuthActor, id: string, now: Date): WithdrawPreview {
   const db = ctx.getDb();
-  const meta = assertProfileAccess(db, actor, id, "manage");
+  const meta = assertProfileAccess(db, actor, id, "manage", true);
   const member = meta.member_user_id
     ? db.prepare("SELECT username FROM users WHERE id = ?").get(meta.member_user_id) as { username: string } | undefined
     : undefined;
@@ -101,6 +103,12 @@ function withdrawalPreview(ctx: ServerContext, actor: AuthActor, id: string, now
   // 同名成员或同样台数也可能已经换人、换设备。
   const scopeHash = sha256Hex(JSON.stringify([id, meta.code, meta.owner_user_id, meta.is_managed, meta.member_user_id, devices, visible, meta.version]));
   return { ...visible, scopeHash };
+}
+
+// 已实际升入青少年后，原独立档案只能靠本人绑定的设备补确认。换版前仍不能取课。
+function canPairForChange(ctx: ServerContext, profile: Record<string,any>, timezone: string) {
+  const rules = assessRules(ctx.templates.current().rules);
+  return !!rules && ageAt(profile,dateInZone(ctx.now(),timezone),rules.assess).age === "a13";
 }
 
 const CreateProfileSchema = z.object({
@@ -275,6 +283,13 @@ export function registerProfileRoutes(
     );
     const booleans = Object.fromEntries(Object.entries(recorded).filter(([, v]) => typeof v === "boolean")) as Record<string, boolean>;
     const list = intakeConditions(snap.rules, productCode(mp), { conditions: booleans, screening });
+    const ar=assessRules(snap.rules);
+    if(meta.age==="a18" && ar && ageAt(profile,dateInZone(ctx.now(),meta.timezone),ar.assess).age==="a40") {
+      // 这轮仍用原版，但骨量条件已按实际年龄生效。
+      const source=snap.manifest.products.find(p=>p.age==="a40" && p.venue===mp.venue);
+      const bone=source && intakeConditions(snap.rules,productCode(source),{conditions:booleans,screening}).find(x=>x.name==="骨质疏松");
+      if (bone && !list.some(x=>x.name===bone.name)) list.push(bone);
+    }
     return c.json({ conditions: list.map((x) => ({ ...x, recorded: typeof recorded[x.name] === "boolean" ? (recorded[x.name] as boolean) : null })) });
   });
 
@@ -319,6 +334,9 @@ export function registerProfileRoutes(
         const parsed = JSON.parse(r.profile_json) as Record<string, any>;
         const canManage = canPerformOnProfile(actor, r, "manage");
         const consent = mobileConsent(db, ctx.templates.current(), actor, r);
+        const ar=assessRules(ctx.templates.current().rules);
+        const graduate=canManage && !r.adult_pending && !r.withdraw_requested_at && r.age==="a13" && !parsed.birth && ar &&
+          ageAt(parsed,dateInZone(ctx.now(),r.timezone),ar.assess).graduated && !consent.status.items.some(i=>i.kind==="健康信息" && i.needsHealthUpdate);
         return {
           id: r.id,
           code: r.code,
@@ -333,6 +351,9 @@ export function registerProfileRoutes(
           hasConflict: r.has_conflict === 1,
           conflict: r.conflict_json ? JSON.parse(r.conflict_json) : null,
           canManage,
+          ...(graduate ? {graduateWithoutBirth:true} : {}),
+          ...(r.adult_pending ? { adultPending:true } : {}),
+          ...(r.age === "a06" && canManage ? {canPairForChange:canPairForChange(ctx,parsed,r.timezone)} : {}),
           currentSegment: currentSegment(parsed),
           consentMissing: consent.status.items.filter((i) => i.status !== "齐").length,
           consentBlocked: consent.blocked,
@@ -470,7 +491,7 @@ export function registerProfileRoutes(
     const res = withdrawProfile(db, withdrawalsPath(ctx.config.dataDir), {
       profileId: id, actorUserId: actor.userId, actorSessionId: actor.sessionId, now,
       checkAndAbort() {
-        const meta = assertProfileAccess(db, actor, id, "manage");
+        const meta = assertProfileAccess(db, actor, id, "manage", true);
         if (actor.sessionKind !== "web") throw new AppError(403, "WITHDRAW_ON_WEB", "删除档案要在网页上做。手机上可以先撤回同意、停用");
         if (body.code.trim() !== meta.code) throw new AppError(400, "WITHDRAW_CODE_MISMATCH", "输入的代号和档案的代号不一样，没有删除");
         if (body.scopeHash !== withdrawalPreview(ctx, actor, id, now).scopeHash) {
@@ -497,7 +518,8 @@ export function registerProfileRoutes(
 
   app.get("/api/profiles/:id/day-overview", (c) => {
     const db = ctx.getDb(), id = c.req.param("id"), t = ctx.templates.current();
-    const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
+    const meta = assertProfileAccess(db, c.get("actor"), id, "manage", true);
+    assertHandoverReview(db,t,meta);
     assertNotWithdrawn(meta);
     const { bundle } = loadProfileState(db, id);
     const spec = readinessFor(t, productOf(bundle));
@@ -576,7 +598,7 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     const meta = assertProfileAccess(db, actor, id, "manage");
-    if (meta.age === "a06") {
+    if (meta.age === "a06" && !canPairForChange(ctx,JSON.parse(meta.profile_json),meta.timezone)) {
       throw new AppError(400, "UNSUPPORTED_FOR_MOBILE", "6–12 岁家长版无手机跟练课程，无需生成手机绑定码");
     }
     assertNotWithdrawn(meta);
@@ -618,8 +640,11 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertProfileAccess(db, actor, id, "manage");
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const state = loadProfileState(db, id);
+    const requested = c.req.query("product");
+    if (requested && ctx.templates.current().manifest.products.find(p=>p.name===requested)?.age !== state.meta.age)
+      throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请从换场地或年龄段入口核对新角色告知");
     const form = assessmentForm(state.bundle, ctx.templates.current(), c.req.query("kind") ?? "", {
       product: c.req.query("product") || undefined,
       now: ctx.now(),
@@ -647,7 +672,7 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertProfileAccess(db, actor, id, "manage");
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const state = loadProfileState(db, id);
     const snap = ctx.templates.current();
     const rows = db
@@ -681,7 +706,7 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = SubmitAssessmentSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const res = submitAssessmentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, ...res }, 201);
   });
@@ -690,7 +715,7 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertProfileAccess(db, actor, id, "manage");
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const rows = db
       .prepare("SELECT * FROM reviews WHERE profile_id = ? ORDER BY start_date DESC, week DESC")
       .all(id) as Record<string, unknown>[];
@@ -729,12 +754,12 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertProfileAccess(db, actor, id, "manage");
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const body = ReviewFormSchema.parse(await c.req.json().catch(() => ({})));
     const state = loadProfileState(db, id);
     const form = reviewForm(state.bundle, ctx.templates.current(), { symptoms: body.symptoms, now: ctx.now() });
     if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
-    return c.json({ declaration: DECLARATION, form } satisfies ReviewFormResponse);
+    return c.json({ declaration: DECLARATION, form, version:state.meta.version } satisfies ReviewFormResponse);
   });
 
   // 个人进度：能改哪些动作、哪条规则、依据可选哪几份记录
@@ -765,7 +790,7 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = SubmitReviewSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const res = submitReviewOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, ...res }, 201);
   });
@@ -833,6 +858,69 @@ export function registerProfileRoutes(
     return c.json({ ok: true, ...res }, 201);
   });
 
+  app.get("/api/profiles/:id/change-plan", c => {
+    const actor = c.get("actor"), db = ctx.getDb(), t = ctx.templates.current(), now = ctx.now();
+    const meta = assertProfileAccess(db, actor, c.req.param("id"), "manage", true);
+    const product = c.req.query("product");
+    const result = changeNotice(db,t,actor,meta,now,product);
+    if (product && "need" in result && !result.need) return c.json({...result, questions:changeQuestions(db,t,meta,now,product)});
+    return c.json(result);
+  });
+
+  app.post("/api/profiles/:id/change-plan/confirm", async c => {
+    const data = ChangeTarget.extend({confirmation:ConsentInputSchema}).strict().parse(await c.req.json());
+    const actor = c.get("actor"), db = ctx.getDb(), id = c.req.param("id");
+    assertProfileAccess(db,actor,id,"manage",true);
+    return c.json(confirmChange(db,ctx.templates.current(),actor,id,ctx.now(),data.expectedVersion,data.product,data.confirmation));
+  });
+
+  app.post("/api/profiles/:id/change-plan/form", async c => {
+    const data = ChangeDraft.parse(await c.req.json());
+    const db = ctx.getDb(), id = c.req.param("id");
+    assertProfileAccess(db,c.get("actor"),id,"manage",true);
+    return c.json(changeForm(db,ctx.templates.current(),id,ctx.now(),data));
+  });
+
+  app.post("/api/profiles/:id/change-plan", async c => {
+    const data = ChangeSubmit.parse(await c.req.json());
+    const actor = c.get("actor"), db = ctx.getDb(), id = c.req.param("id");
+    assertProfileAccess(db,actor,id,"manage",true);
+    return c.json(changePlan(db,ctx.templates.current(),actor,id,ctx.now(),data));
+  });
+
+  app.post("/api/profiles/:id/graduate",async c=>{
+    const input=z.object({expectedVersion:z.number().int().positive(),birth:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)}).strict().parse(await c.req.json());
+    const db=ctx.getDb(),t=ctx.templates.current(),now=ctx.now(),actor=c.get("actor"),id=c.req.param("id");
+    assertProfileAccess(db,actor,id,"manage");
+    const result=updateProfileOp(db,t,actor,id,{expectedVersion:input.expectedVersion},now,meta=>{
+      assertConsent(db,t,meta,"收记录");
+      const p=JSON.parse(meta.profile_json),ar=assessRules(t.rules),today=dateInZone(now,meta.timezone);
+      if (!ar || p.birth || p.age!=="a13" || !ageAt(p,today,ar.assess).graduated ||
+          ageAt({...p,birth:input.birth},today,ar.assess).age!=="a13" ||
+          ageAt({birth:input.birth},today,ar.assess).age!=="a13")
+        throw new AppError(422,"GRADUATION_AGE","只用于已毕业仍未满十八岁的档案。成年后先办理交接。");
+      return {birth:input.birth};
+    });
+    return c.json({version:result.version});
+  });
+
+  app.get("/api/profiles/:id/management", c => {
+    const db = ctx.getDb();
+    const meta = assertProfileAccess(db, c.get("actor"), c.req.param("id"), "manage");
+    return c.json(management(db, ctx.templates.current(), meta, ctx.now()));
+  });
+
+  app.post("/api/profiles/:id/management", async c => {
+    const {expectedVersion, change} = z.object({
+      expectedVersion: z.number().int().positive(), change: ManagementChange,
+    }).strict().parse(await c.req.json());
+    const db = ctx.getDb(), t = ctx.templates.current(), now = ctx.now();
+    const actor = c.get("actor"), id = c.req.param("id");
+    assertProfileAccess(db, actor, id, "manage");
+    const r = updateProfileOp(db, t, actor, id, {expectedVersion}, now, meta => managementPatch(db, t, meta, now, change));
+    return c.json({version: r.version, invalidatedCourses: r.invalidatedCourses});
+  });
+
   // 开下一段（阶段 9-0）：段末、周期末评估之后照结论列选项；提交时在锁里重算，不信客户端拼的
   app.get("/api/profiles/:id/next-segment", (c) => {
     const actor = c.get("actor");
@@ -886,9 +974,9 @@ export function registerProfileRoutes(
     const seg = currentSegment(profile);
     const snap = ctx.templates.current();
     const productPlan = snap.plans?.products?.[String(seg?.product ?? profile.product ?? "")];
-    const days = productPlan ? [...new Set(productPlan.rows.map((r) => r.day))] : [];
     const segType = seg?.phase === "稳定" ? "稳定" : (seg?.type ?? "标准");
     const segWeek = seg?.week ?? 1;
+    const days = productPlan ? planDays(productPlan, segType, segWeek) : [];
     const pickGroupsByDay = Object.fromEntries(
       days.map((d) => {
         const rows = productPlan && snap.rules ? dayRows(productPlan, snap.rules, profile, segType, segWeek, d) : [];

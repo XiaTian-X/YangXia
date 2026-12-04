@@ -66,7 +66,7 @@ import org.junit.runner.RunWith
 /**
  * 阶段 9（9e、9f）真机核对（K60）：培训期的呼吸练习、讲解两屏（竖屏、横屏）都在屏幕里、互不重叠；
  * 讲解照进度一项项走、能点别的项先看再回来；只显示时时间照留；今天页一天拆成几部分按顺序解锁；
- * Room 1 → 2 → 3 迁移不丢没传上的练习记录；本机的中文语音真能念讲解。位置打到 logcat（标签 TrainingUi）。
+ * Room 1 → 2 → 3 → 4 迁移不丢没传上的练习记录；本机的中文语音真能念讲解。位置打到 logcat（标签 TrainingUi）。
  */
 @RunWith(AndroidJUnit4::class)
 class TrainingUiDeviceTest {
@@ -492,7 +492,7 @@ class TrainingUiDeviceTest {
         assertTrue("有不适不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())
     }
 
-    // ---------- Room 1 → 2 → 3：不丢没传上的练习记录 ----------
+    // ---------- Room 1 → 2 → 3 → 4：不丢没传上的练习记录 ----------
 
     @Test
     fun roomMigrationKeepsPendingSessions() {
@@ -526,7 +526,7 @@ class TrainingUiDeviceTest {
                 assertEquals(null, p!!.trainingAttempt)
                 assertFalse(p.trainingAfterMax)
             }
-            assertEquals(3, room.openHelper.readableDatabase.version)
+            assertEquals(4, room.openHelper.readableDatabase.version)
         } finally {
             room.close()
             appContext.deleteDatabase(name)

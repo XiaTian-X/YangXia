@@ -64,7 +64,9 @@ data class WorkoutSessionState(
     val startEventId: String = "",
     val early: Boolean = false,
     val gripText: String? = null,
+    val gear: List<String> = emptyList(),
     val stopReason: String? = null,
+    val jumped: Boolean = false,
 ) {
     /** 已播过的划船不能再换。循环中只要还有未播的一轮，就保留暂停时的手动替换入口。 */
     fun remainingGripText(): String? {
@@ -100,6 +102,7 @@ object WorkoutPlaybackBus {
         val vibrate: Boolean,
         val startEventId: String,
         val gripText: String? = null,
+        val gear: List<String> = emptyList(),
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -117,8 +120,11 @@ object WorkoutPlaybackBus {
         context.startForegroundService(intent)
     }
 
-    fun togglePause(context: Context) {
-        val intent = Intent(context, WorkoutPlaybackService::class.java).apply { action = ACTION_TOGGLE_PAUSE }
+    fun togglePause(context: Context, checkedStart: String? = null) {
+        val intent = Intent(context, WorkoutPlaybackService::class.java).apply {
+            action = ACTION_TOGGLE_PAUSE
+            putExtra("checkedStart",checkedStart)
+        }
         context.startService(intent)
     }
 
@@ -207,7 +213,7 @@ class WorkoutPlaybackService : Service() {
                 WorkoutPlaybackBus.pendingStartPayload = null
                 startSession(payload)
             }
-            WorkoutPlaybackBus.ACTION_TOGGLE_PAUSE -> togglePause()
+            WorkoutPlaybackBus.ACTION_TOGGLE_PAUSE -> togglePause(intent.getStringExtra("checkedStart"))
             WorkoutPlaybackBus.ACTION_JUMP_STAGE -> {
                 val delta = intent.getIntExtra(WorkoutPlaybackBus.EXTRA_STAGE_DELTA, 0)
                 if (delta != 0) jumpStage(delta)
@@ -241,6 +247,7 @@ class WorkoutPlaybackService : Service() {
                 status = WorkoutPhaseStatus.PLAYING,
                 startEventId = payload.startEventId,
                 gripText = payload.gripText,
+                gear = payload.gear,
                 profileId = payload.profileId,
                 profileCode = payload.profileCode,
                 courseRecordId = payload.courseRecordId,
@@ -306,7 +313,7 @@ class WorkoutPlaybackService : Service() {
         }
     }
 
-    private fun togglePause() {
+    private fun togglePause(checkedStart: String?) {
         val st = WorkoutPlaybackBus.state.value
         if (st.status == WorkoutPhaseStatus.PLAYING) {
             accumulatedSec = currentElapsedSec()
@@ -318,6 +325,10 @@ class WorkoutPlaybackService : Service() {
             }
             updateNotification("已暂停 · ${st.course?.name.orEmpty()}", "点击返回继续跟练")
         } else if (st.status == WorkoutPhaseStatus.PAUSED) {
+            if (st.gear.isNotEmpty() && checkedStart != st.startEventId) {
+                updateNotification("已暂停", "请回到养夏重新核对现场器材")
+                return
+            }
             // 通知栏、横竖屏共用这个入口。恢复前重新读取持久限制。
             scope.launch(Dispatchers.Main.immediate) {
                 val allowed = runCatching { repo.stillPlayable(st.profileId, st.courseRecordId, st.courseSnapshotHash, st.startEventId) }.getOrDefault(false)
@@ -343,7 +354,7 @@ class WorkoutPlaybackService : Service() {
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         nextEventIdx = targetEvIdx
         audioEngine.stopAllPlayback()
-        WorkoutPlaybackBus.update { it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx) }
+        WorkoutPlaybackBus.update { it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx, jumped = true) }
     }
 
     private fun finishSession(reason: String? = null) {
@@ -520,7 +531,12 @@ class WorkoutPlaybackService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOngoing(true)
-            .addAction(0, "暂停 / 继续", pauseIntent)
+            .apply {
+                val st = WorkoutPlaybackBus.state.value
+                if (st.gear.isNotEmpty() && st.status == WorkoutPhaseStatus.PAUSED)
+                    addAction(0, "回到养夏核对器材", openIntent)
+                else addAction(0, "暂停 / 继续", pauseIntent)
+            }
             .build()
     }
 

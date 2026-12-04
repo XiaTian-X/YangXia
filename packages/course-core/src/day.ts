@@ -6,7 +6,8 @@ export const DAY_FORMAT = "yangxia.day/1" as const;
 export const ACTIVITY_FORMAT = "yangxia.activity/1" as const;
 export const DAY_DECISIONS = ["今天不练", "生病停练", "按非训练日过", "最低可行", "精简版", "照常"] as const;
 export type DayDecision = typeof DAY_DECISIONS[number];
-export const COURSE_VARIANTS = ["short", "pe", "lower", "minimum-push", "minimum-squat", "grip"] as const;
+export const EQUIPMENT_VARIANTS = ["low-bar", "swap-smith", "swap-leg", "swap-press", "swap-row"] as const;
+export const COURSE_VARIANTS = ["short", "pe", "lower", "minimum-push", "minimum-squat", "grip", ...EQUIPMENT_VARIANTS] as const;
 export type CourseVariant = typeof COURSE_VARIANTS[number];
 export type Recovery = "adult" | "teen" | "senior";
 export const ACTIVITY_KINDS = ["球类", "跑步", "游泳", "骑车", "跳绳", "太极和广场舞", "徒步", "散步", "其他"] as const;
@@ -41,6 +42,15 @@ export interface VariantRule {
   id: string;
   label: string;
   evidence: string[];
+  kind?: "bar" | "swap";
+  fallback?: string;
+  fallbackC5?: string;
+  prescription?: string;
+  from?: string;
+  to?: string;
+  toDay?: string;
+  toOrder?: number;
+  byWeek?: Record<string, { sets: number; reps: number; rest: number }>;
   take?: number;
   sets?: number;
   day?: string;
@@ -53,6 +63,7 @@ export interface VariantRule {
   breathing?: string;
 }
 export interface ReadinessSpec {
+  bars?: { move: string; kind: "low" | "high"; checks: string[]; source: string }[];
   age: string;
   venue: string;
   questions: ReadinessQuestion[];
@@ -93,6 +104,7 @@ export interface ReadinessEvent extends EventBase {
   allowedVariants?: string[];
   checkedIds?: string[]; // 补完的待核事件
   recoveredIds?: string[]; // 本次半量开练前满足恢复问题的限制编号，完成证明另查
+  equipmentChecked?: true;
   courseRecordId?: string; // 开练时必填
   batchId?: string;
   variant?: string;
@@ -166,6 +178,10 @@ export function validateDayEvent(raw: unknown): Issue[] {
     if (limited && r.courseRecordId === undefined && !Array.isArray(r.allowedVariants)) err("allowedVariants", "请保留本次允许的版本");
     if (r.courseRecordId !== undefined) {
       if (Array.isArray(r.allowedVariants) && !r.allowedVariants.includes(r.variant)) err("variant", "这次不允许所选版本");
+      if (EQUIPMENT_VARIANTS.some(v => v === r.variant)) {
+        keys.push("equipmentChecked");
+        if (r.equipmentChecked !== true) err("equipmentChecked", "这次还没有核对场地和器材");
+      }
       keys.push("courseRecordId", "batchId", "variant", "half", "part", "parts");
       if (!id(r.courseRecordId) || !id(r.batchId)) err("courseRecordId", "开练须绑定课程和发布批次");
       if ((r.variant !== "" && !COURSE_VARIANTS.includes(r.variant)) || r.decision !== variantDecision(String(r.variant))) err("variant", "开练版本和结论不符");
@@ -206,7 +222,7 @@ export function decideReadiness(spec: ReadinessSpec, selected: string[], day?: s
   const medical = hits.some(q => q.medical) || symptoms.chest;
   if (medical || hasSymptoms(symptoms)) decision = "今天不练";
   if (stopped(decision)) variants = [];
-  else if (!restricted) variants = variants.filter(v => v === "" || v === "grip");
+  else if (!restricted) variants = variants.filter(v => v === "" || v === "grip" || EQUIPMENT_VARIANTS.some(id => id === v));
   if (!restricted || decision === "今天不练" || decision === "生病停练" || recovery) relax = [];
   return { decision, symptoms, ...(medical ? { medical: true } : {}), ...(recovery ? { recovery } : {}), variants, relax, notices, optionalRest: rest && !medical && !recovery && !stopped(decision) };
 }

@@ -103,7 +103,12 @@
             "lower",
             "minimum-push",
             "minimum-squat",
-            "grip"
+            "grip",
+            "low-bar",
+            "swap-smith",
+            "swap-leg",
+            "swap-press",
+            "swap-row"
           ]
         }
       },
@@ -192,6 +197,23 @@
       "type": "object",
       "description": "由 course export 写：档案里本人的播放偏好、呼吸提示的下限，阶段 9 培训期的呼吸练习、讲解、第几部分；不写病情",
       "properties": {
+        "manualAlternate": {
+          "type": "object",
+          "description": "自行换侧的平板肩点。at 是本部分排在它前面的播放动作数，reps 按每侧计。手动确认只在界面计数。",
+          "required": ["exercise", "at", "name", "level", "sets", "reps", "rest", "cues", "quote"],
+          "additionalProperties": false,
+          "properties": {
+            "exercise": { "const": "shoulder-tap" },
+            "at": { "type": "integer", "minimum": 0, "maximum": 144 },
+            "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+            "level": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "sets": { "$ref": "#/$defs/item/properties/sets" },
+            "reps": { "$ref": "#/$defs/item/properties/reps" },
+            "rest": { "$ref": "#/$defs/item/properties/rest" },
+            "cues": { "$ref": "#/$defs/item/properties/cues", "required": ["breath"] },
+            "quote": { "$ref": "#/$defs/item/properties/quote" }
+          }
+        },
         "floor": {
           "const": "pluck",
           "description": "领完以后至少响提示音（全程也算满足）"
@@ -452,6 +474,7 @@
       "properties": {
         "exercise": {
           "type": "string",
+          "not": { "const": "shoulder-tap" },
           "pattern": "^[a-z0-9-]+$",
           "description": "模板动作索引的 ID"
         },
@@ -463,8 +486,16 @@
         "mode": {
           "enum": [
             "reps",
+            "alternating",
             "timed"
           ]
+        },
+        "alternate": {
+          "description": "每侧 reps 次，按 first 指定的腿先伸，每次换边，双侧共一组。",
+          "type": "object",
+          "required": ["first"],
+          "properties": { "first": { "enum": ["leftLeg", "rightLeg"] } },
+          "additionalProperties": false
         },
         "sets": {
           "type": "integer",
@@ -596,7 +627,7 @@
           "if": {
             "properties": {
               "mode": {
-                "const": "reps"
+                "enum": ["reps", "alternating"]
               }
             }
           },
@@ -606,6 +637,19 @@
               "tempo"
             ]
           }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "alternating" } } },
+          "then": {
+            "required": ["alternate"],
+            "properties": {
+              "exercise": { "const": "dead-bug" },
+              "perSide": false,
+              "duration": false,
+              "figure": false
+            }
+          },
+          "else": { "properties": { "alternate": false, "exercise": { "not": { "const": "dead-bug" } } } }
         },
         {
           "if": {

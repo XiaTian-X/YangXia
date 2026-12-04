@@ -38,6 +38,7 @@ export function Editor({ course, playingItem, onChange }: Props) {
 
   return (
     <div>
+      {course.coaching?.manualAlternate && <p class="note">这节课另有手动肩点卡。调整播放顺序后请重新查看卡片的位置。</p>}
       {course.blocks.map((block: Block, bi) => (
         <div key={bi}>
           {block.kind === "circuit" && (
@@ -62,6 +63,8 @@ export function Editor({ course, playingItem, onChange }: Props) {
                     <button class="btn small" title="下移" onClick={() => move(bi, ii, 1)}>↓</button>
                     <button class="btn small danger" title="删除" disabled={block.items.length === 1 && course.blocks.length === 1}
                       onClick={() => update((c) => {
+                        const at = c.blocks.slice(0, bi).reduce((n, b) => n + b.items.length, 0) + ii;
+                        if (c.coaching?.manualAlternate && at < c.coaching.manualAlternate.at) c.coaching.manualAlternate.at--;
                         c.blocks[bi].items.splice(ii, 1);
                         if (!c.blocks[bi].items.length) c.blocks.splice(bi, 1);
                       })}>✕</button>
@@ -69,25 +72,26 @@ export function Editor({ course, playingItem, onChange }: Props) {
                 </div>
                 <div class="item-grid">
                   <label>方式
-                    <select value={it.mode} onChange={(e) => setItem(bi, ii, e.currentTarget.value === "timed"
+                    <select value={it.mode} disabled={!!it.alternate} onChange={(e) => setItem(bi, ii, e.currentTarget.value === "timed"
                       ? { mode: "timed", duration: it.duration ?? 30 } : { mode: "reps", reps: it.reps ?? 10, tempo: it.tempo ?? { start: "up", up: 1, down: 2 } })}>
                       <option value="reps">按次</option>
                       <option value="timed">计时</option>
+                      {it.alternate && <option value="alternating">左右交替</option>}
                     </select>
                   </label>
                   {block.kind === "sets" && (
                     <label>组数<input type="number" min={1} max={10} value={it.sets ?? 1} onInput={(e) => setItem(bi, ii, { sets: num(e.currentTarget.value, 1) })} /></label>
                   )}
-                  {it.mode === "reps"
-                    ? <label>次数<input type="number" min={1} max={60} value={it.reps} onInput={(e) => setItem(bi, ii, { reps: num(e.currentTarget.value, 1) })} /></label>
+                  {it.mode !== "timed"
+                    ? <label>{it.alternate ? "每侧次数" : "次数"}<input type="number" min={1} max={60} value={it.reps} onInput={(e) => setItem(bi, ii, { reps: num(e.currentTarget.value, 1) })} /></label>
                     : <label>秒数<input type="number" min={5} max={600} value={it.duration} onInput={(e) => setItem(bi, ii, { duration: num(e.currentTarget.value, 30) })} /></label>}
                   <label>休息(秒)<input type="number" min={0} max={300} value={it.rest} onInput={(e) => setItem(bi, ii, { rest: num(e.currentTarget.value, 0) })} /></label>
-                  <label>每侧
+                  {!it.alternate && <label>每侧
                     <select value={it.perSide ? "1" : "0"} onChange={(e) => setItem(bi, ii, { perSide: e.currentTarget.value === "1" })}>
                       <option value="0">否</option>
                       <option value="1">左右各做</option>
                     </select>
-                  </label>
+                  </label>}
                   {it.mode === "reps" && it.tempo && (
                     <>
                       <label>先

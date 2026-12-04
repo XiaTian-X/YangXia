@@ -6,7 +6,7 @@ import { addDays, dateInZone } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { fallRiskRules, FRAIL, SEVERITY, SKIPPED, UNTESTED } from "./fallrisk.ts";
 import { cycleGoals } from "./goals.ts";
-import { currentSegment, dayRows } from "./plan.ts";
+import { currentSegment, dayRows, planDays, stableParam } from "./plan.ts";
 import { masteryItems, masteryLocked, masteryRules, trainingWeekOf, week1Decision } from "./training.ts";
 
 type Obj = Record<string, any>;
@@ -124,6 +124,20 @@ function testField(test: string, f: string, ctx: { ladder?: { level: number; nam
   }
 }
 
+// 段末先记本人意向。是否允许由开段日的 goalGate 和整档核对决定。
+function goalSection(options: readonly string[], first: boolean, note: string): FormSection {
+  const title = first ? "进入稳定期时的目标" : "下一周期的目标";
+  return { id: "goal", title, notes: [
+    note, "开段时按实际日期、评估和医生同意重新核对。选减脂、增肌前照稳定期《目标》原文问进食困扰，只记问过或只能保持。选“只能保持”时，保存为保持。",
+  ], fields: [
+    { key: "goal", label: title, required: !first, input: { type: "enum", options: options.map(value => ({ value, label: value })) } },
+    { key: "eatingCheck", label: "进食困扰那一问", required: true, input: { type: "enum", options: [
+      { value: "问过", label: "问过（答了没有）" }, { value: "只能保持", label: "只能保持（不记答案）" },
+    ] }, showIf: [{ key: "goal", in: ["减脂", "增肌"] }] },
+    { key: "goalConsent.date", label: "医生或营养师同意增肌的日期（仅在需要时填）", required: false, input: { type: "date" }, showIf: [{ key: "goal", in: ["增肌"] }] },
+  ] };
+}
+
 /**
  * 某个档案、某种评估要问什么、测什么。product 不写时取现在这一段的成品（触发评估跨段、换场地写新成品）。
  * 出错（种类不对、周期末不在稳定期、模板没有评估规则、没有这份成品）时返回 { error }。
@@ -169,6 +183,10 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       { key: "eventDate", label: "生病住院那天", required: true, input: { type: "date" }, showIf: [{ key: "reasons", in: ["生病住院"] }] },
       { key: "doctorRestart", label: "医生建议从头来吗", required: false, input: { type: "yesno" }, showIf: [{ key: "reasons", in: ["看完医生回来"] }] },
     );
+    if (info.age !== "a65") general.fields.push(
+      { key: "doctorCleared", label: "医生同意继续了吗", required: true, input: { type:"yesno" }, showIf:[{key:"reasons",in:["看完医生回来"]}] },
+      { key: "doctorDate", label: "医生同意日期", required: true, input: { type:"date" }, showIf:[{key:"doctorCleared",in:[true]}] },
+    );
     // 跨段、换场地：可以换成的起始期成品（同年龄段换场地；跨段换到推算出的年龄段）
     const targetAge = at.age && at.age !== info.age ? at.age : info.age;
     form.switchProducts = (t.manifest.products as (typeof t.manifest.products[number] & { phase?: string })[])
@@ -204,12 +222,13 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       note: "18–64 岁徒手、居家是直接进稳定期的门槛之一，其余只记录" });
   }
 
+  const nowSenior = ageAt(profile,today,ar.assess).age === "a65";
   const tests: FormSection = { id: "tests", title: "测试", notes: [], fields: [] };
   const body: FormSection = { id: "body", title: "身高、体重、腰围", notes: [], fields: [] };
   const cap = param(ar.assess, "高血压静蹲上限", info.code)?.number;
   const hyper = profile.conditions?.["高血压"] !== false;
   for (const x of ar.assess.tests.filter((x) => x.products.includes(info.code) && x.timing.includes(timing))) {
-    if (x.id === "body" && profile.body !== "记") continue;
+    if (x.id === "body" && (profile.body !== "记" || nowSenior)) continue;
     lines.push(`测试 ${x.id}：记 ${x.fields.join("、")}；${x.judge}（${x.note}）`);
     if (x.id === "wallsit-test" && cap !== undefined && hyper) lines.push(`  这个人有高血压或没确认：静蹲最多 ${cap} 秒`);
     if (x.id === "body") {
@@ -343,12 +362,8 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
         const cg = cycleGoals(ctx, n);
         if (cg) {
           summary.push(`下一周期能选的目标（还没算周期末量的体重腰围；写好记录再跑一次，结论的 goals 照重算的写）：${cg.goals.join("、")}——${cg.why}。选减脂、增肌的，照第八章开头原话问一次进食困扰（eatingCheck），记 goal`);
-          if (["a18", "a40"].includes(info.age)) {
-            sections.push({ id: "goal", title: "下一周期的目标", notes: [cg.why, "选减脂、增肌之前，照成品第八章开头的原话问一次进食困扰：只记\"问过\"或\"只能保持\"，不记答案"], fields: [
-              { key: "goal", label: "下一周期选什么目标", required: true, input: { type: "enum", options: cg.goals.map((g) => ({ value: g, label: g })) } },
-              { key: "eatingCheck", label: "进食困扰那一问", required: true, input: { type: "enum", options: [{ value: "问过", label: "问过（答了没有）" }, { value: "只能保持", label: "只能保持（答了有，不记答案）" }] },
-                showIf: [{ key: "goal", in: ["减脂", "增肌"] }] },
-            ] });
+          if (!nowSenior && ["a18", "a40"].includes(info.age)) {
+            sections.push(goalSection(cg.goals, false, cg.why));
           }
         }
       }
@@ -368,6 +383,13 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       if (end.numbers.eligibleTrainings !== undefined) summary.push(`其中可用于进阶的训练 ${end.numbers.eligibleTrainings} 次，最低可行只算下限`);
       summary.push(`结论：${end.result}${end.downgraded ? "（未满足进阶条件，保持原阶段）" : ""}；下一段：${end.next}${end.extras.length ? `；附加：${end.extras.join("、")}` : ""}${Object.keys(end.habitTargets).length ? `；习惯目标 ${JSON.stringify(end.habitTargets)}` : ""}`);
       for (const q of end.quotes) summary.push(`  原文：${q}`);
+      const entry = stableParam(t.rules, info.code, "进稳定期的结论")?.value?.split("、") ?? [];
+      if (!nowSenior && ["a18", "a40"].includes(info.age) && end.upward && !end.downgraded && end.next === "标准" && entry.includes(end.result)) {
+        const options = profile.body === "记" ? ["保持", "减脂", "增肌"] : ["保持"];
+        const note = options.length === 1 ? "未选择记录体重腰围，只能保持。" : "不选就按保持。若需登记减重同意或已有自己的方案，请到家庭与档案。";
+        sections.push(goalSection(options, true, note));
+        summary.push(`若进入稳定期，可以先记目标意向。每次开段仍需核对。${note}`);
+      }
       if (end.next === "不开") {
         const after = segmentEnd(profile, n, ctx.reviewData, ar, info.code, { afterDoctor: true });
         if (!("error" in after)) summary.push(`医生同意、做了"看完医生回来"的触发评估以后：照后面几条走——${after.result}${after.downgraded ? "（往上的降级）" : ""}；下一段：${after.next}${Object.keys(after.habitTargets).length ? `；习惯目标 ${JSON.stringify(after.habitTargets)}` : ""}`);
@@ -452,6 +474,10 @@ export function buildAssessmentRecord(form: AssessmentForm, values: Record<strin
   if (form.kind === "培训" && Array.isArray(rec.tests)) rec.tests = rec.tests.map((t: Record<string, unknown>) => ({ id: t.id, value: t.value === true ? 1 : 0 }));
   // 跨段、换场地的触发评估：product 写新成品（表单是按新成品取的）
   if (opts.switched) rec.product = form.product;
+  if (rec.eatingCheck === "只能保持") {
+    rec.goal = "保持";
+    delete rec.goalConsent;
+  }
   return rec;
 }
 
@@ -491,7 +517,7 @@ function masteryForm(ctx: AssessContext, form: AssessmentForm, today: string): A
   const lock = masteryLocked(ctx, form.code, e.start);
   const cards: MasteryView["cards"] = [];
   if (plan && ctx.rules) {
-    for (const dname of [...new Set(plan.rows.map((r) => r.day))]) {
+    for (const dname of planDays(plan, e.type ?? "标准", 1)) {
       for (const r of dayRows(plan, ctx.rules, ctx.profile, e.type ?? "标准", 1, dname)) {
         if (!(r as Obj).export?.ok) continue;
         for (const mv of r.moves) {

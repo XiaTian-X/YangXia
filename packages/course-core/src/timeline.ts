@@ -28,7 +28,7 @@ export interface EventView {
   /** 准备、休息末尾的倒数 3、2、1。 */
   count: number | null;
   /** 每侧动作做的是哪一侧；换边那一拍是换到的那一侧。 */
-  side: "左侧" | "右侧" | null;
+  side: "左侧" | "右侧" | "左腿配右手" | "右腿配左手" | null;
   /** 换边那一拍（不休息）。 */
   sideSwitch: boolean;
   /** 计时动作做完那一拍。 */
@@ -128,7 +128,17 @@ interface Segment {
   explainBefore: number[];
 }
 
+function alternatingSide(item: CourseItem, n: number): EventView["side"] {
+  if (!item.alternate) return null;
+  return (item.alternate.first === "leftLeg") === (n % 2 === 1) ? "左腿配右手" : "右腿配左手";
+}
+
+const totalReps = (item: CourseItem) => (item.reps ?? 1) * (item.mode === "alternating" ? 2 : 1);
+
 export function itemSpec(item: CourseItem, setTotal: number): string {
+  if (item.mode === "alternating") {
+    return `${setTotal}组 · 每组左右交替，每侧 ${item.reps} 次，共 ${totalReps(item)} 次 · 先${alternatingSide(item, 1)}`;
+  }
   const side = item.perSide ? "每侧" : "";
   return item.mode === "timed" ? `${setTotal}组×${side}${item.duration}秒` : `${setTotal}组×${side}${item.reps}次`;
 }
@@ -266,7 +276,8 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     const exPrefix = totalItems > 1 ? `动作 ${itemIndex + 1}/${totalItems} · ${exName}` : exName;
     const isTimed = item.mode === "timed";
     const duration = item.duration ?? 30;
-    const reps = item.reps ?? 1;
+    const reps = totalReps(item);
+    const alternate = item.mode === "alternating";
     const s = seg.set;
     const total = seg.setTotal;
     const u = unit(seg);
@@ -313,7 +324,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     stages.push({ id: stageId, label: totalItems > 1 ? `${itemIndex + 1}.${exName.slice(0, 2)}${isTimed ? "⏱" : "S"}${s}` : `第${s}${u}`,
       isRest: false, firstEventIdx: events.length });
 
-    const sides: (string | null)[] = item.perSide ? ["左侧", "右侧"] : [null];
+    const sides: EventView["side"][] = item.perSide ? ["左侧", "右侧"] : [null];
     sides.forEach((side, sideIdx) => {
       const lastSide = sideIdx === sides.length - 1;
       const sideTxt = side ? ` · ${side}` : "";
@@ -406,7 +417,8 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
           const isLastThree = st.lastThreeBoost && reps - r < 3;
           const isThirdFromLast = st.lastThreeBoost && r === reps - 2;
           const isFinalRep = r === reps;
-          const isSetFinalRep = isFinalRep && lastSide;
+          const isSetFinalRep = !alternate && isFinalRep && lastSide;
+          const currentSide = alternatingSide(item, r) ?? side;
           beats.forEach((beat, idx) => {
             let mainVoice: string | null = null;
             let display = `${r} / ${reps}`;
@@ -418,6 +430,14 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
                 mainVoice = isThirdFromLast ? "最后三次" : `${r}`;
               } else if (beat.type === "rep" && isSetFinalRep) {
                 mainVoice = isVeryLast ? "全部完成" : "本组完成";
+              }
+            } else if (alternate) {
+              // 收回结束才报数，此时已到下一侧开始的那一拍。最后一次单独收尾。
+              shown = r - 1;
+              display = `${shown} / ${reps}`;
+              if (idx === 0 && shown > 0) {
+                mainVoice = String(shown);
+                isCountJumpBeat = true;
               }
             } else if (beat.type === "rep") {
               isCountJumpBeat = true;
@@ -443,7 +463,10 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             }
             const voice = mainVoice ?? breathVoice;
             let srt: string;
-            if (beat.type === "rep") {
+            const action = alternate ? (beat.phase === "up" ? "伸出" : "收回") : beat.label;
+            if (alternate) {
+              srt = `${setPrefix}第 ${r}/${reps} 次 · ${currentSide} · ${action}${beat.phase === "up" ? "呼气" : "吸气"}`;
+            } else if (beat.type === "rep") {
               if (isSetFinalRep) srt = isVeryLast ? `🏆 全部完成！(${exName} ${r}/${reps})` : `🎉 ${exName} · 第 ${s}/${total} ${u}完成 (${r}/${reps})`;
               else if (isFinalRep) srt = `${setPrefix}完成 ${r}/${reps}`;
               else if (isThirdFromLast) srt = `${setPrefix}🔥 最后三次！完成第 ${r}/${reps} 次`;
@@ -453,20 +476,32 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             } else {
               srt = `${setPrefix}第 ${r} 次 · ${beat.label} (${beat.breathText})`;
             }
-            push({ time: t, beatDur: beat.dur, cueType: beat.type, state: "action", display, tag: `${exPrefix} (第 ${s}/${total} ${u}${sideTxt})`,
-              label: beat.type === "rep" ? `🔔 第 ${r} 次完成` : `${isLastThree ? "🔥 " : ""}第 ${r} 次 · ${beat.label}`,
-              breathText: breathVoice ? `🗣️ 领呼"${breathVoice}"` : beat.breathText, srtText: srt, voice,
+            const breathText = alternate ? (beat.phase === "up" ? "伸出呼气" : "收回吸气") : beat.breathText;
+            push({ time: t, beatDur: beat.dur, cueType: beat.type, state: "action", display, tag: `${exPrefix} (第 ${s}/${total} ${u}${alternate ? " · " + currentSide : sideTxt})`,
+              label: alternate ? action : beat.type === "rep" ? `🔔 第 ${r} 次完成` : `${isLastThree ? "🔥 " : ""}第 ${r} 次 · ${beat.label}`,
+              breathText: breathVoice ? `🗣️ 领呼"${breathVoice}"` : breathText, srtText: srt, voice,
               voiceVolScale: mainVoice ? 1 : Math.min(0.85, bVol * 0.95), voiceOffset: -0.015,
               breathPluck: pluck ? { direction: pluck, isRestPhase: false } : null, isLastThree, isSetFinalRep, isCountJumpBeat,
               dotIdx: idx, totalDots: beats.length, barProgress: beat.progress, actionBeatIdx: actionBeatCounter++, phaseGroup: stageId, itemIndex,
-              view: { rep: { n: shown, of: reps }, tempo: beat.type === "rep" ? null : beat.phase,
-                side: side as "左侧" | "右侧" | null, lead: !!breathVoice } });
+              view: { rep: { n: shown, of: reps }, tempo: !alternate && beat.type === "rep" ? null : beat.phase,
+                side: currentSide, lead: !!breathVoice } });
             const step = beat.type === "rep" && isSetFinalRep ? Math.max(beat.dur, 1.95) : beat.dur;
             addMotion({ kind: "phase", phase: beat.phase, itemIndex, start: t, end: t + beat.dur, note: "doing" });
             // 每组最后一次报完数多等的时间：停在这一次结束的姿势
             addMotion({ kind: "pose", pose: "last", itemIndex, start: t + beat.dur, end: t + step, note: "doing" });
             t += step;
           });
+        }
+        if (alternate) {
+          const label = isVeryLast ? "全部完成" : "本组完成";
+          const voice = st.countTiming === "on-rep" ? `${reps}，${label}` : label;
+          const dur = Math.max(1.95, voiceDur(voice));
+          push({ time: t, beatDur: dur, cueType: "rep", state: "action", display: `${reps} / ${reps}`,
+            tag: setPrefix, label, breathText: "自然呼吸", srtText: `${setPrefix}两侧各 ${item.reps} 次，${label}`,
+            voice, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false, isSetFinalRep: true,
+            isCountJumpBeat: true, dotIdx: 0, totalDots: 1, barProgress: 100, phaseGroup: stageId, itemIndex,
+            view: { rep: { n: reps, of: reps }, done: true } });
+          t += dur;
         }
       }
     });
@@ -544,7 +579,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
         breathText: "🌬️ 吸气准备", srtText: `▶ ${next.item.name} · 开始`, voice: "开始", voiceVolScale: 1, voiceOffset: 0, breathPluck: null,
         isLastThree: false, isSetFinalRep: false, isCountJumpBeat: true, dotIdx: 3, totalDots: 4, barProgress: 100, phaseGroup: goGroup, itemIndex: goItem });
       t += 0.75;
-      push({ time: t, beatDur, cueType: "none", state: "prep", display: nextTimed ? `${next.item.duration}s` : `0 / ${next.item.reps}`,
+      push({ time: t, beatDur, cueType: "none", state: "prep", display: nextTimed ? `${next.item.duration}s` : `0 / ${totalReps(next.item)}`,
         tag: `${nextPrefix} · 即将起拍`, label: nextTimed ? `马上开始 ${next.item.duration} 秒计时` : `马上开始 ${next.item.name}`,
         breathText: "💨 准备呼气", srtText: null, voice: null, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false,
         isSetFinalRep: false, isCountJumpBeat: false, dotIdx: 3, totalDots: 4, barProgress: nextTimed ? 100 : 0, phaseGroup: goGroup, itemIndex: goItem });

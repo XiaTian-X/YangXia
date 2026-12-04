@@ -63,6 +63,7 @@ CLAUDE.local.md
 /data/
 setup-code.txt
 withdrawals.jsonl
+ownership/
 yangxia_backup_passphrase
 master.key
 *.yxbackup

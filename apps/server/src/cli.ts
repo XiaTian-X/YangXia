@@ -1,9 +1,12 @@
 // 宿主机运维命令行（npm run server:cli -- <子命令>）：
+// - admin-step-down <原管理员> <接任管理员>  核对接任账号后交出管理权限（请先停服务）
 // - reset-password <username> <new-password>  管理员/成员离线重置密码并吊销全部会话
 // - backup-export <输出.yxbackup> <备份口令>   导出换机可用加密备份
 // - backup-restore <输入.yxbackup> <备份口令>  离线校验并恢复加密备份（请先停服务）
 import { readFileSync, writeFileSync } from "node:fs";
-import { decryptAndVerifyBackup, exportEncryptedBackup, writeRestoredSqliteFile } from "./backup/backup.ts";
+import { decryptAndVerifyBackup, exportEncryptedBackup, atomicStageRestoreSqliteFile } from "./backup/backup.ts";
+import { createInterface } from "node:readline/promises";
+import { stepDownAdmin } from "./domain/admin-handover.ts";
 import { loadConfig } from "./config.ts";
 import { hashPassword, validatePassword } from "./crypto/password.ts";
 import { writeAuditLog } from "./db/audit.ts";
@@ -13,6 +16,23 @@ import { withTransaction } from "./db/lock.ts";
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
   const config = loadConfig();
+
+  if (cmd === "admin-step-down") {
+    if (args.length !== 2 || !process.stdin.isTTY)
+      throw Error("请停服后在终端运行 npm run server:cli -- admin-step-down <原管理员> <接任管理员>");
+    const [from,to] = args;
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      console.log(`请核对已停服，${to} 已登录并能管理系统。${from} 将变为普通成员，退出全部设备，未用配对码失效。档案归属保持不变。`);
+      if (await rl.question("输入原管理员的用户名确认，其他输入取消：") !== from) throw Error("已取消");
+    } finally {
+      rl.close();
+    }
+    const db = openServerDatabase(config);
+    try { stepDownAdmin(db,from,to) } finally { db.close() }
+    console.log("已撤销管理员权限。请重新启动服务，档案交接由双方分别完成。");
+    return;
+  }
 
   if (cmd === "reset-password") {
     const [username, password] = args;
@@ -82,14 +102,20 @@ async function main() {
     }
     const buf = readFileSync(inFile);
     const { sqliteBytes, header } = await decryptAndVerifyBackup(buf, passphrase);
-    writeRestoredSqliteFile(config.dbPath, sqliteBytes);
-    // 恢复完马上打开一次：撤回过的档案按撤回记录再删一遍，不等服务启动
-    openServerDatabase(config).close();
+    // 兼顾原归属和撤回。校验未通过时仍保留原库。
+    const staged = atomicStageRestoreSqliteFile(config.dbPath, sqliteBytes);
+    try {
+      openServerDatabase(config).close();
+      staged.commit();
+    } catch (error) {
+      staged.rollback();
+      throw error;
+    }
     console.log(`已从 ${header.createdAt} 的加密备份恢复至 ${config.dbPath}（外部模型 API Key 需在系统设置页重新填写）。`);
     return;
   }
 
-  console.error("可用命令：reset-password | backup-export | backup-restore");
+  console.error("可用命令：admin-step-down | reset-password | backup-export | backup-restore");
   process.exit(2);
 }
 

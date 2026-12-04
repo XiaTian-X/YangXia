@@ -5,6 +5,8 @@ import { apiRequest, formatApiError } from "../lib/api.ts";
 import { qrSvgPath } from "../lib/qr.ts";
 import type { AuthMe, NextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
 import { ScreeningUpdate } from "./ScreeningUpdate.tsx";
+import { HandoverPanel } from "./HandoverPanel.tsx";
+import { ManagementPanel } from "./ManagementPanel.tsx";
 import { ConsentPanel } from "./ConsentPanel.tsx";
 import { OnboardWizard } from "./OnboardWizard.tsx";
 import { WithdrawView } from "./WithdrawView.tsx";
@@ -287,6 +289,8 @@ export function FamilyProfilesPage({
         </div>
       )}
 
+      {(!showCreate || !profiles.length) && !withdrawing && <HandoverPanel key={me.user.id+":"+selectedProfile?.id+":"+selectedProfile?.version}
+        profile={selectedProfile?.ownerUserId===me.user.id ? selectedProfile : null} username={me.user.username}/>}
       {error && (
         <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>
           {error}
@@ -344,9 +348,9 @@ export function FamilyProfilesPage({
                   <button class="btn small primary" onClick={() => onSelectProfile(p.id)} disabled={selectedProfile?.id === p.id}>
                     {selectedProfile?.id === p.id ? "正在看这份" : "切到这份"}
                   </button>
-                  {p.canManage && p.age !== "a06" && (
+                  {p.canManage && !p.adultPending && (p.age !== "a06" || p.canPairForChange) && (
                     <button class="btn small" onClick={() => void openPairModal(p.id)} disabled={busy}>
-                      手机扫码绑定
+                      {p.canPairForChange ? "换版告知 · 本人手机扫码绑定" : "手机扫码绑定"}
                     </button>
                   )}
                 </div>
@@ -362,16 +366,25 @@ export function FamilyProfilesPage({
             </div>
           )}
 
-          {selectedProfile && <ConsentPanel key={selectedProfile.id} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
+          {selectedProfile?.adultPending && <div class="banner info">本人已接收。请在评估与复盘完成成人换版后再绑定手机。若不再使用，可在本页下方撤回并删除。
+            <button class="btn" onClick={()=>onNavigate?.("assess")}>去换版</button></div>}
+          {selectedProfile && !selectedProfile.adultPending && <ConsentPanel key={selectedProfile.id} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
 
-          {selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && profileDetail.missingScreening > 0 &&
-            <ScreeningUpdate key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
+          {selectedProfile?.canManage && !selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt && profileDetail?.id === selectedProfile.id &&
+            <ScreeningUpdate missing={profileDetail.missingScreening>0} key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
               version={profileDetail.version} screening={profileDetail.profile.screening}
               onSaved={() => { void onRefreshProfiles(); void loadSelected(); }} />}
+          {selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
+            ["a18", "a40", "a65"].includes(selectedProfile.age ?? "") &&
+            <ManagementPanel key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
+              senior={selectedProfile.age === "a65"} onSaved={() => {
+                setNotice("已保存。请核对作废的课程，重新发布并同步手机。");
+                void onRefreshProfiles(); void loadSelected();
+              }} />}
           {selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
             error ? <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button> : <p>正在加载档案设置…</p>
           )}
-          {selectedProfile && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
+          {selectedProfile && !selectedProfile.adultPending && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
             <div class="two-col">
               <form class="section main" onSubmit={handleSaveEdit}>
                 <h2>{selectedProfile.code} 的设置</h2>

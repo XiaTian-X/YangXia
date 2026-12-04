@@ -5,6 +5,7 @@ import type { Ref } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { fmtClock, segTitle, type LiveFrame } from "../live/view.ts";
 import { Expand, Next, Pause, Play, Prev } from "./icons.tsx";
+import { ManualCounter } from "./ManualAlternate.tsx";
 
 interface Props {
   course: Course;
@@ -119,7 +120,8 @@ export function LiveView(p: Props) {
             <div class="title">{f.title}</div>
           </div>
           <div class="head-tools">
-            {p.paused && <span class="paused" role="status">{p.pauseWhy ? "切到后台，已暂停" : "已暂停"}</span>}
+            {p.paused && !p.course.coaching?.manualAlternate && <span class="paused" role="status">{p.pauseWhy ? "切到后台，已暂停" : "已暂停"}</span>}
+            <ManualCounter course={p.course} paused={p.paused} />
             {p.onFullscreen && <button class="tool" onClick={p.onFullscreen} aria-label="全屏"><Expand size={20} /></button>}
             <button class="end" data-end onClick={end}>{arm ? "再点一次结束" : "结束"}</button>
           </div>

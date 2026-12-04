@@ -1,0 +1,42 @@
+{
+  "schema": "yangxia.course/1",
+  "id": "c_altfixture",
+  "name": "交替报数格式样例（仅测试）",
+  "age": "a18",
+  "source": {
+    "product": "18-39岁-纯徒手版",
+    "week": 1,
+    "day": "A",
+    "plan": "yangxia.plans/1"
+  },
+  "blocks": [
+    {
+      "kind": "sets",
+      "items": [
+        {
+          "exercise": "dead-bug",
+          "name": "死虫式",
+          "mode": "alternating",
+          "alternate": {
+            "first": "rightLeg"
+          },
+          "sets": 2,
+          "reps": 12,
+          "rest": 60,
+          "quote": [
+            "第 1 周 | 每个动作 2 组 | 正常速度，只学动作",
+            "每侧 12 次",
+            "大动作（深蹲、分腿蹲、俯卧撑、派克俯卧撑、划船）休息 90 秒，小动作 45–60 秒",
+            "慢慢伸直右腿同时左手向头顶伸 → 收回 → 换边"
+          ],
+          "tempo": {
+            "start": "up",
+            "up": 2,
+            "down": 2
+          },
+          "perSide": true
+        }
+      ]
+    }
+  ]
+}

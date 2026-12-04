@@ -88,7 +88,7 @@ function monthsBetween(birth: string, date: string): number | null {
  * 某一天的年龄段和学段：在校的按学段和入学年份（9 月 1 日升学，六三制或五四制），高中毕业而且满 18 岁才算成人；
  * 不在校的按出生年月（按出生月份的 1 日算）。缺资料返回 problem。
  */
-export function ageAt(profile: Obj, date: string, a: AssessRules): { age: string | null; stage: string | null; problem?: string } {
+export function ageAt(profile: Obj, date: string, a: AssessRules): { age: string | null; stage: string | null; problem?: string; graduated?: true } {
   const adultAt = (months: number) => {
     const y = Math.floor(months / 12);
     const to40 = crossNum(a, "换 40–64 岁版") ?? 40;
@@ -125,7 +125,7 @@ export function ageAt(profile: Obj, date: string, a: AssessRules): { age: string
     if (k < SCHOOL.length) return { age: STAGE_AGE[SCHOOL[k]], stage: SCHOOL[k] };
     // 高中毕业：满 18 岁才换成人版（GRAD_18），之前按高中
     const months = monthsBetween(profile.birth, date);
-    if (months === null) return { age: null, stage: null, problem: "高中已经毕业：补记出生年月 birth（YYYY-MM），满 18 岁才换成人版" };
+    if (months === null) return { age: null, stage: null, graduated:true, problem: "高中已经毕业：补记出生年月 birth（YYYY-MM），满 18 岁才换成人版" };
     if (Math.floor(months / 12) < adultYear) return { age: "a13", stage: "高中" };
     return adultAt(months);
   }
@@ -160,6 +160,7 @@ export function validateAssessFields(p: Obj): Issue[] {
   if (p.boneKnownSince !== undefined && !(typeof p.boneKnownSince === "string" && DATE.test(p.boneKnownSince))) err("boneKnownSince", "骨量低或骨质疏松条件改成是的日期写成 YYYY-MM-DD");
   const sc = p.screening;
   if (isObj(sc)) {
+    if (sc.annualFrom !== undefined && !(typeof sc.annualFrom==="string" && DATE.test(sc.annualFrom) && addDays(sc.annualFrom,0)===sc.annualFrom && sc.annualFrom<=sc.date)) err("screening.annualFrom","年度复评起算日期无效");
     if (typeof sc.date !== "string" || !DATE.test(sc.date)) err("screening.date", "安全筛查要记日期 date（YYYY-MM-DD）：满一年要重做");
     if (sc.doctorCleared === true && (typeof sc.doctorDate !== "string" || !DATE.test(sc.doctorDate))) err("screening.doctorDate", "医生同意要记日期 doctorDate（YYYY-MM-DD）：重做筛查、摔倒以后要重新确认");
     if (sc.doctorDate !== undefined && !(typeof sc.doctorDate === "string" && DATE.test(sc.doctorDate))) err("screening.doctorDate", "doctorDate 写成 YYYY-MM-DD");
@@ -173,7 +174,7 @@ export function validateAssessFields(p: Obj): Issue[] {
     const AREAS = ["作息", "饮食", "训练"];
     if (!isObj(p.focus) || !Array.isArray(p.focus.areas) || !p.focus.areas.length || p.focus.areas.some((x: unknown) => !AREAS.includes(x as string))) {
       err("focus", "focus 是 { areas: [作息 / 饮食 / 训练] }：有基础的人想先从哪方面入手");
-    } else if (!BODY_AGES.includes(p.age)) err("focus", "focus 只给 18–64 岁记");
+    } else if (!BODY_AGES.includes(p.age) && !(p.age === "a65" && p.segments?.[0]?.phase === "稳定" && p.segments.length > 1)) err("focus", "focus 只给 18–64 岁记");
   }
   if (p.habitBase !== undefined && !(isObj(p.habitBase) && Object.values(p.habitBase).every((v) => Number.isInteger(v) && (v as number) > 0))) {
     err("habitBase", "habitBase 是 {打卡项: 分钟}，如 { \"散步\": 20 }");
@@ -845,10 +846,20 @@ export function lastEndRecord(assessments: AssessFile[], kind: "段末" | "周�
 }
 
 
+/** 重筛会改写 screening.date，仍须核对上次逾期后的满一年触发评估。 */
+export function annualFrom(profile:Obj, manifest:Manifest, rules:RulesData|null, date:string): string|undefined {
+  const a=assessRules(rules);
+  const code=productInfo(manifest,profile.product)?.code;
+  const days=a && code ? param(a.assess,"筛查有效天数",code)?.number : undefined;
+  const old=profile.screening?.date;
+  return days!==undefined && typeof old==="string" && daysBetween(date,old)>days
+    ? addDays(old,days+1) : profile.screening?.annualFrom;
+}
+
 /** 会随档案本地日期改变的训练限制。导出和已发课复核共用，普通复盘缺项及提醒不作废课。 */
 export function courseTimeIssues(ctx: AssessContext): Issue[] {
   const out: Issue[] = [];
-  const err = (path: string, message: string) => out.push({ level: "error", path, message });
+  const err = (path: string, message: string, code?: string) => out.push({ level: "error", path, message, ...(code ? { code } : {}) });
   const warn = (path: string, message: string) => out.push({ level: "warning", path, message });
   const ar = assessRules(ctx.rules);
   const p = ctx.profile;
@@ -864,12 +875,12 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
     const curStart = ss.find(s => s.n === last.n)!;
     const atNow = ageAt(p, today, ar.assess);
     const curStable = phaseOf(last) === "稳定";
-    if (atNow.age === "a65" && curInfo.age !== "a65") err("档案.json", "已经满 65 岁：要换 65 岁以上版（重新筛查、医生同意），不等这一段练完（A65_SWITCH）");
+    if (atNow.age === "a65" && curInfo.age !== "a65") err("档案.json", "已经满 65 岁：要换 65 岁以上版（重新筛查、医生同意），不等这一段练完（A65_SWITCH）", "TRANSITION_REQUIRED");
     else if (atNow.age && atNow.age !== curInfo.age && curStable) {
       // 稳定期一段 12 周：满 40 岁在轮的边界（这 4 周练完）换到 40–64 岁起始期；从满 40 岁那个月起先补体检、血压
       warn("档案.json", `现在推算是${atNow.stage}：这一轮（4 周）练完，做触发评估（跨段）换到对应年龄段的起始期`);
       const pre = A.some((a) => isSwitch(a) && productInfo(ctx.manifest, a.raw.product)?.age === atNow.age && isObj(a.raw.prereqs) && a.raw.date >= curStart.start);
-      if (atNow.age === "a40" && !pre) err("档案.json", "已经满 40 岁：先做触发评估（跨段，product 写 40–64 岁的起始期成品），补上体检、血压这两项开工前提，之前不出课程");
+      if (atNow.age === "a40" && !pre) err("档案.json", "已经满 40 岁：先做触发评估（跨段，product 写 40–64 岁的起始期成品），补上体检、血压这两项开工前提，之前不出课程", "TRANSITION_REQUIRED");
       // 新的一轮从哪天开始：这一轮第 1 周第一次出现的那一项（有不适、没达标重复第 1 周的不算又开了一轮）
       for (let k = ss.length - 1; k >= 0 && ss[k].n === last.n; k--) {
         const roundStart = roundWeek(ss[k].week) === 1 && ss[k].week > 1 && !(k > 0 && ss[k - 1].n === ss[k].n && ss[k - 1].week === ss[k].week);
@@ -884,8 +895,11 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
   }
   const yearDays = param(ar.assess, "筛查有效天数", code)?.number;
   if (sd && yearDays !== undefined && daysBetween(today, sd) > yearDays) {
-    err("档案.json screening.date", `安全筛查是 ${sd} 做的，已经超过 ${yearDays} 天：做触发评估（满一年），重做筛查${curInfo?.age === "a65" ? "，也问医生做一次跌倒风险评估" : ""}`);
+    err("档案.json screening.date", `安全筛查是 ${sd} 做的，已经超过 ${yearDays} 天：做触发评估（满一年），重做筛查${curInfo?.age === "a65" ? "，也问医生做一次跌倒风险评估" : ""}`, "REASSESS_REQUIRED");
   }
+  const due=p.screening?.annualFrom;
+  if (due && !A.some(a=>hasReason(a,"满一年") && a.raw.date>=due && a.raw.date<=today))
+    err("档案.json screening.annualFrom","这次已重新筛查，还要补满一年触发评估，之前不能出课或推进","REASSESS_REQUIRED");
   if (fallRiskRules(ctx.rules)) {
     const all = fallRiskList(ctx);
     const recent = all.filter(x => x.askedOn <= today && daysBetween(today, x.askedOn) <= 365);
@@ -901,10 +915,10 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
     if (fr) {
       const name = fr.file.name;
       const a65Now = curInfo?.age === "a65" || personAge(ctx, today) === "a65";
-      if (fr.conclusion.reassessBy && fr.conclusion.reassessBy < today) err(name, `跌倒风险自查约定 ${fr.conclusion.reassessBy} 再查：做触发评估（跌倒自查到期），之前不出课程`);
+      if (fr.conclusion.reassessBy && fr.conclusion.reassessBy < today) err(name, `跌倒风险自查约定 ${fr.conclusion.reassessBy} 再查：做触发评估（跌倒自查到期），之前不出课程`,"REASSESS_REQUIRED");
       // 每年一次：从最近一份问卷算，不跟着别的原因重做的筛查往后挪
       const yearly = addDays(fr.askedOn, yearDays ?? 365);
-      if (a65Now && yearly < today) err(name, `跌倒风险自查是 ${fr.askedOn} 做的，已经超过一年：做触发评估（满一年或跌倒自查到期），重做一次，之前不出课程`);
+      if (a65Now && yearly < today) err(name, `跌倒风险自查是 ${fr.askedOn} 做的，已经超过一年：做触发评估（满一年或跌倒自查到期），重做一次，之前不出课程`,"REASSESS_REQUIRED");
     }
   }
   if (curInfo && curInfo.age !== "a06") {
@@ -912,8 +926,8 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
     if (g) {
       const backed = A.some((a) => hasReason(a, "中断") && a.raw.date >= g.last);
       const restartDays = phaseOf(last) === "稳定" ? stableParam(ctx.rules, code, "回起始期的中断天数")?.number : undefined;
-      if (restartDays !== undefined && g.days > restartDays) err("档案.json", `最后一次训练是 ${g.last}，已经断了 ${g.days} 天（超过 ${restartDays} 天）：做触发评估（中断），回到起始期那一份，从标准段第 1 周开始`);
-      else if (g.long && !backed) err("档案.json", `最后一次训练是 ${g.last}，已经断了 ${g.days} 天（超过 ${g.longDays} 天）：先做触发评估（中断），问身体情况有没有变化`);
+      if (restartDays !== undefined && g.days > restartDays) err("档案.json", `最后一次训练是 ${g.last}，已经断了 ${g.days} 天（超过 ${restartDays} 天）：做触发评估（中断），回到起始期那一份，从标准段第 1 周开始`, "TRANSITION_REQUIRED");
+      else if (g.long && !backed) err("档案.json", `最后一次训练是 ${g.last}，已经断了 ${g.days} 天（超过 ${g.longDays} 天）：先做触发评估（中断），问身体情况有没有变化`,"REASSESS_REQUIRED");
       else if (g.days > g.remindDays) warn("档案.json", `最后一次训练是 ${g.last}，断了 ${g.days} 天：照成品"不补作业、不清零、不从头再来"，回来第一次只做一半的量（course export 加 --half）`);
     }
   }
@@ -1050,7 +1064,11 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
         if (c.next.phase === "稳定" && !curStable && s.type !== "标准") err(`segments[${i}].type`, `第 ${prev.n} 段周期末的结论是"${c.result}"：离开稳定期（自己要求回起始期、换成品）从标准段第 1 周开始`);
         if (sameFam) {
           // 65 岁以上：这个周期里生病住院的，也要回起始期（不用另写"回起始期"）
-          const back = A.some((a) => (hasReason(a, "回起始期") || (prevInfo?.age === "a65" && hasReason(a, "生病住院")))
+          const limit = prevInfo ? stableParam(ctx.rules,prevInfo.code,"回起始期的中断天数")?.number : undefined;
+          const trained = trainingDates(ss,ctx.sessions,ctx.reviewData,today,ctxTz(ctx));
+          const back = A.some((a) => (hasReason(a, "回起始期") || (prevInfo?.age === "a65" && hasReason(a, "生病住院")) ||
+            (hasReason(a,"看完医生回来") && a.raw.doctorCleared === true && a.raw.doctorRestart === true && a.raw.doctorDate <= a.raw.date) ||
+            (hasReason(a,"中断") && limit !== undefined && gapBefore(trained,gapBase(ctx),a.raw.date) > limit))
             && a.raw.date >= prevSeg[0].start && a.raw.date <= s.start);
           if (c.next.phase === "稳定" && !curStable && !back) err(`segments[${i}]`, `第 ${prev.n} 段周期末的结论是"${c.result}"，接着开下一个周期（稳定期）；自己想回起始期的，做一份触发评估（原因：回起始期）`);
         }
@@ -1128,7 +1146,11 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
         for (let d = prevSeg[0].start; d <= s.start; d = addDays(d, 1)) {
           if (ageAt(p, d, ar.assess).age === info.age) { bound = d; break; }
         }
-        if (!sd || sd < bound || sd > s.start) err(`segments[${i}]`, `从${prevInfo.age}换到${info.age}：要按新年龄段重新做安全筛查（档案 screening.date 在 ${bound} 到 ${s.start} 之间）`);
+        const historical=(s as Obj).screenedOn;
+        const screened=sd && sd>s.start ? historical : sd;
+        if (historical!==undefined && !(typeof historical==="string" && DATE.test(historical) && addDays(historical,0)===historical &&
+          historical>=bound && historical<=s.start && sd && sd>=historical)) err(`segments[${i}].screenedOn`,"跨龄时的筛查日期与新年龄段或当前筛查不符");
+        if (!screened || screened < bound || screened > s.start) err(`segments[${i}]`, `从${prevInfo.age}换到${info.age}：要按新年龄段重新做安全筛查（档案 screening.date 在 ${bound} 到 ${s.start} 之间）`);
       }
     }
     // 同一成品中途重来：65 岁以上生病住院、6–12 岁生病超过 7 天

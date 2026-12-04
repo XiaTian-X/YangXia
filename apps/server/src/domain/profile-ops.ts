@@ -3,7 +3,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   ASSESS_FORMAT,
-  advanceBlockedBy,
+  advanceBlockedBy, advanceSchool, annualFrom, preserveSwitchScreening,
   activeAddOns,
   addOnIssues,
   ageAt,
@@ -35,7 +35,7 @@ import {
   isValidTimeZone,
   dateInZone,
   estimateCourseSeconds,
-  exportCourse,
+  exportCourse, planDays, planType,
   followOfPart,
   nextSegmentOptions,
   dayContext,
@@ -67,9 +67,12 @@ import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
-import { assertConsent, assertLinkableMember, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
+import { assertHandoverReview, assertConsent, assertLinkableMember, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
 
 type Obj = Record<string, any>;
+
+// 先补齐互相依赖的资料，出课、加量、推周和开段仍查全部错误。
+const needsFollowup = (i:Issue) => i.code==="TRANSITION_REQUIRED" || i.code==="REASSESS_REQUIRED";
 
 function onlyErrors(issues: Issue[]): Issue[] {
   return issues.filter((i) => i.level === "error");
@@ -88,6 +91,25 @@ function currentWeekStart(profile: Obj): string | null {
 // 只从事务开始时已保存的事实保留历史依据。整档替换和复盘附带的修改也走这里。
 export function retainConditionHistory(bundle: Bundle, before: Obj, t: TemplatesSnapshot, now: Date, save?: (path: string, raw: Obj) => void) {
   const after = bundle.profile;
+  if (after.screening && typeof after.screening.date==="string") {
+    const due=annualFrom(before,t.manifest,t.rules,after.screening.date);
+    if (due) after.screening={...after.screening,annualFrom:due};
+    else if ("annualFrom" in after.screening) {
+      after.screening={...after.screening};
+      delete after.screening.annualFrom;
+    }
+  }
+  const priorProfile={...before};
+  preserveSwitchScreening(priorProfile,t);
+  if (Array.isArray(after.segments)) after.segments=after.segments.map((s:Obj)=>{
+    if (!s || typeof s!=="object") return s;
+    const old=priorProfile.segments?.find((e:Obj)=>e.n===s.n && e.start===s.start && e.product===s.product);
+    if (s.screenedOn===old?.screenedOn) return s;
+    const copy={...s};
+    delete copy.screenedOn;
+    if (old?.screenedOn) copy.screenedOn=old.screenedOn;
+    return copy;
+  });
   const old = before.conditions ?? {}, next = after.conditions ?? {};
   const today = dateInZone(now, after.timezone ?? before.timezone);
   delete after.boneKnownSince;
@@ -166,6 +188,8 @@ export function checkBeforeAdvance(db: DatabaseSync, id: string, before: Obj, af
     const state = loadProfileState(db, id);
     const today = dateInZone(now, state.bundle.timeZone);
     const day = profileDayState(state.bundle, t, today);
+    if (newAdds.some((e:Obj)=>e.action==="加") && (day.blocked || day.medicalIds.length || day.fallIds.length || day.recoveries.length))
+      throw new AppError(409,"DAY_REVIEW_REQUIRED","先处理当天限制和恢复要求，再加项");
     if (day.conflict || day.pendingIds.length) {
       throw new AppError(409, "DAY_REVIEW_REQUIRED", "先核对同日重复开练或补完安全问题，再推进或增加训练量");
     }
@@ -515,12 +539,15 @@ export function updateProfileOp(
   profileId: string,
   input: UpdateProfileInput,
   now = new Date(),
+  // 服务器生成的增量修改也在同一事务读取历史、重查条件。
+  patchInLock?: (meta: ProfileRowMeta) => Obj,
 ) {
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    const patch = patchInLock ? patchInLock(meta) : input.patch;
     const before = JSON.parse(meta.profile_json) as Obj;
     const candidate: Obj = input.replaceProfile
       ? { ...input.replaceProfile, schema: PROFILE_FORMAT }
-      : { ...before, ...(input.patch ?? {}), schema: PROFILE_FORMAT };
+      : { ...before, ...(patch ?? {}), schema: PROFILE_FORMAT };
     // 培训期截止点只由服务端写（建档、开下一段）：改档案、整份替换都保留原值，不能挪、不能删
     if (before.trainingSince !== undefined) candidate.trainingSince = before.trainingSince;
     else delete candidate.trainingSince;
@@ -533,6 +560,16 @@ export function updateProfileOp(
     if (nextTz !== meta.timezone && readEvents(db, profileId).some(e =>
       e.date >= [dateInZone(now, meta.timezone), dateInZone(now, nextTz)].sort()[0])) {
       throw new AppError(409, "DAY_TIMEZONE_LOCKED", "当天已有状态或活动，等原时区和新时区都过了这一天再修改时区");
+    }
+    if (candidate.age !== before.age) throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请用换版入口核对新角色和告知");
+    if (candidate.body !== before.body && !input.patch?.bodyLog && !input.replaceProfile && ["a18","a40"].includes(before.age)) {
+      assertConsent(db,templates,meta,"收记录");
+      const today = dateInZone(now,nextTz);
+      const initial = before.body === "停记"
+        ? [{date:before.startDate,body:"记"},{date:before.bodyStopDate,body:"停记"}]
+        : [{date:before.startDate,body:before.body ?? "不记"}];
+      candidate.bodyLog = [...(before.bodyLog ?? initial),{date:today,body:candidate.body}];
+      if (candidate.body === "停记") candidate.bodyStopDate = today;
     }
     if (!sameJson(before.screening, candidate.screening)) {
       assertConsent(db, templates, meta, "收筛查");
@@ -576,7 +613,9 @@ export function updateProfileOp(
     // 建档后、做入门评估前的初始周允许更新筛查/医生同意/条件，避免 65+ 等需先获医生同意再测入门的死锁；
     // 其余全部规则（格式、条件、医生同意日期结构、进度、文档红线等）仍 100% 强制执行。
     const auditIssues = auditProfileForMutation(state.bundle, templates, now);
-    const errs = onlyErrors(auditIssues);
+    const preparing = !input.replaceProfile && !input.memberUserId && nextTz===meta.timezone &&
+      Object.keys(patch??{}).every(k=>["screening","conditions","wake","bedtime","body","bodyStopDate","household"].includes(k));
+    const errs = onlyErrors(auditIssues).filter(i=>!preparing || !needsFollowup(i));
     if (errs.length) {
       throw new AppError(422, "PROFILE_VALIDATION_FAILED", "档案更新未通过规则校验", { issues: auditIssues });
     }
@@ -738,9 +777,27 @@ export function submitAssessmentOp(
     delete rawRecord.conclusion;
     const kind = String(rawRecord.kind ?? "");
     if (rawRecord.dayEventIds !== undefined) checkLinks(db, templates, meta, state.bundle, rawRecord, rawRecord.dayEventIds, now);
-    if (kind === "段末" || kind === "周期末") assertConsent(db, templates, meta, "出课");
+    if (meta.adult_pending) assertHandoverReview(db,templates,meta);
+    else if (kind === "段末" || kind === "周期末") assertConsent(db, templates, meta, "出课");
     // 本人撤回了、还没删的：不再收新的身体测量；触发评估（摔倒、生病这类）照收
     else if (kind !== "触发") assertNotWithdrawn(meta);
+    if (kind === "触发" && Array.isArray(rawRecord.reasons) && rawRecord.reasons.some((x: string) => x === "跨段" || x === "换场地")) {
+      const target = productInfo(templates.manifest, rawRecord.product);
+      if (target && target.age !== meta.age) throw new AppError(422, "USE_CHANGE_PLAN", "请从换场地或年龄段入口先核对新角色告知");
+    }
+    if (kind === "触发" && Array.isArray(rawRecord.reasons) && rawRecord.reasons.includes("看完医生回来") && rawRecord.doctorCleared === true &&
+        typeof rawRecord.doctorDate === "string" && rawRecord.doctorDate >= state.bundle.profile.screening.date &&
+        rawRecord.doctorDate >= (state.bundle.profile.screening.doctorDate ?? "") && rawRecord.doctorDate <= rawRecord.date) {
+      if (!meta.adult_pending) assertConsent(db, templates, meta, "收记录");
+      state.bundle.profile.screening = {...state.bundle.profile.screening, doctorCleared:true, doctorDate:rawRecord.doctorDate};
+      db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(state.bundle.profile),profileId);
+    }
+    // 旧档一直选择“记”却没有变更日志。沿用原规则 bodyStateOn 对整段历史的解释。
+    if ((rawRecord.goal === "减脂" || rawRecord.goal === "增肌") && state.bundle.profile.body === "记" && !state.bundle.profile.bodyLog?.length) {
+      assertConsent(db,templates,meta,"收记录");
+      state.bundle.profile.bodyLog = [{date:state.bundle.profile.startDate,body:"记"}];
+      db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(state.bundle.profile),profileId);
+    }
     const logicalPath = uniqueAssessmentPath(db, profileId, String(rawRecord.date ?? ""), kind, input.logicalPath);
     const ev = evaluateAssessment(state.bundle, templates, kind, { name: logicalPath, raw: rawRecord }, { now });
     if (ev.error) {
@@ -760,7 +817,8 @@ export function submitAssessmentOp(
       templates,
       { now },
     );
-    const fullErrs = onlyErrors(fullAudit);
+    // 到换版或中断重开边界后，仍须先保存复盘和评估。该时间门禁对开课、推周及开段继续有效。
+    const fullErrs = onlyErrors(fullAudit).filter(i=>!needsFollowup(i));
     if (fullErrs.length) {
       throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "评估记录与档案整体规则冲突", { issues: fullAudit });
     }
@@ -829,11 +887,15 @@ export function submitReviewOp(
 ) {
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
     const beforeProfile = JSON.parse(meta.profile_json) as Obj;
+    if (meta.adult_pending) {
+      assertHandoverReview(db,templates,meta);
+      if (input.next || input.nextSegmentEntry || input.profilePatch) throw new AppError(409,"ADULT_CHANGE_REQUIRED","只保存旧段复盘，再从换版入口开成人版");
+    }
     const safePatch: Obj = input.profilePatch ? { ...input.profilePatch } : {};
     if ("screening" in safePatch && !sameJson(safePatch.screening, beforeProfile.screening)) {
       throw new AppError(422, "SCREEN_SEPARATELY", "请先在家庭与档案中单独核对筛查和医生同意");
     }
-    if (Number(input.reviewJson?.minimumTrainings) > 0) assertConsent(db, templates, meta, "收记录");
+    if (!meta.adult_pending && Number(input.reviewJson?.minimumTrainings) > 0) assertConsent(db, templates, meta, "收记录");
     // 禁止通过复盘附带 patch 修改档案元标识字段，避免与 profiles 表列漂移
     delete safePatch.schema;
     delete safePatch.code;
@@ -841,6 +903,7 @@ export function submitReviewOp(
     // 培训期截止点只由服务端写（建档、开下一段），复盘带的 patch 改不了
     delete safePatch.trainingSince;
     const candidateProfile: Obj = { ...beforeProfile, ...safePatch, schema: PROFILE_FORMAT };
+    if (candidateProfile.age !== beforeProfile.age) throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请用换版入口");
     if (input.next && input.nextSegmentEntry) {
       throw new AppError(400, "INVALID_INPUT", "next 和 nextSegmentEntry 只能给一个");
     }
@@ -854,6 +917,9 @@ export function submitReviewOp(
     if (nextEntry) {
       const baseSegs = Array.isArray(candidateProfile.segments) ? candidateProfile.segments : [];
       candidateProfile.segments = [...baseSegs, nextEntry];
+      if (nextEntry.phase === "稳定" && nextEntry.week > last.week && (nextEntry.week - 1) % 4 === 0) {
+        advanceSchool(candidateProfile, templates, nextEntry.start);
+      }
     }
 
     checkBeforeAdvance(db, profileId, beforeProfile, candidateProfile, templates, now);
@@ -912,7 +978,8 @@ export function submitReviewOp(
     if (input.next && nextEntry && weekGoal(nextEntry) !== "保持") {
       const reason = nextWeekGoalRevert(buildAssessContext(state.bundle, templates, { now }));
       if (reason) {
-        nextEntry.goal = "保持";
+        // 保留历史依据时可能重建段条目，直接修改即将落库的那一项。
+        candidateProfile.segments.at(-1).goal = "保持";
         goalReverted = `下一周起目标改回保持：${cleanText(reason)}`;
         state = loadCandidate();
       }
@@ -922,7 +989,7 @@ export function submitReviewOp(
       templates,
       { now },
     );
-    const errs = onlyErrors(auditIssues);
+    const errs = onlyErrors(auditIssues).filter(i=>!needsFollowup(i) || !!nextEntry || Object.keys(safePatch).length > 0);
     if (errs.length) {
       throw new AppError(422, "REVIEW_VALIDATION_FAILED", "周复盘或推进下一周未通过校验", { issues: auditIssues });
     }
@@ -1448,6 +1515,10 @@ export function openNextSegmentOp(
       audit: (b) => auditProfileForMutation(b, templates, now),
     });
     if ("error" in r) throw new AppError(422, `NEXT_SEGMENT_${r.code}`, r.error, { issues: r.issues });
+    if (r.option.id === "switch-product") {
+      throw new AppError(422, "USE_CHANGE_PLAN", "换成品请在网页“换场地或年龄段”核对新条件和告知");
+    }
+    checkBeforeAdvance(db, profileId, before, r.profile, templates, now);
     const nowIso = now.toISOString();
     const nextVersion = meta.version + 1;
     db.prepare("UPDATE profiles SET profile_json = ?, version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ? WHERE id = ?").run(
@@ -1497,6 +1568,15 @@ export function undoNextSegmentOp(
     const published = db.prepare("SELECT 1 FROM courses WHERE profile_id = ? AND segment = ? LIMIT 1").get(profileId, last.n);
     if (published) throw new AppError(422, "NEXT_SEGMENT_UNDO_PUBLISHED", `第 ${last.n} 段已经发过课：不能撤回，照复盘或触发评估处理`);
     const candidate: Obj = { ...before, segments: segs.slice(0, -1), product: prev.product };
+    const roundStart = candidate.segments.find((s:Obj)=>s.n===prev.n && s.week===prev.week-(prev.week-1)%4);
+    if (roundStart) advanceSchool(candidate,templates,roundStart.start);
+    if (last.restart && Array.isArray(before.progressLog)) {
+      const keep=before.progressLog.filter((e:Obj)=>!(e.date===last.start && e.rule==="重来" && e.evidence===last.restart));
+      if (keep.length!==before.progressLog.length && templates.plans && templates.rules) {
+        candidate.progressLog=keep;
+        candidate.progress=progressOn(candidate,templates.plans,templates.rules,"9999-12-31",now,meta.timezone);
+      }
+    }
     // 旧档案第一次开新段时写上的截止点（等于这一段开始日期、又不是第一段）一起去掉
     if (candidate.trainingSince === last.start) delete candidate.trainingSince;
     const state = loadProfileState(db, profileId, { profile: candidate });
@@ -1977,7 +2057,7 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
   const named = (x: string) => ids.reduce((acc, id) => (acc.includes(id) ? acc.split(id).join(templates.manifest.exercises.find((e) => e.id === id)!.short || templates.manifest.exercises.find((e) => e.id === id)!.name) : acc), x);
   const minutesOf = (c: Course) => Math.ceil(estimateCourseSeconds(c) / 60);
   const movesOf = (c: Course) => c.blocks.flatMap((b) => b.items.map((it) => it.name));
-  for (const day of choice ? [choice.day] : [...new Set(plan.rows.map((r) => r.day))]) {
+  for (const day of choice ? [choice.day] : planDays(plan, planType(seg), seg.week)) {
     try {
       const r = exportCourse({ plans: templates.plans, rules: templates.rules, manifest: templates.manifest, profile: p, week: seg.week, day, half: choice?.half, picks: choice?.picks, ...dayContext(ctx, seg.week, day) });
       if (!r.course) continue;

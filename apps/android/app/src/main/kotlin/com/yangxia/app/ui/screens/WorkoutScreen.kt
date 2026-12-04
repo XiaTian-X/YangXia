@@ -103,6 +103,8 @@ fun WorkoutScreen(
     onPrevStage: () -> Unit,
     onNextStage: () -> Unit,
     onFinish: () -> Unit,
+    onGripStop: () -> Unit = onFinish,
+    manualSets: androidx.compose.runtime.MutableIntState? = null,
 ) {
     val course = state.course
     val timeline = state.plan?.timeline
@@ -116,6 +118,7 @@ fun WorkoutScreen(
         if (timeline != null && course != null) LiveViewMath.motionAt(timeline, course, motionMetaMap, state.elapsedSec) else null
     }
     val isPaused = state.status == WorkoutPhaseStatus.PAUSED
+    val manual = manualAlternateAction(course, state.startEventId, isPaused, manualSets)
     // 训练中不能把两份快照拼成一条记录。选择替换后结束原课，已播放的部分照实保留。
     var dismissed by remember(state.startEventId, isPaused) { mutableStateOf(false) }
     val remainingGrip = if (isPaused) state.remainingGripText() else null
@@ -123,8 +126,8 @@ fun WorkoutScreen(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { dismissed = true },
             title = { Text("握力累了，需要停止播放吗？") },
-            text = { Text(remainingGrip + "\n\n只处理还没做的部分，不沿用划船报数。停播后可保存已经练过的部分。") },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = onFinish) { Text("停播，保留已练部分") } },
+            text = { Text("有不适就结束并如实记录。仅握力累时，可停播后核对剩余整组的替换。停播后不能继续原课，只保存已练部分，按调整过处理，不作为加量依据。") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = onGripStop) { Text("停播，保留已练部分") } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("保持暂停") } },
         )
     }
@@ -143,7 +146,7 @@ fun WorkoutScreen(
         timeline?.let { tl -> tl.events.getOrNull(LiveViewMath.eventIndexAt(tl.events, state.elapsedSec)) }
     }
     if (frame != null && course != null && evNow != null) {
-        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating)
+        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating, manual = manual)
         val practice = evNow.view.practice
         val explain = evNow.view.explain
         if (frame.mode == "breathing" && practice != null) {
@@ -196,7 +199,7 @@ fun WorkoutScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        LeftClock(leftText)
+                        LeftClock(leftText, manual)
                         EndButton(onFinish)
                     }
                     NextCard(frame?.next ?: "", stacked = true)
@@ -212,7 +215,7 @@ fun WorkoutScreen(
             Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     TitleBlock(frame, titleSp = if (compact) 19 else 21, modifier = Modifier.weight(1f))
-                    LeftClock(leftText)
+                    LeftClock(leftText, manual)
                     Spacer(Modifier.width(10.dp))
                     EndButton(onFinish)
                 }
@@ -263,7 +266,13 @@ private fun TitleBlock(frame: LiveFrame?, titleSp: Int, modifier: Modifier = Mod
 }
 
 @Composable
-internal fun LeftClock(leftText: String) {
+internal fun LeftClock(leftText: String, manual: (() -> Unit)? = null) {
+    if (manual != null) {
+        androidx.compose.material3.TextButton(onClick = manual, modifier = Modifier.testTag("manual-card")) {
+            Text("肩点卡", color = YangXiaColors.WorkoutAccent)
+        }
+        return
+    }
     Column(horizontalAlignment = Alignment.End, modifier = Modifier.testTag("workout-left")) {
         Text("还剩", color = YangXiaColors.WorkoutInkMuted, fontSize = 12.sp)
         Text(leftText, color = YangXiaColors.WorkoutInk, fontSize = 17.sp, fontWeight = FontWeight.Bold)

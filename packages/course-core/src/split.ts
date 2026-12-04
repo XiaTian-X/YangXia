@@ -92,14 +92,18 @@ export function splitUnits(course: Course, maxSeconds: number): Course[] | null 
   return null;
 }
 
-/**
- * 照成品做、不在跟练里的几项（`at`：放在第几项动作之前，0 是最前面）分到拆开的几部分：照原顺序，
- * `at` 落在哪一部分的动作范围里就放进哪一部分，最后一部分收尾（计划单和手机上每部分列的是同一份）。
- */
+/** 动作卡跟对应的自动动作。手动项放在第 at 项之前，拆分边界归前一部分，开头归第一部分。 */
+function inPart<T>(items: T[], parts: Course[], k: number, index: (x: T) => number): T[] {
+  const count = (p: Course) => p.blocks.reduce((sum, b) => sum + b.items.length, 0);
+  const from = parts.slice(0, k).reduce((sum, p) => sum + count(p), 0);
+  const end = from + count(parts[k]);
+  return items.filter(x => index(x) >= from && index(x) < end);
+}
+
 export function followOfPart<T extends { at?: number }>(follow: T[], parts: Course[], k: number): T[] {
-  let from = 0;
-  for (let i = 0; i < k; i++) from += parts[i].blocks.reduce((sum, b) => sum + b.items.length, 0);
-  const n = parts[k].blocks.reduce((sum, b) => sum + b.items.length, 0);
-  const last = k === parts.length - 1;
-  return follow.filter((x) => (x.at ?? 0) >= from && ((x.at ?? 0) < from + n || last));
+  return inPart(follow, parts, k, x => Math.max(0, (x.at ?? 0) - 1));
+}
+
+export function cardsOfPart<T extends { at: number }>(cards: T[], parts: Course[], k: number): T[] {
+  return inPart(cards, parts, k, x => x.at);
 }

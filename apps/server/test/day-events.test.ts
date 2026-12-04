@@ -10,7 +10,7 @@ const activity = { schema: ACTIVITY_FORMAT, id: "activity", date, category: "游
 let server: TestServerHandle;
 afterEach(() => server?.cleanup());
 
-async function fixture() {
+async function fixture(bw = false) {
   const s = server = await createTestServer({ now: new Date(date + "T06:00:00Z") });
   const headers = { "Content-Type": "application/json" };
   const init = await s.req("/api/setup/init", {
@@ -25,10 +25,14 @@ async function fixture() {
     expect(r.status, path + " " + JSON.stringify(result).slice(0, 350)).toBe(status);
     return result;
   }
-  const profile = makeA18HomeProfile(s.ctx.templates.current().manifest);
+  const product = "18-39岁-纯徒手版";
+  const profile = makeA18HomeProfile(s.ctx.templates.current().manifest, "测试甲", bw ? {
+    product, venue: "bw", choices: ["no-row-support"],
+    segments: [{ n: 1, type: "标准", week: 1, start: date, product }],
+  } : {});
   const { id } = await request("/api/profiles", {
     profile, initialAssessment: {
-      schema: ASSESS_FORMAT, date, kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {},
+      schema: ASSESS_FORMAT, date, kind: "入门", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }, ...(bw ? [{ id: "wallsit-test", value: 45, depth: "大腿和地面平行" }] : [])], conclusion: {},
     }
   }, 201);
   const path = "/api/profiles/" + id;
@@ -53,7 +57,7 @@ async function fixture() {
       courseRecordId: r.id, courseSnapshotHash: r.snapshotHash, session
     }, 201);
   };
-  return { s, id, path, profile, request, get, post, publish, start, save, db: s.ctx.getDb() };
+  return { s, id, path, profile, request, get, post, publish, start, save, cookie, db: s.ctx.getDb() };
 }
 
 describe("当天状态按档案合并，记录与练习分开", () => {
@@ -80,6 +84,47 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     expect((await f.get()).dayState.medicalIds).toEqual([]);
     expect((await f.get()).dayState.proofIds).toContain("activity");
   });
+  it("旧安卓可补传已发生的离线停练，不能按旧协议在线开练", async () => {
+    const f = await fixture();
+    const send = (offline: boolean, status: number) => f.s.req("/api/mobile/day-events", {
+      method:"POST", headers:{"Content-Type":"application/json","X-YangXia-Course":""},
+      cookie:f.cookie, csrf:true, origin:"http://localhost", body:JSON.stringify({profileId:f.id, event:stop, offline}),
+    }).then(r => expect(r.status).toBe(status));
+    await send(false,426);
+    await send(true,201);
+    expect((await f.get()).dayState.blocked).toBe(true);
+  });
+
+  it("原课按实际支撑单独核对，低杠版不要求有桌子", async () => {
+    const f = await fixture(true);
+    f.profile.choices = ["table-row"];
+    f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
+    await f.request(f.path + "/courses/publish", { week: 1, day: "C" }, 201);
+    const { activeCourses } = await f.get();
+    const support = (variant: string) => activeCourses.find((c: any) => (c.variant || "") === variant)
+      .envelope.checks.filter((q: any) => q.requiresYes);
+    expect(support("")).toMatchObject([{ ask: expect.stringContaining("桌子"), hint: expect.stringContaining("不补量") }]);
+    expect(support("low-bar")).toEqual([]);
+  });
+
+  it("没有桌子或门框仍能另选低杠。逐次核对，拒绝缺项和上传场地代号", async () => {
+    const f = await fixture(true);
+    f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
+    const pub = await f.request(f.path + "/courses/publish", { week: 1, day: "C" }, 201);
+    expect(pub.variants).toContain("low-bar");
+    const r = await f.get();
+    const bar = r.activeCourses.find((c: any) => c.variant === "low-bar");
+    expect(bar.envelope.checks.filter((x: any) => x.kind === "gear").map((x: any) => x.ask))
+      .toEqual(r.readiness.bars.find((b: any) => b.move === "low-bar-row").checks);
+    expect(bar.envelope.course.blocks[0].items[0]).toMatchObject({ exercise:"low-bar-row", reps:8, sets:3, rest:90 });
+    expect(r.activeCourses.find((c: any) => !c.variant).envelope.course.blocks[0].items.some((i: any) =>
+      ["table-row","door-row","low-bar-row"].includes(i.exercise))).toBe(false);
+    await f.post(f.start(bar),422);
+    await f.post({ ...f.start(bar),equipmentChecked:true,place:"甲" },422);
+    await f.post({ ...f.start(bar),equipmentChecked:true });
+    expect((await f.get()).dayState.starts).toHaveLength(1);
+  });
+
   it("同批发布不同强度，不能混用，作废任一版本会撤下同批全部课程", async () => {
     const f = await fixture();
     // 培训机制启用前的合成旧档，第一周也能检验各版本的身份和重发。
