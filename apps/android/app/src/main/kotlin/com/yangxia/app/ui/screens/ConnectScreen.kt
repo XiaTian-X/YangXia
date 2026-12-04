@@ -44,6 +44,7 @@ fun ConnectScreen(
     error: String?,
     message: String?,
     onToggleTailscale: (Boolean) -> Unit,
+    onOpenReminders: () -> Unit,
     onLoginPassword: (serverUrl: String, username: String, password: String) -> Unit,
     onLoginPairCode: (serverUrl: String, pairCode: String) -> Unit,
     onRequestQrScan: ((String) -> Unit) -> Unit,
@@ -179,6 +180,9 @@ fun ConnectScreen(
                     }
                 }
             }
+        }
+        OutlinedButton(onClick = onOpenReminders, modifier = Modifier.fillMaxWidth()) {
+            Text("通知、闹钟与省电设置")
         }
         Spacer(Modifier.height(12.dp))
     }
