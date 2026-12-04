@@ -59,9 +59,26 @@ describe.skipIf(!hasTemplates)("导出之前也拦评估记录的写法错误", 
       fallRisk: lowRisk, conclusion: { fallRisk: lowRiskConclusion } },
     ...more,
   });
-  it("合格的档案能导出", () => {
-    const r = run("export", a65("ok", {}), "1", "A", "--out", join(root, "ok.json"));
+  it("长者离线课只带家人陪护限制，并按最新筛查重新核对", () => {
+    const d = a65("ok", {});
+    const file = join(root, "ok.json");
+    const profile = join(d, "档案.json");
+    const r = run("export", d, "1", "A", "--out", file);
     expect(r.stdout).toMatch(/已导出/);
+    expect(r.status).toBe(0);
+    const question = t!.rules!.readiness!.byProduct["65岁以上-椅子辅助版"].companionQuestion!;
+    const original = readFileSync(file, "utf8");
+    expect(JSON.parse(original).offlineFamilyRequired).toBe(false);
+    expect(original).not.toContain(question);
+    const p = JSON.parse(readFileSync(profile, "utf8"));
+    p.screening.answers.find((x: { item: string }) => x.item === question).answer = "是";
+    writeFileSync(profile, JSON.stringify(p));
+    const check = run("check", file, "--profile", profile);
+    expect(check.status).not.toBe(0);
+    expect(check.stdout).toContain("家人陪护要求");
+    const next = run("export", d, "1", "A", "--out", file);
+    expect(next.status, next.stdout).toBe(0);
+    expect(JSON.parse(readFileSync(file, "utf8")).offlineFamilyRequired).toBe(true);
   });
   it("摔倒的触发评估没写 eventDate：导不出，也按评估那天算摔倒", () => {
     const d = a65("fall", { [`评估/${today}-触发.json`]: { schema: ASSESS_FORMAT, date: today, kind: "触发", reasons: ["摔倒"], conclusion: {} } });

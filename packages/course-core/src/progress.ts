@@ -8,6 +8,7 @@ import { hasSymptoms, type DayEvent } from "./day.ts";
 import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
 import { hasTraining, addOnsFromLog, allowedLevels, currentSegment, partLessonKey, planType, type PlansData, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
 import { validateGoalReview } from "./goals.ts";
+import type { Manifest } from "./manifest.ts";
 import type { Issue } from "./types.ts";
 
 export interface SegmentEntry {
@@ -157,6 +158,22 @@ export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], revie
   return [...dates].sort();
 }
 
+/** 跨龄后仍按被复盘那一周的成品判断。旧调用没有模板时沿用档案年龄。 */
+export function seniorWeek(profile: Obj, week: SegmentEntry, manifest?: Manifest): boolean {
+  return (manifest?.products.find(p => p.name === (week.product ?? profile.product))?.age ?? profile.age) === "a65";
+}
+
+export function seniorReviewIssues(week: SegmentEntry, rv: Obj, summary: ReturnType<typeof weekDaySummary>): Issue[] {
+  const issues: Issue[] = [];
+  const path = "复盘/" + reviewDataName(week);
+  if ((rv.falls ?? 0) < summary.falls) {
+    issues.push({ level: "error", code: "REVIEW_FALL_COUNT", path, message: "摔倒按触发评估中的实际日期计入本周，请更正次数并核对后续安排" });
+  }
+  if ((rv.nearFalls ?? 0) < summary.nearFalls || (rv.dizzy ?? 0) < summary.dizzy)
+    issues.push({ level: "error", path, message: "复盘不得少记已记录的摔倒、差点摔倒和头晕" });
+  return issues;
+}
+
 /**
  * 按 segments 核对练习记录和周复盘：
  * - 除了正在进行的最后一周，每一周都要有复盘（.md 和 .json）；复盘数据的训练次数不能少于这一周的练习记录数，
@@ -164,7 +181,7 @@ export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], revie
  * - 某一周有不适，同一段的下一周不能比它高；
  * - 练习记录练的周次比当时高：提醒。
  */
-export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = []): Issue[] {
+export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = [], manifest?: Manifest): Issue[] {
   const tz = resolveTimeZone(timeZone, profile);
   const out: Issue[] = [];
   const ss = profile.segments as SegmentEntry[];
@@ -208,11 +225,7 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       if (halfWeeks.has(i) && rv.half !== true) bad("这一周练过半量课（练习记录的课程是 half），复盘数据要写 half: true：这一周不当加量依据");
       if (minimum < summary.minimumTrainings || minimum + n - summary.minimumTrainings > rv.trainings && minimum > 0) bad("最低可行和其他训练次数要分别覆盖已记录的次数");
       if (hasSymptoms(summary.symptoms) && rv.symptoms !== true) bad("当天状态、练习或其他运动中已有不适，请核对复盘");
-      if (profile.age === "a65") for (const key of ["falls", "nearFalls", "dizzy"] as const) {
-        if (key === "falls" && (rv.falls ?? 0) < summary.falls) {
-          out.push({ level: "error", code: "REVIEW_FALL_COUNT", path, message: "摔倒按触发评估中的实际日期计入本周，请更正次数并核对后续安排" });
-        } else if ((rv[key] ?? 0) < summary[key]) bad("复盘不得少记已记录的摔倒、差点摔倒和头晕");
-      }
+      if (seniorWeek(profile, e, manifest)) out.push(...seniorReviewIssues(e, rv, summary));
     }
     if (i === ss.length - 1) return;
     const md = reviewName(e);

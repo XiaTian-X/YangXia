@@ -4,6 +4,7 @@ import { FEELS, playbackText, type Course, type ItemNote } from "@yangxia/course
 import { useEffect, useRef, useState } from "preact/hooks";
 import { unitsOf } from "../live/view.ts";
 import { download, sessionRecord, type Feeling } from "../export/exporters.ts";
+import { changedDay, hasBalance, SeniorCheck, type Supervision } from "./SeniorCheck.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
 import { Check, Share, Warn } from "./icons.tsx";
 
@@ -29,6 +30,8 @@ export const emptyDoneForm = (): DoneForm => ({ feeling: "正好", symptoms: { p
 
 interface Props {
   session: Session;
+  company: Supervision | null;
+  onCompany: (mode: Supervision) => void;
   form: DoneForm;
   onForm: (f: DoneForm) => void;
   onDone: () => void;
@@ -51,7 +54,45 @@ async function shareOrDownload(blob: Blob, name: string): Promise<"shared" | "do
   return "downloaded";
 }
 
-export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
+/** 练后仍能随时记录不适。换页、离开前台或陪护变化后，不能沿用刚才的现场确认。 */
+function Balance({ session, company, onCompany }: Pick<Props, "session" | "company" | "onCompany">) {
+  const [step, setStep] = useState<"closed" | "check" | "show">("closed");
+  const [expired, setExpired] = useState(() => changedDay(session.startedAt));
+  const close = () => setStep("closed");
+  useEffect(() => {
+    const verify = () => {
+      if (changedDay(session.startedAt)) setExpired(true);
+      if (document.hidden) close();
+    };
+    const timer = setInterval(verify, 1000);
+    document.addEventListener("visibilitychange", verify);
+    window.addEventListener("pagehide", close);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", verify);
+      window.removeEventListener("pagehide", close);
+    };
+  }, [session.startedAt]);
+  if (expired || changedDay(session.startedAt)) return <p>设备日期已变，本次不再继续平衡练习。仍可保存本次记录。</p>;
+  if (step === "show") return <section class="card">
+    <strong>平衡练习只做一次，做过的不用重复</strong>
+    <p>不适立即停下并记录。陪护人离开或情况有变化时先停下，收起后重新核对。吃力按成品退回。</p>
+    {company !== "family" && <p>没有家人在旁，本次跳过上下台阶。</p>}
+    <button class="btn" onClick={close}>收起平衡练习</button>
+    {session.course.coaching!.seniorGuide!.balance!.map(line => <p key={line}>{line}</p>)}
+  </section>;
+  return <>
+    <button class="btn" onClick={() => setStep("check")}>平衡练习前核对</button>
+    {step === "check" && <SeniorCheck course={session.course} stage="balance" previous={company} onCancel={close}
+      onReady={mode => {
+        if (document.hidden || changedDay(session.startedAt)) return close();
+        onCompany(mode);
+        setStep("show");
+      }} />}
+  </>;
+}
+
+export function DoneView({ session, company, onCompany, form, onForm, onDone, onNotice }: Props) {
   const { feeling, symptoms, note, perItem } = form;
   const setFeeling = (f: Feeling) => onForm({ ...form, feeling: f });
   const setSymptoms = (x: DoneForm["symptoms"]) => onForm({ ...form, symptoms: x });
@@ -101,10 +142,8 @@ export function DoneView({ session, form, onForm, onDone, onNotice }: Props) {
         <div>
           <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{session.completed ? (session.course.coaching?.manualAlternate || session.course.coaching?.seniorGuide ? "自动跟练已结束" : "练完了") : "这次先练到这里"}</h1>
           {session.stopReason && <p class="issue warning" role="status">{session.stopReason}</p>}
-          {session.completed && !anySymptom && session.course.coaching?.seniorGuide?.balance?.length ? <>
-            <p>平衡练习只做一次。先按成品核对仍能练、陪护和扶法。有限制或不适就停，吃力按成品退回。</p>
-            {session.course.coaching.seniorGuide.balance.map(line => <p key={line}>{line}</p>)}
-          </> : null}
+          {session.completed && !anySymptom && hasBalance(session.course) &&
+            <Balance session={session} company={company} onCompany={onCompany} />}
           {session.course.coaching?.manualStand && <p>这里只统计自动跟练。坐站起按实际情况告诉复盘的人，已做过的不用重复。</p>}
           {session.course.coaching?.manualAlternate && <p>这里只统计自动跟练部分。手动肩点不写进记录，做过的不用重复。</p>}
           {session.completed && !anySymptom && session.course.coaching?.manualAlternate?.at === rows.length &&

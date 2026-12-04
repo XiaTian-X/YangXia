@@ -544,8 +544,7 @@ class YangXiaRepository(context: Context) {
             val candidate = dayRules.openEvent(checkView, course, envelope, answers)
             answers.checkSite(envelope, now)
             if (ticket != null) {
-                check(ticket == candidate.copy(id = ticket.id) && ticket.id !in now.state.closedStartIds) { "开练条件已变，请先刷新" }
-                ticket
+                ticket.retryStart(candidate, now.state.closedStartIds)
             } else {
                 val body = candidate.wire().toString()
                 db.withTransaction {

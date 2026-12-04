@@ -93,6 +93,10 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
   if (!AGES.includes(raw.age as string)) err("age", `age 只能是 ${AGES.join(" / ")}（6–12 岁版和全家餐饮没有训练，不导出课程）`);
   const src = raw.source;
   issues.push(...sourceIssues(src, "source"));
+  if (raw.offlineFamilyRequired !== undefined && (raw.age !== "a65" || !isObj(src) ||
+      !src.offlineId || typeof raw.offlineFamilyRequired !== "boolean")) {
+    err("offlineFamilyRequired", "家人陪护限制只随长者离线导出编号保存，须写是或否");
+  }
   if (raw.offlineFollow !== undefined && (!isObj(src) || !src.offlineId || !Array.isArray(raw.offlineFollow) ||
       raw.offlineFollow.some(f => !isObj(f) || !isInt(f.at, 0, Number.MAX_SAFE_INTEGER) ||
         !isText(f.name, 200) || !isText(f.reason, 2000) || Object.keys(f).some(k => !["at", "name", "reason"].includes(k))))) {

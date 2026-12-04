@@ -33,7 +33,7 @@ import { checkCourse } from "./check.ts";
 import { CONSENT_PHRASE, isConsentPhrase } from "./consent.ts";
 import { appendConsent, CONSENTS_FILE, cliConsentBlock, cliConsentTodo, planConsent } from "./consent-file.ts";
 import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, hasSymptoms, priorProblem, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
-import { daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
+import { daySafetyIssues, familyRequiredFor, profileDayState, readinessFor } from "./day-profile.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import {
   auditProfileBundle,
@@ -348,6 +348,9 @@ function offlineIssues(dir: string, bundle: ProfileBundle, t: Templates, name: s
   if (part < 0 || !sameJson(c.offlineFollow, offlineFollow(r, part))) {
     issues.push({ level: "error", path: name, message: "不能核实当前离线课的文字项、位置或用量，请按最新档案重新导出" });
   }
+  if (c.age === "a65" && c.offlineFamilyRequired !== familyRequiredFor(bundle, t)) {
+    issues.push({ level: "error", path: name, message: "离线课的家人陪护要求缺失或已变化，请按最新档案重新导出" });
+  }
   if (!sameJson(readReceipt(dir, c.source.offlineId), receiptFor(c))) {
     issues.push({ level: "error", path: name, message: "离线课程与本档案导出凭据不符，请核对归属、恢复凭据或重新导出" });
   }
@@ -405,6 +408,7 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
     mkdirSync(dirname(out), { recursive: true });
     const offlineId = randomBytes(16).toString("hex");
     c.source = { ...c.source, offlineId };
+    if (c.age === "a65") c.offlineFamilyRequired = familyRequiredFor(bundle, t);
     c.offlineFollow = offlineFollow(r, index);
     const receipt = receiptFor(c);
     const receiptDir = join(dir, RECEIPT_DIR);

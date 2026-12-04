@@ -4,6 +4,7 @@ import {
   adverseDays, buildAssessContext, offlineTiming, profileDayState, queryExternalMoves, readinessFor, validateDayEvent, weekDaySummary,
   type DayEvent, type ProfileBundle, type ReadinessEvent,
 } from "../src/index.ts";
+import { checkProgress } from "../src/progress.ts";
 import { fixtureManifest, fixturePlans, fixtureReadProduct, fixtureRules } from "./helpers.ts";
 
 const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules(), readProduct: fixtureReadProduct };
@@ -57,6 +58,28 @@ describe("当天状态只保留执行限制和实际活动", () => {
     expect(weekDaySummary(bundle(events),date)).toMatchObject({dizzy:1,nearFalls:1,symptoms:{dizzy:true}});
     expect(weekDaySummary(bundle(events),reply.date)).toMatchObject({dizzy:0,nearFalls:0,symptoms:{dizzy:false}});
     expect(adverseDays(events).map(e=>e.date)).toEqual([date]);
+  });
+
+  it("头晕下限合并原日补答与练习，按档案日期去重，未完成和跨龄前的记录不丢失", () => {
+    const original = event({ decision: "今天不练", pending: true });
+    const report = event({ id: "reply", decision: "今天不练", date: "2026-11-10", priorId: original.id,
+      priorDate: date, symptoms: { ...symptoms, dizzy: true } });
+    const b = bundle([original, report]);
+    b.sessions = ["2026-11-01T16:01:00Z", "2026-11-02T03:00:00Z", "2026-11-02T16:01:00Z"].map((startedAt, i) => ({
+      name: String(i), raw: { startedAt, symptoms: { ...symptoms, dizzy: true }, items: [] },
+    }));
+    expect(weekDaySummary(b, date)).toMatchObject({ dizzy: 2, symptoms: { dizzy: true } });
+    expect(weekDaySummary(b, report.date).dizzy).toBe(0);
+    const now = new Date("2026-11-10T00:00Z");
+    const key = date + "-第1周";
+    b.reviewData[key + ".json"] = { start: date, week: 1, symptoms: true, dizzy: 1, trainings: 0 };
+    const check = (product: string) => checkProgress({
+      ...b.profile, age: "a65", product: senior,
+      segments: [{ n: 1, product, type: "标准", week: 1, start: date },
+        { n: product === senior ? 1 : 2, product: senior, type: "标准", week: 1, start: "2026-11-09" }],
+    }, b.sessions, [key + ".md"], now, b.reviewData, "Asia/Shanghai", b.dayEvents, [], t.manifest);
+    expect(check(senior)).toContainEqual(expect.objectContaining({ level: "error", message: expect.stringContaining("少记") }));
+    expect(check("40-64岁-居家版")).toEqual([]);
   });
 
   it("同一天放松按具体项目取交集，旧限制和完成记录不会扩大范围", () => {

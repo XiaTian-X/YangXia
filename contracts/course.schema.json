@@ -16,6 +16,10 @@
     "schema": {
       "const": "yangxia.course/1"
     },
+    "offlineFamilyRequired": {
+      "type": "boolean",
+      "description": "长者离线包的家人陪护限制。缺失按须家人全程在场处理。"
+    },
     "offlineFollow": {
       "type": "array",
       "items": {

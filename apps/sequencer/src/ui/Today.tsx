@@ -4,7 +4,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { exportedLabel } from "../live/embedded.ts";
 import type { FigurePlayer } from "../figure/player.ts";
 import { Chevron, Clock, Download, File, Info, Play } from "./icons.tsx";
-import { SENIOR_MEDIA } from "./SeniorCheck.tsx";
+import { hasBalance, SENIOR_MEDIA } from "./SeniorCheck.tsx";
 import { ManualInstructions } from "./ManualAlternate.tsx";
 import { StandInstructions } from "./ManualStand.tsx";
 
@@ -145,10 +145,7 @@ export function Today(p: Props) {
             {course.offlineFollow.map((f, i) => <p key={i}><strong>{f.name}</strong> · {f.reason}</p>)}
           </section> : null}
           {course.coaching?.manualStand && <div class="card"><StandInstructions course={course} /></div>}
-          {course.coaching?.seniorGuide?.balance?.length ? <div class="card">
-            <strong>力量之后的平衡练习 · 只做一次</strong>
-            {course.coaching.seniorGuide.balance.map(line => <p key={line}>{line}</p>)}
-          </div> : null}
+          {hasBalance(course) && <p class="note">力量之后的平衡练习只做一次。播放结束后先核对最新情况和陪护，再看本次做法。</p>}
           {course.coaching?.manualAlternate && <div class="card"><ManualInstructions course={course} /></div>}
           {course.age === "a65" && <p class="note">{SENIOR_MEDIA}</p>}
           <div class="dock">

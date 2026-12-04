@@ -17,6 +17,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DayRulesTest {
+    @Test fun retryPreservesTheOriginalStartAndExplainsChangedSupervision() {
+        val modes = mapOf("family" to "家人全程在旁", "accompanied" to "其他人全程在旁", "solo" to "独练")
+        for ((mode, label) in modes) {
+            val ticket = DayEvent(date, decision = "照常", supervision = mode, courseRecordId = "course")
+            val next = ticket.copy(id = "retry")
+            assertSame(ticket, ticket.retryStart(next, emptyList()))
+            for (other in modes.keys - mode) {
+                val message = assertThrows(IllegalStateException::class.java) {
+                    ticket.retryStart(next.copy(supervision = other), emptyList())
+                }.message.orEmpty()
+                assertTrue(message.contains("“$label”") && message.contains("重新核对通过") && message.contains("今天请停练"))
+            }
+            assertThrows(IllegalStateException::class.java) { ticket.retryStart(next, listOf(ticket.id)) }
+            assertThrows(IllegalStateException::class.java) { ticket.retryStart(next.copy(half = true), emptyList()) }
+        }
+    }
+
     @Test fun resumeRechecksTheSameAnswersAfterWaiting() {
         val gate = com.yangxia.app.service.ResumeChecks()
         val check = com.yangxia.app.ui.screens.SeniorCheck(SeniorPolicy(false, true))
