@@ -1,5 +1,6 @@
+import { returnToLogin } from "../lib/logout.ts";
 import { useEffect, useState } from "preact/hooks";
-import { apiRequest, formatApiError } from "../lib/api.ts";
+import { notifyOtherTabs, apiRequest, formatApiError } from "../lib/api.ts";
 import type { BackupStatusResponse } from "../types.ts";
 
 /** 官方地址的服务商在哪（和服务端 db/settings.ts 一致）；自己填了地址的、OpenAI 兼容的要管理员选。 */
@@ -220,12 +221,11 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<Response>("/api/admin/backup/export", {
+      const blob = await apiRequest<Blob>("/api/admin/backup/export", {
         method: "POST",
         body: { passphrase: exportPass },
-        rawResponse: true,
+        blob: true,
       });
-      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -294,14 +294,13 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
       }
       fd.append("file", restoreFile);
       fd.append("passphrase", restorePass);
-      const res = await apiRequest<{ restoredFrom: string; notice: string }>("/api/admin/backup/restore", {
+      await apiRequest("/api/admin/backup/restore", {
         method: "POST",
         formData: fd,
       });
       setRestorePass("");
-      setNotice(`已恢复自 ${res.restoredFrom} 的备份。${res.notice}`);
-      await load();
-      onRefreshProfiles();
+      notifyOtherTabs();
+      returnToLogin("备份已恢复。请重新登录，核对账号和档案权限，重新配对并备份。");
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -445,6 +444,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
 
           <form class="card" onSubmit={createUser}>
             <h2 class="h2">家庭成员账号（{users.length}）</h2>
+            <p>每人单独登录。重置密码会退出该账号、撤销未用配对码和相关交接邀请。请重新登录、核对设备并重新备份。</p>
             <div class="grid-3">
               <input
                 type="text"
@@ -496,7 +496,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
           </label>
           <label class="check">
             <input type="checkbox" checked={migrateManaged} onChange={(e) => setMigrateManaged((e.target as HTMLInputElement).checked)} />
-            <span>导入为管理员代管子档案</span>
+            <span>导入为家庭管理员共同代管的档案</span>
           </label>
           <button class="btn primary" type="submit" disabled={busy}>
             开始校验并导入
@@ -510,7 +510,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
           <h2 class="h2">换机可用加密备份与恢复（.yxbackup）</h2>
           {backup?.limits && <p>手动和定期备份、恢复使用相同上限。加密文件最多 {backup.limits.fileBytes / 1048576} MiB，解压后的数据库最多 {backup.limits.databaseBytes / 1048576} MiB。</p>}
           <p class="muted" style={{ margin: 0 }}>
-            使用独立备份口令（scrypt + AES-256-GCM）加密导出，自动物理剥离原宿主机保存的模型 API Key，支持跨机器无损恢复。
+            使用独立备份口令（scrypt + AES-256-GCM）加密导出，自动物理剥离原宿主机保存的模型 API Key。恢复后所有设备须重新登录或配对，请核对权限并重新备份。
           </p>
           <form class="row" onSubmit={exportBackup}>
             <input
@@ -529,7 +529,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
 
           <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
 
-          <div class="muted">撤回并删除过的档案，恢复以后会再删一遍；手机上撤回过的照样停着。换一台机器恢复，把数据目录里的 withdrawals.jsonl 和 ownership/ 一起带过去。成年交接以前的备份不能覆盖交接后的归属。</div>
+          <div class="muted">撤回并删除过的档案，恢复以后会再删一遍；手机上撤回过的照样停着。换一台机器恢复，把数据目录里的 withdrawals.jsonl 和 ownership/ 一起带过去。缺少后续撤权记录的旧备份无法恢复。</div>
           <form class="stack" onSubmit={restoreBackup}>
             <label class="field">
               <span>从加密备份恢复（将覆盖当前数据库，并在失败时自动回滚）</span>

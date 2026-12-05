@@ -213,7 +213,7 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     const profile = makeA18HomeProfile(f.s.ctx.templates.current().manifest, "测健身", {
       product, venue: "gym", choices: [], segments: [{ n: 1, type: "标准", week: 1, start: date, product, training: false }],
     });
-    const { id } = await f.request("/api/profiles", { profile, trainingChoice: false,
+    const { id } = await f.request("/api/profiles", { isManaged: true, profile, trainingChoice: false,
       initialAssessment: { date, kind: "入门", base: 2, tests: [] } }, 201);
     const path = "/api/profiles/" + id + "/courses/";
     const today = "/api/mobile/today?profileId=" + id;
@@ -410,7 +410,7 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
     walk4m: { seconds: 3.5, cane: false, siteOk: true, testedOn: d },
     tug: { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: d },
   });
-  const { id } = await f.request("/api/profiles", { profile, initialAssessment: {
+  const { id } = await f.request("/api/profiles", { isManaged: true, profile, initialAssessment: {
     schema: ASSESS_FORMAT, kind: "入门", date, companion: true, doctorCleared: true, doctorDate: date,
     fallRisk: checks(date), tests: [{id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true}],
   }}, 201);
@@ -447,7 +447,7 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
 async function seniorReviewFixture() {
   const f = await fixture();
   const profile = makeA65Profile(f.s.ctx.templates.current().manifest);
-  const { id } = await f.request("/api/profiles", { profile, initialAssessment: {
+  const { id } = await f.request("/api/profiles", { isManaged: true, profile, initialAssessment: {
     schema: ASSESS_FORMAT, kind: "入门", date, companion: true, doctorCleared: true, doctorDate: date,
     fallRisk: {
       askedOn: date, general: { fell: false, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,

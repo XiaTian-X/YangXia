@@ -35,9 +35,10 @@ const WHO_OPTS: { id: Who; t: string; s: string }[] = [
 
 const VENUE_NAME: Record<string, string> = { gym: "健身房", home: "居家", bw: "纯徒手", chair: "椅子辅助", play: "户外与游戏" };
 
-export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }: {
+export function OnboardWizard({ username, isAdmin, members, sendsTo, onCreated, onCancel }: {
+  username: string;
   isAdmin: boolean;
-  members: { id: string; username: string }[];
+  members: { id: string; username: string; role: string }[];
   /** 健康信息会发给谁（没配置大模型是 null，没读到是 undefined）。 */
   sendsTo: string | null | undefined;
   /** todo：建好以后还要谁确认什么（没有是 null）。 */
@@ -75,6 +76,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const [bedtimeHint, setBedtimeHint] = useState("");
   const [bedtime, setBedtime] = useState<string | null>(null);
   const [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai");
+  const [memberVerified, setMemberVerified] = useState(false);
   const [memberUserId, setMemberUserId] = useState("");
   const [entryForm, setEntryForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
   const [entryValues, setEntryValues] = useState<FormValues>({});
@@ -88,6 +90,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   // 阶段 9：入门评估 base 是 2 的，本人选第 1 周要不要做培训期（没答按不要）
   const [trainingChoice, setTrainingChoice] = useState<"" | "要" | "不要">("");
   const [busy, setBusy] = useState(false);
+  const [identityError, setIdentityError] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   // 每次回答变了，照规则重算要问什么（上一次的报错跟着清掉）
@@ -131,25 +134,34 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   }, [step]);
 
   const isManaged = isAdmin && (who === "managed" || who === "minor");
+  const candidates = members.filter(u => who !== "minor" || u.role === "member");
   const minor = isMinorAge(form?.age);
   const audience = minor ? "监护人" : "本人";
   const age = form?.age ?? null;
   const formStale = formState?.key !== JSON.stringify(answers);
   // 换了给谁：上一个人的回答全清（筛查、条件、器材、出生……），从学段重新来
-  const pickWho = (w: Who) => {
-    if (w === who) return;
-    setWho(w);
+  const resetAnswers = () => {
+    setIdentityError("");
+    setMemberVerified(false);
+    setEntryForm(null);
+    setEntryValues({});
+    setError(null);
     setAnswers({});
     setBirth("");
     setWake("");
     setStartDate(null);
-    setMemberUserId("");
     setEntryLater(false);
     setEntryDate(null);
     setTrainingChoice("");
     setHealthOk("");
     setRiskOk("");
     setRiskLater("");
+  };
+  const pickWho = (w: Who) => {
+    if (w === who) return;
+    setWho(w);
+    setMemberUserId("");
+    resetAnswers();
   };
   // 阶段以后先看健康信息（还没问任何身体情况）；选好成品再看安全须知（直接进稳定期的看稳定期那一份）
   const riskProduct = answers.product ? (answers.direct && form?.direct ? form.direct.product : answers.product) : null;
@@ -206,10 +218,12 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   // 第 9 步：按草稿档案取入门评估表单
   useEffect(() => {
     if (step !== 8) return;
+    let current = true;
     setEntryForm(null);
     apiRequest<AssessmentFormResponse>("/api/intake/entry-form", { method: "POST", body: { input: input() } })
-      .then((r) => setEntryForm(r.form))
-      .catch((e) => setError(formatApiError(e)));
+      .then((r) => { if (current) setEntryForm(r.form); })
+      .catch((e) => { if (current) setError(formatApiError(e)); });
+    return () => { current = false; };
   }, [step]);
 
   const goal = direct && body === "记" && entryValues.eatingCheck !== "只能保持" &&
@@ -217,8 +231,8 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const entryMissing = entryForm ? missingFields({ ...entryForm, lines: [] }, entryValues) : [];
   const needDoctor = !!form?.screeningOutcome?.needDoctor;
   const canNext: boolean[] = [
-    code.trim().length > 0 && who !== "",
-    !!form?.age && !form.blocked && (!form.venueAsk || !!answers.venue) && (who === "minor") === minor,
+    code.trim().length > 0 && who !== "" && (!memberUserId || memberVerified),
+    !(memberUserId && age === "a06") && !!form?.age && !form.blocked && (!form.venueAsk || !!answers.venue) && (who === "minor") === minor,
     healthDone,
     !!answers.product && form?.products.some((p) => p.name === answers.product) === true,
     riskDone || (canLater && riskLater === "later"),
@@ -230,8 +244,8 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
     true,
   ];
   const reason = [
-    who === "" ? "选这份档案给谁" : "填档案代号",
-    form?.blocked ?? (form?.age && (who === "minor") !== minor ? "和第 1 步选的对不上：重新选阶段，或者回第 1 步改" : form?.venueAsk && !answers.venue ? "选能用的场地" : "选阶段"),
+    who === "" ? "选这份档案给谁" : !code.trim() ? "填档案代号" : "请当面核对关联账号",
+    memberUserId && age === "a06" ? "6–12 岁不能关联本人账号，请回第一步改为不关联" : form?.blocked ?? (form?.age && (who === "minor") !== minor ? "和第 1 步选的对不上：重新选阶段，或者回第 1 步改" : form?.venueAsk && !answers.venue ? "选能用的场地" : "选阶段"),
     health ? "看完，勾上才能往下" : noticeError ? "告知没取到" : "正在取告知…",
     "选一份计划成品",
     !risk ? (noticeError ? "告知没取到" : "正在取告知…") : canLater ? "看完、勾上，或者选\"以后本人在手机上看\"" : "看完，勾上才能往下",
@@ -246,11 +260,31 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const firstOpen = canNext.slice(0, step + 1).findIndex((ok) => !ok);
   const canGo = !formStale && firstOpen < 0;
   const blockedWhy = formStale ? (formError ? "没算出要问什么：检查网络，点上面的再试一次" : "正在照回答算要问什么…") : firstOpen < 0 ? "" : firstOpen === step ? reason[step] : `第 ${firstOpen + 1} 步「${STEPS[firstOpen][0]}」还没完成：${reason[firstOpen]}`;
-  // 代管成年人由管的人代点：本人在场、自己看完
+  // 代管成年人由本人当面阅读确认
   const inPerson = who === "managed" && isManaged;
   const todo = age === "a13" && !isManaged ? "孩子本人还要看完健康信息、安全须知：点「手机扫码绑定」，用孩子自己的手机扫，在孩子的手机上看完、确认；没确认之前不出课。"
     : age === "a13" ? "孩子本人还要看完健康信息、安全须知：在孩子的手机上，或者在你旁边、这里的「确认」里一起看；没确认之前不出课。"
     : !riskDone ? "本人还要看完安全须知：在本人的手机上，或者本人在场、这里的「确认」里一起看；没确认之前不出课。" : null;
+
+  // 步骤条和下一步走同一入口。先核对账号再问健康情况，最终建档时服务端仍会复核。
+  const goTo = async (target: number) => {
+    if (busy) return;
+    if (step === 0 && target > 0) {
+      if (!canGo) return;
+      setBusy(true);
+      setIdentityError("");
+      try {
+        const result = await apiRequest<{ ok: boolean }>("/api/intake/identity", {
+          method: "POST", body: { who, ...(memberUserId ? { memberUserId } : {}) },
+        });
+        if (!result.ok) throw new Error("未能核对账号，请重试");
+      } catch (err) {
+        setIdentityError(formatApiError(err));
+        return;
+      } finally { setBusy(false); }
+    }
+    setStep(target);
+  };
 
   const create = async () => {
     setBusy(true);
@@ -260,7 +294,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
       const res = await apiRequest<{ id: string }>("/api/profiles/from-intake", {
         method: "POST",
         body: {
-          input: input(), ...(goal === "减脂" && weightDate ? { weightDate } : {}), ...(initialAssessment ? { initialAssessment } : {}), isManaged, ...(isManaged && memberUserId ? { memberUserId } : {}),
+          input: input(), ...(goal === "减脂" && weightDate ? { weightDate } : {}), ...(initialAssessment ? { initialAssessment } : {}), isManaged, ...(isManaged && memberUserId ? { memberUserId, memberVerified } : {}),
           consents: [
             ...(health && healthDone ? [{ kind: "健康信息", by: audience, seenVersion: health.version, ...(inPerson ? { inPerson: true } : {}) }] : []),
             ...(risk && riskDone ? [{ kind: "风险告知", by: audience, seenVersion: risk.version, ...(inPerson ? { inPerson: true } : {}) }] : []),
@@ -283,6 +317,9 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
   const product = form?.products.find((p) => p.name === answers.product);
   const summary: [string, string][] = [
     ["代号", code || "—"],
+    ["谁管理", username + (who === "minor" ? "（登记监护人）" : "") + (isManaged ? "，家庭管理员共同管理" : "")],
+    ["本人账号", who === "self" ? username : members.find(m => m.id === memberUserId)?.username ?? "未关联"],
+    ["谁确认", minor ? age === "a06" ? "登记监护人" : "登记监护人和孩子各自确认" : "本人"],
     ["阶段", answers.stage ?? "还没选"],
     ["成品", product ? `${product.name}${direct ? `（直接进 ${form?.direct?.product}）` : ""}` : "还没选"],
     ["安全筛查", !form?.screeningOutcome ? "还没答完" : needDoctor ? (doctorCleared === "是" ? `医生 ${doctorDate} 同意` : "先问医生：同意之前不出计划和课程") : "都是\"否\""],
@@ -313,7 +350,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
         <nav class="stepper" aria-label="建档步骤">
           {STEPS.map(([label, hint], i) => (
             <button key={label} type="button" class={`step-btn ${i < step && canNext[i] ? "done" : ""}`} aria-current={i === step ? "step" : undefined}
-              disabled={i > step && (formStale || !canNext.slice(0, i).every(Boolean))} onClick={() => setStep(i)}>
+              disabled={busy || (i > step && (formStale || !canNext.slice(0, i).every(Boolean)))} onClick={() => void goTo(i)}>
               <span class="dot">{i < step && canNext[i] ? "✓" : i + 1}</span>
               <span class="lbl">{label}<small>{hint}</small></span>
             </button>
@@ -329,16 +366,16 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                   <div class="notice warn"><strong>不是医学建议</strong><br />计划来自养夏计划模板，未经专业审核，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。</div>
                   <div class="notice warn"><strong>只给家里人自用</strong><br />养夏给个人和家庭自用，不用于对外提供健身指导。给家以外的人用，先请律师看过。</div>
                   <div class="notice plain"><strong>记什么、不记什么</strong><br />筛查只记"是 / 否"，不记诊断和用药；出生只记到月；身体数据只给成年人、而且要选"记"才记。</div>
-                  <div class="notice plain"><strong>数据去哪</strong><br />档案存在这台服务器上，自动备份、手机缓存里也有；部署的人和每一个管理员都读得到。{sendsTo === undefined ? "" : sendsTo ? `和助手对话会发给${sendsTo}。` : "没有配置大模型，不发给任何人。"}</div>
+                  <div class="notice plain"><strong>数据去哪</strong><br />档案存在这台服务器上，自动备份、手机缓存里也有；请只交给可信的人部署和备份。独立档案限持有人管理，代管档案由家庭管理员共同管理。{sendsTo === undefined ? "" : sendsTo ? `和助手对话会发给${sendsTo}。` : "没有配置大模型，不发给任何人。"}</div>
                 </div>
                 <div class="stack">
                   <div>
                     <div class="h2">这份档案给谁，谁来确认</div>
-                    <div class="muted">后面的健康信息、安全须知要由这个人看完、自己确认；这里改了，后面要重来</div>
+                    <div class="muted">持有人是当前账号 {username}。健康信息和安全须知由对应的人自己阅读确认。更改代号、关系或关联人会清空后面的回答。已有本人档案请继续使用，不能重复占用本人账号。</div>
                   </div>
                   <div class="who-opts" role="group" aria-label="这份档案给谁">
                     {WHO_OPTS.filter((w) => w.id !== "managed" || isAdmin).map((w) => (
-                      <button key={w.id} type="button" class="ns-opt" aria-pressed={who === w.id} onClick={() => pickWho(w.id)}>
+                      <button key={w.id} type="button" disabled={busy} class="ns-opt" aria-pressed={who === w.id} onClick={() => pickWho(w.id)}>
                         <span class="head"><span class="radio" aria-hidden="true" /><span class="t">{w.t}</span></span>
                         <span class="s">{w.s}</span>
                       </button>
@@ -351,19 +388,21 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                     <span style={{ color: "var(--ink)" }}>
                       {who === "minor"
                         ? "您是孩子的监护人：健康信息、安全须知都由您看完确认。13–17 岁建好以后，孩子还要在自己的手机上（或者在您旁边、网页上）看完确认，没确认之前不出课。"
-                        : "请本人坐在旁边：健康信息要本人看完，由您代点\"本人在场、已经看完\"。安全须知可以现在一起看，也可以建好以后本人在自己手机上看，没看完之前不出课。"}
+                        : "请本人坐在旁边：健康信息要本人看完，请本人亲自勾选。安全须知可以现在一起看，也可以建好以后本人在自己手机上看，没看完之前不出课。"}
                     </span>
-                    <label class="field2" for="wz-member" style={{ maxWidth: "380px" }}>关联的成员账号<span class="hint">有自己账号的，用自己的手机登录；没有的，用手机扫码绑定</span>
-                      <select id="wz-member" value={memberUserId} onChange={(e) => setMemberUserId((e.target as HTMLSelectElement).value)}>
-                        <option value="">不关联（只用手机扫码绑定）</option>
-                        {members.map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}
+                    <label class="field2" for="wz-member" style={{ maxWidth: "380px" }}>关联的成员账号<span class="hint">只关联本人独用的账号。青少年须用专属普通账号，6–12 岁不关联。无需关联也能按年龄规定扫码跟练。</span>
+                      <select id="wz-member" disabled={busy} value={memberUserId} onChange={(e) => { setMemberUserId(e.currentTarget.value); resetAnswers(); }}>
+                        <option value="">不关联</option>
+                        {candidates.map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}
                       </select>
                     </label>
+                    {memberUserId && <label class="row"><input type="checkbox" disabled={busy} checked={memberVerified}
+                      onChange={e => setMemberVerified(e.currentTarget.checked)} />已当面核对，关联账号由这位使用者本人独用</label>}
                   </div>
                 )}
                 <label class="field2" for="wz-code" style={{ maxWidth: "360px" }}>
                   档案代号<span class="hint">课程、练习记录的名字会带代号：别用能认出人的称呼</span>
-                  <input id="wz-code" type="text" maxLength={20} placeholder="如 小夏" value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} />
+                  <input id="wz-code" disabled={busy} type="text" maxLength={20} placeholder="如 小夏" value={code} onInput={(e) => { setCode(e.currentTarget.value); resetAnswers(); }} />
                 </label>
               </>
             )}
@@ -403,7 +442,7 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                 {health && (
                   <ConsentReader notice={health} checked={healthDone} onChange={(v) => { setError(null); setHealthOk(v ? health.version : ""); }} big={age === "a65"}
                     label={minor ? "我是监护人，看完了，同意记这些" : inPerson ? "本人在场，已经自己看完，同意记这些" : "我看完了，同意记这些"}
-                    hint={minor ? "记成：监护人 · 网页" : inPerson ? "由我代点。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
+                    hint={minor ? "记成：监护人 · 网页" : inPerson ? "请本人亲自操作。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
                 )}
                 {!health && noticeError && <div class="banner danger" role="alert"><span>{noticeError}</span><div><button type="button" class="btn small" onClick={() => setNoticeTick((n) => n + 1)}>再取一次</button></div></div>}
                 <div class="muted">不同意也行：到这里为止，什么都没记下来，关掉就好。回去换成别的年龄段、换了给谁，这里要重新确认。</div>
@@ -444,14 +483,14 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
                 <div><div class="eyebrow2">第 5 步 · 选好成品以后</div><h2>安全须知</h2><div class="muted">照「{riskProduct}」的原文，请{audience}看。没确认之前不出课、不出计划单</div></div>
                 {canLater && (
                   <div class="choice2" role="group" aria-label="什么时候看">
-                    <button type="button" class="opt" aria-pressed={riskLater === "now"} onClick={() => setRiskLater("now")}><span class="t">现在一起看</span><span class="s">本人在场，看完由我代点</span></button>
+                    <button type="button" class="opt" aria-pressed={riskLater === "now"} onClick={() => setRiskLater("now")}><span class="t">现在一起看</span><span class="s">本人在场，看完亲自确认</span></button>
                     <button type="button" class="opt" aria-pressed={riskLater === "later"} onClick={() => { setRiskLater("later"); setRiskOk(""); }}><span class="t">以后本人在手机上看</span><span class="s">手机扫码绑定以后，取课之前会先让本人看完</span></button>
                   </div>
                 )}
                 {risk && (!canLater || riskLater === "now") && (
                   <ConsentReader notice={risk} checked={riskDone} onChange={(v) => { setError(null); setRiskOk(v ? risk.version : ""); }} big={age === "a65"}
                     label={minor ? "我是监护人，看完了，知道了这些" : inPerson ? "本人在场，已经自己看完，知道了这些" : "我自己看完了，知道了这些"}
-                    hint={minor ? "记成：监护人 · 网页" : inPerson ? "由我代点。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
+                    hint={minor ? "记成：监护人 · 网页" : inPerson ? "请本人亲自操作。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
                 )}
                 {!risk && noticeError && <div class="banner danger" role="alert"><span>{noticeError}</span><div><button type="button" class="btn small" onClick={() => setNoticeTick((n) => n + 1)}>再取一次</button></div></div>}
                 {canLater && riskLater === "later" && <div class="notice plain">现在不确认，档案照样建。建好以后「家庭与档案」里会写着<strong>缺本人确认：安全须知</strong>，本人看完之前不出课、不出计划单。</div>}
@@ -650,12 +689,13 @@ export function OnboardWizard({ isAdmin, members, sendsTo, onCreated, onCancel }
             )}
           </div>
 
+          {step === 0 && identityError && <div class="banner danger" role="alert">{identityError}</div>}
           <div class="wizard-nav">
-            <button type="button" class="btn big" disabled={step === 0} onClick={() => setStep((s) => Math.max(0, s - 1))}>上一步</button>
+            <button type="button" class="btn big" disabled={busy || step === 0} onClick={() => void goTo(step - 1)}>上一步</button>
             <div class="row">
               {!canGo && blockedWhy && <span class="muted">{blockedWhy}</span>}
               {step < 9 ? (
-                <button type="button" class="btn primary big" disabled={!canGo} onClick={() => setStep((s) => s + 1)}>下一步</button>
+                <button type="button" class="btn primary big" disabled={busy || !canGo} onClick={() => void goTo(step + 1)}>{busy ? "正在核对账号…" : "下一步"}</button>
               ) : (
                 <button type="button" class="btn primary big" disabled={busy || !canGo} onClick={() => void create()}>{busy ? "正在创建…" : "创建档案"}</button>
               )}

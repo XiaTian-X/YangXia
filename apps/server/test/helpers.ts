@@ -1,4 +1,5 @@
 // 服务端集成测试助手：内存 SQLite + 低成本测试 scrypt + 可注入时钟 + 真模板/离线样例自动加载。
+import { sha256Hex } from "../src/crypto/tokens.ts";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,7 +41,7 @@ export interface TestResponse extends Response {
   json(): Promise<any>;
 }
 
-type ReqInit = RequestInit & { token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string };
+type ReqInit = RequestInit & { rawIdentity?: boolean; token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string };
 
 /** 测试用：照现在的版本把这份档案要的确认直接补进库里（训练、菜单都补）。只给测试用，正经的确认只能走确认接口。 */
 export function confirmAll(srv: Pick<TestServerHandle, "ctx">, profileId: string): void {
@@ -54,8 +55,10 @@ export function confirmAll(srv: Pick<TestServerHandle, "ctx">, profileId: string
       if (!version) continue;
       db.prepare(
         `INSERT INTO consents (id, profile_id, kind, scope, version, by_whom, via, actor_user_id, session_kind, product, template_version, consent_date, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, '网页', NULL, 'web', NULL, NULL, '2026-11-02', '2026-11-02T00:00:00.000Z')`,
-      ).run(`${profileId}-${scope}-${n.kind}-${n.by}-${version}-${Math.random()}`, profileId, n.kind, scope, version, n.by);
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, '2026-11-02', '2026-11-02T00:00:00.000Z')`,
+      ).run(`${profileId}-${scope}-${n.kind}-${n.by}-${version}-${Math.random()}`, profileId, n.kind, scope, version, n.by,
+        n.by === "本人" && ctx.managed ? "网页·当面" : n.by === "本人" && meta.age === "a13" ? "手机" : "网页",
+        meta.owner_user_id, n.by === "本人" && !ctx.managed && meta.age === "a13" ? "mobile_bound" : "web");
     }
   }
 }
@@ -126,6 +129,23 @@ export async function createTestServer(opts: {
     const headers = new Headers(init.headers);
     if (init.token) headers.set("Authorization", `Bearer ${init.token}`);
     if (init.cookie) headers.set("Cookie", init.cookie);
+    if (!init.rawIdentity) {
+      if (!headers.has("X-YangXia-Identity")) headers.set("X-YangXia-Identity", "1");
+      const displayed = /^\/api\/profiles\/([^/]+)\/(?:consents|pairing-code)$/.exec(path);
+      if (displayed && !headers.has("X-YangXia-Grant")) {
+        const row = ctx.getDb().prepare("SELECT grant_id FROM profiles WHERE id=?").get(displayed[1]);
+        if (row) headers.set("X-YangXia-Grant", String(row.grant_id));
+      }
+      const credential = init.token ?? /(?:^|; *)yx_session=([^;]+)/.exec(headers.get("Cookie") ?? "")?.[1];
+      const session = credential && ctx.getDb().prepare("SELECT id,bound_profile_id FROM auth_sessions WHERE token_hash=?").get(sha256Hex(credential));
+      if (session && !headers.has("X-YangXia-Session")) headers.set("X-YangXia-Session", String(session.id));
+      if (session && /^\/api\/mobile\/(sessions|day-events)$/.test(path) && typeof init.body === "string" && !headers.has("X-YangXia-Grant")) {
+        let id = session.bound_profile_id;
+        try { id ??= JSON.parse(init.body).profileId; } catch { /* 格式错误交给路由 */ }
+        const grant = typeof id === "string" && ctx.getDb().prepare("SELECT grant_id FROM profiles WHERE id=?").get(id);
+        if (grant) headers.set("X-YangXia-Grant", String(grant.grant_id));
+      }
+    }
     if (init.csrf) headers.set("X-YangXia-CSRF", "1");
     if (init.origin) headers.set("Origin", init.origin);
     const url = path.startsWith("http") ? path : `http://localhost${path}`;

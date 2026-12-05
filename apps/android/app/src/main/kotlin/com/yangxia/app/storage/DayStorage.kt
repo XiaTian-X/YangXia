@@ -33,8 +33,8 @@ data class PendingDay(
 )
 
 /** 已申请但播放尚未启动。重试原编号，真正交给播放器时消费。 */
-@Entity(tableName = "start_ticket")
-data class StartTicket(@PrimaryKey val profileId: String, val owner: String, val event: String)
+@Entity(tableName = "start_ticket", primaryKeys = ["profileId", "owner"])
+data class StartTicket(val profileId: String, val owner: String, val event: String)
 
 /** 换身份时只为原身份留存尚待对账的限制。另一身份只能看到需要回原身份同步的提示。 */
 @Entity(tableName = "day_holds", primaryKeys = ["owner","profileId"])
@@ -48,7 +48,7 @@ interface DayDao {
     @Query("SELECT * FROM day_cache")
     suspend fun caches(): List<DayCache>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun hold(value: DayHold)
 
     @Query("SELECT * FROM day_holds WHERE profileId=:id")
@@ -64,15 +64,26 @@ interface DayDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun reserve(ticket: StartTicket)
 
-    @Query("SELECT * FROM start_ticket WHERE profileId=:id")
-    suspend fun ticket(id: String): StartTicket?
+    @Query("SELECT * FROM start_ticket WHERE profileId=:id AND owner=:owner")
+    suspend fun ticket(id: String, owner: String): StartTicket?
 
-    @Query("DELETE FROM start_ticket WHERE profileId=:id")
-    suspend fun cancel(id: String)
+    @Query("DELETE FROM start_ticket WHERE profileId=:id AND owner=:owner")
+    suspend fun cancel(id: String, owner: String)
 
-    @Query("DELETE FROM start_ticket WHERE profileId NOT IN (:keepIds)")
-    suspend fun pruneTickets(keepIds: List<String>)
+    @Query("DELETE FROM start_ticket")
+    suspend fun clearTickets()
 
+    @Query("UPDATE pending_day SET owner=:next WHERE owner=:old AND profileId=:id")
+    suspend fun migrateEvents(id: String, old: String, next: String)
+
+    @Query("UPDATE start_ticket SET owner=:next WHERE owner=:old AND profileId=:id")
+    suspend fun migrateTicket(id: String, old: String, next: String)
+
+    @Query("UPDATE day_holds SET owner=:next WHERE owner=:old AND profileId=:id")
+    suspend fun migrateHold(id: String, old: String, next: String)
+
+    @Query("UPDATE day_cache SET owner=:next, blocked=:reason WHERE owner=:old AND profileId=:id")
+    suspend fun migrateCache(id: String, old: String, next: String, reason: String)
 
     @Query("SELECT * FROM day_cache WHERE profileId=:id")
     suspend fun cache(id: String): DayCache?
@@ -113,17 +124,8 @@ interface DayDao {
     @Query("SELECT COUNT(*) FROM pending_day")
     fun count(): Flow<Int>
 
-    @Query("DELETE FROM pending_day WHERE profileId=:id AND owner=:owner")
-    suspend fun deleteFor(id: String, owner: String)
-
-    @Query("SELECT COUNT(*) FROM pending_day WHERE owner<>:owner OR (profileId<>:bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles))")
-    fun orphans(owner: String, bound: String): Flow<Int>
-
-    @Query("DELETE FROM pending_day WHERE owner<>:owner OR (profileId<>:bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles))")
-    suspend fun clearOrphans(owner: String, bound: String)
-
-    @Query("DELETE FROM pending_day WHERE owner=:owner")
-    suspend fun clearMine(owner: String)
+    @Query("SELECT COUNT(*) FROM pending_day WHERE profileId=:id AND owner=:owner")
+    fun countMine(id: String, owner: String): Flow<Int>
 
     @Query("DELETE FROM pending_day")
     suspend fun clearAll()
@@ -150,5 +152,17 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("DELETE FROM cached_courses WHERE status='active'")
         db.execSQL("UPDATE day_cache SET blocked='升级后请先联网同步，再核对今天的安排'")
+    }
+}
+
+
+// 预约属于当时的身份。切号后重试仍须使用原编号，不能覆盖另一身份的预约。
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE start_ticket RENAME TO previous_ticket")
+        db.execSQL("CREATE TABLE start_ticket (profileId TEXT NOT NULL, owner TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(profileId,owner))")
+        db.execSQL("INSERT INTO start_ticket SELECT profileId,owner,event FROM previous_ticket")
+        db.execSQL("DROP TABLE previous_ticket")
+        db.execSQL("UPDATE day_cache SET blocked='升级后请先联网核对身份和档案授权'")
     }
 }

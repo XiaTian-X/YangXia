@@ -25,7 +25,7 @@ import {
   type ConsentScope,
   type ConsentVia,
 } from "@yangxia/course-core";
-import type { AuthActor } from "../auth/permissions.ts";
+import { minorAge as isMinor, pausedIdentity, type AuthActor } from "../auth/permissions.ts";
 import type { ConsentItem, ConsentNotice, ConsentStatus } from "../api/contracts.ts";
 import { newId } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
@@ -35,7 +35,6 @@ import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { appendLedger, newWithdrawal, recordWithdrawalInTx, resumeInTx, revokeInTx, withLedger, type WithdrawalEntry } from "./withdraw.ts";
 
 type Obj = Record<string, any>;
-const isMinor = (age: string | null) => age === "a06" || age === "a13";
 
 /** 现在要看哪份成品的《安全须知》：训练是档案最后一段的成品，菜单是全家餐饮模板。 */
 function productFor(meta: Pick<ProfileRowMeta, "profile_json" | "product">, scope: ConsentScope): string {
@@ -107,11 +106,12 @@ const noticeName = (kind: ConsentKind, scope: ConsentScope) => (kind === "健康
  * - 扫码设备绑的就是这份档案、成员账号是这份代管档案的成员（不是 owner 自己）：本人；
  *   扫码设备认的是"绑了这份档案的手机"，认不出拿手机的是谁（数据约定三之三节写明）；
  * - 独立成年人档案的 owner：本人；
- * - 未成年人档案的 owner、代管档案的管理员，在网页上：监护人；代管的 13–17 岁本人在场的，也可以在网页上当面确认本人那一份；
+ * - 未成年人档案的 owner，在网页上：监护人；代管的 13–17 岁本人在场的，也可以在网页上当面确认本人那一份；
  * - 代管成年人的管理员或 owner，在网页上、本人在场：本人·当面；
  * - 管理员自己的手机看代管档案：不能。
  */
 export function consentActor(actor: AuthActor, meta: ProfileRowMeta, by: ConsentBy, inPerson: boolean): { by: ConsentBy; via: ConsentVia } | { error: string; code: string } {
+  if (pausedIdentity(meta)) return { error: "这份档案只供查阅，请先核对身份归属", code: "IDENTITY_PAUSED" };
   const managed = meta.is_managed === 1;
   const minor = isMinor(meta.age);
   const own: ConsentVia = actor.sessionKind === "web" ? "网页" : "手机";
@@ -121,28 +121,16 @@ export function consentActor(actor: AuthActor, meta: ProfileRowMeta, by: Consent
     (actor.sessionKind !== "mobile_bound" && !managed && !minor && meta.owner_user_id === actor.userId);
   if (by === "本人") {
     if (self) return { by, via: own };
-    const steward = actor.sessionKind !== "mobile_bound" && managed && (meta.owner_user_id === actor.userId || actor.role === "admin");
+    const steward = actor.sessionKind !== "mobile_bound" && managed && (meta.owner_user_id === actor.userId || (!minor && actor.role === "admin"));
     if (!steward) return { error: "这一条要本人自己确认：用本人的账号，或者绑定这份档案的手机", code: "CONSENT_NOT_SELF" };
     if (actor.sessionKind !== "web") return { error: "这一条要本人确认：请本人用自己的手机，或者在网页上当面确认", code: "CONSENT_ON_WEB" };
     if (!inPerson) return { error: "这一条要本人确认：本人在场、自己看完告知，才能在网页上当面确认", code: "CONSENT_IN_PERSON" };
     return { by, via: "网页·当面" };
   }
-  const guardian = minor && actor.sessionKind !== "mobile_bound" && (meta.owner_user_id === actor.userId || (managed && actor.role === "admin"));
+  const guardian = minor && actor.sessionKind !== "mobile_bound" && meta.owner_user_id === actor.userId;
   if (!guardian || (meta.member_user_id === actor.userId && meta.owner_user_id !== actor.userId)) return { error: "这一条要监护人在网页上确认", code: "CONSENT_NOT_GUARDIAN" };
   if (actor.sessionKind !== "web") return { error: "监护人的确认在网页上做", code: "CONSENT_ON_WEB" };
   return { by, via: "网页" };
-}
-
-/**
- * 关联成员账号的规矩：账号在用；不能是 owner，也不能是操作的人自己——不然自己就成了"本人"，替别人把确认做完了。
- * 夫妻都是管理员的，由对方来关联。
- */
-export function assertLinkableMember(db: DatabaseSync, actor: AuthActor, ownerUserId: string, memberUserId: string): void {
-  const m = db.prepare("SELECT id, disabled_at FROM users WHERE id = ?").get(memberUserId) as { id: string; disabled_at: string | null } | undefined;
-  if (!m || m.disabled_at) throw new AppError(404, "MEMBER_NOT_FOUND", "关联的成员账号不存在或已停用");
-  if (memberUserId === ownerUserId || memberUserId === actor.userId) {
-    throw new AppError(400, "MEMBER_IS_MANAGER", "不能把管这份档案的人、或者自己关联成本人：本人的确认要本人自己做");
-  }
 }
 
 export interface ConfirmInput {

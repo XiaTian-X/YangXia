@@ -22,11 +22,13 @@ import {
   screeningFor,
 } from "@yangxia/course-core";
 import {
-  assertProfileAccess,
+  assertProfileAccess, assertGuardianIfMinor, manages, isTeenMemberAccount,
   canPerformOnProfile,
   listAccessibleProfiles,
   type AuthActor,
 } from "../auth/permissions.ts";
+import { assertLinkableMember, assertSubjectAvailable, identitySummary } from "../domain/membership.ts";
+import { changeMember, ChangeMember } from "../domain/member-change.ts";
 import type {
   AssessmentFormResponse,
   AssessmentListItem,
@@ -87,7 +89,8 @@ const WithdrawSchema = z.object({ code: z.string().min(1).max(40), scopeHash: z.
 
 function withdrawalPreview(ctx: ServerContext, actor: AuthActor, id: string, now: Date): WithdrawPreview {
   const db = ctx.getDb();
-  const meta = assertProfileAccess(db, actor, id, "manage", true);
+  const meta = assertProfileAccess(db, actor, id, "read_detail", true);
+  assertGuardianIfMinor(actor, meta);
   const member = meta.member_user_id
     ? db.prepare("SELECT username FROM users WHERE id = ?").get(meta.member_user_id) as { username: string } | undefined
     : undefined;
@@ -115,6 +118,7 @@ const CreateProfileSchema = z.object({
   profile: z.record(z.string(), z.unknown()),
   timezone: z.string().min(1).max(64).optional(),
   isManaged: z.boolean().optional(),
+  memberVerified: z.boolean().optional(),
   memberUserId: z.string().uuid().nullable().optional(),
   initialAssessment: z.record(z.string(), z.unknown()).optional(),
   consents: z.array(ConsentInputSchema).max(8).optional(),
@@ -184,6 +188,7 @@ const CreateFromIntakeSchema = z.object({
   input: IntakeProfileSchema,
   initialAssessment: z.record(z.string(), z.unknown()).optional(),
   isManaged: z.boolean().optional(),
+  memberVerified: z.boolean().optional(),
   memberUserId: z.string().uuid().nullable().optional(),
   consents: z.array(ConsentInputSchema).max(8).optional(),
 });
@@ -243,10 +248,35 @@ const ArchiveSegmentSchema = z.object({
   segment: z.number().int().min(1),
 });
 
+// 当面确认和发码都依据页面打开时的本人关系。管理者本人未换号也须重新核对。
+function requireDisplayedGrant(sent: string | undefined, current: string | undefined) {
+  if (!sent || sent !== current)
+    throw new AppError(409, "GRANT_CHANGED", "档案关联已变化，请刷新页面并重新核对本人身份。");
+}
+
 export function registerProfileRoutes(
   app: Hono<{ Variables: { actor: AuthActor } }>,
   ctx: ServerContext,
 ): void {
+  // 在询问健康信息前只查所选关系。最终建档仍在事务内重新校验。
+  app.post("/api/intake/identity", async c => {
+    const input = z.object({
+      who: z.enum(["self", "managed", "minor"]), memberUserId: z.string().uuid().optional(),
+    }).strict().parse(await c.req.json());
+    const actor = c.get("actor"), db = ctx.getDb();
+    if (actor.sessionKind !== "web" || isTeenMemberAccount(db, actor) ||
+        (actor.role !== "admin" && (input.who === "managed" || input.memberUserId)))
+      throw new AppError(403, "FORBIDDEN", "当前账号不能建立这项关联");
+    if (input.who === "self") {
+      if (input.memberUserId) throw new AppError(400, "INVALID_INPUT", "本人档案不能另选关联账号");
+      assertSubjectAvailable(db, actor.userId);
+    } else if (input.memberUserId) {
+      // 这里只区分青少年专属账号和成人账号。确定学段后另查儿童不得关联。
+      assertLinkableMember(db, actor, actor.userId, input.who === "minor" ? "a13" : "a18", input.memberUserId);
+    }
+    return c.json({ ok: true });
+  });
+
   // 入口问卷与上床时间只读查询（供网页端建档向导使用，无需大模型）
   app.get("/api/intake", (c) => {
     const snap = ctx.templates.current();
@@ -336,7 +366,7 @@ export function registerProfileRoutes(
       declaration: DECLARATION,
       profiles: rows.map((r) => {
         const parsed = JSON.parse(r.profile_json) as Record<string, any>;
-        const canManage = canPerformOnProfile(actor, r, "manage");
+        const canManage = manages(actor, r);
         const consent = mobileConsent(db, ctx.templates.current(), actor, r);
         const ar=assessRules(ctx.templates.current().rules);
         const graduate=canManage && !r.adult_pending && !r.withdraw_requested_at && r.age==="a13" && !parsed.birth && ar &&
@@ -344,6 +374,7 @@ export function registerProfileRoutes(
         return {
           id: r.id,
           code: r.code,
+          ...identitySummary(db, actor, r),
           ownerUserId: r.owner_user_id,
           isManaged: r.is_managed === 1,
           memberUserId: r.member_user_id,
@@ -353,7 +384,7 @@ export function registerProfileRoutes(
           product: r.product,
           version: r.version,
           hasConflict: r.has_conflict === 1,
-          conflict: r.conflict_json ? JSON.parse(r.conflict_json) : null,
+          conflict: canManage && r.conflict_json ? JSON.parse(r.conflict_json) : null,
           canManage,
           ...(graduate ? {graduateWithoutBirth:true} : {}),
           ...(r.adult_pending ? { adultPending:true } : {}),
@@ -409,6 +440,7 @@ export function registerProfileRoutes(
         timezone: body.input.timezone,
         isManaged: body.isManaged,
         memberUserId: body.memberUserId,
+        memberVerified: body.memberVerified,
         ...(body.initialAssessment ? { initialAssessment: body.initialAssessment } : {}),
         consents: body.consents,
       },
@@ -423,7 +455,7 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const meta = assertProfileAccess(db, actor, id, "read_basic");
     const profile = JSON.parse(meta.profile_json) as Record<string, any>;
-    const canManage = canPerformOnProfile(actor, meta, "manage");
+    const canManage = manages(actor, meta);
 
     if (!canManage) {
       // 13–17 岁与普通代管成员只读安全基础视图
@@ -434,6 +466,7 @@ export function registerProfileRoutes(
         isManaged: meta.is_managed === 1,
         timezone: meta.timezone,
         version: meta.version,
+        ...identitySummary(db, actor, meta),
         canManage: false,
         profile: {
           code: profile.code,
@@ -452,6 +485,7 @@ export function registerProfileRoutes(
       declaration: DECLARATION,
       id: meta.id,
       code: meta.code,
+      ...identitySummary(db, actor, meta),
       ownerUserId: meta.owner_user_id,
       isManaged: meta.is_managed === 1,
       memberUserId: meta.member_user_id,
@@ -488,7 +522,7 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = ConsentInputSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "read_basic");
+    requireDisplayedGrant(c.req.header("X-YangXia-Grant"), assertProfileAccess(db, actor, id, "read_basic").grant_id);
     const done = confirmConsentOp(db, withdrawalsPath(ctx.config.dataDir), ctx.templates.current(), actor, id, body, ctx.now());
     const meta = assertProfileAccess(db, actor, id, "read_basic");
     return c.json({ ok: true, ...done, status: consentStatus(db, ctx.templates.current(), actor, meta) }, 201);
@@ -498,7 +532,7 @@ export function registerProfileRoutes(
     return c.json({ preview: withdrawalPreview(ctx, c.get("actor"), c.req.param("id"), ctx.now()) });
   });
 
-  // 撤回并删除：独立成年人本人；代管档案和未成年人档案由管理员或 owner 照本人、监护人的要求。只在网页上，要输代号
+  // 撤回并删除：独立成年人本人；代管成人由管理者照本人要求，未成年仅登记监护人。只在网页上，要输代号
   app.post("/api/profiles/:id/withdraw", async (c) => {
     const actor = c.get("actor");
     const id = c.req.param("id");
@@ -509,7 +543,8 @@ export function registerProfileRoutes(
     const res = withdrawProfile(db, withdrawalsPath(ctx.config.dataDir), {
       profileId: id, actorUserId: actor.userId, actorSessionId: actor.sessionId, now,
       checkAndAbort() {
-        const meta = assertProfileAccess(db, actor, id, "manage", true);
+        const meta = assertProfileAccess(db, actor, id, "read_detail", true);
+        assertGuardianIfMinor(actor, meta);
         if (actor.sessionKind !== "web") throw new AppError(403, "WITHDRAW_ON_WEB", "删除档案要在网页上做。手机上可以先撤回同意、停用");
         if (body.code.trim() !== meta.code) throw new AppError(400, "WITHDRAW_CODE_MISMATCH", "输入的代号和档案的代号不一样，没有删除");
         if (body.scopeHash !== withdrawalPreview(ctx, actor, id, now).scopeHash) {
@@ -536,7 +571,7 @@ export function registerProfileRoutes(
 
   app.get("/api/profiles/:id/day-overview", (c) => {
     const db = ctx.getDb(), id = c.req.param("id"), t = ctx.templates.current();
-    const meta = assertProfileAccess(db, c.get("actor"), id, "manage", true);
+    const meta = assertProfileAccess(db, c.get("actor"), id, "read_detail", true);
     assertHandoverReview(db,t,meta);
     assertNotWithdrawn(meta);
     const { bundle } = loadProfileState(db, id);
@@ -574,6 +609,11 @@ export function registerProfileRoutes(
     return c.json({ matches: queryExternalMoves(t, productOf(bundle), query) });
   });
 
+  app.post("/api/profiles/:id/member", async c => {
+    const input = ChangeMember.parse(await c.req.json());
+    return c.json(changeMember(ctx, c.get("actor"), c.req.param("id"), input));
+  });
+
   app.patch("/api/profiles/:id", async (c) => {
     const actor = c.get("actor");
     const id = c.req.param("id");
@@ -588,7 +628,7 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertProfileAccess(db, actor, id, "manage");
+    assertProfileAccess(db, actor, id, "read_detail");
     const state = loadProfileState(db, id);
     const issues = auditProfileBundle(state.bundle, ctx.templates.current(), { now: ctx.now() });
     const logs = db
@@ -616,6 +656,8 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     const meta = assertProfileAccess(db, actor, id, "manage");
+    assertGuardianIfMinor(actor, meta);
+    requireDisplayedGrant(c.req.header("X-YangXia-Grant"), meta.grant_id);
     if (meta.age === "a06" && !canPairForChange(ctx,JSON.parse(meta.profile_json),meta.timezone)) {
       throw new AppError(400, "UNSUPPORTED_FOR_MOBILE", "6–12 岁家长版无手机跟练课程，无需生成手机绑定码");
     }
@@ -690,7 +732,7 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "read_detail", true));
     const state = loadProfileState(db, id);
     const snap = ctx.templates.current();
     const rows = db
@@ -733,7 +775,7 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
+    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "read_detail", true));
     const rows = db
       .prepare("SELECT * FROM reviews WHERE profile_id = ? ORDER BY start_date DESC, week DESC")
       .all(id) as Record<string, unknown>[];
@@ -834,14 +876,14 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     const meta = assertProfileAccess(db, actor, id, "read_basic");
-    const canManage = canPerformOnProfile(actor, meta, "manage");
+    const canManage = manages(actor, meta);
     const rows = canManage
       ? (db.prepare("SELECT * FROM documents WHERE profile_id = ? ORDER BY updated_at DESC").all(id) as unknown as DocumentDbRow[])
       : (db
           .prepare("SELECT * FROM documents WHERE profile_id = ? AND doc_type = 'plan' ORDER BY updated_at DESC")
           .all(id) as unknown as DocumentDbRow[]);
     // 日期、模板、补传记录也能使旧单失效。历史保留，只有当前仍可按原样生成的那张能当本周单。
-    const current = rows.some(d => d.doc_type === "plan" && !d.readonly_legacy && d.archived_segment == null)
+    const current = meta.identity_state === "active" && !meta.adult_pending && rows.some(d => d.doc_type === "plan" && !d.readonly_legacy && d.archived_segment == null)
       && !mobileConsent(db, ctx.templates.current(), actor, meta).blocked
       ? generateProfileSheet(loadProfileState(db, id).bundle, ctx.templates.current(), { now: ctx.now() })
       : null;
@@ -884,6 +926,7 @@ export function registerProfileRoutes(
   app.get("/api/profiles/:id/change-plan", c => {
     const actor = c.get("actor"), db = ctx.getDb(), t = ctx.templates.current(), now = ctx.now();
     const meta = assertProfileAccess(db, actor, c.req.param("id"), "manage", true);
+    assertGuardianIfMinor(actor, meta);
     const product = c.req.query("product");
     const result = changeNotice(db,t,actor,meta,now,product);
     if (product && "need" in result && !result.need) return c.json({...result, questions:changeQuestions(db,t,meta,now,product)});
@@ -893,28 +936,28 @@ export function registerProfileRoutes(
   app.post("/api/profiles/:id/change-plan/confirm", async c => {
     const data = ChangeTarget.extend({confirmation:ConsentInputSchema}).strict().parse(await c.req.json());
     const actor = c.get("actor"), db = ctx.getDb(), id = c.req.param("id");
-    assertProfileAccess(db,actor,id,"manage",true);
+    assertGuardianIfMinor(actor, assertProfileAccess(db,actor,id,"manage",true));
     return c.json(confirmChange(db,ctx.templates.current(),actor,id,ctx.now(),data.expectedVersion,data.product,data.confirmation));
   });
 
   app.post("/api/profiles/:id/change-plan/form", async c => {
     const data = ChangeDraft.parse(await c.req.json());
     const db = ctx.getDb(), id = c.req.param("id");
-    assertProfileAccess(db,c.get("actor"),id,"manage",true);
+    assertGuardianIfMinor(c.get("actor"), assertProfileAccess(db,c.get("actor"),id,"manage",true));
     return c.json(changeForm(db,ctx.templates.current(),id,ctx.now(),data));
   });
 
   app.post("/api/profiles/:id/change-plan", async c => {
     const data = ChangeSubmit.parse(await c.req.json());
     const actor = c.get("actor"), db = ctx.getDb(), id = c.req.param("id");
-    assertProfileAccess(db,actor,id,"manage",true);
+    assertGuardianIfMinor(actor, assertProfileAccess(db,actor,id,"manage",true));
     return c.json(changePlan(db,ctx.templates.current(),actor,id,ctx.now(),data));
   });
 
   app.post("/api/profiles/:id/graduate",async c=>{
     const input=z.object({expectedVersion:z.number().int().positive(),birth:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)}).strict().parse(await c.req.json());
     const db=ctx.getDb(),t=ctx.templates.current(),now=ctx.now(),actor=c.get("actor"),id=c.req.param("id");
-    assertProfileAccess(db,actor,id,"manage");
+    assertGuardianIfMinor(actor, assertProfileAccess(db,actor,id,"manage"));
     const result=updateProfileOp(db,t,actor,id,{expectedVersion:input.expectedVersion},now,meta=>{
       assertConsent(db,t,meta,"收记录");
       const p=JSON.parse(meta.profile_json),ar=assessRules(t.rules),today=dateInZone(now,meta.timezone);
@@ -990,7 +1033,8 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
-    assertProfileAccess(db, actor, id, "read_basic");
+    const before = assertProfileAccess(db, actor, id, "read_basic");
+    if (before.identity_state !== "active") throw new AppError(409, "IDENTITY_PAUSED", "档案已暂停，请先核对本人关系。");
     ctx.templates.recheckProfile(db, id, ctx.now());
     const meta = assertProfileAccess(db, actor, id, "read_basic");
     const profile = JSON.parse(meta.profile_json) as Record<string, any>;
@@ -1032,7 +1076,7 @@ export function registerProfileRoutes(
       age: meta.age,
       version: meta.version,
       hasConflict: meta.has_conflict === 1,
-      conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+      conflict: manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
       currentSegment: seg,
       supportedForWorkout: meta.age !== "a06",
       days,
@@ -1054,7 +1098,7 @@ export function registerProfileRoutes(
           invalidatedReason: r.invalidated_reason,
           updatedAt: r.updated_at,
         })),
-      recentSessions,
+      recentSessions: manages(actor, meta) ? recentSessions : [],
     } satisfies ScheduleResponse);
   });
 

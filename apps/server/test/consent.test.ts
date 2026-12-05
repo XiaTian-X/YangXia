@@ -178,7 +178,7 @@ describe("谁能确认、记成谁（S1 细化方案 3.4）", () => {
   it("代管成年人：本人的成员账号、绑定的手机是本人；管理员要在网页上、本人在场；管理员自己的手机不行", async () => {
     const { admin, user, login, pair, create, rows, confirm, mconfirm, manifest } = await setup();
     const m = await user("grandma");
-    const p = (await create(admin, { profile: makeA65Profile(manifest, "奶奶"), isManaged: true, memberUserId: m, consents: [{ kind: "健康信息", by: "本人", inPerson: true }] })).body.id;
+    const p = (await create(admin, { profile: makeA65Profile(manifest, "奶奶"), isManaged: true, memberVerified: true, memberUserId: m, consents: [{ kind: "健康信息", by: "本人", inPerson: true }] })).body.id;
     const adminPhone = await login("admin", "mobile_account");
     expect(await code(await confirm(adminPhone, p, { kind: "风险告知", by: "本人", inPerson: true }))).toBe("CONSENT_ON_WEB");
     expect(await code(await mconfirm(adminPhone, p, { profileId: p, kind: "风险告知" }))).toBe("CONSENT_ON_WEB");
@@ -195,7 +195,7 @@ describe("谁能确认、记成谁（S1 细化方案 3.4）", () => {
   it("13–17 岁：监护人只在网页；本人用成员账号、绑定的手机，或者本人在场当面；青少年账号顶不了监护人", async () => {
     const { admin, user, login, pair, create, rows, confirm, mconfirm, call, manifest } = await setup();
     const m = await user("xiaoming");
-    const p = (await create(admin, { profile: makeA13Profile(manifest, "小明"), isManaged: true, memberUserId: m, consents: [{ kind: "健康信息", by: "监护人" }, { kind: "风险告知", by: "监护人" }] })).body.id;
+    const p = (await create(admin, { profile: makeA13Profile(manifest, "小明"), isManaged: true, memberVerified: true, memberUserId: m, consents: [{ kind: "健康信息", by: "监护人" }, { kind: "风险告知", by: "监护人" }] })).body.id;
     const teen = await login("xiaoming", "mobile_account");
     expect(await code(await confirm(teen, p, { kind: "风险告知", by: "监护人" }))).toBe("CONSENT_NOT_GUARDIAN");
     expect(await code(await confirm(await login("admin", "mobile_account"), p, { kind: "风险告知", by: "监护人" }))).toBe("CONSENT_ON_WEB");
@@ -215,14 +215,20 @@ describe("谁能确认、记成谁（S1 细化方案 3.4）", () => {
     const base = { profile: makeA65Profile(manifest, "奶奶"), isManaged: true, consents: [{ kind: "健康信息", by: "本人", inPerson: true }] };
     expect((await create(admin, { ...base, memberUserId: adminId })).body.code).toBe("MEMBER_IS_MANAGER");
     const p = (await create(admin, base)).body.id;
-    const link = (who: Record<string, unknown>, id: string | null) => call(who, `/api/profiles/${p}`, "PATCH", { memberUserId: id });
+    const link = (who: Record<string, unknown>, id: string | null) => call(who, `/api/profiles/${p}/member`, "POST", {
+      username: id === wife ? "wife" : id ? "admin" : null, code: "奶奶",
+      expectedVersion: srv.ctx.getDb().prepare("SELECT version FROM profiles WHERE id=?").get(p)?.version,
+      samePerson: true, synced: true, understood: true,
+    });
     expect(await code(await link(admin, adminId))).toBe("MEMBER_IS_MANAGER");
     const wifeWeb = await login("wife", "web");
     expect(await code(await link(wifeWeb, wife))).toBe("MEMBER_IS_MANAGER"); // 自己关联自己
     expect(await code(await link(wifeWeb, adminId))).toBe("MEMBER_IS_MANAGER"); // 关联 owner
     expect(await code(await confirm(wifeWeb, p, { kind: "风险告知", by: "本人" }))).toBe("CONSENT_IN_PERSON");
     expect((await link(admin, wife)).status).toBe(200);
-    expect((await confirm(wifeWeb, p, { kind: "风险告知", by: "本人" })).status).toBe(201);
+    expect((await call(wifeWeb, "/api/auth/me")).status).toBe(401);
+    const fresh = await login("wife", "web");
+    expect((await confirm(fresh, p, { kind: "风险告知", by: "本人" })).status).toBe(201);
     expect(rows(p).at(-1)).toMatchObject({ by_whom: "本人", via: "网页" });
     expect((await link(admin, null)).status).toBe(200);
     // 库里以前就这样的：也不算本人
@@ -387,7 +393,7 @@ describe("拦在哪", () => {
   it("缺了（过期了）确认：排课接口在本人的手机上也不给课，管的人在网页上照看；作废课、触发评估照常", async () => {
     const { srv, admin, user, login, call, create, entry, publish, manifest } = await setup();
     const m = await user("laoli");
-    const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "老李"), isManaged: true, memberUserId: m, consents: [{ kind: "健康信息", by: "本人", inPerson: true }, { kind: "风险告知", by: "本人", inPerson: true }] })).body.id;
+    const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "老李"), isManaged: true, memberVerified: true, memberUserId: m, consents: [{ kind: "健康信息", by: "本人", inPerson: true }, { kind: "风险告知", by: "本人", inPerson: true }] })).body.id;
     await entry(p);
     const cid = (await (await publish(p)).json()).id;
     const phone = await login("laoli", "mobile_account");
@@ -528,7 +534,11 @@ describe("本人在手机上撤回：立即停课、停助手，等网页上删"
     srv.setNow(new Date("2026-11-02T04:00:00.000Z"));
     const dev = await pair(p);
     expect((await call(dev, "/api/mobile/withdraw", "POST", {})).status).toBe(200);
-    const restore = async () => expect((await call(admin, "/api/admin/backup/restore", "POST", { passphrase: "backup-pass-1234", backupBase64: backup })).status).toBe(200);
+    const restore = async () => {
+      expect((await call(admin, "/api/admin/backup/restore", "POST", { passphrase: "backup-pass-1234", backupBase64: backup })).status).toBe(200);
+      expect((await call(admin, "/api/auth/me")).status).toBe(401);
+      Object.assign(admin, await s.login("admin", "web"));
+    };
     const today = async () => (await (await call(admin, `/api/mobile/today?profileId=${p}`)).json());
     await restore();
     let t = await today();
@@ -598,7 +608,7 @@ describe("本人在手机上撤回：立即停课、停助手，等网页上删"
 /** 造一份什么都有的代管档案：课程、练习记录、评估、文档、助手对话和确认卡、扫码码、绑定设备。 */
 async function fullProfile(s: Awaited<ReturnType<typeof setup>>, mark: string, memberUserId?: string) {
   const { srv, admin, call, pair, create, manifest, entry, publish } = s;
-  const r = await create(admin, { profile: makeA18HomeProfile(manifest, mark), isManaged: true, ...(memberUserId ? { memberUserId } : {}), consents: [{ kind: "健康信息", by: "本人", inPerson: true }, { kind: "风险告知", by: "本人", inPerson: true }] });
+  const r = await create(admin, { profile: makeA18HomeProfile(manifest, mark), isManaged: true, ...(memberUserId ? { memberUserId, memberVerified: true } : {}), consents: [{ kind: "健康信息", by: "本人", inPerson: true }, { kind: "风险告知", by: "本人", inPerson: true }] });
   const p = r.body.id as string;
   await entry(p);
   const published = await publish(p);
@@ -714,11 +724,13 @@ describe("撤回并删除", () => {
     const aliceWeb = await login("alice", "web");
     const own = (await create(aliceWeb, { profile: makeA18HomeProfile(manifest, "爱丽"), consents: [{ kind: "健康信息", by: "本人" }] })).body.id;
     expect((await withdraw(call, admin, own, "爱丽")).status).toBe(403);
+    expect((await withdraw(call, aliceWeb, own, "爱丽")).status).toBe(200);
+    expect((await (await call(aliceWeb, "/api/profiles")).json()).profiles).toEqual([]);
+    // 监护关系不占本人位置，删除本人代管档不能删掉这个监护账号。
+    expect((await create(aliceWeb, { profile: makeA06Profile(manifest, "小童"), consents: [{ kind: "健康信息", by: "监护人" }] })).status).toBe(201);
     const managed = (await fullProfile(s, "共用", alice)).p;
     expect(await (await withdraw(call, admin, managed, "共用")).json()).toMatchObject({ deletedMember: false });
     expect(srv.ctx.getDb().prepare("SELECT 1 FROM users WHERE id = ?").get(alice)).toBeTruthy();
-    expect((await withdraw(call, aliceWeb, own, "爱丽")).status).toBe(200);
-    expect((await (await call(aliceWeb, "/api/profiles")).json()).profiles).toEqual([]);
     const wife = await user("wife", "admin");
     const p2 = (await fullProfile(s, "管理员的", wife)).p;
     expect((await withdraw(call, admin, p2, "管理员的")).status).toBe(200);

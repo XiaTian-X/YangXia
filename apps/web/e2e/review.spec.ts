@@ -1,3 +1,4 @@
+import { api } from "./api.ts";
 // 评估与复盘：周复盘有不适锁定、不能推周只能重来；个人进度不合规则的被拒、合规则的写入；
 // 65 岁以上入门评估（坐站、家人在旁、医生同意、跌倒风险自查问卷和步态）照表单交，结论是人话；页面不出现命令行字样。
 import { ASSESS_FORMAT, ACTIVITY_FORMAT } from "@yangxia/course-core";
@@ -6,20 +7,6 @@ import { startLiveTestServer } from "./server.ts";
 import { createByApi } from "./wizard.ts";
 
 const CLI = /npm run|档案\.json|course (export|assess|plan)|\{\}/;
-
-async function api<T = any>(page: Page, path: string, body?: unknown): Promise<T> {
-  return page.evaluate(async ([p, b]) => {
-    const r = await fetch(p as string, {
-      method: b === undefined ? "GET" : "POST",
-      headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1" },
-      body: b === undefined ? undefined : JSON.stringify(b),
-      credentials: "include",
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(JSON.stringify(j));
-    return j;
-  }, [path, body] as const) as Promise<T>;
-}
 
 async function intakeInput(page: Page, answers: Record<string, any>, extra: Record<string, any>) {
   const f = await api(page, "/api/intake/form", answers);
@@ -125,7 +112,7 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     // 65 岁以上：建档时没做入门评估，现在照表单交（含跌倒风险自查）
     const senior = await intakeInput(page, { stage: "65 岁以上", product: "65岁以上-椅子辅助版" },
       { code: "夏老", birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: "2026-11-02" });
-    await createByApi(page, api, "/api/profiles/from-intake", { input: senior });
+    await createByApi(page, api, "/api/profiles/from-intake", { input: senior, isManaged: true });
     await page.reload();
     const seniorId = await page.getByLabel("切换当前档案").locator("option", { hasText: "夏老" }).getAttribute("value");
     await page.getByLabel("切换当前档案").selectOption(seniorId!);
@@ -233,16 +220,12 @@ test("旧档补筛没有默认答案，其他运动只进周汇总，按成品�
     await page.getByLabel(/逐项重新核对全部答案/).check();
     await save.click();
     await expect(save).toHaveCount(0);
-    const status = await page.evaluate(async ({ profileId, schema }) => (await fetch("/api/mobile/day-events", {
-      method: "POST", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1", "X-YangXia-Client": "android/3", "X-YangXia-Course": "3" },
-      body: JSON.stringify({
-        profileId, event: {
-          schema, id: "swim", date: "2026-11-02",
-          category: "游泳", minutes: 24, symptoms: { pain: false, dizzy: false, chest: false }
-        }
-      }),
-    })).status, { profileId: id, schema: ACTIVITY_FORMAT });
-    expect(status).toBe(201);
+    await api(page, "/api/mobile/day-events", {
+      profileId: id, event: {
+        schema: ACTIVITY_FORMAT, id: "swim", date: "2026-11-02",
+        category: "游泳", minutes: 24, symptoms: { pain: false, dizzy: false, chest: false },
+      },
+    });
     await page.getByRole("button", { name: "排课中心" }).click();
     await expect(page.getByText("游泳 · 1 次，共 24 分钟")).toBeVisible();
     await page.getByText("查动作和替代动作").click();

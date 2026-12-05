@@ -13,6 +13,47 @@ export class ApiError extends Error {
   }
 }
 
+// 一份页面只绑定一次。失效后必须重新载入整个页面，旧闭包不能借用新登录。
+const lifetime = new AbortController();
+let session = "";
+export function bindSession(id: string) {
+  lifetime.signal.throwIfAborted();
+  if (!id || (session && session !== id)) throw new Error("请刷新后核对登录身份");
+  session = id;
+}
+export function abandonPage() {
+  lifetime.abort();
+}
+const identityEvent = "yangxia-identity-change";
+const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(identityEvent) : null;
+export function notifyOtherTabs() {
+  channel?.postMessage(null);
+  try { localStorage.setItem(identityEvent, String(Date.now()) + Math.random()); } catch { /* 无存储时仍核对请求头和页面恢复 */ }
+}
+export function onIdentityChange(fn: () => void) {
+  const storage = (e: StorageEvent) => { if (e.key === identityEvent) fn(); };
+  channel?.addEventListener("message", fn);
+  window.addEventListener("storage", storage);
+  window.addEventListener(identityEvent, fn);
+  return () => {
+    channel?.removeEventListener("message", fn);
+    window.removeEventListener("storage", storage);
+    window.removeEventListener(identityEvent, fn);
+  };
+}
+function checkResponse(res: Response, code?: string) {
+  lifetime.signal.throwIfAborted();
+  if (session && (res.status === 401 || (code === "SESSION_CHANGED" || code === "GRANT_CHANGED"))) {
+    window.dispatchEvent(new Event(identityEvent));
+    throw new Error("登录身份已变化，请重新进入");
+  }
+}
+function request(path: string, headers: Headers, init: RequestInit, signal?: AbortSignal) {
+  if (session) headers.set("X-YangXia-Session", session);
+  return fetch(path, { ...init, headers, credentials: "include", cache: "no-store",
+    signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal });
+}
+
 export async function apiRequest<T = any>(
   path: string,
   opts: {
@@ -20,11 +61,13 @@ export async function apiRequest<T = any>(
     body?: unknown;
     formData?: FormData;
     signal?: AbortSignal;
-    rawResponse?: boolean;
+    blob?: boolean;
+    grantId?: string;
   } = {},
 ): Promise<T> {
   const method = (opts.method ?? "GET").toUpperCase();
   const headers = new Headers();
+  if (opts.grantId) headers.set("X-YangXia-Grant", opts.grantId);
   if (method !== "GET" && method !== "HEAD") {
     headers.set("X-YangXia-CSRF", "1");
   }
@@ -36,29 +79,16 @@ export async function apiRequest<T = any>(
     body = JSON.stringify(opts.body);
   }
 
-  const res = await fetch(path, {
-    method,
-    headers,
-    body,
-    credentials: "include",
-    signal: opts.signal,
-  });
-
-  if (opts.rawResponse) {
-    if (!res.ok) {
-      let data: any = null;
-      try {
-        data = await res.json();
-      } catch {
-        /* ignore */
-      }
-      throw new ApiError(res.status, data?.code ?? "HTTP_ERROR", data?.message ?? `请求失败 (${res.status})`, data?.details);
-    }
-    return res as unknown as T;
+  const res = await request(path, headers, { method, body }, opts.signal);
+  checkResponse(res);
+  if (opts.blob && res.ok) {
+    const result = await res.blob();
+    lifetime.signal.throwIfAborted();
+    return result as T;
   }
-
   const ct = res.headers.get("content-type") ?? "";
   const data = ct.includes("application/json") ? await res.json() : await res.text();
+  checkResponse(res, data?.code);
   if (!res.ok) {
     throw new ApiError(
       res.status,
@@ -82,18 +112,10 @@ export async function streamSsePost(
   onEvent: (ev: SseEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-YangXia-CSRF": "1",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(payload),
-    credentials: "include",
-    signal,
-  });
-
+  const res = await request(path, new Headers({
+    "Content-Type": "application/json", "X-YangXia-CSRF": "1", Accept: "text/event-stream",
+  }), { method: "POST", body: JSON.stringify(payload) }, signal);
+  checkResponse(res);
   if (!res.ok) {
     let err: any = null;
     try {
@@ -101,6 +123,7 @@ export async function streamSsePost(
     } catch {
       /* ignore */
     }
+    checkResponse(res, err?.code);
     throw new ApiError(res.status, err?.code ?? "SSE_ERROR", err?.message ?? `对话请求失败 (${res.status})`, err?.details);
   }
 
@@ -128,6 +151,8 @@ export async function streamSsePost(
 
   while (true) {
     const { value, done } = await reader.read();
+    lifetime.signal.throwIfAborted();
+    signal.throwIfAborted();
     if (done) break;
     buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
     let idx: number;

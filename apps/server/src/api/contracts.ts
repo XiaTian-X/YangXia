@@ -8,12 +8,18 @@ export interface SetupStatusResponse {
 }
 
 export interface AuthMeResponse {
+  mobileIdentity?: { instanceId: string; principalId: string };
   user: { id: string; username: string; role: "admin" | "member" };
   session: { id: string; kind: string; boundProfileId: string | null };
   isTeen: boolean;
 }
 
 export interface ProfileSummary {
+  identityState: "active" | "review" | "history" | "relink";
+  ownerUsername: string;
+  memberUsername: string | null;
+  canChangeMember: boolean;
+  grantId: string;
   graduateWithoutBirth?: boolean;
   adultPending?: boolean;
   canPairForChange?: boolean;

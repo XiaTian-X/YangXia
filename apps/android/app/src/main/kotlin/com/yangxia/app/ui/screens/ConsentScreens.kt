@@ -264,84 +264,43 @@ fun UpgradeScreen(versionName: String, versionCode: Int, minVersionCode: Int?, p
                 Text("这台手机：$versionName（$versionCode）${minVersionCode?.let { " · 要 $it 以上" } ?: ""}", fontSize = 13.sp, color = YangXiaColors.Ink2)
             }
             Panel {
-                Text(if (pendingCount > 0) "还有 $pendingCount 条记录没传" else "练过的记录都传好了", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
-                Text(if (pendingCount > 0) "旧版也能传，不受影响。先传完再装新版。" else "可以放心装新版。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.Ink2)
+                Text(if (pendingCount > 0) "还有 $pendingCount 条记录没传" else "当前身份没有可补传的记录", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+                Text(if (pendingCount > 0) "请先尝试联网补传。无法同步时覆盖安装，保留待传。" else "请覆盖安装，保留本机待核记录。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.Ink2)
                 if (pendingCount > 0 && loggedIn) OutlinedButton(onClick = onUpload, enabled = !busy, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("现在传", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink) }
                 if (!message.isNullOrBlank()) Text(message, fontSize = 14.sp, color = YangXiaColors.AccentStrong)
                 if (!error.isNullOrBlank()) Text(error, fontSize = 14.sp, color = YangXiaColors.Danger)
             }
         }
         Button(onClick = onRetry, enabled = !busy, shape = RoundedCornerShape(18.dp), colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent), modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("装好了，再试一次", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-        TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) { Text(if (loggedIn) "先回今天页（已经下好的课还能练）" else "回连接页", fontSize = 14.sp, color = YangXiaColors.Ink2) }
+        TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) { Text(if (loggedIn) "先回今天页" else "回连接页", fontSize = 14.sp, color = YangXiaColors.Ink2) }
     }
 }
 
-/** 绑定失效、账号登录失效（课锁住）；或者档案从账号里消失了（已经清掉）。 */
+/** 失效后不显示旧档案的代号、数量或删除入口。 */
 @Composable
-fun LostScreen(kind: String, goneCodes: List<String>, pendingCount: Int, busy: Boolean, onClearPending: () -> Unit, onContinue: () -> Unit) {
-    val gone = kind == "gone"
-    var cleared by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("养夏 · 跟练", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
-            Panel {
-                Text(
-                    when (kind) {
-                        "gone" -> "「${goneCodes.joinToString("、")}」的档案不在了"
-                        "account" -> "要重新登录"
-                        else -> "这台手机的绑定失效了"
-                    },
-                    fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink,
-                )
-                Text(
-                    when (kind) {
-                        "gone" -> "档案删了，或者不再关联你的账号。这台手机上它的课程、练到第几部分${if (pendingCount > 0) "" else "、没传的记录"}，都已经清掉。${if (pendingCount > 0) "" else "别的档案不受影响。"}"
-                        "account" -> "登录到期了，或者账号停用了。缓存的课先锁住，不能练。重新登录以后接着用。"
-                        else -> "可能是家里的管理员让这台设备下线了，或者档案删了。缓存的课先锁住，不能练。要接着练，请管理员重新给你绑定码。"
-                    },
-                    fontSize = 16.sp, lineHeight = 26.sp, color = YangXiaColors.Ink,
-                )
-            }
-            if (pendingCount > 0) Panel(bg = YangXiaColors.WarnSoft, line = YangXiaColors.WarnLine) {
-                Text("还有 $pendingCount 条记录没传", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
-                if (gone) Text("先替你留着，不会传到别的档案里；确认不要了，再清掉。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.WarnInk)
-                else Text("先替你留着。重新${if (kind == "account") "登录同一个账号" else "绑定同一份档案"}就会传上去；确认不要了，再清掉。", fontSize = 15.sp, lineHeight = 24.sp, color = YangXiaColors.WarnInk)
-                ClearButton("这 $pendingCount 条记录没传上去，清掉就回不来了。", enabled = !busy) { cleared = true; onClearPending() }
-            }
-            if (pendingCount == 0 && cleared) Panel { Text("已经清掉。", fontSize = 15.sp, color = YangXiaColors.Ink) }
+fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).padding(18.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("养夏 · 跟练", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+        Panel {
+            Text(when (kind) {
+                "upgrade" -> "升级后请联网核对原登录身份"
+                "gone" -> "档案访问权限已变化"
+                "account" -> "要重新登录"
+                else -> "这台手机的绑定失效了"
+            }, fontSize = 24.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink)
+            Text("待传记录和限制保留在本机。原授权有效时可用原身份联网同步。已换绑或无法确认归属的记录不能靠重新登录恢复，请保持暂停，与档案持有人核对旧设备和停练情况。")
+            if (kind == "upgrade") Text("请先升级服务端并用原登录重试。退出后将无法通过原凭据核对旧记录。")
         }
-        Button(onClick = onContinue, enabled = !busy, shape = RoundedCornerShape(18.dp), colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent), modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Text(when (kind) { "gone" -> "看别的档案"; "account" -> "重新登录"; else -> "扫码重新绑定" }, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Button(onClick = onContinue, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text(when (kind) {
+                "upgrade" -> if (busy) "正在核对" else "联网重试"
+                "gone" -> "查看当前可用档案"
+                "account" -> "重新登录"
+                else -> "扫码重新绑定"
+            })
         }
-    }
-}
-
-/** "不要了，清掉"：再问一句才清。 */
-@Composable
-private fun ClearButton(warning: String, enabled: Boolean, onClear: () -> Unit) {
-    var ask by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = { ask = true }, enabled = enabled, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, YangXiaColors.WarnLine), modifier = Modifier.heightIn(min = 46.dp)) { Text("不要了，清掉", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A2416)) }
-    if (ask) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { ask = false },
-            title = { Text("确定清掉？") },
-            text = { Text(warning) },
-            confirmButton = { TextButton(onClick = { ask = false; onClear() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("清掉", fontWeight = FontWeight.Bold, color = YangXiaColors.Danger) } },
-            dismissButton = { TextButton(onClick = { ask = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("先留着", color = YangXiaColors.Ink) } },
-        )
-    }
-}
-
-/** 今天页、设置：别的档案没传的练习记录（以前绑的、以前登录的账号的），问过才清。 */
-@Composable
-fun OrphanCard(count: Int, busy: Boolean, onClear: () -> Unit, onKeep: (() -> Unit)?) {
-    Panel(bg = YangXiaColors.WarnSoft, line = YangXiaColors.WarnLine) {
-        Text("还有 $count 条别的档案没传的记录", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
-        Text("这台手机以前绑过、登录过的。不会传到现在的档案里；重新绑定、登录回去就能传。", fontSize = 14.sp, lineHeight = 22.sp, color = YangXiaColors.WarnInk)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ClearButton("这 $count 条是别的档案的，清掉就回不来了。", enabled = !busy, onClear = onClear)
-            if (onKeep != null) OutlinedButton(onClick = onKeep, shape = RoundedCornerShape(14.dp), modifier = Modifier.heightIn(min = 46.dp)) { Text("先留着", fontSize = 15.sp, color = YangXiaColors.Ink) }
-        }
+        if (kind == "upgrade") OutlinedButton(onClick = onLogout, enabled = !busy) { Text("无法恢复原登录，退出并保留旧记录") }
     }
 }
 

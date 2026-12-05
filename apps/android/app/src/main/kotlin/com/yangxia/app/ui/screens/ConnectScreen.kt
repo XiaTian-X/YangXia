@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,20 @@ import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** 不复用输入框中的地址或旧码。只有码时让使用者核对地址后手动绑定。 */
+internal fun parsePairScan(raw: String): Pair<String?, String>? {
+    val value = raw.trim()
+    val format = Regex("[0-9a-fA-F]{32}")
+    if (format.matches(value)) return null to value
+    return runCatching {
+        val obj = Json.parseToJsonElement(value).jsonObject
+        require(obj["type"]?.jsonPrimitive?.content == "yangxia_pair")
+        val code = obj.getValue("code").jsonPrimitive
+        require(code.isString && format.matches(code.content))
+        obj["serverUrl"]?.jsonPrimitive?.takeIf { it.isString }?.content?.trim() to code.content
+    }.getOrNull()
+}
 
 @Composable
 fun ConnectScreen(
@@ -53,6 +68,8 @@ fun ConnectScreen(
     var allowTailscale by remember { mutableStateOf(initialAllowTailscale) }
     var modePair by remember { mutableStateOf(true) }
     var pairCode by remember { mutableStateOf("") }
+    var scanProblem by remember { mutableStateOf("") }
+    val working by rememberUpdatedState(busy)
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -119,21 +136,17 @@ fun ConnectScreen(
 
                 if (modePair) {
                     OutlinedButton(
+                        enabled = !busy,
                         onClick = {
-                            onRequestQrScan { raw ->
-                                var nextUrl = serverUrl
-                                var nextCode = pairCode
-                                runCatching {
-                                    val obj = Json.parseToJsonElement(raw).jsonObject
-                                    obj["serverUrl"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { nextUrl = it }
-                                    obj["code"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { nextCode = it }
-                                }.onFailure {
-                                    nextCode = raw.trim()
-                                }
-                                serverUrl = nextUrl
-                                pairCode = nextCode
-                                if (nextUrl.isNotBlank() && nextCode.isNotBlank()) {
-                                    onLoginPairCode(nextUrl, nextCode)
+                            onRequestQrScan scan@{ raw ->
+                                if (working || !modePair) return@scan
+                                val scanned = parsePairScan(raw)
+                                pairCode = scanned?.second.orEmpty()
+                                scanProblem = if (scanned == null) "二维码无效，请重新扫描或粘贴配对码。" else ""
+                                val url = scanned?.first
+                                if (!url.isNullOrBlank()) {
+                                    serverUrl = url
+                                    onLoginPairCode(url, pairCode)
                                 }
                             }
                         },
@@ -141,9 +154,10 @@ fun ConnectScreen(
                     ) {
                         Text("扫描网页端 5 分钟配对二维码")
                     }
+                    if (scanProblem.isNotEmpty()) Text(scanProblem, color = YangXiaColors.Danger)
                     OutlinedTextField(
                         value = pairCode,
-                        onValueChange = { pairCode = it },
+                        onValueChange = { pairCode = it; scanProblem = "" },
                         label = { Text("或粘贴配对码") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

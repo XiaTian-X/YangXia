@@ -41,7 +41,7 @@ class GripDeviceTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = inst.targetContext
-    private val id = "grip-sample"
+    private val id = "00000000-0000-4000-8000-00000000000e"
     private val product = "18-39岁-纯徒手版"
     private val bus = WorkoutPlaybackBus
     private lateinit var vm: AppViewModel
@@ -87,13 +87,13 @@ class GripDeviceTest {
                 repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first()==0)
             original = repo.prefsStore.prefsFlow.first()
             // 没设置回执时假服务直接断开，沿用离线用例。
-            val srv = ConsentFlowDeviceTest.FakeServer { reply?.invoke(it) ?: error("离线") }
+            val srv = ConsentFlowDeviceTest.FakeServer { if (it.path == "/api/mobile/profiles") directory(id) else reply?.invoke(it) ?: error("离线") }
             server = srv
-            val creds = AuthCredentials(srv.url,"sample","mobile_account",null,null,"test")
+            val creds = AuthCredentials(srv.url,"sample","mobile_account",null,null,"test").verified(id)
             repo.tokenStore.saveCredentials(creds)
             repo.db.profileDao().upsert(profile)
             repo.db.courseDao().upsertAll(rows)
-            repo.db.dayDao().store(dayFixture(id,"a18",creds.owner()).cache.copy(spec=rules.toString()))
+            repo.db.dayDao().store(dayFixture(id,"a18",creds.owner(id)).cache.copy(spec=rules.toString()))
             repo.prefsStore.setLookOk(id,true)
             repo.prefsStore.update { it.copy(activeProfileId=id,useServerPrecomputed=true,forceOfflineVoice=true,
                 vibrate=false,voiceVol=0,cueVol=0,breathVol=0) }
@@ -131,7 +131,7 @@ class GripDeviceTest {
             bus.abortAndStop(app)
             runBlocking {
                 repo.tokenStore.clearToken()
-                repo.logout()
+                repo.clearFixture()
                 repo.prefsStore.update { prefs }
             }
         }
@@ -199,7 +199,7 @@ class GripDeviceTest {
         check(vm.screen.value == AppScreen.TODAY && !bus.isActiveWorkout())
         server?.close()
         val reserved = runBlocking {
-            check(repo.db.dayDao().ticket(id) != null)
+            check(repo.db.dayDao().ticket(id,repo.tokenStore.loadCredentials()!!.owner(id)) != null)
             repo.requireDay(id).state.starts.single().id
         }
         rule.answerSafety()
@@ -208,7 +208,7 @@ class GripDeviceTest {
         startAndPause()
         check(bus.state.value.startEventId == reserved)
         runBlocking {
-            check(repo.db.dayDao().ticket(id) == null)
+            check(repo.db.dayDao().ticket(id,repo.tokenStore.loadCredentials()!!.owner(id)) == null)
             check(repo.requireDay(id).state.starts.single().id == reserved)
         }
     }

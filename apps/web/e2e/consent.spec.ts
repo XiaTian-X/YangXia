@@ -1,3 +1,4 @@
+import { api as fixtureApi } from "./api.ts";
 // 安全与适配 S1c：确认、重新确认、撤回删除、系统设置（大模型在哪、定期备份）。
 // 四种档案走向导建；代管的人以后在手机上看；13–17 岁监护人和本人各看一遍；换服务商只停助手；手机撤回以后在网页上删。
 import { expect, test, type Page } from "@playwright/test";
@@ -5,7 +6,7 @@ import { startLiveTestServer } from "./server.ts";
 import { createProfileByWizard, readNotice } from "./wizard.ts";
 
 const PW = "AdminPass123!";
-const CLIENT = { "Content-Type": "application/json", "X-YangXia-Client": "android/3", "X-YangXia-Course": "3" };
+const CLIENT = { "X-YangXia-Identity": "1", "Content-Type": "application/json", "X-YangXia-Client": "android/3", "X-YangXia-Course": "3" };
 
 async function init(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
   await page.goto(srv.baseUrl);
@@ -102,7 +103,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
       await row(page, key).getByRole("button", { name: "本人在场，一起看" }).click();
       await expect(page.getByRole("dialog").getByRole("button", { name: "确认", exact: true })).toBeDisabled();
       await readNotice(page, key.startsWith("健康") ? /健康信息告知全文/ : /安全须知全文/);
-      await expect(page.getByText("由我代点。记成：本人 · 网页当面")).toBeVisible();
+      await expect(page.getByText("请本人亲自操作。记成：本人 · 网页当面")).toBeVisible();
       if (key.startsWith("健康")) await shot("modal");
       await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
       await expect(row(page, key)).toContainText("网页当面确认");
@@ -267,11 +268,7 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
   const srv = await startLiveTestServer();
   const phone = async (path: string, init: RequestInit = {}, token?: string) =>
     fetch(`${srv.baseUrl}${path}`, { ...init, headers: { ...CLIENT, ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
-  const api = (path: string, method: string, body: unknown) =>
-    page.evaluate(async ([p, m, b]) => {
-      const r = await fetch(p as string, { method: m as string, headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1" }, body: JSON.stringify(b), credentials: "include" });
-      return (await r.json()) as any;
-    }, [path, method, body] as const);
+  const api = (path: string, method: string, body: unknown) => fixtureApi(page, path, body, method);
   const nextBtn = page.getByRole("button", { name: "下一步", exact: true });
   const step = (name: string) => page.getByRole("navigation", { name: "建档步骤" }).getByRole("button", { name: new RegExp(name) });
   try {

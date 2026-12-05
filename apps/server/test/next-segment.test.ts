@@ -411,6 +411,13 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   let adult = await login("adult");
   expect((await adult(base)).status).toBe(403);
   const accept = (code: string) => adult("/api/handover/accept", "POST", { ...verified, id: code, password: "NewSecretExample123" });
+  const beforeReset = await issue();
+  await env.relogin();
+  const recipient = s.ctx.getDb().prepare("SELECT id FROM users WHERE username='adult'").get()!.id;
+  // 即使重设为同一密码，旧邀请也不能继续接收。
+  expect((await call("/api/admin/users/" + recipient + "/reset-password", "POST", {password:"DemoPassword123"})).status).toBe(200);
+  adult = await login("adult");
+  expect((await accept(beforeReset)).status).toBe(409);
   const cancelled = await issue();
   await former(base + "/handover", "DELETE");
   expect((await accept(cancelled)).status).toBe(409);
@@ -485,7 +492,7 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   expect(deleted.status, await deleted.clone().text()).toBe(200);
   s.ctx.restoreSqliteBytes(current);
   expect(s.ctx.getDb().prepare("SELECT id FROM profiles WHERE id=?").get(id)).toBeUndefined();
-  expect(s.ctx.getDb().prepare("SELECT * FROM ownership_receipts").get()).toMatchObject({ profile_id: null, former: null, owner: null });
+  expect(s.ctx.getDb().prepare("SELECT * FROM ownership_receipts").all()).toEqual([expect.objectContaining({ profile_id:null, former:null, owner:null }), expect.objectContaining({ profile_id:null, former:null, owner:null })]);
 });
 
 it.each([1, 4])("稳定期第 %i 周满四十，先补开工前提，不改版或提前开新段", async week => {

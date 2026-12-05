@@ -1,6 +1,8 @@
 package com.yangxia.app.security
 
 import android.content.Context
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -17,6 +19,8 @@ data class AuthCredentials(
     val boundProfileId: String?,
     val boundProfileCode: String?,
     val username: String?,
+    val identity: MobileIdentity? = null,
+    val grants: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -63,10 +67,6 @@ class SecureTokenStore(context: Context) {
         String(cipher.doFinal(ct), Charsets.UTF_8)
     }.getOrNull()
 
-    fun saveServerUrl(url: String) {
-        prefs.edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/')).apply()
-    }
-
     fun getServerUrl(): String = prefs.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
 
     fun setAllowTailscaleCleartext(allow: Boolean) {
@@ -75,15 +75,25 @@ class SecureTokenStore(context: Context) {
 
     fun isAllowTailscaleCleartext(): Boolean = prefs.getBoolean(KEY_ALLOW_TAILSCALE, false)
 
+    // Room、DataStore 与凭据不在同一事务。先落此标记，完成旧副本清理后随新凭据一起移除。
+    fun beginAccessChange() {
+        check(prefs.edit().putBoolean(KEY_CHANGING, true).commit())
+    }
+
+    fun needsVerification() = prefs.getBoolean(KEY_CHANGING, false)
+
     fun saveCredentials(creds: AuthCredentials) {
-        prefs.edit()
+        check(prefs.edit()
             .putString(KEY_SERVER_URL, creds.serverUrl.trim().trimEnd('/'))
             .putString(KEY_TOKEN_ENC, encrypt(creds.token))
             .putString(KEY_SESSION_KIND, creds.sessionKind)
             .putString(KEY_BOUND_PROFILE_ID, creds.boundProfileId)
             .putString(KEY_BOUND_PROFILE_CODE, creds.boundProfileCode)
             .putString(KEY_USERNAME, creds.username)
-            .apply()
+            .putString(KEY_IDENTITY, creds.identity?.let { Json.encodeToString(it) })
+            .putString(KEY_GRANTS, Json.encodeToString(creds.grants))
+            .remove(KEY_CHANGING)
+            .commit())
     }
 
     fun loadCredentials(): AuthCredentials? {
@@ -98,18 +108,23 @@ class SecureTokenStore(context: Context) {
             boundProfileId = prefs.getString(KEY_BOUND_PROFILE_ID, null),
             boundProfileCode = prefs.getString(KEY_BOUND_PROFILE_CODE, null),
             username = prefs.getString(KEY_USERNAME, null),
+            identity = prefs.getString(KEY_IDENTITY, null)?.let { Json.decodeFromString<MobileIdentity>(it) },
+            grants = Json.decodeFromString(prefs.getString(KEY_GRANTS, null) ?: "{}"),
         )
     }
 
     /** 当场写盘（不用 apply）：清完凭据马上被杀进程，也不会留着。 */
     fun clearToken() {
-        prefs.edit()
+        check(prefs.edit()
             .remove(KEY_TOKEN_ENC)
             .remove(KEY_SESSION_KIND)
             .remove(KEY_BOUND_PROFILE_ID)
             .remove(KEY_BOUND_PROFILE_CODE)
             .remove(KEY_USERNAME)
-            .commit()
+            .remove(KEY_IDENTITY)
+            .remove(KEY_GRANTS)
+            .remove(KEY_CHANGING)
+            .commit())
     }
 
     companion object {
@@ -122,6 +137,9 @@ class SecureTokenStore(context: Context) {
         private const val KEY_SESSION_KIND = "session_kind"
         private const val KEY_BOUND_PROFILE_ID = "bound_profile_id"
         private const val KEY_BOUND_PROFILE_CODE = "bound_profile_code"
+        private const val KEY_CHANGING = "changing_access"
+        private const val KEY_IDENTITY = "identity"
+        private const val KEY_GRANTS = "grants"
         private const val KEY_USERNAME = "username"
     }
 }

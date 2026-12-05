@@ -1,5 +1,7 @@
-import { useEffect, useState } from "preact/hooks";
-import { apiRequest } from "./lib/api.ts";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { finishLogout, pendingLogout, rememberLogout, returnToLogin, takeLoginNotice } from "./lib/logout.ts";
+import { controlsIdentity, relationship, suspendedHint } from "./lib/identity.ts";
+import { ApiError, abandonPage, apiRequest, bindSession, notifyOtherTabs, onIdentityChange } from "./lib/api.ts";
 import { AdminOpsPage } from "./pages/AdminOpsPage.tsx";
 import { AgentChatPage } from "./pages/AgentChatPage.tsx";
 import { AssessReviewPage } from "./pages/AssessReviewPage.tsx";
@@ -20,6 +22,7 @@ const NAV_ITEMS: { id: TabId; label: string; adminOnly?: boolean }[] = [
 
 export function App() {
   const [booting, setBooting] = useState(true);
+  const [loginNotice, setLoginNotice] = useState("");
   const [initialized, setInitialized] = useState(true);
   const [me, setMe] = useState<AuthMe | null>(null);
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
@@ -30,17 +33,36 @@ export function App() {
   // 健康信息会发给谁（照服务商设置，和告知一样，不看有没有 Key）：没配置大模型是 null，没读到是 undefined（不写）
   const [sendsTo, setSendsTo] = useState<string | null | undefined>(undefined);
 
+  const [lock, setLock] = useState("");
+  const [exiting, setExiting] = useState(false);
+  const closed = useRef(false);
+  const shell = useRef<HTMLDivElement>(null);
+  const requests = useRef(0);
+  const latest = useRef<ProfileSummary[]>([]);
+  const hide = () => { if (shell.current) shell.current.hidden = true; };
+  const close = (message: string) => {
+    hide();
+    closed.current = true;
+    abandonPage();
+    setMe(null);
+    setProfiles([]);
+    setLock(message);
+  };
+  const changed = () => {
+    if (!closed.current) close("登录或档案权限已变化，旧页面已关闭。请重新进入并核对账号。");
+  };
+  function showProfiles(list: ProfileSummary[]) {
+    latest.current = list;
+    setProfiles(list);
+    setSelectedProfileId(prev => list.some(p => p.id === prev) ? prev : list[0]?.id ?? "");
+  }
   const loadProfiles = async () => {
+    const ticket = ++requests.current;
     try {
       const res = await apiRequest<{ profiles: ProfileSummary[] }>("/api/profiles");
-      const list = res.profiles ?? [];
-      setProfiles(list);
-      setSelectedProfileId((prev) => {
-        if (prev && list.some((p) => p.id === prev)) return prev;
-        return list[0]?.id ?? "";
-      });
+      if (!closed.current && ticket === requests.current) showProfiles(res.profiles);
     } catch {
-      setProfiles([]);
+      if (!closed.current && ticket === requests.current) close("无法核实档案权限，请联网后重试。");
     }
   };
 
@@ -53,45 +75,106 @@ export function App() {
     }
   };
 
+  const logout = async (id = me?.session.id) => {
+    if (!id) return;
+    close("正在核实退出…");
+    setExiting(true);
+    try {
+      rememberLogout(id);
+      notifyOtherTabs();
+      const switched = await finishLogout(id);
+      notifyOtherTabs();
+      if (switched) setLock("浏览器已切换登录，未操作新账号。请在设备管理中核实原会话是否已退出。");
+      else returnToLogin("已退出原会话。");
+    } catch {
+      setLock("尚未确认退出，请勿交给他人。联网后重试。");
+    } finally { setExiting(false); }
+  };
+
   const boot = async () => {
     setBooting(true);
     try {
-      const status = await apiRequest<SetupStatusResponse>("/api/setup/status");
-      setInitialized(!status.needsSetup);
-      if (status.needsSetup) {
-        setMe(null);
+      if (pendingLogout()) {
+        close("尚未确认退出，请勿交给他人。联网后重试。");
         return;
       }
-      try {
-        const who = await apiRequest<AuthMe>("/api/auth/me");
-        setMe(who);
-        // 自动滑动续期会话
-        void apiRequest("/api/auth/refresh", { method: "POST" }).catch(() => {});
-        await loadProfiles();
-        await loadSendsTo();
-      } catch {
-        setMe(null);
+      const notice = takeLoginNotice();
+      if (notice) {
+        setLoginNotice(notice);
+        return;
       }
-    } finally {
-      setBooting(false);
-    }
+      const status = await apiRequest<SetupStatusResponse>("/api/setup/status");
+      setInitialized(!status.needsSetup);
+      if (status.needsSetup) return;
+      let who: AuthMe;
+      try { who = await apiRequest<AuthMe>("/api/auth/me"); }
+      catch (err) {
+        if (err instanceof ApiError && err.status === 401) return;
+        throw err;
+      }
+      bindSession(who.session.id);
+      void apiRequest("/api/auth/refresh", { method: "POST" }).catch(() => {});
+      await Promise.all([loadProfiles(), loadSendsTo()]);
+      if (!closed.current) setMe(who);
+    } catch {
+      if (!closed.current) close("无法核实登录和档案权限，请联网后重试。");
+    } finally { setBooting(false); }
   };
 
   useEffect(() => {
+    const stop = onIdentityChange(() => {
+      if (closed.current) setLock("登录状态已变，请重新核实。");
+      else changed();
+    });
     void boot();
+    return stop;
   }, []);
 
-  const logout = async () => {
-    try {
-      await apiRequest("/api/auth/logout", { method: "POST" });
-    } catch {
-      /* ignore */
-    }
-    setMe(null);
-    setProfiles([]);
-    setSelectedProfileId("");
-    setTab("schedule");
-  };
+  useLayoutEffect(() => {
+    if (!me) return;
+    let round = 0;
+    const suspend = () => { round++; hide(); };
+    const verify = async () => {
+      suspend();
+      if (document.hidden || closed.current) return;
+      const ticket = round;
+      // 回到页面先核对权限。没有变化时保留正在填写的内容。
+      const rights = (list: ProfileSummary[]) => JSON.stringify(list.map(p =>
+        [p.id, p.grantId, p.identityState, p.canManage, p.ownerUserId, p.memberUserId, p.adultPending]).sort());
+      try {
+        const [who, result] = await Promise.all([
+          apiRequest<AuthMe>("/api/auth/me"), apiRequest<{profiles:ProfileSummary[]}>("/api/profiles"),
+        ]);
+        if (ticket !== round || closed.current) return;
+        if (pendingLogout() || who.session.id !== me.session.id || who.user.id !== me.user.id ||
+            who.user.role !== me.user.role || who.isTeen !== me.isTeen || rights(result.profiles) !== rights(latest.current)) {
+          changed();
+        } else if (shell.current) shell.current.hidden = false;
+      } catch {
+        if (ticket === round && !closed.current) close("无法核实登录和档案权限，请联网后重试。");
+      }
+    };
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) void verify(); };
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", restore);
+    window.addEventListener("focus", verify);
+    document.addEventListener("visibilitychange", verify);
+    if (document.hidden) suspend();
+    return () => {
+      round++;
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", restore);
+      window.removeEventListener("focus", verify);
+      document.removeEventListener("visibilitychange", verify);
+    };
+  }, [me]);
+
+  if (lock) return <div class="auth-wrap"><div class="card auth-card">
+    <p role="alert">{lock}</p>
+    {!exiting && (pendingLogout()
+      ? <button class="btn primary" onClick={() => void logout(pendingLogout())}>重试退出</button>
+      : <button class="btn primary" onClick={() => window.location.reload()}>重新进入</button>)}
+  </div></div>;
 
   if (booting) {
     return (
@@ -102,10 +185,11 @@ export function App() {
   }
 
   if (!me) {
-    return <SetupLoginView initialized={initialized} onSuccess={() => void boot()} />;
+    return <SetupLoginView notice={loginNotice} initialized={initialized} onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
   }
 
   const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
+  const scope = selectedProfile && selectedProfile.id + ":" + selectedProfile.grantId;
   const visibleNav = NAV_ITEMS.filter((item) => !item.adminOnly || me.user.role === "admin");
 
   const handleNavigate = (nextTab: TabId, nextDocHint?: string) => {
@@ -126,7 +210,7 @@ export function App() {
   };
 
   return (
-    <div class="app-shell">
+    <div class="app-shell" ref={shell}>
       <header class="appbar">
         <div class="appbar-in">
           <div class="brand">
@@ -145,14 +229,13 @@ export function App() {
               <select aria-label="切换当前档案" value={selectedProfileId} onChange={(e) => setSelectedProfileId((e.target as HTMLSelectElement).value)}>
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.code} · {p.product ?? "还没选成品"}
-                    {p.isManaged ? "（代管）" : ""}
+                    {p.code} · {relationship(p, me.user.id)} · {p.product ?? "还没选成品"}
                     {p.hasConflict ? "（有冲突）" : ""}
                   </option>
                 ))}
               </select>
             ) : (
-              <span class="tag warn">还没建档</span>
+              <span class="tag warn">暂无可用档案</span>
             )}
             <span class="who muted">{me.user.username}{me.user.role === "admin" ? " · 管理员" : me.isTeen ? " · 只能看" : ""}</span>
             <button class="btn small logout" onClick={() => void logout()}>退出</button>
@@ -167,16 +250,19 @@ export function App() {
       </header>
 
         <main class="page">
+          {selectedProfile && selectedProfile.identityState !== "active" && ["schedule","assess","agent"].includes(tab)
+            ? <section class="card"><p>{suspendedHint(selectedProfile)}</p><button class="btn" onClick={() => go("profiles")}>去家庭与档案核对</button></section>
+            : <>
           {tab === "schedule" && (
             <SchedulePage
-              key={selectedProfile?.id}
+              key={scope ?? undefined}
               profile={selectedProfile}
               onNavigate={handleNavigate}
               onRefreshProfiles={() => void loadProfiles()}
             />
           )}
           {tab === "assess" && (
-            <AssessReviewPage key={selectedProfile?.id} profile={selectedProfile} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
+            <AssessReviewPage key={scope ?? undefined} profile={selectedProfile} canChangePlan={!!selectedProfile && controlsIdentity(selectedProfile, me.user.id)} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
               onOpenPlan={() => handleNavigate("schedule")} onNavigate={handleNavigate} />
           )}
           {tab === "profiles" && (
@@ -190,9 +276,9 @@ export function App() {
               sendsTo={sendsTo}
             />
           )}
-          {tab === "docs" && <DocsMealPage profile={selectedProfile} initialDocHint={docHint} onNavigate={handleNavigate} />}
+          {tab === "docs" && <DocsMealPage key={scope ?? undefined} profile={selectedProfile} initialDocHint={docHint} onNavigate={handleNavigate} />}
           {tab === "agent" && (
-            <AgentChatPage
+            <AgentChatPage key={scope ?? undefined}
               me={me}
               profile={selectedProfile}
               onNavigate={handleNavigate}
@@ -202,6 +288,7 @@ export function App() {
           {tab === "admin" && me.user.role === "admin" && (
             <AdminOpsPage onRefreshProfiles={() => { void loadProfiles(); void loadSendsTo(); }} />
           )}
+          </>}
         </main>
 
       <nav class="bottomnav" aria-label="手机导航">
@@ -219,7 +306,7 @@ export function App() {
       {moreOpen && (
         <div class="sheet-mask" onClick={() => setMoreOpen(false)}>
           <div class="sheet" role="dialog" aria-label="更多" onClick={(e) => e.stopPropagation()}>
-            <div class="row-between"><strong>更多</strong><button class="btn small" onClick={() => setMoreOpen(false)}>关闭</button></div>
+            <div class="row-between"><strong>更多 · {me.user.username}</strong><button class="btn small" onClick={() => setMoreOpen(false)}>关闭</button></div>
             {moreItems.map((m) => (
               <button key={m.id} class="sheet-item" onClick={() => go(m.id)}>{m.label}</button>
             ))}

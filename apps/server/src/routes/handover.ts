@@ -11,13 +11,15 @@ import { loadProfileState } from "../db/bundle.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { assertNotWithdrawn } from "../domain/consent-ops.ts";
 import { hasActiveProfileTurn } from "../agent/service.ts";
-import { newId } from "../crypto/tokens.ts";
+import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { hashPassword, validatePassword, verifyPassword } from "../crypto/password.ts";
+import { assertSubjectAvailable } from "../domain/membership.ts";
+import { rotateGrant } from "../domain/identity.ts";
 import { withOwnershipReceipt } from "../domain/ownership-ledger.ts";
 
 type Invitation = {
   id: string; profile: string; code: string; owner: string; recipient: string; version: number;
-  today: string; expires: number; withdrawal: unknown;
+  credentials: string; today: string; expires: number; withdrawal: unknown;
 };
 type Account = { id: string; username: string; role: string; password_hash: string };
 const stop = (message: string): never => { throw new AppError(409, "HANDOVER_NOT_READY", message); };
@@ -32,6 +34,12 @@ function web(db: DatabaseSync, actor: AuthActor, now: Date) {
   if (actor.sessionKind !== "web" || !session) throw new AppError(403, "HANDOVER_WEB_ONLY", "请使用各自的网页账号当面办理");
 }
 
+// 发起后可以退出再由接收人登录。任一方重置密码都会使原邀请失效，包括停服命令重置。
+function credentials(db: DatabaseSync, owner: string, recipient: string) {
+  const rows = db.prepare("SELECT id,password_hash FROM users WHERE id IN (?,?) AND disabled_at IS NULL ORDER BY id").all(owner, recipient);
+  return sha256Hex(JSON.stringify(rows));
+}
+
 function lastWithdrawal(db: DatabaseSync, id: string) {
   return db.prepare("SELECT id FROM withdrawals WHERE profile_id=? ORDER BY rowid DESC LIMIT 1").get(id)?.id;
 }
@@ -39,13 +47,14 @@ function lastWithdrawal(db: DatabaseSync, id: string) {
 function ready(ctx: ServerContext, meta: ProfileRowMeta, recipient: string, now: Date) {
   const db = ctx.getDb(), t = ctx.templates.current(), ar = assessRules(t.rules);
   assertNotWithdrawn(meta);
-  if (meta.age !== "a13" || meta.adult_pending || !ar) return changed();
+  if (meta.identity_state !== "active" || meta.age !== "a13" || meta.adult_pending || !ar) return changed();
   const owner = db.prepare("SELECT role FROM users WHERE id=? AND disabled_at IS NULL").get(meta.owner_user_id);
   if (owner?.role === "admin") return stop("原持有人仍有管理员权限。先建立并核实可信的接任管理员，移交主机、密钥和备份权限，按维护说明停服交出管理员身份，再重新登录。");
   if (!owner || recipient === meta.owner_user_id || (meta.member_user_id && meta.member_user_id !== recipient)) return changed();
   const to = db.prepare("SELECT * FROM users WHERE id=? AND role='member' AND disabled_at IS NULL").get(recipient) as Account | undefined;
   if (!to || db.prepare("SELECT 1 FROM profiles WHERE id<>? AND (owner_user_id=? OR member_user_id=?)").get(meta.id, recipient, recipient))
     return stop("请指定本人单独使用的普通账号。已有本人关联账号时使用该账号，接收账号不能关联其他档案。");
+  assertSubjectAvailable(db, recipient, meta.id);
   const { bundle } = loadProfileState(db, meta.id);
   const p = bundle.profile, today = dateInZone(now, meta.timezone);
   const at = ageAt(p, today, ar.assess);
@@ -80,7 +89,7 @@ export function registerHandoverRoutes(app: Hono<{ Variables: { actor: AuthActor
     if (typeof recipient !== "string") return changed();
     const { today } = ready(ctx, meta, recipient, now);
     const id = newId(), expires = now.getTime() + 10 * 60_000;
-    invites(db).set(meta.id, { id, profile: meta.id, code: meta.code, owner: actor.userId, recipient, version: meta.version, today, expires, withdrawal: lastWithdrawal(db, meta.id) });
+    invites(db).set(meta.id, { id, profile: meta.id, code: meta.code, owner: actor.userId, recipient, version: meta.version, today, expires, credentials: credentials(db, actor.userId, recipient), withdrawal: lastWithdrawal(db, meta.id) });
     return c.json({ id, expires: new Date(expires).toISOString() });
   });
   app.delete("/api/profiles/:id/handover", c => {
@@ -109,11 +118,11 @@ export function registerHandoverRoutes(app: Hono<{ Variables: { actor: AuthActor
       if (!meta || invites(db).get(inv.profile) !== inv || meta.owner_user_id !== inv.owner ||
         meta.version !== inv.version || meta.code !== inv.code || lastWithdrawal(db, meta.id) !== inv.withdrawal) return changed();
       const { today, to } = ready(ctx, meta, actor.userId, now);
-      if (today !== inv.today || to.password_hash !== old) return changed();
+      if (today !== inv.today || to.password_hash !== old || inv.credentials !== credentials(db, inv.owner, inv.recipient)) return changed();
       const id = inv.profile;
+      rotateGrant(db, id, now);
       db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hash, actor.userId);
       db.prepare("UPDATE auth_sessions SET revoked_at=? WHERE revoked_at IS NULL AND (bound_profile_id=? OR user_id IN (?,?))").run(iso, id, inv.owner, actor.userId);
-      db.prepare("DELETE FROM pairing_codes WHERE profile_id=?").run(id);
       db.prepare("UPDATE agent_threads SET sealed=1 WHERE profile_id=?").run(id);
       db.prepare("UPDATE agent_pending_confirmations SET status='cancelled' WHERE (profile_id=? OR thread_id IN (SELECT id FROM agent_threads WHERE profile_id=?)) AND status IN ('pending','processing')").run(id, id);
       db.prepare("UPDATE consents SET withdrawn_at=? WHERE profile_id=? AND withdrawn_at IS NULL").run(iso, id);

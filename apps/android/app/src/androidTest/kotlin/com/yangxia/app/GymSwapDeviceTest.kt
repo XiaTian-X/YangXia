@@ -12,6 +12,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.day.owner
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.*
 import com.yangxia.app.service.WorkoutPhaseStatus
@@ -100,7 +101,7 @@ class GymSwapDeviceTest {
                 tap("gear-0")
                 tap("gear-0")
                 check(runCatching { repo.startChecked(row,stale) {} }.isFailure)
-                check(repo.db.dayDao().ticket(id) == null)
+                check(repo.db.dayDao().ticket(id,repo.tokenStore.loadCredentials()!!.owner(id)) == null)
                 tap("gear-clear")
                 rule.onNodeWithTag("day-start").assertIsNotEnabled()
                 tap("gear-0")

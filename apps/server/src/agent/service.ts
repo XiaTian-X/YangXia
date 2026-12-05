@@ -1,3 +1,4 @@
+import { requireLiveSession } from "../auth/middleware.ts";
 // Agent 编排服务（零 SDK 依赖）：
 // - 强制步数上限 maxSteps=8、单轮超时 90s、同一工具连续校验失败 3 次（含 SDK tool-error）自动熔断引导网页可视表单；
 // - SSE 断开或主动取消立即触发 AbortSignal 中断上游模型；
@@ -128,7 +129,11 @@ export async function* runAgentTurn(
 
   try {
     const db = ctx.getDb();
-    const thread = getOwnedThread(db, opts.threadId, actor.userId);
+    const thread = getOwnedThread(db, opts.threadId, actor);
+    const recheck = () => {
+      requireLiveSession(ctx.getDb(), actor, ctx.now());
+      getOwnedThread(ctx.getDb(), thread.id, actor);
+    };
     const teenAccount = isTeenMemberAccount(db, actor);
     let readOnlyMode = teenAccount;
 
@@ -204,6 +209,7 @@ export async function* runAgentTurn(
       enforceTwoPhaseConfirm: true,
       confirmHook: {
         stageConfirmation(input) {
+          recheck();
           const row = createPendingConfirmation(ctx.getDb(), {
             threadId: thread.id,
             userId: actor.userId,
@@ -236,6 +242,7 @@ export async function* runAgentTurn(
       description: def.description,
       parameters: def.parameters,
       async execute(rawArgs: unknown): Promise<ToolExecutionResult> {
+        recheck();
         if (turnAbort.signal.aborted) {
           return { ok: false, code: "ABORTED", message: "对话已中止" };
         }
@@ -300,6 +307,7 @@ export async function* runAgentTurn(
         maxSteps: AGENT_MAX_STEPS,
         signal: turnAbort.signal,
       })) {
+        recheck();
         while (emittedConfirmCount < stagedConfirmations.length) {
           yield stagedConfirmations[emittedConfirmCount++];
         }
@@ -325,6 +333,7 @@ export async function* runAgentTurn(
         }
       }
 
+      recheck();
       if (guardState.circuitBroken) {
         yield* finalizeCircuitBreaker();
         return;
@@ -352,6 +361,7 @@ export async function* runAgentTurn(
       }
       yield { type: "done", finishReason: "stop", text: assistantText };
     } catch {
+      recheck();
       if (guardState.circuitBroken) {
         yield* finalizeCircuitBreaker();
         return;
@@ -381,7 +391,7 @@ export async function resolvePendingConfirmation(
   input: { threadId: string; confirmationId: string; decision: "confirm" | "cancel" },
 ): Promise<ToolExecutionResult> {
   const db = ctx.getDb();
-  const thread = getOwnedThread(db, input.threadId, actor.userId);
+  const thread = getOwnedThread(db, input.threadId, actor);
   if (isTeenMemberAccount(db, actor)) {
     throw new AppError(403, "FORBIDDEN", "青少年账号无权执行高危档案写入");
   }

@@ -36,7 +36,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DayFlowDeviceTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext
-    private val id = "sample"
+    private val id = "00000000-0000-4000-8000-00000000000d"
     private lateinit var repo: YangXiaRepository
     private lateinit var owner: String
     private var server: FakeServer? = null
@@ -53,9 +53,9 @@ class DayFlowDeviceTest {
         Assume.assumeTrue(repo.tokenStore.loadCredentials() == null && repo.db.profileDao().listAll().isEmpty() &&
             repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first() == 0)
         ownsData = true
-        val srv = FakeServer(handler).also { server=it }
-        val c = AuthCredentials(srv.url,"sample-token","mobile_bound",id,"样例",null)
-        owner = c.owner()
+        val srv = FakeServer { if (it.path == "/api/mobile/profiles") directory(id) else handler(it) }.also { server=it; it.identity.bound=id }
+        val c = AuthCredentials(srv.url,"sample-token","mobile_bound",id,"样例",null).verified(id)
+        owner = c.owner(id)
         repo.tokenStore.saveCredentials(c)
         repo.db.profileDao().upsert(CachedProfileEntity(id,"样例","a18","样例",true,false,null,null,"t"))
         repo.db.courseDao().upsertAll(listOf(course))
@@ -66,7 +66,7 @@ class DayFlowDeviceTest {
     @After fun clean() {
         server?.close()
         if (ownsData) RelaxTimerService.stop(app)
-        if (ownsData) runBlocking { repo.tokenStore.clearToken(); repo.logout() }
+        if (ownsData) runBlocking { repo.clearFixture() }
         if (::repo.isInitialized) repo.quickJsProvider.close()
     }
 
@@ -80,10 +80,11 @@ class DayFlowDeviceTest {
     @Test fun explicitRefusalNeverFallsBackOffline() = runBlocking {
         setup { 409 to """{"code":"DAY_BLOCKED","message":"今天已停练"}""" }
         Assert.assertTrue(runCatching { start() }.isFailure)
+        Assert.assertEquals("grant-$id",server!!.log.single { it.path == "/api/mobile/day-events" }.grant)
         server!!.close()
         Assert.assertTrue(runCatching { start() }.isFailure)
         Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
-        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertNull(repo.db.dayDao().ticket(id,owner))
     }
 
     @Test fun seniorRequiresFreshSupervisionAndCurrentCourseEvenOffline() = runBlocking {
@@ -228,14 +229,14 @@ class DayFlowDeviceTest {
         checks.clear()
         checks.answer(0, true)
         Assert.assertTrue(runCatching { repo.startChecked(row, beforeLeaving) { played = it } }.isFailure)
-        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertNull(repo.db.dayDao().ticket(id,owner))
         Assert.assertEquals("", accepted)
 
         val pending = capture()
         Assert.assertTrue(runCatching { repo.startChecked(row, pending) { played = it } }.isFailure)
         Assert.assertEquals("", played)
         Assert.assertTrue(accepted.isNotBlank())
-        Assert.assertNotNull(repo.db.dayDao().ticket(id))
+        Assert.assertNotNull(repo.db.dayDao().ticket(id,owner))
         server!!.close()
         checks.answer(0, false)
         Assert.assertTrue(runCatching { repo.startChecked(row, capture()) { played = it } }.isFailure)
@@ -243,7 +244,7 @@ class DayFlowDeviceTest {
         checks.answer(0, true)
         repo.startChecked(row, capture()) { played = it }
         Assert.assertEquals(accepted, played)
-        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertNull(repo.db.dayDao().ticket(id,owner))
     }
 
     @Test fun leavingBeforePlaybackKeepsAcceptedStartForCheckedRetryOnly() = runBlocking {
@@ -264,7 +265,7 @@ class DayFlowDeviceTest {
         }.isFailure)
         Assert.assertFalse(called)
         Assert.assertTrue(accepted.isNotBlank())
-        Assert.assertNotNull(repo.db.dayDao().ticket(id))
+        Assert.assertNotNull(repo.db.dayDao().ticket(id,owner))
         server!!.close()
         // 返回原档案后，仍要重新核对。未通过不消耗预约，已开播不再重试。
         Assert.assertTrue(runCatching {
@@ -272,7 +273,7 @@ class DayFlowDeviceTest {
         }.isFailure)
         Assert.assertFalse(called)
         Assert.assertEquals(accepted,start())
-        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertNull(repo.db.dayDao().ticket(id,owner))
         Assert.assertTrue(runCatching { start() }.isFailure)
     }
 
@@ -284,7 +285,7 @@ class DayFlowDeviceTest {
             repo.startChecked(course, answers) { error("已交给播放器，无法判定是否开播") }
         }.exceptionOrNull()
         Assert.assertEquals("已交给播放器，无法判定是否开播",error?.message)
-        Assert.assertNull(repo.db.dayDao().ticket(id))
+        Assert.assertNull(repo.db.dayDao().ticket(id,owner))
         Assert.assertTrue(runCatching { start() }.isFailure)
     }
 
@@ -322,7 +323,7 @@ class DayFlowDeviceTest {
     }
 
     @Test fun missingH3RemovesOfflinePermissionEvenAfterRestart() = runBlocking {
-        setup { 200 to """{"profile":{"id":"sample","age":"a18","version":2},"supported":true,"canCollectDayEvents":false,"consentRequired":{"profileId":"sample","items":[{"kind":"健康信息","by":"本人","status":"过期","needsHealthUpdate":true}]}}""" }
+        setup { 200 to """{"profile":{"id":"$id","age":"a18","version":2},"supported":true,"canCollectDayEvents":false,"consentRequired":{"profileId":"$id","items":[{"kind":"健康信息","by":"本人","status":"过期","needsHealthUpdate":true}]}}""" }
         val old = repo.requireDay(id)
         repo.refreshTodayForProfile(id)
         server!!.close()
@@ -337,11 +338,11 @@ class DayFlowDeviceTest {
         setup { error("不应传到另一台服务器") }
         val v = repo.requireDay(id)
         repo.recordDay(v,DayEvent(v.date,decision="按非训练日过"))
-        repo.tokenStore.saveCredentials(AuthCredentials(server!!.url,"other","mobile_account",null,null,"another"))
+        repo.tokenStore.saveCredentials(AuthCredentials(server!!.url,"other","mobile_account",null,null,"another").verified(id,principal="another"))
         Assert.assertEquals(0,repo.flushPendingSessions().syncedCount)
         Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
         Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
-        Assert.assertTrue(server!!.log.isEmpty())
+        Assert.assertTrue(server!!.log.none { it.path.startsWith("/api/mobile/") && it.path != "/api/mobile/profiles" })
     }
 
     @Test fun lostStartReplyRetriesSameIdAndCannotReviveOldCourse() = runBlocking {
@@ -466,7 +467,7 @@ class DayFlowDeviceTest {
                 Assert.assertEquals("应只出现一次到点提示", 1, ends)
                 Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
                 Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
-                Assert.assertTrue(server!!.log.isEmpty())
+                Assert.assertTrue(server!!.log.none { it.path.startsWith("/api/mobile/") && it.path != "/api/mobile/profiles" })
             }
         } finally {
             if (dark) app.unregisterReceiver(screen)
@@ -506,32 +507,31 @@ class DayFlowDeviceTest {
         setup { error("不应交给新身份") }
         val v = repo.requireDay(id)
         repo.recordDay(v,DayEvent(v.date,Symptoms(chest=true),decision="今天不练"))
-        val other = AuthCredentials(server!!.url,"other","mobile_account",null,null,"other")
+        val other = AuthCredentials(server!!.url,"other","mobile_account",null,null,"other").verified(id,principal="other")
         repo.tokenStore.saveCredentials(other)
-        repo.db.dayDao().store(dayFixture(id,"a18",other.owner()).cache)
+        repo.db.dayDao().store(dayFixture(id,"a18",other.owner(id)).cache)
         val why = runCatching { repo.requireDay(id) }.exceptionOrNull()?.message.orEmpty()
-        Assert.assertTrue(why.contains("原账号"))
+        Assert.assertTrue(why.contains("原身份"))
         Assert.assertFalse(why.contains("胸"))
-        Assert.assertTrue(runCatching { repo.clearOrphans() }.isFailure)
         Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
         Assert.assertEquals(0,repo.flushPendingSessions().syncedCount)
-        Assert.assertTrue(server!!.log.isEmpty())
+        Assert.assertTrue(server!!.log.none { it.path.startsWith("/api/mobile/") && it.path != "/api/mobile/profiles" })
     }
 
     @Test fun forwardRefreshAfterIdentitySwitchAcceptsVerifiedReleaseButRollbackRequiresOriginalId() = runBlocking {
         setup { error("只使用本地合成回应") }
         val ledger = DayLedger(repo.db,repo.dayRules)
-        val other = AuthCredentials(server!!.url,"other","mobile_account",null,null,"other")
+        val other = AuthCredentials(server!!.url,"other","mobile_account",null,null,"other").verified(id,principal="other")
         val old = blankDay().copy(medicalIds=listOf("original"))
         val cache = dayFixture(id,"a18",owner,old).cache.copy(version=20)
         suspend fun switch() {
             repo.db.dayDao().store(cache)
-            ledger.holdBeforeSwitch()
+            ledger.holdBeforeSwitch(emptyList())
             repo.db.dayDao().clearCache()
             repo.tokenStore.saveCredentials(other)
         }
         suspend fun fresh(version:Int, state:DayState) {
-            ledger.today(id,other.owner(),com.yangxia.app.network.MobileTodayResponse(
+            ledger.today(id,other.owner(id),com.yangxia.app.network.MobileTodayResponse(
                 profile=com.yangxia.app.network.MobileTodayProfileDto(id=id,age="a18",timezone=cache.timezone,version=version),
                 canCollectDayEvents=true,serverNow=Instant.now().toString(),
                 readiness=dayJson.parseToJsonElement(cache.spec).jsonObject,
@@ -549,6 +549,44 @@ class DayFlowDeviceTest {
         Assert.assertTrue(repo.requireDay(id).restoreReview)
         fresh(23,blankDay().copy(proofIds=listOf("original")))
         Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+    }
+
+    @Test fun overlappingRefreshCannotSkipHeldRestrictionsAfterLogoutOrUpgrade() = runBlocking {
+        setup { error("仅核对本地合成快照") }
+        val ledger = DayLedger(repo.db,repo.dayRules)
+        for (prior in listOf(owner, "account|http://old|name")) {
+            val cache = dayFixture(id,"a18",prior,blankDay().copy(medicalIds=listOf("original"))).cache
+            repo.db.dayDao().clearHolds()
+            repo.db.dayDao().store(cache)
+            ledger.holdBeforeSwitch(emptyList())
+            repo.db.dayDao().clearCache()
+            suspend fun refresh(authoritative: Boolean) = ledger.today(id,owner,com.yangxia.app.network.MobileTodayResponse(
+                profile=com.yangxia.app.network.MobileTodayProfileDto(id=id,age="a18",timezone=cache.timezone,version=cache.version),
+                canCollectDayEvents=true,serverNow=Instant.now().toString(),
+                readiness=dayJson.parseToJsonElement(cache.spec).jsonObject,
+                dayState=dayJson.parseToJsonElement(dayJson.encodeToString(blankDay())).jsonObject),authoritative)
+            refresh(false)
+            Assert.assertTrue(repo.requireDay(id).restoreReview)
+            Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+            Assert.assertEquals(1,repo.db.dayDao().holds(id).size)
+            refresh(true)
+            Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+            Assert.assertEquals(if (prior == owner) 0 else 1,repo.db.dayDao().holds(id).size)
+        }
+    }
+
+    @Test fun offlineLogoutKeepsPendingStopAndErasesReadableCopies() = runBlocking {
+        setup { error("离线") }
+        val v = repo.requireDay(id)
+        repo.recordDay(v,DayEvent(v.date,Symptoms(chest=true),decision="今天不练"))
+        server!!.close()
+        Assert.assertFalse(repo.logout())
+        Assert.assertNull(repo.tokenStore.loadCredentials())
+        Assert.assertTrue(repo.db.profileDao().listAll().isEmpty())
+        Assert.assertTrue(repo.db.courseDao().listByProfile(id).isEmpty())
+        Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        Assert.assertEquals(1,repo.db.dayDao().holds(id).size)
+        Assert.assertFalse(id in repo.prefsStore.lookOkFlow.first())
     }
 
     @Test fun everySnapshotChecksPriorRestrictionsEvenAfterVersionCatchesUp() = runBlocking {

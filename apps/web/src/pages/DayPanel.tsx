@@ -73,7 +73,7 @@ function MedicalDate({ id, version, medical, saved }: {
   </section>;
 }
 
-export function DayPanel({ id, onChanged }: { id: string; onChanged?: () => void }) {
+export function DayPanel({ id, onChanged, readOnly }: { id: string; readOnly?: boolean; onChanged?: () => void }) {
   const [revision, refresh] = useState(0);
   const [data, setData] = useState<Overview | null>(null);
   const [week, setWeek] = useState("");
@@ -108,9 +108,10 @@ export function DayPanel({ id, onChanged }: { id: string; onChanged?: () => void
     {data.school && <details><summary>考试周、高中和体测前怎么排</summary>
       {[data.school.exam, data.school.highSchool, data.school.beforeTest, data.school.movePE].map(t => <p key={t}>{t}</p>)}
     </details>}
-    {data.medical.count > 0 && <MedicalDate key={data.medical.key + data.version} id={id} version={data.version}
+    {readOnly && (data.medical.count > 0 || data.conflicts.length > 0) && <p>仍有就医或冲突记录要核对，请保持暂停。</p>}
+    {!readOnly && data.medical.count > 0 && <MedicalDate key={data.medical.key + data.version} id={id} version={data.version}
       medical={data.medical} saved={() => { refresh(n => n + 1); onChanged?.(); }} />}
-    {data.conflicts.map(issue => <Resolve key={issue.key} id={id} issue={issue} version={data.version}
+    {!readOnly && data.conflicts.map(issue => <Resolve key={issue.key} id={id} issue={issue} version={data.version}
       saved={() => { refresh(n => n + 1); onChanged?.(); }} />)}
   </section>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { apiRequest, formatApiError, streamSsePost } from "../lib/api.ts";
 import { ConsentHint } from "../components/ConsentHint.tsx";
 import type { AuthMe, ProfileSummary, TabId } from "../types.ts";
@@ -30,17 +30,28 @@ const SKILL_LABELS: Record<string, string> = {
   "meal-plan": "全家排菜单",
 };
 
-export function AgentChatPage({
-  me,
-  profile,
-  onNavigate,
-  onRefreshProfiles,
-}: {
+interface Props {
   me: AuthMe;
   profile: ProfileSummary | null;
   onNavigate: (tab: TabId) => void;
   onRefreshProfiles: () => void;
-}) {
+}
+
+export function AgentChatPage(props: Props) {
+  const [unbound, setUnbound] = useState(false);
+  const profile = unbound ? null : props.profile;
+  return <>
+    <div class="row">
+      <strong>当前对话 · {profile ? "档案 " + profile.code : "未关联档案"}</strong>
+      {props.profile && <button class="btn small" onClick={() => setUnbound(!unbound)}>
+        {unbound ? "回到当前档案对话" : "查看未关联对话和建档讲解"}
+      </button>}
+    </div>
+    <Conversation key={profile?.id ?? "unbound"} {...props} profile={profile} />
+  </>;
+}
+
+function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
   const [info, setInfo] = useState<AgentInfo | null>(null);
   const [threads, setThreads] = useState<any[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -55,96 +66,105 @@ export function AgentChatPage({
   const [busyConfirm, setBusyConfirm] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const loadInfoAndThreads = async () => {
-    try {
-      const [inf, th] = await Promise.all([
-        apiRequest<AgentInfo>("/api/agent/info"),
-        apiRequest<{ threads: any[] }>("/api/agent/threads"),
-      ]);
-      setInfo(inf);
-      setThreads(th.threads ?? []);
-      if (th.threads?.length && !activeThreadId) {
-        setActiveThreadId(th.threads[0].id);
-      }
-    } catch (err) {
-      setError(formatApiError(err));
-    }
+  const [loading, setLoading] = useState(true);
+  const [mutating, setMutating] = useState(false);
+  const busy = loading || mutating || streaming || !!busyConfirm;
+  const alive = useRef(true);
+  const detail = useRef(0);
+  const scope = profile?.id ?? null;
+
+  const loadThreads = async () => {
+    const res = await apiRequest<{ threads: any[] }>("/api/agent/threads?profileId=" + (scope ?? ""));
+    const rows = res.threads.filter(t => t.profileId === scope);
+    if (alive.current) setThreads(rows);
+    return rows;
   };
 
   const loadThreadDetail = async (tid: string) => {
-    try {
-      const det = await apiRequest<{
-        thread: any;
-        messages: any[];
-        pendingConfirmations: PendingCard[];
-      }>(`/api/agent/threads/${tid}`);
-      setMessages(det.messages ?? []);
-      setPendingCards(det.pendingConfirmations ?? []);
-      setSkill(det.thread?.skill ?? "general");
-    } catch (err) {
-      setError(formatApiError(err));
-    }
+    const ticket = ++detail.current;
+    const det = await apiRequest<{
+      thread: {id: string; profileId: string | null; skill: string};
+      messages: any[];
+      pendingConfirmations: PendingCard[];
+    }>(`/api/agent/threads/${tid}`);
+    if (!alive.current || ticket !== detail.current) return;
+    if (det.thread.id !== tid || det.thread.profileId !== scope) throw new Error("对话关联已变化，请重新进入");
+    setMessages(det.messages ?? []);
+    setPendingCards(det.pendingConfirmations ?? []);
+    setSkill(det.thread.skill);
   };
 
-  useEffect(() => {
-    void loadInfoAndThreads();
+  const select = async (tid: string | null) => {
+    ++detail.current;
+    setActiveThreadId(tid);
+    setInputText(""); setMessages([]); setPendingCards([]); setError(null); setCircuitNotice(null);
+    if (!tid) return;
+    setLoading(true);
+    try { await loadThreadDetail(tid); }
+    catch (err) { setActiveThreadId(null); setError(formatApiError(err)); }
+    finally { setLoading(false); }
+  };
+
+  useLayoutEffect(() => {
+    alive.current = true;
+    void Promise.all([apiRequest<AgentInfo>("/api/agent/info"), loadThreads()])
+      .then(async ([inf, rows]) => {
+        if (!alive.current) return;
+        setInfo(inf);
+        await select(rows[0]?.id ?? null);
+      })
+      .catch(err => setError(formatApiError(err)))
+      .finally(() => setLoading(false));
     return () => {
+      alive.current = false;
       abortRef.current?.abort();
     };
   }, []);
 
-  useEffect(() => {
-    if (activeThreadId) void loadThreadDetail(activeThreadId);
-    else {
-      setMessages([]);
-      setPendingCards([]);
-    }
-  }, [activeThreadId]);
-
-  const createNewThread = async (chosenSkill = skill, bindCurrent = chosenSkill !== "onboard") => {
-    setError(null);
-    setCircuitNotice(null);
+  const createNewThread = async () => {
+    setMutating(true); setError(null); setCircuitNotice(null);
     try {
-      const res = await apiRequest<{ thread: any }>("/api/agent/threads", {
+      const res = await apiRequest<{ thread: {id:string; profileId:string|null} }>("/api/agent/threads", {
         method: "POST",
         body: {
-          profileId: bindCurrent && profile ? profile.id : null,
-          skill: chosenSkill,
-          title: `${SKILL_LABELS[chosenSkill] ?? "对话"}${bindCurrent && profile ? ` · ${profile.code}` : ""}`,
+          profileId: scope, skill,
+          title: (SKILL_LABELS[skill] ?? "对话") + (profile ? " · " + profile.code : ""),
         },
       });
-      await loadInfoAndThreads();
+      if (res.thread.profileId !== scope) throw new Error("对话关联已变化，请重新进入");
+      await loadThreads();
+      if (!alive.current) return null;
+      setMessages([]); setPendingCards([]); setInputText("");
       setActiveThreadId(res.thread.id);
-      return res.thread.id as string;
+      return res.thread.id;
     } catch (err) {
       setError(formatApiError(err));
       return null;
-    }
+    } finally { setMutating(false); }
   };
 
   const deleteCurrentThread = async () => {
-    if (!activeThreadId) return;
-    setError(null);
+    if (!activeThreadId || busy) return;
+    setMutating(true);
     try {
       await apiRequest(`/api/agent/threads/${activeThreadId}`, { method: "DELETE" });
-      setActiveThreadId(null);
-      await loadInfoAndThreads();
-    } catch (err) {
-      setError(formatApiError(err));
-    }
+      await select(null);
+      await loadThreads();
+    } catch (err) { setError(formatApiError(err)); }
+    finally { setMutating(false); }
   };
 
   const sendMessage = async (e: Event) => {
     e.preventDefault();
     const text = inputText.trim();
-    if (!text || streaming) return;
+    if (!text || busy) return;
     setError(null);
     setCircuitNotice(null);
 
     let tid = activeThreadId;
     if (!tid) {
-      tid = await createNewThread(skill, skill !== "onboard");
-      if (!tid) return;
+      tid = await createNewThread();
+      if (!tid || !alive.current) return;
     }
 
     setInputText("");
@@ -181,6 +201,7 @@ export function AgentChatPage({
         },
         ac.signal,
       );
+      if (!alive.current) return;
       await loadThreadDetail(tid);
       onRefreshProfiles();
     } catch (err: any) {
@@ -272,15 +293,15 @@ export function AgentChatPage({
         <div class="card">
           <label class="field">
             <span>这次要做什么</span>
-            <select value={skill} onChange={(e) => setSkill((e.target as HTMLSelectElement).value)}>
-              {Object.entries(SKILL_LABELS).map(([k, label]) => (
+            <select disabled={busy} value={skill} onChange={(e) => setSkill((e.target as HTMLSelectElement).value)}>
+              {Object.entries(SKILL_LABELS).filter(([k]) => !profile || k !== "onboard").map(([k, label]) => (
                 <option key={k} value={k}>
                   {label}
                 </option>
               ))}
             </select>
           </label>
-          <button class="btn primary small" onClick={() => void createNewThread(skill, skill !== "onboard")}>
+          <button class="btn primary small" disabled={busy} onClick={() => void createNewThread()}>
             + 新建对话
           </button>
           <div class="stack" style={{ maxHeight: "420px", overflowY: "auto" }}>
@@ -289,7 +310,7 @@ export function AgentChatPage({
                 key={t.id}
                 class={activeThreadId === t.id ? "btn small primary" : "btn small"}
                 style={{ justifyContent: "flex-start", textAlign: "left" }}
-                onClick={() => setActiveThreadId(t.id)}
+                disabled={busy || activeThreadId === t.id} onClick={() => void select(t.id)}
               >
                 {t.title}
               </button>
@@ -306,7 +327,7 @@ export function AgentChatPage({
               {me.isTeen && <span class="tag info">青少年只读保护模式</span>}
             </div>
             {activeThreadId && (
-              <button class="btn small danger" onClick={() => void deleteCurrentThread()} disabled={streaming}>
+              <button class="btn small danger" onClick={() => void deleteCurrentThread()} disabled={busy}>
                 一键清空删除对话
               </button>
             )}
@@ -340,14 +361,14 @@ export function AgentChatPage({
               <div class="row">
                 <button
                   class="btn primary small"
-                  disabled={busyConfirm === card.id}
+                  disabled={busy}
                   onClick={() => void handleConfirm(card.id, "confirm")}
                 >
                   {busyConfirm === card.id ? "提交中..." : "确认并保存"}
                 </button>
                 <button
                   class="btn danger small"
-                  disabled={busyConfirm === card.id}
+                  disabled={busy}
                   onClick={() => void handleConfirm(card.id, "cancel")}
                 >
                   取消
@@ -361,7 +382,7 @@ export function AgentChatPage({
               type="text"
               style={{ flex: 1 }}
               value={inputText}
-              disabled={streaming}
+              disabled={busy}
               onInput={(e) => setInputText((e.target as HTMLInputElement).value)}
               placeholder={info?.configured ? "输入问题或指令，如：帮我生成本周计划单并发布 A 日课程..." : "还没配置大模型：管理员在\"系统管理\"里配置；不配也能用各页的表单完成所有操作"}
             />
@@ -370,7 +391,7 @@ export function AgentChatPage({
                 停止生成
               </button>
             ) : (
-              <button type="submit" class="btn primary" disabled={!inputText.trim()}>
+              <button type="submit" class="btn primary" disabled={busy || !inputText.trim()}>
                 发送
               </button>
             )}

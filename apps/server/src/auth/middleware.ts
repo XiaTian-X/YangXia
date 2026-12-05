@@ -1,6 +1,6 @@
 // 认证会话、滑动续期、Cookie CSRF 防护、受信任反代检测与 mobile_bound 路由白名单中间件。
 import type { Context, MiddlewareHandler } from "hono";
-import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { getCookie, setCookie } from "hono/cookie";
 import type { DatabaseSync } from "node:sqlite";
 import type { ServerConfig } from "../config.ts";
 import { generateOpaqueToken, newId, sha256Hex } from "../crypto/tokens.ts";
@@ -54,8 +54,8 @@ export function createSession(
 
   db.prepare(
     `INSERT INTO auth_sessions
-      (id, token_hash, user_id, kind, bound_profile_id, device_name, expires_at, absolute_expires_at, last_used_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, token_hash, user_id, kind, bound_profile_id, device_name, expires_at, absolute_expires_at, last_used_at, created_at, identity_protocol)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
   ).run(
     sessionId,
     tokenHash,
@@ -146,22 +146,13 @@ export function isHttpsRequest(c: Context, config: ServerConfig): boolean {
   return false;
 }
 
-export function setSessionCookie(c: Context, token: string, config: ServerConfig, maxAgeSec = 7 * 86400): void {
+export function setSessionCookie(c: Context, token: string, config: ServerConfig, maxAgeSec = SESSION_TTL.web.absoluteMs / 1000): void {
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: "Lax",
     secure: isHttpsRequest(c, config),
     path: "/",
     maxAge: Math.max(1, Math.floor(maxAgeSec)),
-  });
-}
-
-export function clearSessionCookie(c: Context, config: ServerConfig): void {
-  deleteCookie(c, SESSION_COOKIE, {
-    httpOnly: true,
-    sameSite: "Lax",
-    secure: isHttpsRequest(c, config),
-    path: "/",
   });
 }
 
@@ -262,6 +253,12 @@ export function createAuthMiddleware(
       throw new AppError(401, "SESSION_EXPIRED", "登录已过期，请重新登录");
     }
 
+    // 非秘密编号只用于核对页面原会话。Cookie、来源与 CSRF 校验仍独立执行。
+    const expected = c.req.header("x-yangxia-session");
+    const discover = c.req.method === "GET" && (c.req.path === "/api/auth/me" || /^\/api\/templates\/img\/[^/]+$/.test(c.req.path));
+    if (viaCookie && expected !== row.id && !(discover && expected === undefined))
+      throw new AppError(409, "SESSION_CHANGED", "当前登录已变化，请刷新页面并核对账号。");
+
     // 温和刷新 last_used_at（距上次超过 5 分钟再写，减少写放大）
     if (nowMs - Date.parse(row.last_used_at) > 5 * 60_000) {
       db.prepare("UPDATE auth_sessions SET last_used_at = ? WHERE id = ?").run(now.toISOString(), row.id);
@@ -285,4 +282,13 @@ export function createAuthMiddleware(
     c.set("actor", actor);
     await next();
   };
+}
+
+// 用于读取请求体、验证密码或调用外部服务后的提交前复核。
+export function requireLiveSession(db: DatabaseSync, actor: AuthActor, now: Date) {
+  const iso = now.toISOString();
+  if (!db.prepare(`SELECT 1 FROM auth_sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.id=? AND u.id=? AND u.role=? AND u.disabled_at IS NULL AND s.revoked_at IS NULL
+      AND s.expires_at>? AND s.absolute_expires_at>?`).get(actor.sessionId, actor.userId, actor.role, iso, iso))
+    throw new AppError(401, "SESSION_INVALID", "登录已失效，请重新登录");
 }

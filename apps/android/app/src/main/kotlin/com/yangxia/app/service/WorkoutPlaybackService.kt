@@ -65,6 +65,7 @@ data class WorkoutSessionState(
     /** 这一刻系统语音正在念讲解、呼吸练习的原文（念完、暂停以后是 false：界面不再写"正在念"）。 */
     val narrating: Boolean = false,
     val startEventId: String = "",
+    val originalOwner: String? = null,
     val early: Boolean = false,
     val gripText: String? = null,
     val gear: List<String> = emptyList(),
@@ -127,6 +128,7 @@ object WorkoutPlaybackBus {
         val forceOfflineVoice: Boolean,
         val vibrate: Boolean,
         val startEventId: String,
+        val originalOwner: String? = null,
         val gripText: String? = null,
         val gear: List<String> = emptyList(),
         val supervision: String? = null,
@@ -280,6 +282,7 @@ class WorkoutPlaybackService : Service() {
                 standPending = manual,
                 status = if (manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING,
                 startEventId = payload.startEventId,
+                originalOwner = payload.originalOwner,
                 gripText = payload.gripText,
                 gear = payload.gear,
                 supervision = payload.supervision,
@@ -315,6 +318,7 @@ class WorkoutPlaybackService : Service() {
             var first = true
             combine(repo.dayScreen(payload.profileId), repo.db.courseDao().observeByProfile(payload.profileId)) { day, courses ->
                 val active = day.view?.state?.active(payload.startEventId, payload.courseRecordId) == true &&
+                    (payload.originalOwner == null || day.view.cache.owner == payload.originalOwner) &&
                     courses.any { it.courseRecordId == payload.courseRecordId && it.status == "active" &&
                         it.snapshotHash == payload.courseSnapshotHash && it.variant == payload.course.source.variant.orEmpty() &&
                         day.view.currentGymChecks(it, courses, payload.gear) }

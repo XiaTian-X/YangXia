@@ -1,3 +1,4 @@
+import { api } from "./api.ts";
 // 评估页的四种（修复方案 P0-3 验收）：健身房段末（重量那一项用中文名）、直接进稳定期的周期末、65 岁以上摔倒的触发评估（多个日期）、
 // 6–12 岁入门。档案和每周复盘用接口准备，页面上不出现英文编号、年龄段代号、英文字段名、原始 JSON、命令行字样。
 import { expect, test, type Page } from "@playwright/test";
@@ -9,20 +10,6 @@ const ASSESS = "yangxia.assessment" + "/1";
 const REVIEW = "yangxia.review" + "/1";
 const DECL = "未经专业审核，不是医学建议，不能替代医生的判断";
 const LEAK = /[a-z]{2,}-[a-z0-9-]+|(?<![A-Za-z0-9])a(06|13|18|40|65)(?![A-Za-z0-9])|doctorRestart|eatingCheck|\bgoals?\b|\bvalue\b|[{}]|npm run|档案\.json|course (export|assess|plan)/;
-
-async function api<T = any>(page: Page, path: string, body?: unknown): Promise<T> {
-  return page.evaluate(async ([p, b]) => {
-    const r = await fetch(p as string, {
-      method: b === undefined ? "GET" : "POST",
-      headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1" },
-      body: b === undefined ? undefined : JSON.stringify(b),
-      credentials: "include",
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(`${p} ${JSON.stringify(j)}`);
-    return j;
-  }, [path, body] as const) as Promise<T>;
-}
 
 const relogin = (page: Page) => api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!" });
 
@@ -108,6 +95,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     const bwAnswers = { stage: "18–39 岁", venue: "bw", product: "18-39岁-纯徒手版" };
     const stable = "18-39岁-纯徒手版（稳定期）";
     const bw = await createByApi(page, api, "/api/profiles", {
+      isManaged: true,
       profile: {
         schema: PROFILE, code: "稳定庚", stage: "18–39 岁", age: "a18", venue: "bw", product: stable, birth: "1995-05", body: "不记", focus: { areas: ["训练"] },
         timezone: "Asia/Shanghai", startDate: "2026-11-02", segments: [{ n: 1, type: "标准", phase: "稳定", week: 1, start: "2026-11-02", product: stable }],
@@ -185,6 +173,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
     const seniorAnswers = { stage: "65 岁以上", product: "65岁以上-椅子辅助版" };
     const sItems = (await api(page, "/api/intake/form", seniorAnswers)).form.screening.items as string[];
     await createByApi(page, api, "/api/profiles/from-intake", {
+      isManaged: true,
       input: {
         answers: { ...seniorAnswers, screening: Object.fromEntries(sItems.map((x) => [x, "否"])), conditions: { 家里没有别人: false } },
         code: "夏老辛", startDate: day(77), timezone: "Asia/Shanghai", wake: "07:00", birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: day(77),

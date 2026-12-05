@@ -1,3 +1,4 @@
+import { api } from "./api.ts";
 // 阶段 9-0b：开下一段（设计稿"养夏 · 培训期与开下一段设计"）。第 4 周复盘 → 段末评估 → 网页上开第 2 段：
 // 选项不预选、本人要答的培训期一问必答、开了以后能发第 2 段第 1 周的课（带培训期）；65 岁以上"先看医生"不给任何选项。
 // 前面几周用接口走（表单由服务端给、记录照核心库组装），开段这一步在网页上点。
@@ -10,20 +11,6 @@ type Obj = Record<string, any>;
 const PASS = "AdminPass123!";
 const CLI = /npm run|档案\.json|course (export|assess|plan)|\{\}/;
 const day = (n: number) => new Date(Date.UTC(2026, 10, 2 + n)).toISOString().slice(0, 10);
-
-async function api<T = any>(page: Page, path: string, body?: unknown): Promise<T> {
-  return page.evaluate(async ([p, b]) => {
-    const r = await fetch(p as string, {
-      method: b === undefined ? "GET" : "POST",
-      headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1" },
-      body: b === undefined ? undefined : JSON.stringify(b),
-      credentials: "include",
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(`${p}: ${JSON.stringify(j)}`);
-    return j;
-  }, [path, body] as const) as Promise<T>;
-}
 
 /** 表单的必填项照给的值、没给的照最小值填（习惯每周 5 天达标）。 */
 function fill(form: { sections: { fields: any[] }[] }, values: Obj): Obj {
@@ -106,7 +93,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
     const senior = await intakeInput(page, { stage: "65 岁以上", product: "65岁以上-椅子辅助版" },
       { code: "开段老", birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: day(0) });
     await at(page, srv, `${day(0)}T03:00:00.000Z`);
-    const sp = (await createByApi(page, api, "/api/profiles/from-intake", { input: senior })).id as string;
+    const sp = (await createByApi(page, api, "/api/profiles/from-intake", { input: senior, isManaged: true })).id as string;
     await assess(page, sp, "入门", day(0), {
       companion: true, doctorCleared: true, doctorDate: day(0), "tests.chair-stand-30s.value": 10, "tests.chair-stand-30s.hands": "扶椅子", "tests.chair-stand-30s.done": true,
       "fallRisk.askedOn": day(0), "fallRisk.general.fell": false, "fallRisk.general.unsteady": false, "fallRisk.general.fear": false, "fallRisk.needsSupport": false, "fallRisk.hardToStand": false, "fallRisk.dizzy": false,
@@ -120,10 +107,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
     }
     // 段末结论是"先看医生"：服务端要档案记的医生同意晚于这件事才收这份评估——照实先记看过医生的那天
     const sd = await api(page, `/api/profiles/${sp}`);
-    await page.evaluate(async ([p, b]) => {
-      const r = await fetch(p, { method: "PATCH", headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1" }, credentials: "include", body: b });
-      if (!r.ok) throw new Error(await r.text());
-    }, [`/api/profiles/${sp}`, JSON.stringify({ expectedVersion: sd.version, patch: { screening: { ...sd.profile.screening, doctorDate: day(28) } } })] as const);
+    await api(page, `/api/profiles/${sp}`, { expectedVersion: sd.version, patch: { screening: { ...sd.profile.screening, doctorDate: day(28) } } }, "PATCH");
     await assess(page, sp, "段末", day(28), { companion: true, doctorCleared: true, doctorDate: day(28), weightDrop: false, "tests.chair-stand-30s.value": 10, "tests.chair-stand-30s.hands": "扶椅子", "tests.chair-stand-30s.done": true });
     await page.reload();
     await page.getByLabel("切换当前档案").selectOption(sp);

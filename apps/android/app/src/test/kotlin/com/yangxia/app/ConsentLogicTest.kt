@@ -50,6 +50,8 @@ class ConsentLogicTest {
         assertEquals(2, ConsentLogic.waiting(parent).size)
         assertTrue(ConsentLogic.waiting(parent)[1].contains("用孩子自己的手机扫码绑定") && !ConsentLogic.waiting(parent)[1].contains("本人在旁边"))
         assertTrue(ConsentLogic.waiting(status("a18", false, item("风险告知", "本人", "缺", true, version = null))).single().contains("模板更新"))
+        assertEquals("你的监护人", ConsentLogic.deleter(status("a13", true)))
+        assertEquals("你的监护人", ConsentLogic.deleter(status("a06", true)))
         assertEquals(listOf("家里的管理员", "你的监护人", "你自己"), listOf(status("a65", true), status("a13", false), status("a18", false)).map { ConsentLogic.deleter(it) })
         // 本人撤回了
         assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(status("a65", true, item("健康信息", "本人", "缺", true), withdrawn = "2026-12-02T00:00:00Z")))

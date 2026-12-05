@@ -395,4 +395,100 @@ CREATE TABLE review_versions (
 );
 `,
   },
+  {
+    version: 11,
+    name: "011_identity",
+    sql: `
+-- 与允许管理员编辑的应用设置分开。备份迁机保留同一实例标识。
+CREATE TABLE instance_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+INSERT INTO instance_identity VALUES (1,lower(hex(randomblob(16))));
+ALTER TABLE profiles ADD COLUMN grant_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN grant_changed INTEGER NOT NULL DEFAULT 0;
+CREATE TRIGGER initial_grant AFTER INSERT ON profiles WHEN NEW.grant_id='' BEGIN
+  UPDATE profiles SET grant_id=lower(hex(randomblob(16))) WHERE id=NEW.id;
+END;
+-- 旧版改绑只记 profile.update，无法区分普通修改。不能据此认领旧设备队列。
+UPDATE profiles SET grant_id=lower(hex(randomblob(16))),grant_changed=1
+ WHERE id IN (SELECT profile_id FROM audit_logs WHERE action IN ('profile.update','profile.handover'));
+UPDATE profiles SET grant_id=lower(hex(randomblob(16))) WHERE grant_id='';
+DELETE FROM pairing_codes WHERE used_at IS NULL;
+UPDATE auth_sessions SET revoked_at=datetime('now') WHERE revoked_at IS NULL AND
+ bound_profile_id IN (SELECT id FROM profiles WHERE grant_changed=1);
+ALTER TABLE auth_sessions ADD COLUMN identity_protocol INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    version: 12,
+    name: "012_profile_membership",
+    sql: `
+-- 旧版没有逐次撤权凭据。首次升级已有账号的库建立不可回退的边界。
+-- 重新迁移更早的备份会得到不同摘要，不能据此覆盖已经升级的部署。
+INSERT INTO ownership_receipts(id) SELECT lower(hex(randomblob(32))) WHERE EXISTS (SELECT 1 FROM users);
+ALTER TABLE profiles ADD COLUMN identity_state TEXT NOT NULL DEFAULT 'active'
+  CHECK(identity_state IN ('active','review','history','relink'));
+ALTER TABLE profiles ADD COLUMN review_incomplete INTEGER NOT NULL DEFAULT 0;
+-- 同一账号管理多名未成年人是允许的。交接待换版的账号已是成年本人。
+CREATE VIEW profile_subjects AS
+  SELECT id, identity_state, CASE WHEN is_managed=1 THEN member_user_id
+    WHEN adult_pending=1 OR age NOT IN ('a06','a13') THEN owner_user_id END AS subject
+  FROM profiles;
+UPDATE profiles SET identity_state='review' WHERE id IN (
+  SELECT id FROM profile_subjects WHERE subject IN (
+    SELECT subject FROM profile_subjects WHERE subject IS NOT NULL GROUP BY subject HAVING COUNT(*)>1
+  )
+);
+UPDATE profiles SET identity_state='relink' WHERE identity_state='active' AND is_managed=1 AND member_user_id IS NOT NULL AND (
+  age='a06' OR member_user_id=owner_user_id
+  OR NOT EXISTS (SELECT 1 FROM users u WHERE u.id=profiles.member_user_id AND u.disabled_at IS NULL)
+  OR (age='a13' AND (
+    EXISTS (SELECT 1 FROM users u WHERE u.id=profiles.member_user_id AND u.role<>'member')
+    OR EXISTS (SELECT 1 FROM profiles p WHERE p.owner_user_id=profiles.member_user_id)
+  ))
+);
+CREATE UNIQUE INDEX one_current_subject ON profiles(
+  CASE WHEN is_managed=1 THEN member_user_id
+       WHEN adult_pending=1 OR age NOT IN ('a06','a13') THEN owner_user_id END
+) WHERE identity_state='active';
+-- 删除权不因核对中止。缺失历史不能作为没有限制的证明。
+CREATE TRIGGER incomplete_identity_review BEFORE DELETE ON profiles WHEN OLD.identity_state='review' BEGIN
+  UPDATE profiles SET review_incomplete=1 WHERE identity_state='review' AND id IN (
+    SELECT id FROM profile_subjects WHERE subject=(SELECT subject FROM profile_subjects WHERE id=OLD.id)
+  );
+END;
+-- 无法追认旧管理员的监护确认、未成年人非监护人主持的当面确认。
+-- 旧代管修改无法分辨是否换过本人，重新确认。保留历史，不写成用户申请撤回。
+CREATE TEMP TABLE uncertain_consents AS SELECT c.id,c.profile_id FROM consents c JOIN profiles p ON p.id=c.profile_id
+WHERE c.withdrawn_at IS NULL AND (
+  (c.by_whom='监护人' AND (c.actor_user_id IS NOT p.owner_user_id OR c.session_kind<>'web'))
+  OR (c.by_whom='本人' AND (
+    p.identity_state<>'active' OR (p.is_managed=1 AND p.grant_changed=1)
+    OR (p.age IN ('a06','a13') AND (c.via='网页·当面' OR c.session_kind='mobile_bound') AND c.actor_user_id IS NOT p.owner_user_id)
+  ))
+);
+UPDATE consents SET withdrawn_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id IN (SELECT id FROM uncertain_consents);
+CREATE TEMP TABLE identity_reset AS SELECT id FROM profiles WHERE identity_state<>'active' OR (is_managed=1 AND grant_changed=1)
+  OR id IN (SELECT profile_id FROM uncertain_consents);
+-- 未成年人旧扫码手机可能由其他管理员发码。仅保留能证明由监护人发码的会话。
+UPDATE auth_sessions SET revoked_at=datetime('now') WHERE revoked_at IS NULL AND (
+  bound_profile_id IN (SELECT id FROM identity_reset)
+  OR EXISTS (SELECT 1 FROM profiles p WHERE p.id=bound_profile_id AND p.age IN ('a06','a13') AND p.owner_user_id<>auth_sessions.user_id)
+);
+-- 暂停的旧关联在恢复前不能借以前的账号会话读写。
+UPDATE auth_sessions SET revoked_at=datetime('now') WHERE revoked_at IS NULL AND user_id IN
+  (SELECT subject FROM profile_subjects WHERE identity_state<>'active');
+UPDATE profiles SET grant_changed=1,version=version+1 WHERE id IN (SELECT id FROM identity_reset);
+UPDATE courses SET status='invalidated',invalidated_reason='身份升级后重新核对并发布'
+  WHERE status='active' AND profile_id IN (SELECT id FROM identity_reset);
+UPDATE agent_threads SET sealed=1 WHERE profile_id IN (SELECT id FROM identity_reset);
+-- 旧版降权时未封存。仍是代管本人也只能看摘要，不可取回管理时的完整工具结果。
+UPDATE agent_threads SET sealed=1 WHERE user_id IN (
+  SELECT actor_user_id FROM audit_logs WHERE action='cli.admin_step_down'
+) AND EXISTS (SELECT 1 FROM profiles p WHERE p.id=agent_threads.profile_id
+  AND p.is_managed=1 AND p.owner_user_id<>agent_threads.user_id);
+UPDATE agent_pending_confirmations SET status='cancelled' WHERE status IN ('pending','processing')
+  AND (profile_id IN (SELECT id FROM identity_reset) OR thread_id IN (SELECT id FROM agent_threads WHERE sealed=1));
+DROP TABLE identity_reset;
+DROP TABLE uncertain_consents;
+`,
+  },
 ];

@@ -134,14 +134,8 @@ class DevicePrefsStore(private val context: Context) {
     /** 绑定失效（bound）、账号登录失效（account）：锁住缓存的课，直到重新绑定或登录；空是没有。 */
     val lostFlow: Flow<String> = context.yangXiaDataStore.data.map { it[KEY_LOST] ?: "" }
 
-    /** 锁的是谁的（哪台服务器的哪个账号、哪份绑定的档案）：不是同一个人，取回列表、清完才解锁。 */
-    val lostOwnerFlow: Flow<String> = context.yangXiaDataStore.data.map { it[KEY_LOST_OWNER] ?: "" }
-
-    suspend fun setLost(kind: String, owner: String) {
-        context.yangXiaDataStore.edit {
-            it[KEY_LOST] = kind
-            it[KEY_LOST_OWNER] = owner
-        }
+    suspend fun setLost(kind: String) {
+        context.yangXiaDataStore.edit { it[KEY_LOST] = kind }
     }
 
     /** 档案删了（或者看不到了）：清掉本机记的"哪几部分练过""看过哪一版"。 */

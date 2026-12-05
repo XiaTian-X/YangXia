@@ -69,10 +69,8 @@ fun SettingsScreen(
     withdrawLeft: Int? = null,
     onWithdrawForce: () -> Unit = {},
     onWithdrawCancel: () -> Unit = {},
-    /** 这台手机上没传的一共几条（退出会全清）；别的档案的几条。 */
     totalPending: Int = pendingSessionCount,
-    orphanPending: Int = 0,
-    onClearOrphans: () -> Unit = {},
+    connection: String = "",
 ) {
     val parsedPb = remember(profilePlaybackJson) {
         profilePlaybackJson?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
@@ -215,7 +213,6 @@ fun SettingsScreen(
 
         if (consent != null) ConsentSettingsSection(status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent, onWithdraw = onWithdraw, onReconfirm = onReconfirm, onMenu = onMenuConsent)
 
-        if (orphanPending > 0) OrphanCard(count = orphanPending, busy = busy, onClear = onClearOrphans, onKeep = null)
 
         changeNotice()
 
@@ -223,6 +220,9 @@ fun SettingsScreen(
         Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("连接与提醒", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("$connection · 当前档案 ${profileCode ?: "未选择"}")
+                Text("断网只能执行本机已知限制。同一天请只用一台设备，换设备或换绑前先联网同步。")
+                Text("退出后清除可读缓存，保留待传记录和限制。只有原身份及档案授权仍有效才能补传。")
                 Text("当前服务端：$serverUrl", fontSize = 12.sp, color = YangXiaColors.Ink2)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("允许 Tailscale (100.64/10) 明文", fontSize = 13.sp)
@@ -245,6 +245,7 @@ fun SettingsScreen(
                     Text("通知、闹钟与省电设置")
                 }
                 OutlinedButton(
+                    enabled = !busy,
                     onClick = {
                         if (totalPending > 0) confirmLogoutOpen = true else onLogout()
                     },
@@ -259,8 +260,8 @@ fun SettingsScreen(
     if (withdrawLeft != null) {
         AlertDialog(
             onDismissRequest = onWithdrawCancel,
-            title = { Text("还有 $withdrawLeft 条练习记录传不上去") },
-            text = { Text("撤回以后服务器不再收，这台手机上的也会清掉。可以先不撤回，等传上去再说。") },
+            title = { Text("「${profileCode.orEmpty()}」还有 $withdrawLeft 条记录传不上去") },
+            text = { Text("撤回后服务器不再接收。继续会清掉本机这几条未传记录，无法找回。也可以先联网补传。") },
             confirmButton = { TextButton(onClick = onWithdrawForce) { Text("不要了，照样撤回", color = YangXiaColors.Danger) } },
             dismissButton = { TextButton(onClick = onWithdrawCancel) { Text("先不撤回") } },
         )
@@ -270,13 +271,13 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmLogoutOpen = false },
             title = { Text("存在未同步的离线练习记录") },
-            text = { Text("当前本机还有 $totalPending 条未上传的记录。退出登录将清空本机缓存与待传队列，建议先联网补传后再退出。") },
+            text = { Text("当前身份还有 $totalPending 条未上传的记录。退出后保留待传和限制。建议先联网同步，特别是准备换绑或交接时。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogoutOpen = false
                     onLogout()
                 }) {
-                    Text("仍要退出并清空", color = YangXiaColors.Danger)
+                    Text("退出并保留待传", color = YangXiaColors.Danger)
                 }
             },
             dismissButton = {

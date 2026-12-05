@@ -112,7 +112,7 @@ function memberDeletable(db: DatabaseSync, userId: string, exceptProfileId: stri
 
 /** 这份档案要跟着一起删的成员账号（删之前算，写进撤回记录）。 */
 export function memberToDelete(db: DatabaseSync, profileId: string): string | null {
-  const row = db.prepare("SELECT member_user_id, is_managed FROM profiles WHERE id = ?").get(profileId) as { member_user_id: string | null; is_managed: number } | undefined;
+  const row = db.prepare("SELECT member_user_id, is_managed FROM profiles WHERE id = ? AND identity_state='active'").get(profileId) as { member_user_id: string | null; is_managed: number } | undefined;
   return row?.is_managed === 1 && row.member_user_id && memberDeletable(db, row.member_user_id, profileId) ? row.member_user_id : null;
 }
 
