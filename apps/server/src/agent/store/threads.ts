@@ -1,6 +1,7 @@
 // 自有 SQLite 对话存储（agent_threads / agent_messages / agent_pending_confirmations）：
 // 与任何 Agent 框架解耦，强制按 user_id 隔离，支持一键清空、原子确认卡状态机与按 retention_days 自动清理。
 import type { DatabaseSync } from "node:sqlite";
+import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../../auth/permissions.ts";
 import { newId } from "../../crypto/tokens.ts";
 import { AppError } from "../../db/lock.ts";
 import type { SkillName } from "../prompts/skills.ts";
@@ -53,27 +54,32 @@ export function createThread(
   return { id, user_id: input.userId, profile_id: input.profileId, skill, title, created_at: nowIso, updated_at: nowIso };
 }
 
-export function listThreads(db: DatabaseSync, userId: string, profileId?: string): ThreadRow[] {
-  if (profileId) {
-    return db
-      .prepare("SELECT * FROM agent_threads WHERE sealed=0 AND user_id = ? AND profile_id = ? ORDER BY updated_at DESC LIMIT 50")
-      .all(userId, profileId) as unknown as ThreadRow[];
-  }
-  return db
-    .prepare("SELECT * FROM agent_threads WHERE sealed=0 AND user_id = ? ORDER BY updated_at DESC LIMIT 50")
-    .all(userId) as unknown as ThreadRow[];
+export function assertChatAccess(db: DatabaseSync, actor: AuthActor, profileId: string) {
+  const meta = assertProfileAccess(db, actor, profileId, "read_basic");
+  if (meta.identity_state !== "active" || meta.adult_pending)
+    throw new AppError(403, "FORBIDDEN", "请先核对档案归属并完成换版");
 }
 
-export function getOwnedThread(db: DatabaseSync, threadId: string, userId: string): ThreadRow {
+export function listThreads(db: DatabaseSync, actor: AuthActor, profileId?: string): ThreadRow[] {
+  // 先按现有权限过滤再分页。空参数专指未关联对话，省略参数保留旧接口的全部可见对话。
+  const ids = listAccessibleProfiles(db, actor).filter(p=>p.identity_state==="active" && !p.adult_pending).map(p=>p.id);
+  return db.prepare(`SELECT * FROM agent_threads WHERE sealed=0 AND user_id=?
+      AND (profile_id IS NULL OR profile_id IN (SELECT value FROM json_each(?)))
+      AND (? IS NULL OR coalesce(profile_id,'')=?) ORDER BY updated_at DESC LIMIT 50`)
+    .all(actor.userId, JSON.stringify(ids), profileId ?? null, profileId ?? null) as unknown as ThreadRow[];
+}
+
+export function getOwnedThread(db: DatabaseSync, threadId: string, actor: AuthActor): ThreadRow {
   const row = db.prepare("SELECT * FROM agent_threads WHERE sealed=0 AND id = ?").get(threadId) as ThreadRow | undefined;
   if (!row) throw new AppError(404, "THREAD_NOT_FOUND", "找不到对应对话");
-  if (row.user_id !== userId) throw new AppError(403, "FORBIDDEN", "无权访问其他账号的对话记录");
+  if (row.user_id !== actor.userId) throw new AppError(403, "FORBIDDEN", "无权访问其他账号的对话记录");
+  if (row.profile_id) assertChatAccess(db, actor, row.profile_id);
   return row;
 }
 
-export function deleteThread(db: DatabaseSync, threadId: string, userId: string): void {
-  getOwnedThread(db, threadId, userId);
-  db.prepare("DELETE FROM agent_threads WHERE id = ? AND user_id = ?").run(threadId, userId);
+export function deleteThread(db: DatabaseSync, threadId: string, actor: AuthActor): void {
+  getOwnedThread(db, threadId, actor);
+  db.prepare("DELETE FROM agent_threads WHERE id = ? AND user_id = ?").run(threadId, actor.userId);
 }
 
 export function appendMessage(

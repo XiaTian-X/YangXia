@@ -60,6 +60,7 @@ import {
 } from "@yangxia/course-core";
 import type { DayPreview } from "../api/contracts.ts";
 import type { AuthActor } from "../auth/permissions.ts";
+import { assertInitialMembership } from "./membership.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
@@ -68,7 +69,7 @@ import { repeatBlocked, reviewChanges, savedReview, weekBundle } from "./review-
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
-import { assertHandoverReview, assertConsent, assertLinkableMember, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
+import { assertHandoverReview, assertConsent, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
 
 type Obj = Record<string, any>;
 
@@ -404,6 +405,7 @@ export interface CreateProfileInput {
   timezone?: string;
   isManaged?: boolean;
   memberUserId?: string | null;
+  memberVerified?: boolean;
   initialAssessment?: Obj;
   /** 建档时看过告知、确认了的（S1b）：谁、在哪、版本都由服务端按会话推，不信客户端。助手、迁移不带。 */
   consents?: ConfirmInput[];
@@ -503,14 +505,13 @@ export function createProfileOp(
   }
 
   return withTransaction(db, () => {
-    if (input.memberUserId) assertLinkableMember(db, actor, actor.userId, input.memberUserId);
-
     const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(profile.code);
     if (dup) {
       // 通用错误提示，避免探测该代号是否属于其他家庭成员
       throw new AppError(409, "PROFILE_CODE_CONFLICT", "该档案代号不可用，请更换其他代号");
     }
 
+    assertInitialMembership(db, actor, profile.age, input);
     const id = newId();
     const nowIso = now.toISOString();
     db.prepare(
@@ -682,14 +683,7 @@ export function updateProfileOp(
       }
     }
 
-    let nextMemberUserId = meta.member_user_id;
-    if (input.memberUserId !== undefined) {
-      if (meta.is_managed !== 1 || actor.role !== "admin") {
-        throw new AppError(403, "FORBIDDEN", "只有管理员可修改代管档案关联成员");
-      }
-      if (input.memberUserId !== null && input.memberUserId !== meta.member_user_id) assertLinkableMember(db, actor, meta.owner_user_id, input.memberUserId);
-      nextMemberUserId = input.memberUserId;
-    }
+    if (input.memberUserId !== undefined) throw new AppError(400, "USE_MEMBER_CHANGE", "请从家庭与档案的关联入口核对本人账号");
 
     keepWeekHistory(before, candidate);
     if (meta.has_conflict && (!Array.isArray(candidate.progressLog ?? []) ||
@@ -732,9 +726,9 @@ export function updateProfileOp(
     const nextVersion = meta.version + 1;
     db.prepare(
       `UPDATE profiles
-       SET code = ?, member_user_id = ?, timezone = ?, profile_json = ?, version = ?, has_conflict = ?, conflict_json = ?, updated_at = ?
+       SET code = ?, timezone = ?, profile_json = ?, version = ?, has_conflict = ?, conflict_json = ?, updated_at = ?
        WHERE id = ?`,
-    ).run(String(candidate.code), nextMemberUserId, nextTz, JSON.stringify(candidate), nextVersion,
+    ).run(String(candidate.code), nextTz, JSON.stringify(candidate), nextVersion,
       stopOnly ? meta.has_conflict : 0, stopOnly ? meta.conflict_json : null, nowIso, profileId);
 
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);

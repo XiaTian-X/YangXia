@@ -3,8 +3,8 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
-import { assertProfileAccess, listAccessibleProfiles, type AuthActor } from "../auth/permissions.ts";
-import { requireClientVersion, supportsGymSwaps } from "../auth/client-version.ts";
+import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } from "../auth/permissions.ts";
+import { requireClientVersion, requireIdentityClient, supportsGymSwaps } from "../auth/client-version.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
@@ -62,6 +62,16 @@ function resolveTargetProfileId(actor: AuthActor, requested?: string | null): st
   return requested;
 }
 
+// 仅原版本已经签发、且档案从未变更授权的会话可不带编号补传。
+function checkUploadGrant(c: Context, ctx: ServerContext, actor: AuthActor, meta: { grant_id?: string; grant_changed?: number }) {
+  const grant = c.req.header("x-yangxia-grant");
+  if (grant && grant === meta.grant_id) return;
+  if (grant === undefined && !meta.grant_changed && ctx.getDb().prepare(
+    "SELECT 1 FROM auth_sessions WHERE id=? AND identity_protocol=0 AND kind<>'web'"
+  ).get(actor.sessionId)) return;
+  throw new AppError(409, "GRANT_CHANGED", "档案授权已变化，请保留本机待传记录并核对身份。");
+}
+
 function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
   const db = ctx.getDb();
   const t = ctx.templates.current();
@@ -108,14 +118,16 @@ export function registerMobileRoutes(
   ctx: ServerContext,
 ): void {
   app.get("/api/mobile/profiles", (c) => {
+    requireIdentityClient(c);
     const actor = c.get("actor");
     const db = ctx.getDb();
-    const rows = listAccessibleProfiles(db, actor).filter(p=>!p.adult_pending);
+    const rows = listAccessibleProfiles(db, actor).filter(p=>!p.adult_pending && p.identity_state==="active");
     return c.json({
       profiles: rows.map((r) => {
         const parsed = JSON.parse(r.profile_json) as Record<string, unknown>;
         return {
           id: r.id,
+          grantId: r.grant_id, grantChanged: !!r.grant_changed,
           code: r.code,
           age: r.age,
           stage: r.stage,
@@ -178,11 +190,12 @@ export function registerMobileRoutes(
   });
 
   app.get("/api/mobile/today", (c) => {
-    requireClientVersion(c);
+    requireIdentityClient(c);
     const actor = c.get("actor");
     const db = ctx.getDb();
     const profileId = resolveTargetProfileId(actor, c.req.query("profileId"));
-    assertProfileAccess(db, actor, profileId, "read_basic");
+    if (assertProfileAccess(db, actor, profileId, "read_basic").identity_state !== "active")
+      throw new AppError(409, "IDENTITY_PAUSED", "请先在网页核对档案归属。");
     ctx.templates.recheckProfile(db, profileId, ctx.now());
     const meta = assertProfileAccess(db, actor, profileId, "read_basic");
     const profile = JSON.parse(meta.profile_json) as Record<string, unknown>;
@@ -192,6 +205,7 @@ export function registerMobileRoutes(
       return c.json({
         profile: {
           id: meta.id,
+          grantId: meta.grant_id, grantChanged: !!meta.grant_changed,
           code: meta.code,
           age: meta.age,
           stage: meta.stage,
@@ -228,6 +242,7 @@ export function registerMobileRoutes(
     return c.json({
       profile: {
         id: meta.id,
+        grantId: meta.grant_id, grantChanged: !!meta.grant_changed,
         code: meta.code,
         age: meta.age,
         stage: meta.stage,
@@ -235,7 +250,7 @@ export function registerMobileRoutes(
         timezone: meta.timezone,
         version: meta.version,
         hasConflict: meta.has_conflict === 1,
-        conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+        conflict: manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
         week: currentSegment(profile)?.week,
         // 阶段 9：现在这一周是培训期第几遍、或者用完次数以后保留提示的周（今天页标"培训期 · 第 N 遍"）
         training: (() => {
@@ -285,7 +300,7 @@ export function registerMobileRoutes(
   });
 
   app.get("/api/mobile/courses/:id", (c) => {
-    requireClientVersion(c);
+    requireIdentityClient(c);
     const actor = c.get("actor");
     const db = ctx.getDb();
     const id = c.req.param("id");
@@ -354,6 +369,7 @@ export function registerMobileRoutes(
     const id = resolveTargetProfileId(actor, body.profileId);
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, actor, id, "submit_session");
+    checkUploadGrant(c, ctx, actor, meta);
     if (!body.offline && (body.event as { courseRecordId?: unknown } | null)?.courseRecordId) {
       const product = currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
       requireReadable(c, readinessFor(ctx.templates.current(), product));
@@ -368,7 +384,7 @@ export function registerMobileRoutes(
     const body = SubmitSessionSchema.parse(await c.req.json());
     const profileId = resolveTargetProfileId(actor, body.profileId);
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, profileId, "submit_session");
+    checkUploadGrant(c, ctx, actor, assertProfileAccess(db, actor, profileId, "submit_session"));
 
     const res = submitMobileSessionOp(
       db,

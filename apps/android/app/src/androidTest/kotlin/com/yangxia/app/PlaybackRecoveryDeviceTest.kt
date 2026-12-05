@@ -106,6 +106,7 @@ class PlaybackRecoveryDeviceTest {
                 }
                 server = FakeServer {
                     when (it.path) {
+                        "/api/mobile/profiles" -> directory(a,b)
                         "/api/mobile/day-events" -> {
                             val e = dayJson.decodeFromJsonElement(DayEvent.serializer(),dayJson.parseToJsonElement(it.body).jsonObject.getValue("event"))
                             starts += Start(e.id,e.courseRecordId!!,e.batchId!!,e.variant!!,e.half!!,e.part!!,e.parts!!)
@@ -121,12 +122,12 @@ class PlaybackRecoveryDeviceTest {
                         else -> error("合成网络断开")
                     }
                 }
-                repo.tokenStore.saveCredentials(AuthCredentials(server.url, fixtureToken + Process.myPid(), "mobile_account", null, null, "测试"))
+                repo.tokenStore.saveCredentials(AuthCredentials(server.url, fixtureToken + Process.myPid(), "mobile_account", null, null, "测试").verified(a,b))
                 for (id in listOf(a, b)) {
                     repo.db.profileDao().upsert(CachedProfileEntity(id, "样例", "a18", "18-39岁-居家版", true, false, null, null, "t"))
                     repo.db.courseDao().upsertAll(listOf(course(repo, id, 1), course(repo, id, 2)))
                     repo.prefsStore.setLookOk(id, true)
-                    repo.db.dayDao().store(dayFixture(id,"a18",repo.tokenStore.loadCredentials()!!.owner()).cache)
+                    repo.db.dayDao().store(dayFixture(id,"a18",repo.tokenStore.loadCredentials()!!.owner(id)).cache)
                 }
                 repo.prefsStore.setActiveProfileId(a)
                 if (code == 503) server.close()
@@ -141,6 +142,18 @@ class PlaybackRecoveryDeviceTest {
                     assertEquals(if (code == 503) 0 else 1, server!!.log.count { it.path == "/api/mobile/sessions" })
                 }
             }
+            if (code == 409 && phase == null) {
+                // 常规套件也检查离线重建。先看撤回卡，避免开练检查主动恢复锁而掩盖缺失。
+                server?.close()
+                val reopened = YangXiaRepository(app)
+                try {
+                    assertTrue(runCatching { reopened.refreshAllProfilesAndToday() }.isFailure)
+                    assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(reopened.consents.value[a]?.required))
+                    assertNull(reopened.consents.value[b]?.required)
+                } finally {
+                    reopened.quickJsProvider.close()
+                }
+            }
             keep = phase == "prepare"
         } finally {
             server?.close()
@@ -149,7 +162,7 @@ class PlaybackRecoveryDeviceTest {
                 repo.prefsStore.update { original.copy(activeProfileId = if (keep) a else "") }
                 if (!keep) {
                     repo.tokenStore.clearToken()
-                    repo.logout()
+                    repo.clearFixture()
                 }
             }
             repo.quickJsProvider.close()

@@ -42,7 +42,7 @@ private fun ChangeNoticeDialog(repo: YangXiaRepository, creds: AuthCredentials, 
             try {
                 val selected = repo.prefsStore.prefsFlow.first().activeProfileId.ifBlank { creds.boundProfileId.orEmpty() }
                 check(selected == profileId && repo.tokenStore.loadCredentials() == creds)
-                val result = repo.api.changeNotice(creds.serverUrl, creds.token, profileId, product, if (confirm) checkNotNull(data) else null)
+                val result = repo.changeNotice(creds, profileId, product, if (confirm) checkNotNull(data) else null)
                 check(result.profileId == profileId && result.product == product && repo.tokenStore.loadCredentials() == creds)
                 data = result
             } catch (e: CancellationException) {

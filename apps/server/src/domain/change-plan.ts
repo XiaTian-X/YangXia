@@ -6,7 +6,8 @@ import {
   dateInZone, evaluateAssessment, missingFields, nextSegmentOptions, openNextSegment, productInfo,
   choiceGroups, screeningFor, type AssessmentForm, type ProfileBundle,
 } from "@yangxia/course-core";
-import type { AuthActor } from "../auth/permissions.ts";
+import { assertGuardianIfMinor, minorAge, type AuthActor } from "../auth/permissions.ts";
+import { assertExistingMember, assertSubjectAvailable } from "./membership.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
 import { loadProfileState } from "../db/bundle.ts";
@@ -194,7 +195,10 @@ export function changeForm(db: DatabaseSync, t: TemplatesSnapshot, id: string, n
 
 export function changePlan(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, now: Date, d: z.infer<typeof ChangeSubmit>) {
   return withProfileLock(db, id, d.expectedVersion, meta => {
+    assertGuardianIfMinor(actor, meta);
     const { bundle, p, before, q, form } = prepare(db, t, meta, now, d);
+    if (meta.member_user_id) assertExistingMember(db, q.age, meta.member_user_id, id);
+    if (!meta.is_managed && !minorAge(q.age)) assertSubjectAvailable(db, meta.owner_user_id, id);
     const missing = missingFields(form, d.values);
     if (missing.length) return invalid("请补上“" + missing[0].label + "”");
     const raw: Obj = buildAssessmentRecord(form, d.values, q.today, { switched: true });

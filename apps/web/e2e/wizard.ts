@@ -64,6 +64,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   await whoGroup.getByRole("button", { name: WHO[who] }).click();
   if (p.member) await page.getByLabel(/关联的成员账号/).selectOption({ label: p.member });
   await page.getByLabel(/档案代号/).fill(p.code);
+  if (p.member) await page.getByLabel(/关联账号由这位使用者本人独用/).check();
   await next(page);
 
   // 第 2 步：学段（学龄前不能选）、场地

@@ -45,7 +45,7 @@ test("分步建档：18–39 有基础直接进稳定期、40–64 健身房、1
     // 40–64 健身房：问开工前提；选了"记"才问身高体重腰围；不问"没地方跳"
     await newProfile(page);
     await createProfileByWizard(page, {
-      code: "健身乙", stage: "40–64 岁", venue: "健身房", product: "40-64岁-健身房版",
+      who: "managed", code: "健身乙", stage: "40–64 岁", venue: "健身房", product: "40-64岁-健身房版",
       conditions: [["有没有高血压", "否"], ["骨量低或者骨质疏松", "否"]], birth: "1980-05", body: "记", startDate: "2026-11-02",
       entry: async (pg) => {
         await expect(pg.getByText("没地方跳")).toHaveCount(0);
@@ -91,7 +91,7 @@ test("分步建档：18–39 有基础直接进稳定期、40–64 健身房、1
     page.on("request", (r) => { if (r.url().startsWith(`${srv.baseUrl}/api/`)) bodies.push(`${r.url()} ${r.postData() ?? ""}`); });
     await newProfile(page);
     await createProfileByWizard(page, {
-      code: "居家戊", stage: "40–64 岁", venue: "什么器械都没有", product: "40-64岁-纯徒手版", screeningYes: ["BMI"], doctorDate: "2026-11-02",
+      who: "managed", code: "居家戊", stage: "40–64 岁", venue: "什么器械都没有", product: "40-64岁-纯徒手版", screeningYes: ["BMI"], doctorDate: "2026-11-02",
       conditions: [["有没有高血压", "否"], ["骨量低或者骨质疏松", "否"]], bmi: { height: "171.3", weight: "88.8", expect: "否" }, gear: ["门框划船"],
       birth: "1975-05", body: "不记", startDate: "2026-11-02", entry: "later",
     });

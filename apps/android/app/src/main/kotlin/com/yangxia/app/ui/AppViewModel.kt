@@ -25,7 +25,8 @@ import com.yangxia.app.deeplink.DeepLinkTarget
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.TimelineDto
-import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.*
+import com.yangxia.app.data.PendingWithdrawal
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.storage.CachedCourseEntity
@@ -83,12 +84,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var visit = 0L
 
     private fun navigate(next: AppScreen) {
-        if (_screen.value != next) visit++
+        if (_screen.value != next) {
+            visit++
+            _withdrawLeft.value = null
+        }
         if (next != AppScreen.SUMMARY) _gripPrompt.value = null
         _screen.value = next
     }
 
-    private val _creds = MutableStateFlow<AuthCredentials?>(repo.tokenStore.loadCredentials())
+    private val _creds = MutableStateFlow(repo.tokenStore.loadCredentials()?.takeIf { it.identity != null && !repo.tokenStore.needsVerification() })
     val creds: StateFlow<AuthCredentials?> = _creds.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
@@ -131,34 +135,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         DevicePrefs(),
     )
 
-    val profiles: StateFlow<List<CachedProfileEntity>> = repo.db.profileDao().observeAll().stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        emptyList(),
-    )
-
-    val courses: StateFlow<List<CachedCourseEntity>> = devicePrefs.flatMapLatest { p ->
-        val pid = p.activeProfileId.ifBlank { _creds.value?.boundProfileId.orEmpty() }
-        if (pid.isBlank()) flowOf(emptyList()) else repo.db.courseDao().observeByProfile(pid)
+    val profiles = _creds.flatMapLatest { c ->
+        if (c == null) flowOf(emptyList()) else repo.db.profileDao().observeAll().map { rows ->
+            rows.filter { it.profileId in c.grants }
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val pendingSessions: StateFlow<List<PendingSessionEntity>> = devicePrefs.flatMapLatest { p ->
-        val pid = p.activeProfileId.ifBlank { _creds.value?.boundProfileId.orEmpty() }
-        if (pid.isBlank()) flowOf(emptyList()) else repo.db.pendingSessionDao().observeByProfile(pid)
-            .map { rows -> rows.filter { it.owner == _creds.value?.owner() } }
+    private val selected = combine(devicePrefs, _creds) { p, c ->
+        val id = p.activeProfileId.ifBlank { c?.boundProfileId.orEmpty() }
+        id to c?.ownerOrNull(id)
+    }.distinctUntilChanged()
+
+    val courses = selected.flatMapLatest { (id, owner) ->
+        if (owner == null) flowOf(emptyList()) else repo.db.courseDao().observeByProfile(id)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val clockSkewAlert: StateFlow<PendingSessionEntity?> = devicePrefs.flatMapLatest { p ->
-        val pid = p.activeProfileId.ifBlank { _creds.value?.boundProfileId.orEmpty() }
-        if (pid.isBlank()) flowOf(null) else repo.db.pendingSessionDao().observeClockSkewAlert(pid).map { it?.takeIf { row -> row.owner == _creds.value?.owner() } }
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        null,
-    )
+    val pendingSessions = selected.flatMapLatest { (id, owner) ->
+        if (owner == null) flowOf(emptyList()) else repo.db.pendingSessionDao().observeByProfile(id)
+            .map { rows -> rows.filter { it.owner == owner } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 没传上的练习记录一共几条（请升级、绑定失效那两屏用）。 */
-    val pendingTotal: StateFlow<Int> = combine(repo.db.pendingSessionDao().observeCount(), repo.db.dayDao().count()) { a,b -> a+b }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    val clockSkewAlert = selected.flatMapLatest { (id, owner) ->
+        if (owner == null) flowOf(null) else repo.db.pendingSessionDao().observeClockSkewAlert(id, owner)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    // 不向当前登录人披露其他身份或已失权档案的数量。
+    val pendingTotal = _creds.flatMapLatest { c ->
+        if (c == null || c.grants.isEmpty()) flowOf(0) else combine(c.grants.keys.map { id ->
+            val owner = c.owner(id)
+            combine(repo.db.pendingSessionDao().observeByProfile(id), repo.db.dayDao().countMine(id, owner)) { rows, n ->
+                rows.count { it.owner == owner } + n
+            }
+        }) { it.sum() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     private val _consentView = MutableStateFlow<ConsentView?>(null)
     val consentView: StateFlow<ConsentView?> = _consentView.asStateFlow()
@@ -168,8 +177,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val settingsConsent: StateFlow<ConsentStatusDto?> = _settingsConsent.asStateFlow()
 
     /** 撤回之前还有几条传不上去；null 是没在问。 */
-    private val _withdrawLeft = MutableStateFlow<Int?>(null)
-    val withdrawLeft: StateFlow<Int?> = _withdrawLeft.asStateFlow()
+    class WithdrawalDialog(val visit: Long, val pending: PendingWithdrawal)
+    private val _withdrawLeft = MutableStateFlow<WithdrawalDialog?>(null)
+    val withdrawLeft = _withdrawLeft.asStateFlow()
 
     private val _upgradeMin = MutableStateFlow<Int?>(null)
     val upgradeMin: StateFlow<Int?> = _upgradeMin.asStateFlow()
@@ -177,10 +187,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** bound、account（登录失效），gone（档案从账号里消失了）。 */
     private val _lostKind = MutableStateFlow("")
     val lostKind: StateFlow<String> = _lostKind.asStateFlow()
-    private val _goneCodes = MutableStateFlow<List<String>>(emptyList())
-    val goneCodes: StateFlow<List<String>> = _goneCodes.asStateFlow()
-    private val _goneKept = MutableStateFlow(0)
-    val goneKept: StateFlow<Int> = _goneKept.asStateFlow()
 
     /** 换了服务商的提示点了"以后再说"的（这次打开不再提）。 */
     private val _suggestDismissed = MutableStateFlow<Set<String>>(emptySet())
@@ -220,7 +226,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             runCatching { repo.flushPendingSessions() }.onSuccess { report ->
                 if (activePid != v.profileId) return@onSuccess
-                if (report.authLost) lost()
+                if (report.authLost) return@onSuccess
                 else if (report.lastError != null) _error.value = report.lastError
                 else _message.value = "已保存并同步"
             }
@@ -254,11 +260,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var sampleEngineInitialized = false
 
     init {
-        if (_creds.value != null) {
+        viewModelScope.launch {
+            repo.access.collect { current ->
+                val old = _creds.value ?: return@collect
+                if (current == null || current.token != old.token || current == old) return@collect
+                _creds.value = current
+                if (old.grants.any { (id, grant) -> current.grants[id] != grant }) {
+                    clearPrivateViews()
+                    if (!inWorkout()) {
+                        _lostKind.value = "gone"
+                        navigate(AppScreen.LOST)
+                    }
+                }
+            }
+        }
+        if (_creds.value == null && repo.tokenStore.loadCredentials() != null) {
+            _lostKind.value = "upgrade"
+            navigate(AppScreen.LOST)
+            verifyUpgrade()
+        } else if (_creds.value != null) {
             navigate(AppScreen.TODAY)
             refreshAll()
         } else {
             viewModelScope.launch {
+                repo.finishDisconnect()
                 val kind = repo.prefsStore.lostFlow.first()
                 if (kind.isNotBlank() && _creds.value == null) {
                     _lostKind.value = kind
@@ -328,7 +353,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun onFailure(e: Throwable, fallback: String) {
         when {
             e is ApiHttpException && e.isUpgradeRequired -> (e.minVersionCode ?: 0).let { if (inWorkout()) pendingUpgrade = it else showUpgrade(it) }
-            e is ApiHttpException && e.isAuthLost && _creds.value != null -> lost()
+            // 401 由带原令牌的 authLost 订阅处理。旧请求不能锁住新的登录。
+            e is ApiHttpException && e.isAuthLost -> Unit
             else -> _error.value = readable(e) ?: fallback
         }
     }
@@ -340,52 +366,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun lost() {
         val c = _creds.value ?: return
         if (inWorkout()) {
-            // 新的拒绝先让播放服务停下，练完页仍可保存已经实际练过的部分。
-            repo.db.dayDao().block(workoutState.value.profileId, REFRESH_DAY)
+            // 仓库已锁课并移除可读副本，练完页仍可按开练时身份保存实际练习。
             pendingLost = true
             return
         }
         pendingLost = false
         val kind = if (c.sessionKind == "mobile_bound") "bound" else "account"
-        clearBanner()
-        // 先在内存里锁，再存：中间别的步骤不能再开练
         _creds.value = null
-        _lostKind.value = kind
-        repo.markLost()
-        _consentView.value = null
-        _settingsConsent.value = null
+        clearPrivateViews()
         _lostKind.value = kind
         navigate(AppScreen.LOST)
     }
 
-    /** 绑定失效 / 档案没了那一屏的按钮。 */
+    private fun clearPrivateViews() {
+        visit++
+        prepareJob?.cancel()
+        preparedPlan.set(null)
+        _consentView.value = null
+        _settingsConsent.value = null
+        _withdrawLeft.value = null
+        _suggestDismissed.value = emptySet()
+        _deepLinkDialog.value = null
+        _deferredDeepLink.value = null
+        _focusCourseId.value = null
+        _motionRawMap.value = emptyMap()
+        _motionMetaMap.value = emptyMap()
+        _summarySetsDone.value = emptyList()
+        _revertibleItems.value = null
+        clearBanner()
+    }
+
+    private fun verifyUpgrade() = viewModelScope.launch {
+        _busy.value = true
+        try {
+            repo.refreshAllProfilesAndToday()
+            _creds.value = repo.tokenStore.loadCredentials()?.takeIf { it.identity != null }
+            if (_creds.value != null) {
+                _lostKind.value = ""
+                navigate(AppScreen.TODAY)
+                syncPendingNow()
+                openConsentIfNeeded()
+            }
+        } catch (e: Exception) {
+            if (repo.tokenStore.loadCredentials() == null) {
+                _lostKind.value = repo.prefsStore.lostFlow.first().ifBlank { "account" }
+            }
+            _error.value = VERIFY_IDENTITY
+        } finally { _busy.value = false }
+    }
+
     fun leaveLost() {
         clearBanner()
-        _goneCodes.value = emptyList()
-        navigate(if (_creds.value != null) AppScreen.TODAY else AppScreen.CONNECT)
-    }
-
-    fun clearPendingAfterLost() {
-        _goneKept.value = 0
-        viewModelScope.launch { repo.clearPending() }
-    }
-
-    /** 别的档案没传的记录（以前绑的、以前登录的账号的）：问过才清。 */
-    val orphanPending: StateFlow<Int> = _creds.flatMapLatest { repo.orphanCount(it) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
-
-    /** 没传的，除了别的档案的（请升级、绑定失效那两屏写的几条）。 */
-    val pendingMine: StateFlow<Int> = combine(pendingTotal, orphanPending) { t, o -> (t - o).coerceAtLeast(0) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
-    private val _orphansLater = MutableStateFlow(false)
-    val orphansLater: StateFlow<Boolean> = _orphansLater.asStateFlow()
-
-    fun keepOrphans() {
-        _orphansLater.value = true
-    }
-
-    fun clearOrphans() {
-        viewModelScope.launch { runCatching { repo.clearOrphans() }.onFailure { _error.value = readable(it) ?: "没有清理记录" } }
+        if (_lostKind.value == "upgrade") verifyUpgrade()
+        else if (_creds.value != null) {
+            navigate(AppScreen.TODAY)
+            refreshAll()
+        } else navigate(AppScreen.CONNECT)
     }
 
     /** 刷新、登录以后：拦着、这台手机能确认的，或者第一次练之前要先看的，直接打开确认页。 */
@@ -463,10 +499,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_busy.value || v.mode == ConsentMode.READ || v.profileId != activePid) return
         _busy.value = true
         val step = v.steps[v.index]
+        val expected = _creds.value ?: return
         viewModelScope.launch {
             clearBanner()
             runCatching {
-                if (v.mode == ConsentMode.LOCAL) repo.markSeen(v.profileId, step.version)
+                if (v.mode == ConsentMode.LOCAL) repo.markSeen(v.profileId, step.version, expected)
                 else {
                     val res = repo.confirmConsent(v.profileId, step.kind, step.version, step.scope)
                     if (step.scope == "菜单" && v.profileId == activePid) _settingsConsent.value = res.status
@@ -486,6 +523,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     openConsentIfNeeded()
                 }
             }.onFailure { e ->
+                if (_creds.value != expected || _consentView.value != v) return@onFailure
                 if (e is ApiHttpException && e.code == "CONSENT_CHANGED") {
                     val menu = step.scope == "菜单"
                     val fresh = runCatching { repo.fetchConsents(v.profileId, includeMenu = menu)?.status }.getOrNull()
@@ -510,23 +548,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 撤回同意：先把没传的记录传上去；传不上去的先问一句。 */
-    fun withdraw(force: Boolean = false) {
+    fun withdraw(dialog: WithdrawalDialog? = null) {
         val pid = activePid
-        if (pid.isBlank() || _settingsConsent.value?.profileId != pid) return
+        val expected = _creds.value ?: return
+        val known = _settingsConsent.value?.takeIf { it.profileId == pid } ?: return
+        val opened = visit
+        fun current() = _screen.value == AppScreen.SETTINGS && visit == opened && activePid == pid && _creds.value == expected
+        if (!current() || _busy.value || dialog !== _withdrawLeft.value || (dialog != null && dialog.visit != opened)) return
+        _busy.value = true
+        _withdrawLeft.value = null
+        clearBanner()
         viewModelScope.launch {
-            _busy.value = true
-            clearBanner()
-            _withdrawLeft.value = null
-            runCatching { repo.withdraw(pid, force, _settingsConsent.value) }
+            runCatching { repo.withdraw(pid, dialog?.pending, known, ::current) }
                 .onSuccess { left ->
-                    if (left > 0) _withdrawLeft.value = left
+                    if (!current()) return@onSuccess
+                    if (left != null) _withdrawLeft.value = WithdrawalDialog(opened, left)
                     else {
                         _settingsConsent.value = null
                         navigate(AppScreen.TODAY)
-                        _message.value = "已经撤回同意：停课、停助手"
+                        _message.value = "已经撤回同意，停课、停助手"
                     }
                 }
-                .onFailure { onFailure(it, "没撤回成：检查网络再试一次") }
+                .onFailure { if (current()) onFailure(it, "没撤回成，请检查网络再试一次") }
             _busy.value = false
         }
     }
@@ -545,10 +588,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         navigate(AppScreen.SETTINGS)
         _settingsConsent.value = null
         val pid = activePid
+        val expected = _creds.value ?: return
         if (pid.isBlank()) return
         viewModelScope.launch {
             runCatching { repo.fetchConsents(pid, includeMenu = true)?.status }.onSuccess {
-                if (pid == activePid && _screen.value == AppScreen.SETTINGS) _settingsConsent.value = it
+                if (_creds.value == expected && pid == activePid && _screen.value == AppScreen.SETTINGS) _settingsConsent.value = it
             }
         }
     }
@@ -568,46 +612,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repo.tokenStore.setAllowTailscaleCleartext(allow)
     }
 
-    fun loginWithPassword(serverUrl: String, username: String, password: String) {
-        viewModelScope.launch {
-            _busy.value = true
-            clearBanner()
-            runCatching {
-                repo.loginWithPassword(serverUrl, username, password)
-            }.onSuccess { c ->
-                _creds.value = c
-                navigate(AppScreen.TODAY)
-                _lostKind.value = ""
-                _message.value = "登录成功，已同步今日课程"
-                openConsentIfNeeded()
-                resumeDeferredDeepLinkIfAny()
-            }.onFailure { e -> onLoginFailure(e, "登录失败，请检查服务器地址与账密") }
-            _busy.value = false
-        }
-    }
+    private var loginVisit = 0L
 
-    fun loginWithPairCode(serverUrl: String, pairCode: String) {
+    fun loginWithPassword(serverUrl: String, username: String, password: String) =
+        signIn("登录失败，请检查服务器地址与账密") { repo.loginWithPassword(serverUrl, username, password) }
+
+    fun loginWithPairCode(serverUrl: String, pairCode: String) =
+        signIn("绑定失败，请核对 5 分钟绑定码与局域网地址") { repo.loginWithPairCode(serverUrl, pairCode) }
+
+    private fun signIn(fallback: String, login: suspend () -> AuthCredentials) {
+        if (_screen.value != AppScreen.CONNECT || _busy.value || _creds.value != null) return
+        val attempt = ++loginVisit
+        _busy.value = true
         viewModelScope.launch {
-            _busy.value = true
             clearBanner()
-            runCatching {
-                repo.loginWithPairCode(serverUrl, pairCode)
-            }.onSuccess { c ->
+            runCatching { login() }.onSuccess { c ->
+                if (attempt != loginVisit || repo.tokenStore.loadCredentials() != c) return@onSuccess
                 _creds.value = c
                 navigate(AppScreen.TODAY)
                 _lostKind.value = ""
-                _message.value = "已扫码绑定档案「${c.boundProfileCode ?: ""}」"
+                _message.value = if (c.boundProfileId == null) "已登录" else "已扫码绑定档案「${c.boundProfileCode.orEmpty()}」"
                 openConsentIfNeeded()
                 resumeDeferredDeepLinkIfAny()
-            }.onFailure { e -> onLoginFailure(e, "绑定失败，请核对 5 分钟绑定码与局域网地址") }
-            _busy.value = false
+            }.onFailure { e -> if (attempt == loginVisit) onLoginFailure(e, fallback) }
+            if (attempt == loginVisit) _busy.value = false
         }
     }
 
     /** 登录、绑定没成：太旧要升级的去那一屏；凭据已经存下、只是取课失败的照样进今天页。 */
     private suspend fun onLoginFailure(e: Throwable, fallback: String) {
         val saved = repo.tokenStore.loadCredentials()
-        if (saved != null && _creds.value == null) {
+        if (saved == null && e is ApiHttpException && e.isAuthLost) {
+            _lostKind.value = repo.prefsStore.lostFlow.first().ifBlank { "account" }
+            navigate(AppScreen.LOST)
+            return
+        }
+        if (saved?.identity != null && !repo.tokenStore.needsVerification() && _creds.value == null) {
             _creds.value = saved
             _lostKind.value = ""
             navigate(AppScreen.TODAY)
@@ -616,26 +656,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        loginVisit++
         RelaxTimerService.stop(getApplication())
         viewModelScope.launch {
             WorkoutPlaybackBus.abortAndStop(getApplication())
-            _deferredDeepLink.value = null
-            _deepLinkDialog.value = null
-            _motionRawMap.value = emptyMap()
-            _motionMetaMap.value = emptyMap()
-            _summarySetsDone.value = emptyList()
-            repo.logout()
+            clearPrivateViews()
+            _busy.value = true
+            _creds.value = null
             pendingLost = false
             pendingUpgrade = null
-            _orphansLater.value = false
-            _consentView.value = null
-            _settingsConsent.value = null
-            _suggestDismissed.value = emptySet()
             _lostKind.value = ""
-            _goneCodes.value = emptyList()
-            _creds.value = null
             navigate(AppScreen.CONNECT)
-            _message.value = "已退出当前账号并清理本机缓存"
+            val revoked = repo.logout()
+            _busy.value = false
+            _message.value = if (revoked) "本机已退出。待传记录和限制已保留。"
+                else "本机已退出，服务端注销未确认。请到网页的设备管理撤销这次登录。"
         }
     }
 
@@ -651,13 +686,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun selectProfile(id: String): Boolean {
         if (switchingProfile || _creds.value == null || inWorkout()) return false
         val selection = ++visit
+        _withdrawLeft.value = null
         switchingProfile = true
         try {
             val previous = storedPid()
             if (selection != visit) return false
             if (previous != id) {
                 RelaxTimerService.stop(getApplication())
-                repo.prefsStore.setActiveProfileId(id)
+                if (!repo.selectProfile(id, _creds.value ?: return false)) return false
             }
         } finally {
             switchingProfile = false
@@ -667,55 +703,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 返回前台或网络切换后，重试未传记录。播放中也收取新的限制，不能切回今天页打断保存。 */
     fun reconnect() {
-        val id = activePid
-        if (id.isBlank() || _creds.value == null || _busy.value) return
-        if (id !in repo.offline.value && pendingTotal.value == 0 && !inWorkout()) return
-        viewModelScope.launch {
-            runCatching {
-                val report = repo.flushPendingSessions()
-                if (!report.authLost && id == activePid) repo.refreshTodayForProfile(id)
-            }.onFailure { if (it is ApiHttpException) onFailure(it, "请联网刷新") }
-        }
+        if (_creds.value == null || _busy.value) return
+        refreshAll()
     }
 
     fun refreshAll() {
+        val token = _creds.value?.token ?: return
         viewModelScope.launch {
             _busy.value = true
             clearBanner()
             runCatching {
-                // 先传没传的，再刷新（档案从账号里消失的，刷新时会清掉它没传的记录）
+                repo.refreshAllProfilesAndToday()
+                if (_creds.value?.token != token) return@runCatching
                 val report = repo.flushPendingSessions()
+                if (_creds.value?.token != token || report.authLost) return@runCatching
                 if (report.lastError != null) _error.value = report.lastError
-                if (report.syncedCount > 0) {
-                    _message.value = "已自动补传 ${report.syncedCount} 条离线记录"
-                }
-                if (report.authLost) {
-                    lost()
-                    return@runCatching
-                }
-                val gone = repo.refreshAllProfilesAndToday()
+                if (report.syncedCount > 0) _message.value = "已自动补传 ${report.syncedCount} 条离线记录"
                 if (_screen.value == AppScreen.UPGRADE) navigate(AppScreen.TODAY)
-                if (gone.isNotEmpty()) {
-                    _goneCodes.value = gone
-                    _lostKind.value = "gone"
-                    // 一份都不剩的：没传的没清，写几条、可清可留
-                    _goneKept.value = if (repo.db.profileDao().listAll().isEmpty()) pendingTotal.value else 0
-                    if (_screen.value == AppScreen.TODAY || _screen.value == AppScreen.SETTINGS) navigate(AppScreen.LOST)
-                } else openConsentIfNeeded()
-            }.onFailure { e -> onFailure(e, "刷新失败（离线状态下仍可练已缓存课程）") }
+                if (!inWorkout() && _screen.value == AppScreen.TODAY) openConsentIfNeeded()
+            }.onFailure { e -> if (_creds.value?.token == token) onFailure(e, "刷新失败，请检查网络和服务端版本") }
             _busy.value = false
         }
     }
 
     fun syncPendingNow() {
+        val expected = _creds.value ?: return
         viewModelScope.launch {
             _busy.value = true
             clearBanner()
             runCatching {
                 val report = repo.flushPendingSessions()
-                if (report.authLost) {
-                    lost()
-                } else if (report.clockSkewBlocked) {
+                if (_creds.value != expected || report.authLost) return@runCatching
+                if (report.clockSkewBlocked) {
                     _error.value = "检测到手机系统时间比服务端超前，请先校准手机系统时间后再重试同步"
                 } else if (report.lastError != null) {
                     if (report.syncedCount > 0) _message.value = "已同步 ${report.syncedCount} 条，另有记录留在本机"
@@ -723,7 +742,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (report.syncedCount > 0) {
                     _message.value = "已成功同步 ${report.syncedCount} 条记录"
                 } else {
-                    _message.value = "没有待同步的离线记录"
+                    _message.value = "当前授权下没有可补传的记录。旧身份的待核记录仍会保留。"
                 }
             }.onFailure { e ->
                 _error.value = readable(e) ?: "同步失败"
@@ -736,13 +755,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * "今天"页显示一节课时先在后台把时间轴算好，点"开始跟练"直接用（小米 6 上第一次算要 300ms 左右，之后约 160ms）。
      * 课程、信封、本机设置、播放偏好任何一样变了，键就不一样，开练时照常重算。
      */
-    private data class PlanKey(val courseRecordId: String, val envelopeHash: Int, val prefs: com.yangxia.app.storage.DevicePrefs, val playbackJson: String?)
+    private data class PlanKey(val owner: String, val courseRecordId: String, val envelopeHash: Int, val prefs: com.yangxia.app.storage.DevicePrefs, val playbackJson: String?)
     private val preparedPlan = java.util.concurrent.atomic.AtomicReference<Pair<PlanKey, Triple<com.yangxia.app.player.DeliveryEnvelopeDto, String, com.yangxia.app.player.PlayerPlanResultDto>>?>(null)
     private var prepareJob: kotlinx.coroutines.Job? = null
 
     private suspend fun planKeyOf(courseEntity: CachedCourseEntity): PlanKey {
         val prof = repo.db.profileDao().getById(courseEntity.profileId)
-        return PlanKey(courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), devicePrefs.value, prof?.playbackJson)
+        return PlanKey(checkNotNull(_creds.value).owner(courseEntity.profileId), courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), devicePrefs.value, prof?.playbackJson)
     }
 
     fun prepareCourse(courseEntity: CachedCourseEntity) {
@@ -753,7 +772,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val key = planKeyOf(courseEntity)
                 if (preparedPlan.get()?.first == key) return@runCatching
                 val built = repo.buildPlanForCachedCourse(courseEntity, key.prefs, key.playbackJson)
-                preparedPlan.set(key to built)
+                if (_creds.value?.ownerOrNull(courseEntity.profileId) == key.owner) preparedPlan.set(key to built)
             }
         }
     }
@@ -792,22 +811,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 checkNotNull(answers) { "请先核对今天的安全情况" }
                 val prof = repo.db.profileDao().getById(courseEntity.profileId)
                 val prefs = devicePrefs.value
-                val key = PlanKey(courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), prefs, prof?.playbackJson)
+                val key = PlanKey(checkNotNull(_creds.value).owner(courseEntity.profileId), courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), prefs, prof?.playbackJson)
                 // 后台那一次还没算完就等它，不重复算
                 prepareJob?.join()
                 val (envelope, rawCourseJson, plan) = preparedPlan.get()?.takeIf { it.first == key }?.second
                     ?: repo.buildPlanForCachedCourse(courseEntity, prefs, prof?.playbackJson)
                 val clipIds = envelope.course.allItems().mapNotNull { it.figure }.distinct()
                 val (rawMap, metaMap) = repo.loadMotionClips(clipIds)
-                _revertibleItems.value = envelope.revertible?.toSet()
-                _motionRawMap.value = rawMap
-                _motionMetaMap.value = metaMap
 
                 // 上面等时间轴、动图的时候登录失效了：不开
                 if (requested != visit || _creds.value == null || pendingLost || courseEntity.profileId != activePid) {
                     if (pendingLost) lost()
                     return@runCatching
                 }
+                _revertibleItems.value = envelope.revertible?.toSet()
+                _motionRawMap.value = rawMap
+                _motionMetaMap.value = metaMap
                 val payload = WorkoutPlaybackBus.StartPayload(
                     profileId = courseEntity.profileId,
                     profileCode = prof?.code ?: envelope.profileCode,
@@ -823,6 +842,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     forceOfflineVoice = prefs.forceOfflineVoice,
                     vibrate = prefs.vibrate,
                     startEventId = "",
+                    originalOwner = key.owner,
                     supervision = answers.supervision?.invoke(),
                 )
                 val grip = repo.requireDay(courseEntity.profileId).spec.gripNotice(envelope.course)
@@ -920,6 +940,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val completed = !adjusted && !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && symptoms.isEmpty() &&
                     _summarySetsDone.value == course.plannedPerItem().map { it.first }
                 val report = repo.enqueueAndSyncSession(
+                    originalOwner = st.originalOwner,
                     startEventId = st.startEventId.takeIf { it.isNotBlank() },
                     completed = completed,
                     profileId = st.profileId,
@@ -945,9 +966,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 WorkoutPlaybackBus.resetToIdle()
                 navigate(AppScreen.TODAY)
-                if (report.authLost) {
-                    // 记录已经存在本机，登录失效：锁住，重新绑定或登录以后再传
-                    lost()
+                if (report.authLost || pendingLost) {
+                    // 记录已按开练时身份保存，失效后不能重新打开原档案。
+                    if (pendingLost) lost()
                     return@runCatching
                 }
                 // 每一部分重新核对，不能自动跳过续练自查。
@@ -992,6 +1013,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** M8 Deep Link / 外部拉起统一入口（覆盖全部 6 种安全边界）。 */
     fun handleDeepLink(rawUri: String?) {
+        if (_lostKind.value == "upgrade" || pendingLost) return
         when (val parsed = DeepLinkRouter.parse(rawUri)) {
             is DeepLinkParseResult.Rejected -> {
                 _deepLinkDialog.value = DeepLinkDialogState("无效的外部拉起链接", parsed.reason)
@@ -1005,9 +1027,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyDeepLinkTarget(target: DeepLinkTarget) {
         viewModelScope.launch {
             // 冷启动时界面的档案列表和当前档案都可能仍是初值。直接读存储，避免漏掉跨档确认。
-            val profs = repo.db.profileDao().listAll()
+            val current = _creds.value
+            val profs = repo.db.profileDao().listAll().filter { current?.ownerOrNull(it.profileId) != null }
             val allCourses = profs.flatMap { repo.db.courseDao().listByProfile(it.profileId) }
             val currentPid = storedPid()
+            if (_creds.value != current || repo.tokenStore.loadCredentials() != current) return@launch
             val ctx = DeepLinkRuntimeContext(
                 hasServerConfigured = repo.tokenStore.getServerUrl().isNotBlank(),
                 isLoggedIn = _creds.value != null,

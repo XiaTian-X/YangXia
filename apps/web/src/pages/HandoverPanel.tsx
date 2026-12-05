@@ -1,5 +1,6 @@
+import { returnToLogin } from "../lib/logout.ts";
 import { useState } from "preact/hooks";
-import { apiRequest, formatApiError } from "../lib/api.ts";
+import { notifyOtherTabs, apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary } from "../types.ts";
 
 export function HandoverPanel({ profile, username }: { profile: ProfileSummary | null; username: string }) {
@@ -34,8 +35,9 @@ export function HandoverPanel({ profile, username }: { profile: ProfileSummary |
         }
       } else if (!cancel && !offer) {
         await apiRequest("/api/handover/accept", { method: "POST", body: { ...common, id: other, password } });
-        open(null); setNotice("已接收。请用新密码重新登录，到评估与复盘换成人版。");
-        window.location.reload();
+        open(null);
+        notifyOtherTabs();
+        returnToLogin("已接收。请用新密码登录，到评估与复盘换成人版，并通知部署者重新备份。");
       }
     } catch (e) { setNotice(formatApiError(e)); }
     finally { setPassword(""); setBusy(false); }
@@ -61,7 +63,7 @@ export function HandoverPanel({ profile, username }: { profile: ProfileSummary |
     {mode && <fieldset class="stack" disabled={busy}>
       <legend>{offer ? "移交 " + profile?.code : "本人接收"} · 当前账号 {username}</legend>
       <p>双方当面各自登录。接收后保留原档案、记录和限制，原监护人不能再访问。双方退出登录，旧绑定和旧课失效，关联对话封存。这一步不能在网页撤销。</p>
-      {invite ? <p>只当面交给本人。本人在十分钟内用自己的账号打开“本人接收档案”，填写代号和交接编号 <strong style={{ overflowWrap: "anywhere" }}>{invite}</strong>。接收后请双方关闭原页面，本人用新密码重新登录，进入评估与复盘换成人版。</p> : <>
+      {invite ? <p>只当面交给本人。本人在十分钟内用自己的账号打开“本人接收档案”，填写代号和交接编号 <strong style={{ overflowWrap: "anywhere" }}>{invite}</strong>。接收后请双方关闭原页面，本人用新密码重新登录，进入评估与复盘换成人版。请部署者重新备份。</p> : <>
         <label class="field2">档案代号<input value={code} onInput={e => setCode(e.currentTarget.value)} /></label>
         <label class="field2">{offer ? "接收人的普通账号" : "当面取得的交接编号"}
           <input autoComplete="off" value={other} onInput={e => setOther(e.currentTarget.value)} />

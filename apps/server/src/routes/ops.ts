@@ -1,4 +1,5 @@
 // v1.0.0 迁移导入、换机可用加密备份/恢复与系统加密设置端点。
+import { requireLiveSession } from "../auth/middleware.ts";
 import { Hono } from "hono";
 import type { BackupStatusResponse } from "../api/contracts.ts";
 import { autoBackupFiles } from "../backup/auto.ts";
@@ -34,6 +35,7 @@ const ImportV1JsonSchema = z.object({
   timezone: z.string().min(1).max(64).optional(),
   isManaged: z.boolean().optional(),
   memberUserId: z.string().uuid().nullable().optional(),
+  memberVerified: z.boolean().optional(),
   codeOverride: z.string().min(1).max(40).optional(),
 });
 
@@ -84,9 +86,11 @@ export function registerOpsRoutes(
         throw new AppError(403, "FORBIDDEN", "只有管理员可以导入代管子档案");
       }
       const buf = Buffer.from(await file.arrayBuffer());
+      requireLiveSession(ctx.getDb(), actor, ctx.now());
       const report = importV1Zip(ctx.getDb(), snap, actor, buf, {
         timezone: typeof form.get("timezone") === "string" ? String(form.get("timezone")) || undefined : undefined,
         isManaged,
+        memberVerified: form.get("memberVerified") === "true",
         memberUserId: typeof form.get("memberUserId") === "string" ? String(form.get("memberUserId")) || undefined : undefined,
         codeOverride: typeof form.get("codeOverride") === "string" ? String(form.get("codeOverride")) || undefined : undefined,
         now,
@@ -102,6 +106,7 @@ export function registerOpsRoutes(
       timezone: body.timezone,
       isManaged: body.isManaged,
       memberUserId: body.memberUserId,
+      memberVerified: body.memberVerified,
       codeOverride: body.codeOverride,
       now,
     };
@@ -132,6 +137,7 @@ export function registerOpsRoutes(
       now,
     });
 
+    requireLiveSession(ctx.getDb(), actor, ctx.now());
     writeAuditLog(ctx.getDb(), {
       actorUserId: actor.userId,
       actorSessionId: actor.sessionId,
@@ -212,6 +218,7 @@ export function registerOpsRoutes(
     }
 
     const { sqliteBytes, header } = await decryptAndVerifyBackup(backupBuf, passphrase);
+    requireLiveSession(ctx.getDb(), actor, ctx.now());
     ctx.restoreSqliteBytes(sqliteBytes);
     writeAuditLog(ctx.getDb(), {
       actorUserId: actor.userId,

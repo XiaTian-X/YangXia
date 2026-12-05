@@ -83,7 +83,7 @@ describe("认证、安全加固与四类角色严格白名单", () => {
       origin: "http://localhost",
     });
     expect(okRefresh.status).toBe(200);
-    expect(okRefresh.headers.get("set-cookie") ?? "").toContain("yx_session=");
+    expect(okRefresh.headers.get("set-cookie")).toBeNull();
     const refBody = await okRefresh.json();
     expect(Date.parse(refBody.expiresAt)).toBeLessThanOrEqual(Date.parse(refBody.absoluteExpiresAt));
 
@@ -275,7 +275,7 @@ describe("认证、安全加固与四类角色严格白名单", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         isManaged: true,
-        memberUserId: teenUserId,
+        memberVerified: true, memberUserId: teenUserId,
         profile: makeA13Profile(manifest, "小明"),
         initialAssessment: {
           schema: ASSESS_FORMAT,

@@ -117,7 +117,7 @@ object ConsentLogic {
     }
 
     /** 撤回以后档案由谁在网页上删。 */
-    fun deleter(s: ConsentStatusDto): String = if (s.managed) "家里的管理员" else if (s.age == "a13") "你的监护人" else "你自己"
+    fun deleter(s: ConsentStatusDto): String = if (s.age in setOf("a06", "a13")) "你的监护人" else if (s.managed) "家里的管理员" else "你自己"
 
     fun seenKey(profileId: String, version: String) = "$profileId|$version"
 

@@ -191,13 +191,13 @@ class Mi6LiveServerE2eTest {
             assertFalse(syncReport.clockSkewBlocked)
             assertTrue("同步成功后本地待传队列应清空", repo.db.pendingSessionDao().listAll().isEmpty())
 
-            // 6. 登出应吊销服务端会话并彻底清空本地缓存（含 pending_sessions、profiles、courses、Keystore token）
+            // 6. 登出应吊销服务端会话，清掉可读副本与本机凭据。已同步的记录不再待传。
             check(context.packageName != "com.yangxia.app")
             repo.logout()
             assertNull("登出后本地 Keystore 凭据应清空", repo.tokenStore.loadCredentials())
             assertTrue("登出后本地档案缓存应清空", repo.db.profileDao().listAll().isEmpty())
             assertTrue("登出后本地课程缓存应清空", repo.db.courseDao().listByProfile(adult.profileId).isEmpty())
-            assertTrue("登出后待传队列应清空", repo.db.pendingSessionDao().listAll().isEmpty())
+            assertTrue("本次已同步，无待传记录", repo.db.pendingSessionDao().listAll().isEmpty())
         } finally {
             WorkoutPlaybackBus.abortAndStop(context)
             repo.quickJsProvider.close()

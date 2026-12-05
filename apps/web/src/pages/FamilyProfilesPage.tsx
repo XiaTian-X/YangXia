@@ -4,6 +4,9 @@ import { EquipmentChoices, equipmentOptions } from "../components/EquipmentChoic
 import { BmiCheck } from "../components/BmiCheck.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
+import { controlsIdentity, minor, relationship, suspendedHint } from "../lib/identity.ts";
+import { HistoryPanel } from "./HistoryPanel.tsx";
+import { MemberPanel } from "./MemberPanel.tsx";
 import { qrSvgPath } from "../lib/qr.ts";
 import type { AuthMe, NextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
 import { ScreeningUpdate } from "./ScreeningUpdate.tsx";
@@ -18,6 +21,7 @@ import { ages, countsOf, householdFrom } from "../lib/household.ts";
 /** 操作留痕的代号换成说法（不认识的照原样）。 */
 const ACTIONS: Record<string, string> = {
   "setup.init": "初始化管理员",
+  "profile.member": "核对本人账号关联",
   "profile.create": "建档",
   create_profile: "建档（助手）",
   "profile.update": "改档案设置",
@@ -69,20 +73,22 @@ export function FamilyProfilesPage({
   sendsTo: string | null | undefined;
 }) {
   // 阶段 9-0b：最后一段练完、做了段末 / 周期末评估，这里提示去开下一段（开在"评估与复盘"那张卡上）
+  const active = selectedProfile?.identityState === "active";
+  const controls = selectedProfile && controlsIdentity(selectedProfile, me.user.id);
   const [nextSeg, setNextSeg] = useState<NextSegmentResponse | null>(null);
   useEffect(() => {
     setNextSeg(null);
-    if (!selectedProfile?.canManage) return;
+    if (!active || !selectedProfile?.canManage) return;
     let live = true;
     apiRequest<NextSegmentResponse>(`/api/profiles/${selectedProfile.id}/next-segment`).then((r) => { if (live) setNextSeg(r); }).catch(() => {});
     return () => { live = false; };
-  }, [selectedProfile?.id, selectedProfile?.currentSegment?.n]);
+  }, [selectedProfile?.id, active, selectedProfile?.currentSegment?.n]);
   const [devices, setDevices] = useState<any[]>([]);
   const [auditData, setAuditData] = useState<{ issues: any[]; auditLogs: any[] } | null>(null);
   const [profileDetail, setProfileDetail] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
 
-  const [showCreate, setShowCreate] = useState(profiles.length === 0);
+  const [showCreate, setShowCreate] = useState(profiles.length === 0 && !me.isTeen);
   const [withdrawing, setWithdrawing] = useState<ProfileSummary | null>(null);
   useLayoutEffect(() => setWithdrawing(null), [selectedProfile?.id]);
   const [pairModal, setPairModal] = useState<{ code: string; profileCode: string; expiresAt: string; payload: string } | null>(null);
@@ -128,6 +134,7 @@ export function FamilyProfilesPage({
   };
 
   // 以本次选择为界。甲 → 乙 → 甲时，第一轮请求即使最后才到也不能覆盖新表单。
+  const pairing = useRef(0);
   const request = useRef(0);
   const currentId = useRef<string | undefined>(undefined);
   const loadSelected = async () => {
@@ -142,6 +149,11 @@ export function FamilyProfilesPage({
       return;
     }
     try {
+      if (!active) {
+        const detail = await apiRequest("/api/profiles/" + selectedProfile.id);
+        if (ticket === request.current && detail.id === selectedProfile.id) setProfileDetail(detail);
+        return;
+      }
       const [det, aud, cs] = await Promise.all([
         apiRequest<any>(`/api/profiles/${selectedProfile.id}`),
         apiRequest<any>(`/api/profiles/${selectedProfile.id}/audit`),
@@ -176,8 +188,8 @@ export function FamilyProfilesPage({
     currentId.current = selectedProfile?.id;
     setPairModal(null);
     void loadSelected();
-    return () => { request.current++; currentId.current = undefined; };
-  }, [selectedProfile?.id, selectedProfile?.canManage]);
+    return () => { pairing.current++; request.current++; currentId.current = undefined; };
+  }, [selectedProfile?.id, selectedProfile?.grantId, selectedProfile?.canManage, active]);
 
   // 改了起床时间就按公式重算上床时间
   useEffect(() => {
@@ -240,13 +252,14 @@ export function FamilyProfilesPage({
     }
   };
 
-  const openPairModal = async (pid: string) => {
+  const openPairModal = async (pid: string, grantId: string) => {
+    const ticket = ++pairing.current;
     setBusy(true);
     setError(null);
     try {
       const res = await apiRequest<{ code: string; profileCode: string; expiresAt: string }>(
         `/api/profiles/${pid}/pairing-code`,
-        { method: "POST", body: {} },
+        { method: "POST", grantId, body: {} },
       );
       // 安卓扫码端认这个格式（apps/android 的配对解析），不要改字段名
       const payload = JSON.stringify({
@@ -255,9 +268,9 @@ export function FamilyProfilesPage({
         code: res.code,
         profileCode: res.profileCode,
       });
-      setPairModal({ code: res.code, profileCode: res.profileCode, expiresAt: res.expiresAt, payload });
+      if (ticket === pairing.current) setPairModal({ code: res.code, profileCode: res.profileCode, expiresAt: res.expiresAt, payload });
     } catch (err) {
-      setError(formatApiError(err));
+      if (ticket === pairing.current) setError(formatApiError(err));
     } finally {
       setBusy(false);
     }
@@ -300,8 +313,11 @@ export function FamilyProfilesPage({
         </div>
       )}
 
+      {!profiles.length && <p class="banner info" role="status">
+        当前账号暂无可用档案。若已有档案，请联系持有人核对本人关联和档案状态。仍可在本页查看登录设备并让其他设备下线。
+      </p>}
       {(!showCreate || !profiles.length) && !withdrawing && <HandoverPanel key={me.user.id+":"+selectedProfile?.id+":"+selectedProfile?.version}
-        profile={selectedProfile?.ownerUserId===me.user.id ? selectedProfile : null} username={me.user.username}/>}
+        profile={active && selectedProfile?.ownerUserId===me.user.id ? selectedProfile : null} username={me.user.username}/>}
       {error && (
         <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>
           {error}
@@ -318,9 +334,10 @@ export function FamilyProfilesPage({
 
       {showCreate && !me.isTeen && (
         <OnboardWizard
+          username={me.user.username}
           isAdmin={me.user.role === "admin"}
-          members={users.filter((u) => u.role === "member")}
-          onCancel={profiles.length ? () => setShowCreate(false) : undefined}
+          members={users.filter(u => u.id !== me.user.id && !u.disabled_at)}
+          onCancel={() => setShowCreate(false)}
           sendsTo={sendsTo}
           onCreated={(id, code, todo) => {
             setShowCreate(false);
@@ -346,10 +363,15 @@ export function FamilyProfilesPage({
                 <div class="row-between">
                   <strong style={{ fontSize: "17px" }}>{p.code}</strong>
                   <div class="row">
-                    {p.isManaged ? <span class="tag info">代管</span> : <span class="tag ok">自己管</span>}
+                    <span class="tag info">{relationship(p, me.user.id)}</span>
                     {p.hasConflict && <span class="tag danger">有冲突</span>}
                   </div>
                 </div>
+                {p.canManage && <>
+                  <div>持有人 {p.ownerUsername}{minor(p) ? "（登记监护人）" : ""}{p.isManaged ? " · 家庭管理员共同管理" : ""}</div>
+                  <div>本人账号 {minor(p) || p.isManaged ? p.memberUsername ?? "未关联" : p.ownerUsername}</div>
+                  <div class="muted">{minor(p) ? p.age === "a06" ? "登记监护人确认" : "登记监护人和孩子各自确认" : "使用者本人确认"}</div>
+                </>}
                 <div class="muted">{p.product ?? "还没选成品"}</div>
                 <div class="muted">{p.currentSegment ? `第 ${p.currentSegment.n} 段 · 第 ${p.currentSegment.week} 周` : "还没开始"}</div>
                 {p.withdrawRequestedAt ? <span class="tag danger">本人撤回了，等删除</span>
@@ -359,8 +381,8 @@ export function FamilyProfilesPage({
                   <button class="btn small primary" onClick={() => onSelectProfile(p.id)} disabled={selectedProfile?.id === p.id}>
                     {selectedProfile?.id === p.id ? "正在看这份" : "切到这份"}
                   </button>
-                  {p.canManage && !p.adultPending && (p.age !== "a06" || p.canPairForChange) && (
-                    <button class="btn small" onClick={() => void openPairModal(p.id)} disabled={busy}>
+                  {p.identityState === "active" && controlsIdentity(p, me.user.id) && !p.adultPending && (p.age !== "a06" || p.canPairForChange) && (
+                    <button class="btn small" onClick={() => void openPairModal(p.id, p.grantId)} disabled={busy}>
                       {p.canPairForChange ? "换版告知 · 本人手机扫码绑定" : "手机扫码绑定"}
                     </button>
                   )}
@@ -369,7 +391,24 @@ export function FamilyProfilesPage({
             ))}
           </div>
 
-          {selectedProfile?.withdrawRequestedAt && selectedProfile.canManage && (
+          {selectedProfile && !active && <section class="card">
+            <p role="status">{suspendedHint(selectedProfile)}</p>
+            <button class="btn" onClick={() => onNavigate?.("docs")}>查阅已保存资料</button>
+            <HistoryPanel key={selectedProfile.id} id={selectedProfile.id} />
+            {profileDetail?.id === selectedProfile.id && <details><summary>查看原档案数据</summary>
+              <pre style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{JSON.stringify(profileDetail.profile, null, 2)}</pre>
+            </details>}
+            {error && <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button>}
+          </section>}
+          {selectedProfile?.canChangeMember && <MemberPanel key={selectedProfile.id + ":" + selectedProfile.version}
+            profile={selectedProfile} onSaved={async () => {
+              setPairModal(null);
+              await onRefreshProfiles();
+              await loadCommon();
+              setNotice("本人账号关系已更新。请通知受影响的账号重新登录，核对告知、配对和课程，并请部署者重新备份。");
+            }} />}
+
+          {selectedProfile?.withdrawRequestedAt && controls && (
             <div class="banner danger" role="status">
               <strong>{selectedProfile.code} {String(selectedProfile.withdrawRequestedAt).slice(0, 10)} 撤回了同意</strong>
               <span>已经停课、停助手，也不再收练习记录。问过本人：确实不用了就删掉；点错了，请{selectedProfile.age === "a13" ? "监护人和本人都重新看完健康信息、各确认一次" : "本人重新看完健康信息、再确认一次"}就恢复（出课之前安全须知也要重新确认）。</span>
@@ -377,25 +416,25 @@ export function FamilyProfilesPage({
             </div>
           )}
 
-          {selectedProfile?.adultPending && <div class="banner info">本人已接收。请在评估与复盘完成成人换版后再绑定手机。若不再使用，可在本页下方撤回并删除。
+          {active && selectedProfile?.adultPending && <div class="banner info">本人已接收。请在评估与复盘完成成人换版后再绑定手机。若不再使用，可在本页下方撤回并删除。
             <button class="btn" onClick={()=>onNavigate?.("assess")}>去换版</button></div>}
-          {selectedProfile && !selectedProfile.adultPending && <ConsentPanel key={selectedProfile.id} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
+          {active && selectedProfile && !selectedProfile.adultPending && <ConsentPanel key={selectedProfile.id + ":" + selectedProfile.grantId} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
 
-          {selectedProfile?.canManage && !selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt && profileDetail?.id === selectedProfile.id &&
+          {active && selectedProfile?.canManage && !selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt && profileDetail?.id === selectedProfile.id &&
             <ScreeningUpdate missing={profileDetail.missingScreening>0} key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
               version={profileDetail.version} screening={profileDetail.profile.screening}
               onSaved={() => { void onRefreshProfiles(); void loadSelected(); }} />}
-          {selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
+          {active && selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
             ["a18", "a40", "a65"].includes(selectedProfile.age ?? "") &&
             <ManagementPanel key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
               senior={selectedProfile.age === "a65"} onSaved={() => {
                 setNotice("已保存。请核对作废的课程，重新发布并同步手机。");
                 void onRefreshProfiles(); void loadSelected();
               }} />}
-          {selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
+          {active && selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
             error ? <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button> : <p>正在加载档案设置…</p>
           )}
-          {selectedProfile && !selectedProfile.adultPending && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
+          {active && selectedProfile && !selectedProfile.adultPending && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
             <div class="two-col">
               <form class="section main" onSubmit={handleSaveEdit}>
                 <h2>{selectedProfile.code} 的设置</h2>
@@ -511,7 +550,7 @@ export function FamilyProfilesPage({
             </div>
           )}
 
-          {selectedProfile?.canManage && (
+          {selectedProfile && controls && (
             <div class="section danger-zone">
               <div class="row-between">
                 <div class="stack" style={{ gap: "4px", flex: "1 1 420px" }}>
@@ -523,35 +562,38 @@ export function FamilyProfilesPage({
             </div>
           )}
 
-          <div class="section">
-            <div class="row-between">
-              <h2>登录和绑定的设备（{devices.length}）</h2>
-              <button class="btn small" onClick={() => void loadCommon()}>刷新</button>
-            </div>
-            <div style={{ overflowX: "auto" }}>
-              <table class="tbl">
-                <thead>
-                  <tr><th>设备</th><th>类型</th><th>能看的档案</th><th>最近用过</th><th><span class="sr-only">操作</span></th></tr>
-                </thead>
-                <tbody>
-                  {devices.map((d) => (
-                    <tr key={d.id}>
-                      <td>{d.deviceName || "没起名的设备"} {d.isCurrent && <span class="tag ok">这台</span>}</td>
-                      <td>{KIND_NAME[d.kind] ?? d.kind}</td>
-                      <td>{d.boundProfileCode ?? "这个账号能看的全部"}</td>
-                      <td class="num">{String(d.lastUsedAt).replace("T", " ").slice(0, 16)}</td>
-                      <td>
-                        {!d.isCurrent && (
-                          <button class="btn small danger" onClick={() => void revokeDevice(d.id)} disabled={busy}>下线</button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
         </>
+      )}
+
+      {!withdrawing && (!showCreate || !profiles.length) && (
+        <div class="section">
+          <div class="row-between">
+            <h2>登录和绑定的设备（{devices.length}）</h2>
+            <button class="btn small" onClick={() => void loadCommon()}>刷新</button>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table class="tbl">
+              <thead>
+                <tr><th>设备</th><th>类型</th><th>能看的档案</th><th>最近用过</th><th><span class="sr-only">操作</span></th></tr>
+              </thead>
+              <tbody>
+                {devices.map((d) => (
+                  <tr key={d.id}>
+                    <td>{d.deviceName || "没起名的设备"} {d.isCurrent && <span class="tag ok">这台</span>}</td>
+                    <td>{KIND_NAME[d.kind] ?? d.kind}</td>
+                    <td>{d.boundProfileCode ?? "这个账号能看的全部"}</td>
+                    <td class="num">{String(d.lastUsedAt).replace("T", " ").slice(0, 16)}</td>
+                    <td>
+                      {!d.isCurrent && (
+                        <button class="btn small danger" onClick={() => void revokeDevice(d.id)} disabled={busy}>下线</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
       {pairModal && (
@@ -562,7 +604,7 @@ export function FamilyProfilesPage({
               <button class="btn small" onClick={() => setPairModal(null)}>关闭</button>
             </div>
             <p class="muted" style={{ margin: 0 }}>
-              绑定码只能用一次，5 分钟内有效。绑定后这台手机只能取「{pairModal.profileCode}」的课程、传回练习记录。
+              绑定码只能用一次，5 分钟内有效。请交给「{pairModal.profileCode}」本人当面扫码。绑定后只能访问这份档案，可按权限确认、跟练和提交记录。
             </p>
             <div class="qr-wrap">
               {(() => {

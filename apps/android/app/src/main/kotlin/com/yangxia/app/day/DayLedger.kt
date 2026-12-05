@@ -4,7 +4,7 @@ import android.os.SystemClock
 import com.yangxia.app.network.MobileTodayResponse
 import com.yangxia.app.network.SessionSyncResponse
 import com.yangxia.app.player.DeliveryEnvelopeDto
-import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.*
 import com.yangxia.app.storage.*
 import java.time.Instant
 import java.time.ZoneId
@@ -16,9 +16,7 @@ internal class DayUnavailable(message: String) : IllegalStateException(message)
 internal const val REFRESH_DAY = "请先联网刷新，核对新版告知和当天规则"
 internal const val OFFLINE_DAY = "暂时离线，只能按本机已知限制练。今天只用这一台，联网同步后再换设备。"
 
-/** 与登录过期后重新绑定用的身份一致。凭据和原始逐答都不进 Room。 */
-internal fun AuthCredentials.owner() =
-    if (sessionKind == "mobile_bound") "bound|$serverUrl|$boundProfileId" else "account|$serverUrl|$username"
+internal fun AuthCredentials.owner(id: String) = ownerOrNull(id) ?: error(VERIFY_IDENTITY)
 
 internal fun DayCache.today() = profileDate(System.currentTimeMillis(), SystemClock.elapsedRealtime())
 
@@ -26,23 +24,35 @@ internal fun DayCache.today() = profileDate(System.currentTimeMillis(), SystemCl
 internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
     private val dao get() = db.dayDao()
 
-    private fun server(owner: String) = owner.substringAfter('|').substringBefore('|')
-
-    suspend fun holdBeforeSwitch() {
+    suspend fun holdBeforeSwitch(keep: List<String>) {
         for (cache in dao.caches()) {
-            if (cache.state.isNotEmpty()) dao.hold(DayHold(cache.owner, cache.profileId,
-                cache.version, cache.timezone, cache.state, cache.restoreGuard))
+            if (cache.profileId in keep || cache.state.isEmpty()) continue
+            val previous = dao.holds(cache.profileId).firstOrNull { it.owner == cache.owner }
+            val guard = if (previous == null) cache.restoreGuard else {
+                val states = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard) +
+                    dayJson.decodeFromString<List<DayState>>(previous.guard) +
+                    dayJson.decodeFromString<DayState>(previous.state)
+                dayJson.encodeToString(states.distinct())
+            }
+            dao.hold(DayHold(cache.owner, cache.profileId, maxOf(cache.version, previous?.version ?: 0),
+                cache.timezone, cache.state, guard))
         }
     }
 
-    suspend fun otherPending(id: String, owner: String) =
-        dao.pendingOwners(id).any { it != owner && server(it) == server(owner) }
+    suspend fun checkPending(id: String, owner: String) {
+        val other = dao.pendingOwners(id).filter { it != owner && sameOrUnknownInstance(it, owner) }
+        if (other.isEmpty()) return
+        val cannotRecover = other.any { !it.startsWith("v1|") || it.substringAfterLast('|') != owner.substringAfterLast('|') }
+        throw DayUnavailable(if (cannotRecover)
+            "旧记录无法核实归属或原授权已变化，已隔离保留。这台手机暂停该档案，重新登录不能恢复。请与档案持有人核对旧设备、实际练习和不适，保留待核限制。当前不支持转交这些记录或自动解除。"
+        else "这份档案有原身份的待传记录。请在这台手机用原账号或原配对方式联网同步，再切回。原身份已不可用时保留记录并暂停，联系档案持有人核对。")
+    }
 
     suspend fun current(id: String, owner: String): DayView {
         val c = dao.cache(id)?.takeIf { it.owner == owner } ?: error(REFRESH_DAY)
         if (c.blocked != null) throw DayUnavailable(c.blocked)
-        val foreign = dao.holds(id).any { it.owner != owner && server(it.owner) == server(owner) }
-        if (foreign || otherPending(id,owner)) throw DayUnavailable("这份档案还有原登录身份需要核对的记录。请回原账号或绑定方式联网同步，核对后再换。")
+        val foreign = dao.holds(id).any { it.owner.startsWith("v1|") && it.owner != owner && sameOrUnknownInstance(it.owner, owner) }
+        if (foreign) throw DayUnavailable("这份档案有待核对的限制，请联网刷新并与档案持有人核对。")
         return rules.view(c, c.today(), dao.list(owner), db.pendingSessionDao().listAll())
     }
 
@@ -59,7 +69,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        val held = dao.holds(id).filter { server(it.owner) == server(owner) }
+        val held = dao.holds(id).filter { sameOrUnknownInstance(it.owner, owner) }
         val rollback = (old != null && old.version > r.profile.version) || held.any { it.version > r.profile.version }
         if (rollback && !canRebase) {
             dao.block(id, REFRESH_DAY)
@@ -111,13 +121,15 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         // 备份恢复后版本号可能已追平甚至超过本机。每次取课和补传回执都逐项核对原限制。
         if (old != null && old.state.isNotEmpty()) guards += dayJson.decodeFromString<DayState>(old.state)
         val release = mutableListOf<String>()
-        if (authoritative) for (hold in dao.holds(id)) {
-            if (server(hold.owner) != server(owner)) continue
+        // 即使请求交叠、版本已追平也须核对旧限制，只有完整刷新才可移除原副本。
+        for (hold in dao.holds(id)) {
+            if (!sameOrUnknownInstance(hold.owner, owner)) continue
             // 未传事实只能由原身份提交。换身份也要核对原编号，保留尚未找回的限制。
-            if (hold.owner != owner && hold.owner in dao.pendingOwners(id)) continue
             guards += dayJson.decodeFromString<List<DayState>>(hold.guard)
             guards += dayJson.decodeFromString<DayState>(hold.state)
-            release += hold.owner
+            // 无法证明来自哪套旧部署。核对后仍保留原限制，防止被首个同编号档案领走。
+            if (authoritative && hold.owner.startsWith("v1|") &&
+                (hold.owner == owner || hold.owner !in dao.pendingOwners(id))) release += hold.owner
         }
         val missing = guards.distinct().filterNot { coversAfterRestore(state,it) }
         dao.store(next.copy(restoreGuard = dayJson.encodeToString(missing)))

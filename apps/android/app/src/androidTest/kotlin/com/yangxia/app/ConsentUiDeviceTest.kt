@@ -238,11 +238,10 @@ class ConsentUiDeviceTest {
     fun 请升级_绑定失效_档案没了() {
         var which by mutableStateOf("upgrade")
         var pending by mutableStateOf(2)
-        var cleared = 0
         safe {
             when (which) {
                 "upgrade" -> UpgradeScreen("2.0", 2, 3, pending, false, null, null, true, { pending = 0 }, {}, {})
-                else -> LostScreen(which, listOf("夏奶"), pending, false, { cleared++; pending = 0 }, {})
+                else -> LostScreen(which, false, {}, {})
             }
         }
         rule.waitForIdle()
@@ -250,26 +249,16 @@ class ConsentUiDeviceTest {
         shot("请升级")
         rule.onNodeWithText("现在传").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("可以放心装新版。").assertExists()
+        rule.onNodeWithText("请覆盖安装，保留本机待核记录。").assertExists()
         pending = 2
         which = "bound"
         rule.waitForIdle()
-        listOf("这台手机的绑定失效了", "不要了，清掉", "扫码重新绑定").forEach { inside(it) }
+        listOf("这台手机的绑定失效了", "扫码重新绑定").forEach { inside(it) }
+        rule.onNodeWithText("不要了，清掉").assertDoesNotExist()
         shot("绑定失效")
-        rule.onNodeWithText("不要了，清掉").performClick()
-        rule.waitForIdle()
-        assertEquals("先再问一句", 0, cleared)
-        rule.onNodeWithText("先留着").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("不要了，清掉").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("清掉").performClick()
-        rule.waitForIdle()
-        assertEquals(1, cleared)
-        rule.onNodeWithText("已经清掉。").assertExists()
         which = "gone"
         rule.waitForIdle()
-        listOf("「夏奶」的档案不在了", "看别的档案").forEach { inside(it) }
+        listOf("档案访问权限已变化", "查看当前可用档案").forEach { inside(it) }
         shot("档案没了")
     }
 
@@ -301,38 +290,4 @@ class ConsentUiDeviceTest {
         rule.onNodeWithText("不想用了").assertDoesNotExist()
     }
 
-    /** 档案从账号里消失：它的档案行、课程、没传的记录、"哪几部分练过""看过哪一版"都清掉，别的档案不动。 */
-    @Test
-    fun 档案没了_本机清干净_别的不动() = runBlocking {
-        val repo = YangXiaRepository(ctx)
-        // 这条要清本机的缓存：手机上登录着、或者有没传的练习记录，就不跑
-        assumeTrue("手机上的应用登录着或有没传的记录，先退出再跑这条", repo.tokenStore.loadCredentials() == null && repo.db.pendingSessionDao().listAll().isEmpty())
-        try {
-            repo.logout()
-            for (id in listOf("keep", "gone")) {
-                repo.db.profileDao().upsert(CachedProfileEntity(id, "代号$id", "a18", "18-39岁-居家版", true, false, null, null, "t"))
-                repo.db.courseDao().upsertAll(listOf(CachedCourseEntity("c-$id", id, "c", "课", 1, 1, "A", false, "h", "{}", null, "active", null, "t")))
-                repo.db.pendingSessionDao().insertIgnore(PendingSessionEntity("k-$id", id, "c-$id", "c", null, "t", "{}", null, null, 0, 1L))
-                repo.prefsStore.markPartDone("c-$id", java.time.LocalDate.now().toString())
-                repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(id, "R1"))
-            }
-            assertEquals(listOf("代号gone"), repo.forgetProfilesExcept(listOf("keep"), dropPending = true))
-            assertEquals(listOf("keep"), repo.db.profileDao().listAll().map { it.profileId })
-            assertTrue(repo.db.courseDao().listByProfile("gone").isEmpty())
-            assertEquals(1, repo.db.courseDao().listByProfile("keep").size)
-            assertEquals(listOf("k-keep"), repo.db.pendingSessionDao().listAll().map { it.idempotencyKey })
-            assertEquals(setOf("c-keep"), repo.prefsStore.donePartsFlow.first().map { it.substringBefore('|') }.toSet())
-            assertEquals(setOf("keep|R1"), repo.prefsStore.seenNoticesFlow.first())
-            // 登录失效：凭据丢掉、没传的留着，重启以后还知道
-            assertEquals(1, repo.db.pendingSessionDao().listAll().size)
-            // 一份都不剩
-            assertEquals(listOf("代号keep"), repo.forgetProfilesExcept(emptyList(), dropPending = true))
-            assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
-        } finally {
-            repo.logout()
-            repo.quickJsProvider.close()
-        }
-        assertEquals("", repo.prefsStore.lostFlow.first())
-        assertEquals(TodayGate.OPEN, ConsentLogic.gate(null))
-    }
 }

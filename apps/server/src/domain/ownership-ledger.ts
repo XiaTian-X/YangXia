@@ -4,7 +4,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, unl
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { AppError, withTransaction } from "../db/lock.ts";
-import { sha256Hex } from "../crypto/tokens.ts";
+import { newId, sha256Hex } from "../crypto/tokens.ts";
 
 function sync(path: string, create = false) {
   const fd = openSync(path, create ? "wx" : "r", 0o600);
@@ -39,13 +39,21 @@ export function verifyOwnership(db: DatabaseSync, dataDir: string, remember = tr
       !!db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin' AND disabled_at IS NULL").get(r.former);
   });
   if (inconsistent || [...marks].some(id => !ids.has(id))) {
-    throw new AppError(409, "OWNERSHIP_HISTORY_MISSING", "这份数据库缺少成年交接记录。请使用交接之后的备份，核对随数据目录保存的交接凭据。");
+    throw new AppError(409, "OWNERSHIP_HISTORY_MISSING", "这份数据库缺少身份升级、成年交接或权限变更记录。请使用升级和变更后的备份，核对随数据目录保存的归属凭据。");
   }
   if (remember) for (const id of ids) if (!marks.has(id)) mark(dataDir, id);
 }
 
 export function withOwnershipReceipt<T>(db: DatabaseSync, dataDir: string, profile: string, former: string, owner: string, change: () => T): T {
-  const id = receipt(profile, former, owner);
+  return recordChange(db, dataDir, receipt(profile, former, owner), profile, former, owner, change);
+}
+
+// 每次撤权单独留随机摘要，换回同一账号也不能用早期快照恢复。摘要不含账号或档案。
+export function withRevocationReceipt<T>(db: DatabaseSync, dataDir: string, change: () => T): T {
+  return recordChange(db, dataDir, sha256Hex(newId()), null, null, null, change);
+}
+
+function recordChange<T>(db: DatabaseSync, dataDir: string, id: string, profile: string | null, former: string | null, owner: string | null, change: () => T): T {
   let written = false;
   try {
     return withTransaction(db, () => {

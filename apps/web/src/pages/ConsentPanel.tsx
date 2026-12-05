@@ -57,7 +57,7 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
     setError(null);
     try {
       await apiRequest(`/api/profiles/${profile.id}/consents`, {
-        method: "POST",
+        method: "POST", grantId: profile.grantId,
         body: { kind: open.kind, by: open.by, scope: open.scope, seenVersion: notice.version, ...(open.needInPerson ? { inPerson: true } : {}) },
       });
       setOpen(null);
@@ -74,7 +74,7 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
   };
 
   if (!status) return error ? <div class="banner danger" role="alert">{error}</div> : null;
-  const lead = profile.age === "a13" ? "监护人和孩子本人各看一遍" : minor ? "监护人看" : profile.isManaged ? "要本人看：本人在场、由管的人代点，或者本人在自己手机上" : "本人自己看、自己确认";
+  const lead = profile.age === "a13" ? "监护人和孩子本人各看一遍" : minor ? "监护人看" : profile.isManaged ? "要本人看：本人在场、亲自确认，或者本人在自己手机上" : "本人自己看、自己确认";
   const line = (i: ConsentItem) =>
     i.status === "齐" ? (i.have ? `${i.have.date} 在${i.have.via === "网页·当面" ? "网页当面" : i.have.via}确认` : "")
       : status.withdrawRequestedAt ? (i.kind === "健康信息" ? `已撤回；${profile.age === "a13" ? "监护人和本人两份都重新确认，就恢复" : "重新看完、确认，就恢复"}` : `已撤回；${i.scope === "菜单" ? "存菜单" : "出课"}之前要重新确认`)
@@ -122,7 +122,7 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
               <>
                 <ConsentReader notice={notice} checked={checked} onChange={(v) => setCheckedVersion(v ? notice.version : "")} disabled={busy} big={profile.age === "a65"}
                   label={open.by === "监护人" ? "我是监护人，看完了，同意" : open.needInPerson ? "本人在场，已经自己看完，同意" : "我看完了，同意"}
-                  hint={open.by === "监护人" ? "记成：监护人 · 网页" : open.needInPerson ? "由我代点。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
+                  hint={open.by === "监护人" ? "记成：监护人 · 网页" : open.needInPerson ? "请本人亲自操作。记成：本人 · 网页当面" : "记成：本人 · 网页"} />
                 <button type="button" class="btn primary big" disabled={busy || !checked} onClick={() => void confirm()}>确认</button>
               </>
             )}

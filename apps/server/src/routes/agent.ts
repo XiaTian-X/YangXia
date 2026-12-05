@@ -9,6 +9,7 @@ import { AGENT_DISCLOSURE, MIN_MODEL_REQUIREMENT, type SkillName } from "../agen
 import { loadAgentLlmConfig } from "../agent/runtime/config.ts";
 import { assertAgentConsent, resolveAgentRuntime, resolvePendingConfirmation, runAgentTurn } from "../agent/service.ts";
 import {
+  assertChatAccess,
   createThread,
   deleteThread,
   getOwnedThread,
@@ -86,8 +87,8 @@ export function registerAgentRoutes(
 
   app.get("/api/agent/threads", (c) => {
     const actor = c.get("actor");
-    const profileId = c.req.query("profileId") || undefined;
-    const rows = listThreads(ctx.getDb(), actor.userId, profileId);
+    const profileId = c.req.query("profileId");
+    const rows = listThreads(ctx.getDb(), actor, profileId);
     return c.json({
       threads: rows.map((r) => ({
         id: r.id,
@@ -105,7 +106,7 @@ export function registerAgentRoutes(
     const body = CreateThreadSchema.parse(await c.req.json());
     const db = ctx.getDb();
     if (body.profileId) {
-      assertProfileAccess(db, actor, body.profileId, "read_basic");
+      assertChatAccess(db, actor, body.profileId);
     }
     const row = createThread(db, {
       userId: actor.userId,
@@ -133,7 +134,7 @@ export function registerAgentRoutes(
   app.get("/api/agent/threads/:id", (c) => {
     const actor = c.get("actor");
     const db = ctx.getDb();
-    const thread = getOwnedThread(db, c.req.param("id"), actor.userId);
+    const thread = getOwnedThread(db, c.req.param("id"), actor);
     const messages = listMessages(db, thread.id, 100);
     const pending = listActivePendingConfirmations(db, thread.id, ctx.now());
     return c.json({
@@ -157,7 +158,7 @@ export function registerAgentRoutes(
 
   app.delete("/api/agent/threads/:id", (c) => {
     const actor = c.get("actor");
-    deleteThread(ctx.getDb(), c.req.param("id"), actor.userId);
+    deleteThread(ctx.getDb(), c.req.param("id"), actor);
     return c.json({ ok: true });
   });
 
@@ -167,7 +168,7 @@ export function registerAgentRoutes(
     const body = SendMessageSchema.parse(await c.req.json());
     // 前置鉴权、档案权限、频控与模型配置校验，防止非法/未配置请求建立空 200 SSE
     const db = ctx.getDb();
-    const thread = getOwnedThread(db, threadId, actor.userId);
+    const thread = getOwnedThread(db, threadId, actor);
     if (thread.profile_id) {
       const meta = assertProfileAccess(db, actor, thread.profile_id, "read_basic");
       if (!isTeenMemberAccount(db, actor) && !canPerformOnProfile(actor, meta, "read_basic")) {

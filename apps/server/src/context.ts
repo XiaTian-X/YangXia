@@ -5,6 +5,7 @@ import { AUTH_LIMIT_POLICY, PAIR_LIMIT_POLICY, RateLimiter } from "./auth/rate-l
 import { atomicStageRestoreSqliteFile } from "./backup/backup.ts";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "./crypto/password.ts";
 import { openServerDatabase } from "./db/open.ts";
+import { revokeRestoredSessions } from "./domain/identity.ts";
 import { verifyOwnership } from "./domain/ownership-ledger.ts";
 import { applyWithdrawals, withdrawalsPath } from "./domain/withdraw.ts";
 import { AppError } from "./db/lock.ts";
@@ -74,6 +75,7 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
           const candidate = opts.onRestoreDb(sqliteBytes, currentDb);
           verifyOwnership(candidate, opts.config.dataDir, false);
           applyWithdrawals(candidate, withdrawalsPath(opts.config.dataDir));
+          revokeRestoredSessions(candidate, now());
           opts.templates.recheckAll(candidate, now());
           verifyOwnership(candidate, opts.config.dataDir);
           currentDb = candidate;
@@ -90,6 +92,7 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
           staged = atomicStageRestoreSqliteFile(opts.config.dbPath, sqliteBytes);
           // 先重放撤回，再按当前规则复核，全部成功才开放取课。
           candidate = openServerDatabase(opts.config,false);
+          revokeRestoredSessions(candidate, now());
           opts.templates.recheckAll(candidate, now());
           verifyOwnership(candidate, opts.config.dataDir);
           staged.commit();

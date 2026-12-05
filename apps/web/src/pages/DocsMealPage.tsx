@@ -93,6 +93,7 @@ function description(d: SavedDoc) {
 }
 
 function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:Navigate}) {
+  const active = profile.identityState === "active";
   const path = `/api/profiles/${profile.id}/documents`;
   const [library,setLibrary] = useState<Library | null>(null);
   const [kind,setKind] = useState<Kind>("plan");
@@ -145,11 +146,13 @@ function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:N
     <div class="row-between">
       <h2 class="h2">{profile.code} 的资料</h2>
       <button class="btn small" disabled={busy} onClick={() => void load()}>刷新资料，保留草稿</button>
-      <button class="btn small" onClick={() => onNavigate("assess")}>去评估与周复盘</button>
+      {active
+        ? <button class="btn small" onClick={() => onNavigate("assess")}>去评估与周复盘</button>
+        : <button class="btn small" onClick={() => onNavigate("profiles")}>返回家庭与档案查阅记录</button>}
     </div>
     {error && <div class="banner danger" role="alert" style={{whiteSpace:"pre-wrap"}}>{error}</div>}
     {notice && <div class="banner ok" role="status">{notice}</div>}
-    <div class={profile.canManage ? "grid-2" : "stack"}>
+    <div class={(profile.canManage && active) ? "grid-2" : "stack"}>
       <section class="card" style={{minWidth:0,overflowWrap:"anywhere"}}>
         <h2 class="h2">已保存资料（只读）</h2>
         <div class="pills" role="group" aria-label="浏览资料">
@@ -164,17 +167,17 @@ function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:N
             </select>
           </label>
           <strong>{description(current)}</strong>
-          {current.currentPlan ? <span class="tag">适用的本周计划单</span> :
+          {active && current.currentPlan ? <span class="tag">适用的本周计划单</span> :
             <p class="muted">{current.readonlyLegacy || current.archivedSegment != null ? "已归档或来自旧版。":"保存时的原文。"}
-              使用前请按当前档案、家庭人数和最新规则核对。历史计划不能直接用来开练。</p>}
+              {active ? "使用前请按当前档案、家庭人数和最新规则核对。历史计划不能直接用来开练。" : "这份档案只供查阅，请勿据此开练。"}</p>}
           <div key={current.id} style={{maxHeight:"520px",overflow:"auto"}}>
             <MarkdownView content={current.contentMd} />
           </div>
         </> : <p class="muted">{library ? `暂无${names[kind]}。` : "资料尚未载入。"}</p>}
-        {kind === "plan" && <button class="btn small" onClick={() => onNavigate("schedule")}>到排课中心查看本周安排</button>}
+        {active && kind === "plan" && <button class="btn small" onClick={() => onNavigate("schedule")}>到排课中心查看本周安排</button>}
       </section>
 
-      {profile.canManage && !profile.withdrawRequestedAt && !profile.adultPending && <form class="card" style={{minWidth:0}} onSubmit={save}>
+      {profile.canManage && active && !profile.withdrawRequestedAt && !profile.adultPending && <form class="card" style={{minWidth:0}} onSubmit={save}>
         <h2 class="h2">{edit === "menu" ? "保存全家一周菜单" : "写月度总结"}（{profile.code}）</h2>
         <div class="pills" role="group" aria-label="新写资料">
           {(["menu","monthly_summary"] as const).map(k => <button type="button" key={k} class="pill" disabled={busy && !!library}

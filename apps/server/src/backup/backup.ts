@@ -24,6 +24,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "../crypto/password.ts";
+import { revokeRestoredSessions } from "../domain/identity.ts";
 import { runMigrations } from "../db/database.ts";
 import { AppError } from "../db/lock.ts";
 
@@ -51,6 +52,7 @@ const REQUIRED_TABLES = [
   "day_clearances",
   "day_conflicts",
   "ownership_receipts",
+  "instance_identity",
   "review_versions",
 ] as const;
 
@@ -305,6 +307,8 @@ export async function decryptAndVerifyBackup(
       checkTables(checkDb);
       checkDb.exec("PRAGMA secure_delete = ON;");
       checkDb.prepare("DELETE FROM app_settings WHERE is_secret = 1").run();
+      // 在候选库改名之前撤销，避免切库后断电又开放备份中的旧凭据。
+      revokeRestoredSessions(checkDb, new Date());
       checkDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     } finally {
       checkDb.close();

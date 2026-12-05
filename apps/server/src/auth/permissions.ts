@@ -59,34 +59,25 @@ export function isTeenMemberAccount(db: DatabaseSync, actor: AuthActor): boolean
   return !!row;
 }
 
+export const minorAge = (age: string | null) => age === "a06" || age === "a13";
+export const pausedIdentity = (p: ProfileRowMeta) => !!p.identity_state && p.identity_state !== "active";
+export const manages = (actor: AuthActor, p: ProfileRowMeta) => actor.sessionKind !== "mobile_bound" &&
+  (actor.userId === p.owner_user_id || (p.is_managed === 1 && actor.role === "admin"));
+
+/** 监护人的身份只来自未成年档案的持有人。发码、换版、当面办理和最终删除单独检查。 */
+export function assertGuardianIfMinor(actor: AuthActor, p: ProfileRowMeta) {
+  if (minorAge(p.age) && (actor.userId !== p.owner_user_id || actor.sessionKind === "mobile_bound")) {
+    throw new AppError(403, "GUARDIAN_ONLY", "未成年档案的这项操作须由登记监护人办理");
+  }
+}
+
 export function canPerformOnProfile(actor: AuthActor, profile: ProfileRowMeta, action: ProfileAction): boolean {
-  // 扫码绑定设备：仅限绑定档案 + 仅限基础读/提交记录/改播放偏好
-  if (actor.sessionKind === "mobile_bound") {
-    if (actor.boundProfileId !== profile.id) return false;
-    return action === "read_basic" || action === "submit_session" || action === "edit_playback";
-  }
-
-  // 独立成年人档案（is_managed = 0）：严格隔离，仅 owner 本人可访问（管理员亦不可越权查看）
-  if (profile.is_managed === 0) {
-    return profile.owner_user_id === actor.userId;
-  }
-
-  // 代管子档案（is_managed = 1）：
-  // 管理者（档案 owner 或管理员）具备全部管理与读取权限
-  if (profile.owner_user_id === actor.userId || actor.role === "admin") {
-    return true;
-  }
-
-  // 关联到该代管档案的成员账号（13–17 岁严格白名单 / 65+ 或其他代管成员）
-  if (profile.member_user_id === actor.userId) {
-    if (profile.age === "a13") {
-      // 13–17 岁严格白名单：仅允许只读本人课程/计划单/模板、交练习记录、调允许范围 playback
-      return action === "read_basic" || action === "submit_session" || action === "edit_playback";
-    }
-    return action === "read_basic" || action === "submit_session" || action === "edit_playback";
-  }
-
-  return false;
+  if (pausedIdentity(profile)) return actor.sessionKind === "web" && manages(actor, profile) &&
+    (action === "read_basic" || action === "read_detail");
+  if (manages(actor, profile)) return true;
+  const linked = actor.sessionKind === "mobile_bound" ? actor.boundProfileId === profile.id :
+    profile.is_managed === 1 && profile.member_user_id === actor.userId;
+  return linked && (action === "read_basic" || action === "submit_session" || action === "edit_playback");
 }
 
 export function assertProfileAccess(
@@ -114,15 +105,14 @@ export function listAccessibleProfiles(db: DatabaseSync, actor: AuthActor): Prof
   if (actor.sessionKind === "mobile_bound") {
     if (!actor.boundProfileId) return [];
     const row = db.prepare("SELECT * FROM profiles WHERE id = ?").get(actor.boundProfileId) as ProfileRowMeta | undefined;
-    return row ? [row] : [];
+    return row && canPerformOnProfile(actor, row, "read_basic") ? [row] : [];
   }
   if (actor.role === "admin") {
     // 管理员可见：自己拥有的档案 + 所有代管档案；严禁列出其他独立成年人档案
-    return db
-      .prepare("SELECT * FROM profiles WHERE owner_user_id = ? OR is_managed = 1 ORDER BY created_at ASC")
-      .all(actor.userId) as unknown as ProfileRowMeta[];
+    return (db.prepare("SELECT * FROM profiles WHERE owner_user_id = ? OR is_managed = 1 ORDER BY created_at ASC")
+      .all(actor.userId) as unknown as ProfileRowMeta[]).filter(p => canPerformOnProfile(actor, p, "read_basic"));
   }
-  return db
+  return (db
     .prepare("SELECT * FROM profiles WHERE owner_user_id = ? OR member_user_id = ? ORDER BY created_at ASC")
-    .all(actor.userId, actor.userId) as unknown as ProfileRowMeta[];
+    .all(actor.userId, actor.userId) as unknown as ProfileRowMeta[]).filter(p => canPerformOnProfile(actor, p, "read_basic"));
 }

@@ -18,3 +18,11 @@ export function requireClientVersion(c: Context, offlineUpload = false): void {
   }
   throw new AppError(426, "UPGRADE_REQUIRED", "这个版本的养夏太旧了：请装新版再练（没上传的练习记录照常会传）", { minAndroidVersionCode: MIN_ANDROID_VERSION_CODE });
 }
+
+// 旧版把缩小的名单当成删除本地待传的依据。升级前不能下发新名单或课程。
+// 保留原会话，升级后可核对身份。旧会话的补传另按档案授权校验。
+export function requireIdentityClient(c: Context) {
+  requireClientVersion(c);
+  if (c.req.header("x-yangxia-identity") !== "1")
+    throw new AppError(426, "UPGRADE_REQUIRED", "请先原位升级到支持账号与档案核对的养夏。请勿清除待传记录。");
+}

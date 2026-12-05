@@ -1,5 +1,7 @@
 package com.yangxia.app.network
 
+import com.yangxia.app.security.MobileIdentity
+
 import com.yangxia.app.BuildConfig
 import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.consent.MobileConsentResponse
@@ -77,7 +79,14 @@ data class SetupStatusResponse(
 )
 
 @Serializable
+data class MobileSession(val kind: String, val boundProfileId: String? = null)
+
+@Serializable
+data class IdentityResponse(val mobileIdentity: MobileIdentity, val session: MobileSession)
+
+@Serializable
 data class LoginResponse(
+    val mobileIdentity: MobileIdentity,
     val ok: Boolean = false,
     val token: String = "",
     val sessionId: String = "",
@@ -86,6 +95,7 @@ data class LoginResponse(
 
 @Serializable
 data class PairResponse(
+    val mobileIdentity: MobileIdentity,
     val ok: Boolean = false,
     val token: String = "",
     val sessionId: String = "",
@@ -130,6 +140,8 @@ data class MobileInvalidatedCourseDto(
 
 @Serializable
 data class MobileTodayProfileDto(
+    val grantId: String = "",
+    val grantChanged: Boolean = true,
     val id: String = "",
     val code: String = "",
     val age: String = "",
@@ -174,6 +186,8 @@ data class MobileTodayResponse(
 
 @Serializable
 data class MobileProfileListItem(
+    val grantId: String,
+    val grantChanged: Boolean,
     val id: String,
     val code: String,
     val age: String,
@@ -223,7 +237,7 @@ class YangXiaApiClient(
     private val allowTailscale: () -> Boolean,
     private val versionCode: Int = BuildConfig.VERSION_CODE,
     /** 带着令牌的请求收到登录失效（哪个接口都一样）：不靠每个调用的地方记得处理。 */
-    private val onAuthLost: (token: String) -> Unit = {},
+    private val onAuthLost: suspend (serverUrl: String, token: String) -> Unit = { _, _ -> },
     private val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -276,10 +290,13 @@ class YangXiaApiClient(
         method: String = "GET",
         token: String? = null,
         bodyJson: String? = null,
+        grant: String? = null,
     ): String = withContext(Dispatchers.IO) {
         val url = buildUrl(serverUrl, pathSegments, query)
         // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
         val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "4")
+            .header("X-YangXia-Identity", "1")
+        if (grant != null) reqBuilder.header("X-YangXia-Grant", grant)
         if (!token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
         }
@@ -304,7 +321,7 @@ class YangXiaApiClient(
                     details = obj["details"] as? JsonObject
                 }
                 val err = ApiHttpException(resp.code, code, message, details)
-                if (err.isAuthLost && !token.isNullOrBlank()) onAuthLost(token)
+                if (err.isAuthLost && !token.isNullOrBlank()) onAuthLost(serverUrl, token)
                 throw err
             }
             raw
@@ -340,6 +357,9 @@ class YangXiaApiClient(
         val raw = executeJson(serverUrl, listOf("api", "auth", "pair"), method = "POST", bodyJson = body)
         return json.decodeFromString(PairResponse.serializer(), raw)
     }
+
+    suspend fun identity(serverUrl: String, token: String): IdentityResponse =
+        json.decodeFromString(IdentityResponse.serializer(), executeJson(serverUrl, listOf("api", "auth", "me"), token = token))
 
     suspend fun refreshToken(serverUrl: String, token: String) {
         executeJson(serverUrl, listOf("api", "auth", "refresh"), method = "POST", token = token)
@@ -436,13 +456,13 @@ class YangXiaApiClient(
         return json.decodeFromString(MotionsBatchResponse.serializer(), raw)
     }
 
-    suspend fun syncDay(serverUrl: String, token: String, profileId: String, event: JsonObject, offline: Boolean): SessionSyncResponse {
+    suspend fun syncDay(serverUrl: String, token: String, profileId: String, event: JsonObject, offline: Boolean, grant: String): SessionSyncResponse {
         val body = buildJsonObject {
             put("profileId", profileId)
             put("event", event)
             if (offline) put("offline", true)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "mobile", "day-events"), method = "POST", token = token, bodyJson = body)
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "day-events"), method = "POST", token = token, bodyJson = body, grant = grant)
         return json.decodeFromString(SessionSyncResponse.serializer(), raw)
     }
 
@@ -456,6 +476,7 @@ class YangXiaApiClient(
         sessionJson: String,
         startEventId: String? = null,
         completed: Boolean? = null,
+        grant: String,
     ): SessionSyncResponse {
         val sessionEl = json.parseToJsonElement(sessionJson)
         val body = buildJsonObject {
@@ -469,7 +490,7 @@ class YangXiaApiClient(
             }
             put("session", sessionEl)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "mobile", "sessions"), method = "POST", token = token, bodyJson = body)
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "sessions"), method = "POST", token = token, bodyJson = body, grant = grant)
         return json.decodeFromString(SessionSyncResponse.serializer(), raw)
     }
 

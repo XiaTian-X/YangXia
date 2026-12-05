@@ -30,7 +30,7 @@ import type { AuthActor } from "../auth/permissions.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
-import { assertLinkableMember } from "../domain/consent-ops.ts";
+import { assertInitialMembership } from "../domain/membership.ts";
 import { AppError, withTransaction } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { DEFAULT_ZIP_LIMITS, extractZipStrict, type ZipEntry } from "./zip.ts";
@@ -41,6 +41,7 @@ export interface ImportV1Options {
   timezone?: string;
   isManaged?: boolean;
   memberUserId?: string | null;
+  memberVerified?: boolean;
   codeOverride?: string;
   now?: Date;
 }
@@ -361,8 +362,6 @@ export function importV1Entries(
   }
 
   return withTransaction(db, () => {
-    if (opts.memberUserId) assertLinkableMember(db, actor, actor.userId, opts.memberUserId);
-
     const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(profile.code);
     if (dup) {
       throw new AppError(409, "PROFILE_CODE_CONFLICT", "该档案代号不可用，请更换其他代号");
@@ -370,6 +369,7 @@ export function importV1Entries(
 
     const profileId = newId();
     const nowIso = now.toISOString();
+    assertInitialMembership(db, actor, profile.age, opts);
     db.prepare(
       `INSERT INTO profiles
         (id, code, owner_user_id, is_managed, member_user_id, timezone, profile_json, version, has_conflict, updated_at, created_at)

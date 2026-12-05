@@ -11,12 +11,14 @@ import { ReviewPanel } from "./ReviewPanel.tsx";
 export function AssessReviewPage({
   profile,
   isAdmin,
+  canChangePlan,
   onRefreshProfiles,
   onOpenPlan,
   onNavigate,
 }: {
   profile: ProfileSummary | null;
   isAdmin: boolean;
+  canChangePlan: boolean;
   onRefreshProfiles: () => void;
   /** 看这一周的计划单（在排课中心）。 */
   onOpenPlan?: () => void;
@@ -99,7 +101,7 @@ export function AssessReviewPage({
       {onNavigate && <ConsentHint profile={profile} onNavigate={onNavigate} />}
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
-      {!profile.withdrawRequestedAt && <ChangePlanPanel key={profile.id + ":" + nsKey + ":" + openKey} id={profile.id} onSaved={(preliminary) => {
+      {canChangePlan && !profile.withdrawRequestedAt && <ChangePlanPanel key={profile.id + ":" + nsKey + ":" + openKey} id={profile.id} onSaved={(preliminary) => {
         setNotice(preliminary ? "已补跨段评估。这一轮结束时再换版。" : "已换成新的起始期成品。请重新排课并同步手机。"); setNsKey(k=>k+1); opened();
       }} />}
       <NextSegmentCard key={profile.id} profile={profile} refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); setShowDoneReview(false); }}

@@ -1,4 +1,5 @@
 // 宿主机运维命令行（npm run server:cli -- <子命令>）：
+// - identity-review <用户名>  停服后由各方核对旧关联和重复本人档案
 // - admin-step-down <原管理员> <接任管理员>  核对接任账号后交出管理权限（请先停服务）
 // - reset-password <username> <new-password>  管理员/成员离线重置密码并吊销全部会话
 // - backup-export <输出.yxbackup> <备份口令>   导出换机可用加密备份
@@ -7,16 +8,49 @@ import { checkSize } from "./backup/limits.ts";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { decryptAndVerifyBackup, exportEncryptedBackup, atomicStageRestoreSqliteFile } from "./backup/backup.ts";
 import { createInterface } from "node:readline/promises";
+import { reviewCandidates, resolveDuplicate } from "./domain/identity-review.ts";
+import { TemplatesManager } from "./templates/manager.ts";
 import { stepDownAdmin } from "./domain/admin-handover.ts";
 import { loadConfig } from "./config.ts";
 import { hashPassword, validatePassword } from "./crypto/password.ts";
 import { writeAuditLog } from "./db/audit.ts";
 import { openServerDatabase } from "./db/open.ts";
-import { withTransaction } from "./db/lock.ts";
+import { verifyOwnership, withRevocationReceipt } from "./domain/ownership-ledger.ts";
+import { resetCredentials, revokeRestoredSessions } from "./domain/identity.ts";
 
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
   const config = loadConfig();
+
+  if (cmd === "identity-review") {
+    if (args.length !== 1 || !process.stdin.isTTY)
+      throw Error("请停服后在终端运行 npm run server:cli -- identity-review <用户名>");
+    const db = openServerDatabase(config);
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const seen = reviewCandidates(db, args[0]);
+      console.log("请持有人（未成年人须登记监护人）和本人逐档当面核对。无法判断请取消。原设备、本人确认、课程和档案对话失效。");
+      console.log("错绑的代管档只解除关联。同人的只保留一份当前，其余只读。当前档只保留合格的本人关联，不合格的继续暂停，须由管理者在网页换绑或解除。");
+      const mistaken: string[] = [];
+      for (const p of seen) {
+        console.log(JSON.stringify(p.code));
+        if (!p.is_managed) continue;
+        const answer = await rl.question("请确认此档案与该账号的关系，输入「同人」或「错绑」：");
+        if (answer === "错绑") mistaken.push(p.code);
+        else if (answer !== "同人") throw Error("已取消");
+      }
+      const code = mistaken.length === seen.length ? null : await rl.question("请本人输入同人档案中唯一保留使用的代号：");
+      if (await rl.question("已核实归属、同步旧设备并逐档核对限制，保留档完整承接限制，遗留待答须由本人补答。属实请输入用户名确认：") !== args[0])
+        throw Error("已取消");
+      const templates = await TemplatesManager.create(config.templatesDir);
+      resolveDuplicate(db, config.dataDir, templates.current(), args[0], seen, code, new Date(), mistaken);
+      console.log("核对完成。请保管最新备份和库外凭据，重新启动服务，由本人重新阅读并确认告知。");
+    } finally {
+      rl.close();
+      db.close();
+    }
+    return;
+  }
 
   if (cmd === "admin-step-down") {
     if (args.length !== 2 || !process.stdin.isTTY)
@@ -30,7 +64,7 @@ async function main() {
       rl.close();
     }
     const db = openServerDatabase(config);
-    try { stepDownAdmin(db,from,to) } finally { db.close() }
+    try { stepDownAdmin(db,from,to,new Date(),config.dataDir) } finally { db.close() }
     console.log("已撤销管理员权限。请重新启动服务，档案交接由双方分别完成。");
     return;
   }
@@ -57,21 +91,17 @@ async function main() {
       }
       const hash = await hashPassword(password);
       const now = new Date();
-      withTransaction(db, () => {
-        db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hash, user.id);
-        db.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").run(
-          now.toISOString(),
-          user.id,
-        );
+      withRevocationReceipt(db, config.dataDir, () => {
+        resetCredentials(db, user.id, hash, now);
         writeAuditLog(db, {
           actorUserId: user.id,
           action: "cli.password_reset",
-          fields: ["users.password_hash", "auth_sessions.revoked_at"],
+          fields: ["users.password_hash", "auth_sessions.revoked_at", "pairing_codes"],
           ruleOrReason: "host_cli_reset",
           now,
         });
       });
-      console.log(`已重置「${user.username}」的密码，并吊销全部既有登录会话。`);
+      console.log(`已重置「${user.username}」的密码，并吊销全部既有登录会话和未用配对码。`);
     } finally {
       db.close();
     }
@@ -107,7 +137,11 @@ async function main() {
     // 兼顾原归属和撤回。校验未通过时仍保留原库。
     const staged = atomicStageRestoreSqliteFile(config.dbPath, sqliteBytes);
     try {
-      openServerDatabase(config).close();
+      const db = openServerDatabase(config, false);
+      try {
+        revokeRestoredSessions(db, new Date());
+        verifyOwnership(db, config.dataDir);
+      } finally { db.close(); }
       staged.commit();
     } catch (error) {
       staged.rollback();
@@ -117,7 +151,7 @@ async function main() {
     return;
   }
 
-  console.error("可用命令：admin-step-down | reset-password | backup-export | backup-restore");
+  console.error("可用命令：identity-review | admin-step-down | reset-password | backup-export | backup-restore");
   process.exit(2);
 }
 

@@ -497,7 +497,7 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
       csrf: true,
       origin: "http://localhost",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ directoryPath: "old-profile" }),
+      body: JSON.stringify({ directoryPath: "old-profile", isManaged: true }),
     });
     expect(dirRes.status).toBe(201);
   });

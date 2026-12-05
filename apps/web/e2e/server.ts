@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { fixtureTemplateDir } from "../../server/test/fixture-templates.ts";
+import { DECLARATION } from "@yangxia/course-core";
 import { templatesDir } from "@yangxia/course-core/node";
 import type { AgentEvent, AgentRuntime } from "../../server/src/agent/runtime/interface.ts";
 import { createApp } from "../../server/src/app.ts";
@@ -78,6 +79,15 @@ export async function startLiveTestServer() {
     /** 拨服务端的时钟（周复盘要在这一周结束以后做）。 */
     setNow(d: Date) {
       clock = d;
+    },
+    // 模拟已核对后只读的旧档。服务端迁移另有整库测试，这里只验证查看入口。
+    retainHistory(id: string) {
+      const db = ctx.getDb();
+      db.prepare("UPDATE profiles SET identity_state='history' WHERE id=?").run(id);
+      for (const kind of ["menu", "monthly_summary"]) {
+        db.prepare(`INSERT INTO documents(id,profile_id,doc_type,title,legacy_path,content_md,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?)`).run(kind, id, kind, "旧资料", kind, DECLARATION + "\n\n旧稿 " + kind, clock.toISOString(), clock.toISOString());
+      }
     },
     // 只供测试构造升级前缺少新增筛查题的合成档案。
     beforeScreeningUpgrade(id: string) {

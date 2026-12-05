@@ -530,7 +530,7 @@ class TrainingUiDeviceTest {
                 assertEquals(null, p!!.trainingAttempt)
                 assertFalse(p.trainingAfterMax)
             }
-            assertEquals(4, room.openHelper.readableDatabase.version)
+            assertEquals(5, room.openHelper.readableDatabase.version)
         } finally {
             room.close()
             appContext.deleteDatabase(name)

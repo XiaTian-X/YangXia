@@ -1,3 +1,4 @@
+import { api } from "./api.ts";
 // 阶段 9（9e）：新手培训期在网页上走一遍（设计稿"养夏 · 培训期与开下一段设计"）：
 // 第 1 周是培训期 → 没做掌握评估推不了第 2 周 → 掌握评估没掌握只能重来（侧栏列每一遍）→ 第 3 遍还没掌握照 afterMax 进第 2 周、不能再练第 4 遍、写建议找谁
 // → 第 3 周保留讲解、估算超过上限的那天拆成几部分 → 一次发布、整天一起作废；全程 0 外部请求。
@@ -10,20 +11,6 @@ type Obj = Record<string, any>;
 const PASS = "AdminPass123!";
 const CLI = /npm run|档案\.json|course (export|assess|plan)|\{\}/;
 const day = (n: number) => new Date(Date.UTC(2026, 10, 2 + n)).toISOString().slice(0, 10);
-
-async function api<T = any>(page: Page, path: string, body?: unknown): Promise<T> {
-  return page.evaluate(async ([p, b]) => {
-    const r = await fetch(p as string, {
-      method: b === undefined ? "GET" : "POST",
-      headers: { "Content-Type": "application/json", "X-YangXia-CSRF": "1" },
-      body: b === undefined ? undefined : JSON.stringify(b),
-      credentials: "include",
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(`${p}: ${JSON.stringify(j)}`);
-    return j;
-  }, [path, body] as const) as Promise<T>;
-}
 
 function fill(form: { sections: { fields: any[] }[] }, values: Obj): Obj {
   const out = { ...values };

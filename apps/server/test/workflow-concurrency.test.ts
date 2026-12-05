@@ -457,6 +457,7 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
         origin: "http://localhost",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          isManaged: true,
           profile: makeA18HomeProfile(manifest, "重载甲"),
           initialAssessment: {
             schema: ASSESS_FORMAT,

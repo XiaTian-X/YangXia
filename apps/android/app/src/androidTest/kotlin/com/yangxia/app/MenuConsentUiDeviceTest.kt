@@ -104,7 +104,7 @@ class MenuConsentUiDeviceTest {
             server = srv
             fun posts() = srv.log.filter { it.path == "/api/mobile/consents" && it.method == "POST" }
                 .map { Json.parseToJsonElement(it.body) }
-            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test"))
+            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test").verified(id))
             repo.prefsStore.setActiveProfileId(id)
             val seen = setOf(ConsentLogic.seenKey(id, "训练旧版"))
             repo.prefsStore.markNoticeSeen(seen.single())
@@ -182,7 +182,7 @@ class MenuConsentUiDeviceTest {
             }
         } finally {
             try {
-                if (ready) repo.logout()
+                if (ready) repo.clearFixture()
             } finally {
                 server?.close()
                 repo.quickJsProvider.close()
@@ -224,7 +224,7 @@ class MenuConsentUiDeviceTest {
                 }
             }
             server = srv
-            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test"))
+            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test").verified(id))
             repo.prefsStore.setActiveProfileId(id)
             val seen = ConsentLogic.seenKey(id, "训练旧版")
             repo.prefsStore.markNoticeSeen(seen)
@@ -249,7 +249,7 @@ class MenuConsentUiDeviceTest {
             }
         } finally {
             try {
-                if (ready) repo.logout()
+                if (ready) repo.clearFixture()
             } finally {
                 server?.close()
                 repo.quickJsProvider.close()

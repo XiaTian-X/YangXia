@@ -1,3 +1,4 @@
+import { requireLiveSession } from "../auth/middleware.ts";
 // 模板只读接口（正文、图解 SVG 强制 CSP sandbox）与管理员原子热重载。
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
@@ -74,7 +75,11 @@ export function registerTemplateRoutes(
     if (actor.role !== "admin") {
       throw new AppError(403, "ADMIN_ONLY", "仅管理员可重载模板");
     }
-    const result = await ctx.templates.reload(() => ctx.getDb(), actor, ctx.now());
+    const result = await ctx.templates.reload(() => {
+      const db = ctx.getDb();
+      requireLiveSession(db, actor, ctx.now());
+      return db;
+    }, actor, ctx.now());
     return c.json({ ok: true, ...result });
   });
 }

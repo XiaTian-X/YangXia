@@ -1,17 +1,17 @@
 // 健康检查、首次初始化、账密登录、扫码绑定兑换、滑动续期、设备吊销与管理员用户管理。
 import type { AuthMeResponse, SetupStatusResponse } from "../api/contracts.ts";
 import { Hono, type Context } from "hono";
-import { getCookie } from "hono/cookie";
+import { mobileIdentity, resetCredentials } from "../domain/identity.ts";
+import { withRevocationReceipt } from "../domain/ownership-ledger.ts";
 import { z } from "zod";
 import {
-  clearSessionCookie,
+  requireLiveSession,
   createSession,
   getClientIp,
   refreshSession,
-  SESSION_COOKIE,
   setSessionCookie,
 } from "../auth/middleware.ts";
-import { requireClientVersion } from "../auth/client-version.ts";
+import { requireIdentityClient } from "../auth/client-version.ts";
 import { isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
 import type { ServerContext } from "../context.ts";
 import { hashPassword, validatePassword, verifyPassword } from "../crypto/password.ts";
@@ -146,7 +146,7 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
     }
 
     const body = LoginSchema.parse(await c.req.json());
-    if (body.kind === "mobile_account") requireClientVersion(c);
+    if (body.kind === "mobile_account") requireIdentityClient(c);
     const userKey = `user:${body.username.toLowerCase()}`;
     const userWait = ctx.authLimiter.check(userKey, nowMs);
     if (userWait !== null) {
@@ -200,6 +200,7 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
     return c.json({
       ok: true,
       token: sess.token,
+      mobileIdentity: mobileIdentity(db, user.id),
       user: { id: user.id, username: user.username, role: user.role },
       sessionId: sess.sessionId,
       expiresAt: sess.expiresAt,
@@ -209,7 +210,7 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
 
   app.post("/api/auth/pair", async (c) => {
     requireJsonContentType(c);
-    requireClientVersion(c);
+    requireIdentityClient(c);
     const now = ctx.now();
     const nowMs = now.getTime();
     const ip = getClientIp(c, ctx.config);
@@ -235,7 +236,9 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
           `SELECT pc.*, p.code AS profile_code
            FROM pairing_codes pc
            JOIN profiles p ON p.id = pc.profile_id
-           WHERE pc.code_hash = ?`,
+           JOIN users u ON u.id=pc.created_by AND u.disabled_at IS NULL
+           WHERE pc.code_hash = ? AND p.identity_state='active' AND p.adult_pending=0
+             AND (p.owner_user_id=u.id OR (p.is_managed=1 AND u.role='admin' AND p.age NOT IN ('a06','a13')))`,
         )
         .get(codeHash) as
         | {
@@ -278,6 +281,7 @@ export function registerPublicAuthRoutes(app: Hono, ctx: ServerContext): void {
         sessionId: sess.sessionId,
         profileId: row.profile_id,
         profileCode: row.profile_code,
+        mobileIdentity: mobileIdentity(db, row.profile_id),
         expiresAt: sess.expiresAt,
         absoluteExpiresAt: sess.absoluteExpiresAt,
       };
@@ -302,6 +306,7 @@ export function registerProtectedAuthRoutes(
         kind: actor.sessionKind,
         boundProfileId: actor.boundProfileId,
       },
+      ...(actor.sessionKind !== "web" ? { mobileIdentity: mobileIdentity(db, actor.boundProfileId ?? actor.userId) } : {}),
       isTeen: actor.sessionKind !== "mobile_bound" && isTeenMemberAccount(db, actor),
     } satisfies AuthMeResponse);
   });
@@ -311,14 +316,7 @@ export function registerProtectedAuthRoutes(
     const db = ctx.getDb();
     const now = ctx.now();
     const res = refreshSession(db, actor.sessionId, now);
-    // Web Cookie 会话滑动续期时同步重发 Set-Cookie，避免浏览器 7 天后丢弃 Cookie
-    if (actor.viaCookie) {
-      const rawToken = getCookie(c, SESSION_COOKIE);
-      if (rawToken) {
-        const maxAgeSec = Math.max(1, Math.floor((Date.parse(res.expiresAt) - now.getTime()) / 1000));
-        setSessionCookie(c, rawToken, ctx.config, maxAgeSec);
-      }
-    }
+    // 不重发或清除 Cookie，防止迟到的响应覆盖另一个标签页的新登录。
     return c.json({ ok: true, ...res });
   });
 
@@ -326,7 +324,6 @@ export function registerProtectedAuthRoutes(
     const actor = c.get("actor");
     const db = ctx.getDb();
     db.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE id = ?").run(ctx.now().toISOString(), actor.sessionId);
-    if (actor.viaCookie) clearSessionCookie(c, ctx.config);
     return c.json({ ok: true });
   });
 
@@ -441,6 +438,7 @@ export function registerProtectedAuthRoutes(
     const db = ctx.getDb();
     const now = ctx.now();
 
+    requireLiveSession(db, actor, now);
     const user = withTransaction(db, () => {
       const dup = db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(body.username);
       if (dup) throw new AppError(409, "USERNAME_EXISTS", "用户名已存在");
@@ -478,20 +476,14 @@ export function registerProtectedAuthRoutes(
     const db = ctx.getDb();
     const now = ctx.now();
 
-    withTransaction(db, () => {
-      const target = db.prepare("SELECT id FROM users WHERE id = ?").get(targetId);
-      if (!target) throw new AppError(404, "USER_NOT_FOUND", "找不到对应账号");
-      db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, targetId);
-      // 重置密码后立即吊销该账号全部已有会话
-      db.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").run(
-        now.toISOString(),
-        targetId,
-      );
+    withRevocationReceipt(db, ctx.config.dataDir, () => {
+      requireLiveSession(db, actor, now);
+      resetCredentials(db, targetId, passwordHash, now);
       writeAuditLog(db, {
         actorUserId: actor.userId,
         actorSessionId: actor.sessionId,
         action: "admin.password_reset",
-        fields: ["users.password_hash", "auth_sessions.revoked_at"],
+        fields: ["users.password_hash", "auth_sessions.revoked_at", "pairing_codes"],
         ruleOrReason: "admin_reset",
         now,
       });

@@ -1,6 +1,6 @@
 // 撤回并删除（S1c 设计稿）：说清楚删什么、删不到什么，输代号才能点。
 import { useEffect, useState } from "preact/hooks";
-import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
+import { notifyOtherTabs, ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import type { ProfileSummary } from "../types.ts";
 
 interface WithdrawPreview { dayRecords: number; scopeHash: string; devices: number; memberUsername: string | null; memberDeleted: boolean; backupKeep: string }
@@ -33,6 +33,7 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
     setError(null);
     try {
       const r = await apiRequest<{ deletedMember: boolean; scrubbed: boolean }>(`/api/profiles/${profile.id}/withdraw`, { method: "POST", body: { code: typed.trim(), scopeHash: pre.scopeHash } });
+      notifyOtherTabs();
       await onDone(`已经删除「${profile.code}」。${r.deletedMember && pre?.memberUsername ? `成员账号 ${pre.memberUsername} 一起删了；` : ""}绑定的手机已经失效。自动备份里的到期清掉，导出过的备份文件请自己删。${r.scrubbed ? "" : "服务器上删过的内容还没擦干净（磁盘空间不够，或者数据库被占用）：重启服务会再擦。"}`);
     } catch (e) {
       // 上一次其实删了、回应没收到：按已经删了处理

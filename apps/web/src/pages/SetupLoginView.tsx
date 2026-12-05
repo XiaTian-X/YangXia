@@ -1,11 +1,13 @@
 import { useState } from "preact/hooks";
-import { apiRequest, formatApiError } from "../lib/api.ts";
+import { bindSession, apiRequest, formatApiError } from "../lib/api.ts";
 import { DECLARATION_TEXT } from "../types.ts";
 
 export function SetupLoginView({
+  notice,
   initialized,
   onSuccess,
 }: {
+  notice: string;
   initialized: boolean;
   onSuccess: () => void;
 }) {
@@ -25,17 +27,11 @@ export function SetupLoginView({
     }
     setBusy(true);
     try {
-      if (!initialized) {
-        await apiRequest("/api/setup/init", {
-          method: "POST",
-          body: { username: username.trim(), password, setupCode: setupCode.trim() },
-        });
-      } else {
-        await apiRequest("/api/auth/login", {
-          method: "POST",
-          body: { username: username.trim(), password, kind: "web" },
-        });
-      }
+      const result = await apiRequest<{sessionId: string}>(initialized ? "/api/auth/login" : "/api/setup/init", {
+        method: "POST",
+        body: { username: username.trim(), password, ...(initialized ? { kind: "web" } : { setupCode: setupCode.trim() }) },
+      });
+      bindSession(result.sessionId);
       onSuccess();
     } catch (err) {
       setError(formatApiError(err));
@@ -52,11 +48,12 @@ export function SetupLoginView({
           <h1 class="h1">{initialized ? "登录家庭排课台" : "首次初始化管理员"}</h1>
           <p class="muted" style={{ margin: 0 }}>
             {initialized
-              ? "输入家庭成员或管理员账号登录。个人健康数据仅保存在你的自有服务端。"
+              ? "输入家庭成员或管理员账号登录。请核对当前账号和档案。"
               : "欢迎使用养夏自托管版。请先创建管理员账号（密码至少 8 位且包含字母与数字）。"}
           </p>
         </div>
 
+        {notice && <p role="status">{notice}</p>}
         <div class="banner info">{DECLARATION_TEXT}</div>
 
         {error && (

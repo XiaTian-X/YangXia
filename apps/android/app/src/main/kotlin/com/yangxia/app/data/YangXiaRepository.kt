@@ -3,7 +3,7 @@ package com.yangxia.app.data
 import android.content.Context
 import androidx.room.withTransaction
 import com.yangxia.app.day.*
-import com.yangxia.app.network.SessionSyncResponse
+import com.yangxia.app.network.ChangeNoticeDto
 import com.yangxia.app.storage.PendingDay
 import com.yangxia.app.storage.StartTicket
 import kotlinx.coroutines.flow.*
@@ -27,8 +27,7 @@ import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.player.ServerPrecomputedTimelineProvider
 import com.yangxia.app.player.TimelineProvider
-import com.yangxia.app.security.AuthCredentials
-import com.yangxia.app.security.SecureTokenStore
+import com.yangxia.app.security.*
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedMotionEntity
 import com.yangxia.app.storage.CachedProfileEntity
@@ -69,6 +68,14 @@ data class SyncReport(
     val current: SaveResult = SaveResult.PENDING,
 )
 
+/** 二次确认只对当时核过的会话、档案、授权和具体记录有效。 */
+class PendingWithdrawal internal constructor(
+    internal val login: AuthCredentials, internal val id: String,
+    internal val sessions: Set<String>, internal val events: Set<String>,
+) {
+    val count get() = sessions.size + events.size
+}
+
 enum class SaveResult {
     SYNCED, PENDING, CLOCK, WITHDRAWN;
 
@@ -95,6 +102,8 @@ class YangXiaRepository(context: Context) {
     private companion object {
         val stateLock = Mutex()
         val syncLock = Mutex()
+        val directoryLock = Mutex()
+        var loginGeneration = 0L
         val orders = mutableMapOf<String, ProfileResponseOrder>()
         fun order(id: String) = orders.getOrPut(id) { ProfileResponseOrder() }
     }
@@ -103,6 +112,8 @@ class YangXiaRepository(context: Context) {
     val tokenStore = SecureTokenStore(appContext)
     val prefsStore = DevicePrefsStore(appContext)
     val db = YangXiaDatabase.getInstance(appContext)
+    private val _access = MutableStateFlow(tokenStore.loadCredentials())
+    val access = _access.asStateFlow()
     private val _offline = MutableStateFlow<Set<String>>(emptySet())
     val offline = _offline.asStateFlow()
     private fun offline(id: String, value: Boolean) = _offline.update { if (value) it + id else it - id }
@@ -112,7 +123,13 @@ class YangXiaRepository(context: Context) {
     /** 登录失效的令牌（随便哪个请求碰上的）：界面收到就锁。 */
     val authLost: SharedFlow<String> = _authLost.asSharedFlow()
 
-    val api = YangXiaApiClient(allowTailscale = { tokenStore.isAllowTailscaleCleartext() }, onAuthLost = { _authLost.tryEmit(it) })
+    val api = YangXiaApiClient(allowTailscale = { tokenStore.isAllowTailscaleCleartext() }, onAuthLost = { server, token ->
+        // 先持久撤掉可读权限，即使界面暂时还在保存实际练习、进程随即重启也不会解锁。
+        withContext(NonCancellable) {
+            val current = tokenStore.loadCredentials()
+            if (current?.token == token && current.serverUrl == server && disconnect(current, true)) _authLost.tryEmit(token)
+        }
+    })
 
     @OptIn(ExperimentalSerializationApi::class)
     val json = Json {
@@ -137,219 +154,218 @@ class YangXiaRepository(context: Context) {
 
     fun deviceDisplayName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
-    suspend fun loginWithPassword(serverUrl: String, username: String, password: String): AuthCredentials {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
-        val res = api.login(cleanUrl, username, password, deviceDisplayName())
-        val creds = AuthCredentials(
-            serverUrl = cleanUrl,
-            token = res.token,
-            sessionKind = "mobile_account",
-            boundProfileId = null,
-            boundProfileCode = null,
-            username = username,
-        )
-        // 本机还有锁着的、不是这个人的（登录失效以后换了个人登录）：先取回列表、清完，再解锁；取不到就不解锁
-        val locked = db.profileDao().listAll().isNotEmpty()
-        if (locked && prefsStore.lostOwnerFlow.first() != ownerOf(creds)) {
-            try {
-                api.listProfiles(cleanUrl, res.token)
-            } catch (e: Exception) {
-                runCatching { api.logout(cleanUrl, res.token) }
-                throw IOException("登录上了，但没取到档案：检查网络再登录一次", e)
-            }
-            // 登录切换只有在取回列表以后才能清除原账号缓存。
-        }
-        changingOwner(creds)
-        tokenStore.saveCredentials(creds)
-        prefsStore.setLost("", "")
-        // 取回列表（知道哪几份是这个账号的）马上补传；取课没成也照样传
-        try {
-            refreshAllProfilesAndToday(dropPending = false)
-        } finally {
-            runCatching { flushPendingSessions() }
-        }
-        return creds
-    }
-
-    private fun ownerOf(c: AuthCredentials) = c.owner()
-
-    // v2 未传记录只归属升级前仍在登录或已明确标记为失效的原账号。
-    private suspend fun claimLegacy() {
-        val owner = tokenStore.loadCredentials()?.owner() ?: prefsStore.lostOwnerFlow.first()
-        if (owner.isNotBlank()) db.withTransaction {
-            db.pendingSessionDao().claimLegacy(owner, db.profileDao().listAll().map { it.profileId })
-            db.pendingSessionDao().quarantineLegacy()
-        }
-    }
-
-    private suspend fun changingOwner(creds: AuthCredentials) {
-        claimLegacy()
-        val old = tokenStore.loadCredentials()?.owner() ?: prefsStore.lostOwnerFlow.first()
-        if (old != creds.owner()) {
-            stateLock.withLock { ledger.holdBeforeSwitch() }
-            forgetProfilesExcept(emptyList(), false)
-            prefsStore.forgetAll()
-        }
-    }
-
-    suspend fun loginWithPairCode(serverUrl: String, pairCode: String): AuthCredentials {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
-        val res = api.redeemPairCode(cleanUrl, pairCode.trim(), deviceDisplayName())
-        val creds = AuthCredentials(
-            serverUrl = cleanUrl,
-            token = res.token,
-            sessionKind = "mobile_bound",
-            boundProfileId = res.profileId,
-            boundProfileCode = res.profileCode,
-            username = null,
-        )
-        changingOwner(creds)
-        // 绑了另一份档案（或者以前登录过别的账号）：先清掉别的，再解锁；别的档案没传的记录留着，问过才清
-        forgetProfilesExcept(listOf(res.profileId), dropPending = false)
-        tokenStore.saveCredentials(creds)
-        prefsStore.setActiveProfileId(res.profileId)
-        prefsStore.setLost("", "")
-        flushPendingSessions()
-        refreshTodayForProfile(res.profileId)
-        return creds
-    }
-
-    /**
-     * 本机只留这几份档案：别的档案行、课程、"哪几部分练过""看过哪一版"都清掉。返回清掉的档案代号。
-     * 没传的练习记录：登录着、档案从列表里消失的一起清（方案第六节）；换了人登录、绑了别的档案的不清，问过才清。
-     */
-    suspend fun forgetProfilesExcept(keepIds: List<String>, dropPending: Boolean): List<String> = stateLock.withLock {
-        val gone = db.profileDao().listAll().filter { it.profileId !in keepIds }
-        orders.keys.filter { it !in keepIds }.forEach { orders.remove(it)?.forget() }
-        val goneCourses = db.courseDao().idsNotIn(keepIds).toSet()
-        claimLegacy()
-        days.prune(keepIds)
-        days.pruneTickets(keepIds)
-        db.profileDao().pruneMissing(keepIds)
-        db.courseDao().pruneProfiles(keepIds)
-        // 只清这次消失的那几份的：以前留着的别的档案的，问过才清
-        if (dropPending) tokenStore.loadCredentials()?.owner().orEmpty().let { owner ->
-            gone.forEach { db.pendingSessionDao().deleteOwned(it.profileId, owner); days.deleteFor(it.profileId, owner); days.release(owner,it.profileId) }
-        }
-        if (prefsStore.prefsFlow.first().activeProfileId !in keepIds) prefsStore.setActiveProfileId("")
-        prefsStore.forget(goneCourses, gone.map { it.profileId }.toSet())
-        _consents.update { m -> m.filterKeys { it in keepIds } }
-        gone.map { it.code }
-    }
-
-    /** 登录失效（设备被下线、档案删了、会话过期）：丢掉凭据、锁住缓存的课；没传的练习记录留着。 */
-    suspend fun markLost() {
-        claimLegacy()
-        val c = tokenStore.loadCredentials()
-        if (c != null) prefsStore.setLost(if (c.sessionKind == "mobile_bound") "bound" else "account", ownerOf(c))
-        tokenStore.clearToken()
-        _consents.value = emptyMap()
-    }
-
-    /** 登出时先尽力吊销服务端会话，再彻底清空本地凭据、档案缓存、课程缓存及待上传记录队列，防家庭共享手机跨号泄漏。 */
-    suspend fun logout() {
-        val creds = tokenStore.loadCredentials()
-        if (creds != null) {
-            runCatching { api.logout(creds.serverUrl, creds.token) }
-        }
-        tokenStore.clearToken()
-        db.profileDao().clearAll()
-        db.courseDao().clearAll()
-        db.pendingSessionDao().clearAll()
-        days.clearAll()
-        days.clearHolds()
-        days.clearCache()
-        days.pruneTickets(emptyList())
-        prefsStore.forgetAll()
-        _consents.value = emptyMap()
-        prefsStore.setActiveProfileId("")
-    }
-
-    /** 没传的练习记录不要了（绑定失效以后，本人说不要了才清）；别的档案的不动。 */
-    suspend fun clearPending() {
-        claimLegacy()
-        val owner = tokenStore.loadCredentials()?.owner() ?: prefsStore.lostOwnerFlow.first()
-        days.clearMine(owner)
-        db.pendingSessionDao().clearMine(owner)
-        days.clearCache()
-        days.pruneTickets(emptyList())
-    }
-
-    private fun boundId() = tokenStore.loadCredentials()?.boundProfileId.orEmpty()
-
-    /** 别的档案没传的记录不要了（问过才清）。 */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun orphanCount(c: AuthCredentials?) = prefsStore.lostOwnerFlow.flatMapLatest { lost ->
-        val owner = c?.owner() ?: lost
-        val bound = c?.boundProfileId.orEmpty()
-        combine(days.orphans(owner, bound), db.pendingSessionDao().ownedOrphans(owner, bound)) { a,b -> a+b }
-    }
-
-    suspend fun clearOrphans() {
-        claimLegacy()
-        val owner = tokenStore.loadCredentials()?.owner() ?: return
-        val profiles = db.profileDao().listAll()
-        if (profiles.isEmpty()) return
-        check(profiles.none { ledger.otherPending(it.profileId, owner) }) { "请先回原身份同步同一份档案的记录" }
-        db.pendingSessionDao().clearOwnedOrphans(owner, boundId())
-        days.clearOrphans(owner, boundId())
-    }
-
-    /** 刷新；返回这次从列表里消失、已经从本机清掉的档案代号（档案删了，或者不再关联这个账号）。 */
-    suspend fun refreshAllProfilesAndToday(dropPending: Boolean = true): List<String> {
-        val creds = tokenStore.loadCredentials() ?: return emptyList()
-        runCatching { api.refreshToken(creds.serverUrl, creds.token) }
-
-        if (creds.sessionKind == "mobile_bound" && !creds.boundProfileId.isNullOrBlank()) {
-            refreshTodayForProfile(creds.boundProfileId)
-            return emptyList()
+    suspend fun loginWithPassword(serverUrl: String, username: String, password: String): AuthCredentials =
+        signIn(serverUrl) { url ->
+            val r = api.login(url, username, password, deviceDisplayName())
+            AuthCredentials(url, r.token, "mobile_account", null, null, username.trim(), r.mobileIdentity)
         }
 
-        val nowIso = Instant.now().toString()
-        val remoteProfiles = try {
-            api.listProfiles(creds.serverUrl, creds.token)
+    suspend fun loginWithPairCode(serverUrl: String, pairCode: String): AuthCredentials =
+        signIn(serverUrl) { url ->
+            val r = api.redeemPairCode(url, pairCode.trim(), deviceDisplayName())
+            AuthCredentials(url, r.token, "mobile_bound", r.profileId, r.profileCode, null, r.mobileIdentity)
+        }
+
+    private suspend fun signIn(serverUrl: String, login: suspend (String) -> AuthCredentials): AuthCredentials {
+        val (before, attempt) = stateLock.withLock { tokenStore.loadCredentials() to ++loginGeneration }
+        val candidate = login(serverUrl.trim().trimEnd('/'))
+        val current = try {
+            directoryLock.withLock { installDirectory(before, candidate, newLogin = true, attempt = attempt).first }
         } catch (e: Exception) {
-            for (p in db.profileDao().listAll()) {
-                if (e.unreachable()) offline(p.profileId,true)
-                else if (e is ApiHttpException && (e.isAuthLost || e.isUpgradeRequired || e.status == 403))
-                    days.block(p.profileId, REFRESH_DAY)
+            withContext(NonCancellable) { runCatching { api.logout(candidate.serverUrl, candidate.token) } }
+            throw e
+        }
+        try {
+            refreshSelected(current)
+        } finally {
+            if (tokenStore.loadCredentials() == current) runCatching { flushPendingSessions() }
+        }
+        return checkNotNull(tokenStore.loadCredentials()?.takeIf { it.token == current.token }) { VERIFY_IDENTITY }
+    }
+
+    /** 只清可读副本。不同授权的预约、未传事实和恢复限制分别保留。调用方持有 stateLock。 */
+    private suspend fun forgetExcept(keep: List<String>, all: Boolean = false) {
+        val removed = db.profileDao().listAll().map { it.profileId }.filterNot { it in keep }.toSet()
+        orders.keys.filter { it !in keep }.forEach { orders.remove(it)?.forget() }
+        val courses = db.courseDao().idsNotIn(keep).toSet()
+        if (all) prefsStore.forgetAll() else prefsStore.forget(courses, removed)
+        if (prefsStore.prefsFlow.first().activeProfileId !in keep) prefsStore.setActiveProfileId("")
+        _consents.update { m -> m.filterKeys { it in keep } }
+        _offline.update { it.intersect(keep.toSet()) }
+        db.withTransaction {
+            ledger.holdBeforeSwitch(keep)
+            days.prune(keep)
+            db.profileDao().pruneMissing(keep)
+            db.courseDao().pruneProfiles(keep)
+        }
+    }
+
+    /** 退出、失效不提供跨身份删除。先在本机锁住，断网也不会因重启重新打开。 */
+    private suspend fun disconnect(expected: AuthCredentials?, lost: Boolean) = stateLock.withLock {
+        if (tokenStore.loadCredentials()?.token != expected?.token) return@withLock false
+        loginGeneration++
+        withContext(NonCancellable) {
+            tokenStore.clearToken()
+            _access.value = null
+            forgetExcept(emptyList(), all = true)
+            if (lost) prefsStore.setLost(if (expected?.sessionKind == "mobile_bound") "bound" else "account")
+        }
+        true
+    }
+
+    /** 凭据已清、旧副本尚未来得及清理就退出时，重启仍先锁住并补完清理。 */
+    suspend fun finishDisconnect() = stateLock.withLock {
+        if (tokenStore.loadCredentials() != null) return@withLock
+        val lost = prefsStore.lostFlow.first()
+        forgetExcept(emptyList(), all = true)
+        if (lost.isNotBlank()) prefsStore.setLost(lost)
+    }
+
+    suspend fun markLost(expected: AuthCredentials? = tokenStore.loadCredentials()) = disconnect(expected, true)
+
+    suspend fun logout(): Boolean {
+        val old = tokenStore.loadCredentials()
+        if (!disconnect(old, false)) return false
+        return old == null || runCatching { api.logout(old.serverUrl, old.token) }.isSuccess
+    }
+
+    // 名单读取串行。切换身份和撤回不等慢网络，落地时再次核对发起的会话。
+    private suspend fun verify(expected: AuthCredentials, refreshList: Boolean = false) = directoryLock.withLock {
+        val current = tokenStore.loadCredentials()?.takeIf { it.token == expected.token } ?: error(VERIFY_IDENTITY)
+        // 冷启动时先恢复已知撤回。断网可能连身份查询都无法完成，不能等取课或尝试开练才显示。
+        if (refreshList) stateLock.withLock {
+            check(tokenStore.loadCredentials() == current) { VERIFY_IDENTITY }
+            for (id in current.grants.keys) restoreLock(id)
+        }
+        try {
+            installDirectory(current, current, newLogin = false, refreshList = refreshList)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            stateLock.withLock {
+                if (tokenStore.loadCredentials() == current) {
+                    for (p in db.profileDao().listAll()) {
+                        if (e.unreachable()) offline(p.profileId, true)
+                        else days.block(p.profileId, VERIFY_IDENTITY)
+                    }
+                }
             }
             throw e
         }
-        check(tokenStore.loadCredentials()?.token == creds.token) { "登录已变化，请刷新" }
-        val entities = remoteProfiles.map { p ->
-            val existing = db.profileDao().getById(p.id)
-            CachedProfileEntity(
-                profileId = p.id,
-                code = p.code,
-                age = p.age,
-                product = p.product,
-                supportedForWorkout = p.hasWorkoutCourses && p.age != "a06",
-                hasConflict = p.hasConflict,
-                conflictMessage = existing?.conflictMessage,
-                playbackJson = p.playback?.toString() ?: existing?.playbackJson,
-                updatedAt = nowIso,
-                trainingSegment = existing?.trainingSegment,
-                trainingWeek = existing?.trainingWeek,
-                trainingAttempt = existing?.trainingAttempt,
-                trainingAfterMax = existing?.trainingAfterMax ?: false,
-            )
-        }
-        // 一份都不剩的（账号被清空、列表异常）不动没传的记录，问过才清
-        val gone = forgetProfilesExcept(entities.map { it.profileId }, dropPending = dropPending && entities.isNotEmpty())
-        if (entities.isEmpty()) {
-            prefsStore.setActiveProfileId("")
-            return gone
-        }
-        db.profileDao().upsertAll(entities)
+    }
 
-        val currentActive = prefsStore.prefsFlow.first().activeProfileId
-        val chosen = if (entities.any { it.profileId == currentActive }) currentActive else entities.firstOrNull()?.profileId
-        if (!chosen.isNullOrBlank()) {
-            prefsStore.setActiveProfileId(chosen)
-            refreshTodayForProfile(chosen)
+    private suspend fun installDirectory(before: AuthCredentials?, candidate: AuthCredentials, newLogin: Boolean, refreshList: Boolean = true, attempt: Long? = null): Pair<AuthCredentials, Boolean> {
+        val me = api.identity(candidate.serverUrl, candidate.token)
+        val bound = candidate.boundProfileId
+        if (me.session.kind != candidate.sessionKind || me.session.boundProfileId != bound ||
+            (candidate.identity != null && candidate.identity != me.mobileIdentity)) {
+            if (!newLogin && disconnect(candidate, true)) _authLost.tryEmit(candidate.token)
+            error(VERIFY_IDENTITY)
         }
+        val profiles = api.listProfiles(candidate.serverUrl, candidate.token)
+        val next = candidate.copy(identity = me.mobileIdentity, grants = profiles.associate { it.id to it.grantId })
+        if (bound != null && profiles.singleOrNull()?.id != bound) {
+            if (!newLogin && disconnect(candidate, true)) _authLost.tryEmit(candidate.token)
+            error(VERIFY_IDENTITY)
+        }
+        check(profiles.size == next.grants.size && profiles.all { next.ownerOrNull(it.id) != null }) { VERIFY_IDENTITY }
+        return stateLock.withLock {
+            check(tokenStore.loadCredentials() == before && (attempt == null || attempt == loginGeneration)) { VERIFY_IDENTITY }
+            withContext(NonCancellable) {
+                val existing = db.profileDao().listAll().associateBy { it.profileId }
+                if (!refreshList && !tokenStore.needsVerification() && next == before && existing.keys == next.grants.keys) return@withContext next to false
+                val keep = existing.keys.filter { id ->
+                    !newLogin && next.ownerOrNull(id) != null && next.owner(id) == before?.ownerOrNull(id)
+                }
+                // 只有升级前同一凭据仍有效、同档案旧归属可核对、从未换过授权时才能继承。
+                // 空归属、已失效凭据、刚重新登录、旧库残留的其他身份均隔离。重复执行是安全的。
+                if (!newLogin && candidate.identity == null) db.withTransaction {
+                    val old = candidate.legacyOwner()
+                    for (p in profiles) {
+                        val id = p.id
+                        if (p.grantChanged || id !in existing || days.cache(id)?.owner != old) continue
+                        val owner = next.owner(id)
+                        db.pendingSessionDao().migrateOwner(id, old, owner)
+                        days.migrateEvents(id, old, owner)
+                        days.migrateTicket(id, old, owner)
+                        days.migrateHold(id, old, owner)
+                        days.migrateCache(id, old, owner, VERIFY_IDENTITY)
+                    }
+                }
+                if (newLogin || candidate.identity == null || existing.keys.any { it !in keep }) {
+                    tokenStore.beginAccessChange()
+                    forgetExcept(keep, all = newLogin || candidate.identity == null)
+                }
+                // 先清旧可读副本，再保存新凭据，最后填充新名单。中途重启最多需要再联网。
+                if (before != next || tokenStore.needsVerification()) tokenStore.saveCredentials(next)
+                _access.value = next
+                val now = Instant.now().toString()
+                db.profileDao().upsertAll(profiles.map { p ->
+                    val old = existing[p.id]?.takeIf { p.id in keep }
+                    CachedProfileEntity(
+                        profileId = p.id, code = p.code, age = p.age, product = p.product,
+                        supportedForWorkout = p.hasWorkoutCourses && p.age != "a06",
+                        hasConflict = p.hasConflict, conflictMessage = old?.conflictMessage,
+                        playbackJson = p.playback?.toString() ?: old?.playbackJson, updatedAt = now,
+                        trainingSegment = old?.trainingSegment, trainingWeek = old?.trainingWeek,
+                        trainingAttempt = old?.trainingAttempt, trainingAfterMax = old?.trainingAfterMax ?: false,
+                    )
+                })
+                val active = prefsStore.prefsFlow.first().activeProfileId
+                if (active !in next.grants) prefsStore.setActiveProfileId(profiles.firstOrNull()?.id.orEmpty())
+                next to existing.keys.any { it !in next.grants }
+            }
+        }
+    }
+
+    /** 今天与名单不符，或服务端明确拒收旧授权。调用方在 stateLock 内核过当前凭据。 */
+    private suspend fun dropGrant(creds: AuthCredentials, id: String) {
+        val reduced = creds.copy(grants = creds.grants - id)
+        tokenStore.beginAccessChange()
+        forgetExcept(reduced.grants.keys.toList())
+        tokenStore.saveCredentials(reduced)
+        if (prefsStore.prefsFlow.first().activeProfileId.isBlank()) {
+            prefsStore.setActiveProfileId(reduced.grants.keys.firstOrNull().orEmpty())
+        }
+        _access.value = reduced
+    }
+
+    /** 读取摘要本身被拒绝才算失去整档权限。单项操作被拒绝时另查名单，不猜错误文案。 */
+    private suspend fun <T> profileCall(
+        creds: AuthCredentials, id: String, readsProfile: Boolean = false, call: suspend () -> T,
+    ): T {
+        check(tokenStore.loadCredentials() == creds && creds.ownerOrNull(id) != null) { VERIFY_IDENTITY }
+        return try { call() }
+        catch (e: ApiHttpException) {
+            val forbidden = e.status == 403 && e.code == "FORBIDDEN"
+            val gone = (e.status == 404 && e.code == "PROFILE_NOT_FOUND") ||
+                (e.status == 409 && e.code == "GRANT_CHANGED") || (forbidden && readsProfile)
+            if (gone) withContext(NonCancellable) {
+                stateLock.withLock { if (tokenStore.loadCredentials() == creds) dropGrant(creds, id) }
+            } else if (forbidden) runCatching { verify(creds) }
+            throw e
+        }
+    }
+
+    suspend fun changeNotice(c: AuthCredentials, id: String, product: String?, confirm: ChangeNoticeDto?) =
+        profileCall(c, id) { api.changeNotice(c.serverUrl, c.token, id, product, confirm) }
+
+    private suspend fun refreshSelected(c: AuthCredentials) {
+        val id = prefsStore.prefsFlow.first().activeProfileId
+        if (id in c.grants) refreshTodayForProfile(id, c)
+    }
+
+    suspend fun refreshAllProfilesAndToday(): Boolean {
+        val old = tokenStore.loadCredentials() ?: return false
+        val (current, gone) = verify(old, refreshList = true)
+        runCatching { api.refreshToken(current.serverUrl, current.token) }
+        refreshSelected(current)
         return gone
+    }
+
+    suspend fun selectProfile(id: String, expected: AuthCredentials) = stateLock.withLock {
+        if (tokenStore.loadCredentials()?.let { it.token == expected.token && it.ownerOrNull(id) != null } != true) return@withLock false
+        prefsStore.setActiveProfileId(id)
+        true
     }
 
     private fun setConsent(profileId: String, transform: (ProfileConsent) -> ProfileConsent) =
@@ -358,7 +374,7 @@ class YangXiaRepository(context: Context) {
     /** 在 stateLock 内调用。先持久锁课，再清这一份的可练课。其他设备撤回不丢本机待传。 */
     private suspend fun stopForWithdrawal(id: String, status: ConsentStatusDto? = null, request: ProfileResponseOrder.Request? = null) {
         if (request != null) request.withdraw() else order(id).invalidate()
-        days.cancel(id)
+        tokenStore.loadCredentials()?.ownerOrNull(id)?.let { days.cancel(id, it) }
         days.block(id, REFRESH_DAY)
         prefsStore.setWithdrawn(id, true)
         prefsStore.forgetGuidance(setOf(id))
@@ -369,8 +385,9 @@ class YangXiaRepository(context: Context) {
 
     /** 旧版只给待传记录记过撤回错误。升级或重启后先恢复锁，重新确认后清掉该错误，保留记录。 */
     private suspend fun restoreLock(id: String) {
+        val owner = tokenStore.loadCredentials()?.ownerOrNull(id) ?: return
         if (_consents.value[id]?.required?.withdrawRequestedAt == null &&
-            (id in prefsStore.withdrawnFlow.first() || db.pendingSessionDao().hadWithdrawal(id))) {
+            (id in prefsStore.withdrawnFlow.first() || db.pendingSessionDao().hadWithdrawal(id, owner))) {
             stopForWithdrawal(id)
         }
     }
@@ -384,21 +401,24 @@ class YangXiaRepository(context: Context) {
     private suspend fun resumeUploads(id: String, request: ProfileResponseOrder.Request) {
         if (id !in prefsStore.withdrawnFlow.first()) return
         request.markRecovery()
-        db.pendingSessionDao().clearWithdrawalErrors(id)
+        tokenStore.loadCredentials()?.ownerOrNull(id)?.let { db.pendingSessionDao().clearWithdrawalErrors(id, it) }
         prefsStore.setWithdrawn(id, false)
     }
 
     /** 这份档案的确认（"确认过的"、再看一遍、第一次练之前要看的都从这里取）。 */
-    suspend fun fetchConsents(profileId: String, includeMenu: Boolean = false): MobileConsentResponse? =
-        fetchConsents(profileId, includeMenu, begin(profileId))
+    suspend fun fetchConsents(profileId: String, includeMenu: Boolean = false): MobileConsentResponse? {
+        val creds = tokenStore.loadCredentials() ?: return null
+        if (creds.ownerOrNull(profileId) == null) return null
+        return fetchConsents(profileId, includeMenu, begin(profileId), creds)
+    }
 
-    private suspend fun fetchConsents(profileId: String, includeMenu: Boolean, request: ProfileResponseOrder.Request, login: AuthCredentials? = null): MobileConsentResponse? {
-        val creds = login ?: tokenStore.loadCredentials() ?: return null
+    private suspend fun fetchConsents(profileId: String, includeMenu: Boolean, request: ProfileResponseOrder.Request, creds: AuthCredentials): MobileConsentResponse? {
+        if (tokenStore.loadCredentials() != creds) return null
         val res = try {
-            api.fetchConsents(creds.serverUrl, creds.token, profileId, includeMenu)
+            profileCall(creds, profileId, readsProfile = true) { api.fetchConsents(creds.serverUrl, creds.token, profileId, includeMenu) }
         } catch (e: ApiHttpException) {
             if (e.status in listOf(401,403,404,409,426)) stateLock.withLock {
-                if (tokenStore.loadCredentials()?.token == creds.token) {
+                if (tokenStore.loadCredentials() == creds) {
                     request.invalidateOthers()
                     days.block(profileId, REFRESH_DAY)
                     if (e.code == "CONSENT_WITHDRAWN" && request.acceptWithdrawal()) stopForWithdrawal(profileId)
@@ -407,7 +427,7 @@ class YangXiaRepository(context: Context) {
             throw e
         }
         return stateLock.withLock {
-            if (tokenStore.loadCredentials()?.token != creds.token || res.status.profileId != profileId) return@withLock null
+            if (tokenStore.loadCredentials() != creds || res.status.profileId != profileId) return@withLock null
             if (res.status.withdrawRequestedAt != null) {
                 if (!request.acceptWithdrawal()) return@withLock null
                 stopForWithdrawal(profileId, ConsentLogic.trainingOnly(res.status))
@@ -452,7 +472,7 @@ class YangXiaRepository(context: Context) {
 
     /** 先检查训练告知：登录着、看过安全须知了（或者不用看）。没定的联网取一次。能练返回 null。 */
     suspend fun startBlock(profileId: String): StartBlock? {
-        if (tokenStore.loadCredentials() == null) return StartBlock.SIGNED_OUT
+        if (tokenStore.loadCredentials()?.ownerOrNull(profileId) == null) return StartBlock.SIGNED_OUT
         stateLock.withLock { restoreLock(profileId) }
         val c = _consents.value[profileId]
         if (c != null && (ConsentLogic.gate(c.required) != TodayGate.OPEN || c.firstLook != null)) return StartBlock.READ_FIRST
@@ -471,9 +491,10 @@ class YangXiaRepository(context: Context) {
     internal suspend fun consentAllows(profileId: String): Boolean = startBlock(profileId) == null
 
     private suspend fun checkedDay(id: String, creds: AuthCredentials): DayView {
-        check(tokenStore.loadCredentials()?.token == creds.token && (creds.boundProfileId == null || creds.boundProfileId == id))
+        check(!tokenStore.needsVerification() && tokenStore.loadCredentials() == creds && (creds.boundProfileId == null || creds.boundProfileId == id))
+        ledger.checkPending(id, creds.owner(id))
         check(id in prefsStore.lookOkFlow.first() && id !in prefsStore.withdrawnFlow.first()) { REFRESH_DAY }
-        return ledger.current(id, creds.owner())
+        return ledger.current(id, creds.owner(id))
     }
 
     suspend fun requireDay(id: String): DayView = stateLock.withLock {
@@ -515,7 +536,7 @@ class YangXiaRepository(context: Context) {
         val activityStop = event.schema == ACTIVITY_FORMAT && event.symptoms.any
         val accepted = runCatching { dayRules.check(now.state, event) }
         db.withTransaction {
-            suspend fun store(e: DayEvent) = days.add(PendingDay(e.id, view.profileId, creds.owner(), e.wire().toString(), System.currentTimeMillis(), true))
+            suspend fun store(e: DayEvent) = days.add(PendingDay(e.id, view.profileId, creds.owner(view.profileId), e.wire().toString(), System.currentTimeMillis(), true))
             if (accepted.isSuccess) store(event)
             // 即使活动与刚收到的锁冲突，仍让不适独立进入安全判断。
             if (activityStop && accepted.isFailure) store(DayEvent(now.date, event.symptoms, decision = "今天不练"))
@@ -532,12 +553,12 @@ class YangXiaRepository(context: Context) {
         start: (String) -> Unit,
     ) = syncLock.withLock {
         val creds = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
-        val owner = creds.owner()
         val id = course.profileId
+        val owner = creds.owner(id)
         val event = stateLock.withLock {
             val now = checkedDay(id, creds)
             val rows = db.courseDao().listByProfile(id)
-            val previous = days.ticket(id)?.takeIf { it.owner == owner }?.let { dayJson.decodeFromString<DayEvent>(it.event) }
+            val previous = days.ticket(id, owner)?.takeIf { it.owner == owner }?.let { dayJson.decodeFromString<DayEvent>(it.event) }
             val ticket = previous?.takeIf { it.date == now.date && it.courseRecordId == course.courseRecordId }
             val checkView = if (ticket == null) now else now.copy(state = now.state.copy(starts = now.state.starts.filterNot { it.id == ticket.id }))
             val envelope = checkEnvelope(course, rows, now.spec)
@@ -571,14 +592,14 @@ class YangXiaRepository(context: Context) {
             val view = checkedDay(id, creds)
             check(view.identity == answers.identity && view.canPlay(course, event.id)) { "今天的限制已变化，请刷新核对" }
             val envelope = checkEnvelope(course, db.courseDao().listByProfile(id), view.spec)
-            val ticket = days.ticket(id)
+            val ticket = days.ticket(id, owner)
             check(ticket != null && ticket.owner == owner && ticket.event == event.wire().toString()) { "请重新核对今天的安排" }
             val changed = "页面或档案已切换，请回到原档案重新核对"
             check(stillSelected()) { changed }
             answers.checkSite(envelope, view)
             // 删除预约也会挂起。只在确定还没交给播放器时恢复原编号，重试仍走全部核对。
             try {
-                days.cancel(id)
+                days.cancel(id, owner)
                 check(stillSelected()) { changed }
                 answers.checkSite(envelope, view)
             } catch (e: Exception) {
@@ -603,15 +624,15 @@ class YangXiaRepository(context: Context) {
         val creds = checkNotNull(tokenStore.loadCredentials()) { "请重新登录" }
         val request = begin(profileId)
         val res = try {
-            api.confirmConsent(creds.serverUrl, creds.token, profileId, kind, seenVersion, scope)
+            profileCall(creds, profileId) { api.confirmConsent(creds.serverUrl, creds.token, profileId, kind, seenVersion, scope) }
         } catch (e: ApiHttpException) {
             if (e.code == "CONSENT_WITHDRAWN") stateLock.withLock {
-                if (tokenStore.loadCredentials()?.token == creds.token && request.acceptWithdrawal()) stopForWithdrawal(profileId)
+                if (tokenStore.loadCredentials() == creds && request.acceptWithdrawal()) stopForWithdrawal(profileId)
             }
             throw e
         }
         return stateLock.withLock {
-            check(tokenStore.loadCredentials()?.token == creds.token && res.status.profileId == profileId) {
+            check(tokenStore.loadCredentials() == creds && res.status.profileId == profileId) {
                 "档案状态已变，请刷新"
             }
             if (res.status.withdrawRequestedAt != null) {
@@ -627,7 +648,8 @@ class YangXiaRepository(context: Context) {
     }
 
     /** 独立成年人：只在本机记"看过了"。 */
-    suspend fun markSeen(profileId: String, version: String) = stateLock.withLock {
+    suspend fun markSeen(profileId: String, version: String, expected: AuthCredentials? = tokenStore.loadCredentials()) = stateLock.withLock {
+        check(expected?.ownerOrNull(profileId) != null && expected == tokenStore.loadCredentials()) { VERIFY_IDENTITY }
         val current = _consents.value[profileId]
         check(profileId !in prefsStore.withdrawnFlow.first() && current?.required == null &&
             (current?.firstLook == null || current.firstLook.step.version == version)) { "档案状态已变，请刷新" }
@@ -635,31 +657,38 @@ class YangXiaRepository(context: Context) {
         setConsent(profileId) { it.copy(firstLook = null) }
     }
 
-    /**
-     * 本人撤回同意。先把没传的练习记录传上去（撤回以后服务端不再收）；传不上去的返回还剩几条、不撤回，
-     * force 时照样撤回、清掉传不上去的。
-     */
-    suspend fun withdraw(profileId: String, force: Boolean, known: ConsentStatusDto? = null): Int {
+    /** 先补传，未传完时返回待核对的记录。中途增加的记录不能按上次确认删除。 */
+    suspend fun withdraw(
+        profileId: String, confirmed: PendingWithdrawal? = null, known: ConsentStatusDto? = null,
+        stillSelected: () -> Boolean = { true },
+    ): PendingWithdrawal? {
         val creds = checkNotNull(tokenStore.loadCredentials()) { "请重新登录" }
+        val owner = creds.owner(profileId)
+        check(confirmed == null || (confirmed.login == creds && confirmed.id == profileId)) { VERIFY_IDENTITY }
         if (flushPendingSessions().authLost) throw ApiHttpException(401, "SESSION_INVALID", "登录已失效，请重新登录")
-        // 补传时才发现另一台设备已撤回，不再发第二次撤回，也不清队列。
-        if (profileId in prefsStore.withdrawnFlow.first()) return 0
-        val left = db.pendingSessionDao().listAll().count { it.profileId == profileId && it.owner == creds.owner() } +
-            days.list(creds.owner()).count { it.profileId == profileId }
-        if (left > 0 && !force) return left
+        val remaining = stateLock.withLock {
+            check(tokenStore.loadCredentials() == creds && stillSelected()) { VERIFY_IDENTITY }
+            if (profileId in prefsStore.withdrawnFlow.first()) return null
+            val sessions = db.pendingSessionDao().listAll().filter { it.profileId == profileId && it.owner == owner }
+            val events = days.list(owner).filter { it.profileId == profileId }
+            PendingWithdrawal(creds, profileId, sessions.map { it.idempotencyKey }.toSet(), events.map { it.id }.toSet())
+        }
+        if (remaining.count > 0 && (confirmed == null || !confirmed.sessions.containsAll(remaining.sessions) ||
+                !confirmed.events.containsAll(remaining.events))) return remaining
         val request = begin(profileId)
-        api.withdraw(creds.serverUrl, creds.token, profileId)
+        check(stillSelected()) { VERIFY_IDENTITY }
+        profileCall(creds, profileId) { api.withdraw(creds.serverUrl, creds.token, profileId) }
         stateLock.withLock {
-            check(tokenStore.loadCredentials()?.token == creds.token && request.acceptWithdrawal()) { "档案状态已变，请刷新" }
+            check(tokenStore.loadCredentials() == creds && request.acceptWithdrawal()) { "档案状态已变，请刷新" }
             val s = known?.takeIf { it.profileId == profileId }?.let(ConsentLogic::trainingOnly)
             stopForWithdrawal(profileId, s?.copy(withdrawRequestedAt = Instant.now().toString(), items = s.items.map { i -> i.copy(status = "缺") }))
-            if (force) {
-                db.pendingSessionDao().deleteOwned(profileId, creds.owner())
-                days.deleteFor(profileId, creds.owner())
+            db.withTransaction {
+                remaining.sessions.forEach { db.pendingSessionDao().deleteByKey(it) }
+                remaining.events.forEach { days.remove(it) }
             }
         }
-        runCatching { refreshTodayForProfile(profileId) }
-        return 0
+        runCatching { refreshTodayForProfile(profileId, creds) }
+        return null
     }
 
     /** 今天和同步共用。先撤掉不再有效的课，不能等后续联网、预计算结束才阻止开练。 */
@@ -668,15 +697,16 @@ class YangXiaRepository(context: Context) {
         else db.courseDao().pruneMissingActive(id, keep.toList())
     }
 
-    suspend fun refreshTodayForProfile(profileId: String) {
-        val creds = tokenStore.loadCredentials() ?: return
+    suspend fun refreshTodayForProfile(profileId: String, expected: AuthCredentials? = tokenStore.loadCredentials()) {
+        val creds = expected ?: return
+        check(tokenStore.loadCredentials() == creds && creds.ownerOrNull(profileId) != null) { VERIFY_IDENTITY }
         val request = begin(profileId, today = true)
         val today = try {
-            api.fetchToday(creds.serverUrl, creds.token, profileId).also { offline(profileId, false) }
+            profileCall(creds, profileId, readsProfile = true) { api.fetchToday(creds.serverUrl, creds.token, profileId) }.also { if (tokenStore.loadCredentials() == creds) offline(profileId, false) }
         } catch (e: Exception) {
-            if (e.unreachable()) offline(profileId, true)
+            if (e.unreachable() && tokenStore.loadCredentials() == creds) offline(profileId, true)
             if (e !is CancellationException && !e.unreachable()) stateLock.withLock {
-                if (tokenStore.loadCredentials()?.token == creds.token) {
+                if (tokenStore.loadCredentials() == creds) {
                     request.invalidateOthers()
                     days.block(profileId, REFRESH_DAY)
                     if ((e as? ApiHttpException)?.code == "CONSENT_WITHDRAWN" && request.acceptWithdrawal()) stopForWithdrawal(profileId)
@@ -686,22 +716,26 @@ class YangXiaRepository(context: Context) {
         }
         val nowIso = Instant.now().toString()
         val prof = today.profile
-        val resolvedPid = prof.id.ifBlank { profileId }
+        val resolvedPid = prof.id
+        if (prof.grantId != creds.grants[profileId]) {
+            stateLock.withLock { if (tokenStore.loadCredentials() == creds) dropGrant(creds, profileId) }
+            error(VERIFY_IDENTITY)
+        }
         if (resolvedPid != profileId || (today.consentRequired != null && today.consentRequired.profileId != profileId)) {
             stateLock.withLock {
-                if (tokenStore.loadCredentials()?.token == creds.token) days.block(profileId, REFRESH_DAY)
+                if (tokenStore.loadCredentials() == creds) days.block(profileId, REFRESH_DAY)
             }
             error("取到的课程或确认不属于当前档案，请刷新")
         }
         // 确认：拦着的、可以顺便重新确认的；没拦、这台手机就是本人的，看看第一次练之前要不要先看一遍安全须知
         stateLock.withLock {
-            if (tokenStore.loadCredentials()?.token != creds.token) return
+            if (tokenStore.loadCredentials() != creds) return
             if (today.consentRequired?.withdrawRequestedAt != null) {
                 if (!request.acceptWithdrawal()) return
                 stopForWithdrawal(profileId, today.consentRequired, request)
             }
             if (!request.acceptToday()) return
-            if (ledger.today(profileId, creds.owner(), today, request.canRebase())) request.rebase()
+            if (ledger.today(profileId, creds.owner(profileId), today, request.canRebase())) request.rebase()
             val keep = request.acceptCourses(prof.version, today.activeCourses.map { it.id }.toSet()) ?: return
             // 先把已知作废的行转成历史，保留本机原来的课名和内容。
             if (today.invalidatedCourses.isNotEmpty()) {
@@ -738,7 +772,7 @@ class YangXiaRepository(context: Context) {
             trainingAfterMax = prof.training?.afterMax ?: false,
         )
         stateLock.withLock {
-            if (!request.current() || tokenStore.loadCredentials()?.token != creds.token) return
+            if (!request.current() || tokenStore.loadCredentials() != creds) return
             db.profileDao().upsert(cachedProfile)
         }
 
@@ -751,19 +785,19 @@ class YangXiaRepository(context: Context) {
             neededHashes.putAll(envDto.motionHashes)
             val prePlanJson = if (prefs.useServerPrecomputed) {
                 try {
-                    api.fetchCoursePrecomputedPlan(creds.serverUrl, creds.token, c.id)
+                    profileCall(creds, profileId) { api.fetchCoursePrecomputedPlan(creds.serverUrl, creds.token, c.id) }
                         ?.let { json.encodeToString(PlayerPlanResultDto.serializer(), it) }
                 } catch (e: ApiHttpException) {
                     when (e.code) {
                         "CONSENT_WITHDRAWN" -> {
                             stateLock.withLock {
-                                if (tokenStore.loadCredentials()?.token == creds.token && request.acceptWithdrawal()) stopForWithdrawal(profileId)
+                                if (tokenStore.loadCredentials() == creds && request.acceptWithdrawal()) stopForWithdrawal(profileId)
                             }
                             return
                         }
                         "CONSENT_REQUIRED" -> {
                             stateLock.withLock {
-                                if (!request.current() || tokenStore.loadCredentials()?.token != creds.token) return
+                                if (!request.current() || tokenStore.loadCredentials() != creds) return
                                 request.invalidateOthers()
                                 prefsStore.setLookOk(profileId, false)
                                 db.courseDao().deleteAllActiveForProfile(profileId)
@@ -774,7 +808,7 @@ class YangXiaRepository(context: Context) {
                             // 立即撤销旧缓存并阻止已经算完的同批版本写回。后续请求可能断网或取消。
                             val sameLogin = withContext(NonCancellable) {
                                 stateLock.withLock {
-                                    if (tokenStore.loadCredentials()?.token != creds.token) return@withLock false
+                                    if (tokenStore.loadCredentials() != creds) return@withLock false
                                     val ids = today.activeCourses.filter(c::samePublication).map { it.id }
                                     request.invalidateCourses(ids.toSet())
                                     db.courseDao().markInvalidated(ids, e.message, nowIso)
@@ -834,7 +868,7 @@ class YangXiaRepository(context: Context) {
             )
         }
         stateLock.withLock {
-            if (tokenStore.loadCredentials()?.token != creds.token) return
+            if (tokenStore.loadCredentials() != creds) return
             if (!request.current()) return
             val allowed = _consents.value[profileId]?.required == null && profileId !in prefsStore.withdrawnFlow.first()
             val active = if (allowed) activeEntities.filter { request.stillActive(it.courseRecordId) } else emptyList()
@@ -951,7 +985,9 @@ class YangXiaRepository(context: Context) {
         startEventId: String? = null,
         completed: Boolean = false,
         adjusted: Boolean = false,
+        originalOwner: String? = null,
     ): SyncReport {
+        val owner = originalOwner ?: tokenStore.loadCredentials()?.owner(profileId) ?: error(VERIFY_IDENTITY)
         val prefs = prefsStore.prefsFlow.first()
         val provider: TimelineProvider = if (prefs.useServerPrecomputed) {
             ServerPrecomputedTimelineProvider({ null }, json)
@@ -994,7 +1030,7 @@ class YangXiaRepository(context: Context) {
             courseSnapshotHash = courseSnapshotHash.ifBlank { null },
             startedAt = startedAtIso,
             sessionJson = finalSessionJson,
-            owner = tokenStore.loadCredentials()?.owner() ?: prefsStore.lostOwnerFlow.first(),
+            owner = owner,
             startEventId = startEventId,
             completed = startEventId?.let { completed && !adjusted && symptoms.isEmpty() },
             lastErrorCode = null,
@@ -1007,8 +1043,8 @@ class YangXiaRepository(context: Context) {
 
     internal suspend fun enqueueAndFlush(item: PendingSessionEntity): SyncReport = syncLock.withLock {
         stateLock.withLock {
-            val owner = tokenStore.loadCredentials()?.owner() ?: prefsStore.lostOwnerFlow.first()
-            db.pendingSessionDao().insertIgnore(if (item.owner.isBlank()) item.copy(owner = owner) else item)
+            require(item.owner.isNotBlank())
+            db.pendingSessionDao().insertIgnore(item)
         }
         flush(item.idempotencyKey)
     }
@@ -1017,19 +1053,30 @@ class YangXiaRepository(context: Context) {
 
     /** 同档案按发生顺序提交，上一部分的练习必须先于下一部分开练。网络错误不能丢记录。 */
     private suspend fun flush(currentKey: String?, starting: String? = null): SyncReport {
-        val creds = tokenStore.loadCredentials() ?: return SyncReport(0, false, "未登录")
-        val owner = creds.owner()
-        val mine = creds.boundProfileId?.let { setOf(it) } ?: db.profileDao().listAll().map { it.profileId }.toSet()
-        stateLock.withLock {
-            claimLegacy()
-            for (id in mine) restoreLock(id)
+        val old = tokenStore.loadCredentials() ?: return SyncReport(0, false, "未登录")
+        val creds = try {
+            verify(old).first
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            // 只有确实无法联网时才走已核验的本地授权。拒绝、无身份或缺失名单都不转为离线。
+            if (e.unreachable() && starting != null) stateLock.withLock {
+                if (tokenStore.loadCredentials() == old && old.identity != null) days.markOffline(starting)
+            }
+            return SyncReport(0, false, if (e.unreachable()) OFFLINE_DAY else VERIFY_IDENTITY,
+                authLost = (e as? ApiHttpException)?.isAuthLost == true)
         }
         data class Upload(val time: Long, val id: String, val session: PendingSessionEntity? = null, val day: PendingDay? = null)
-        val queue = (
-            // 未执行的实时开练只能由本人重新点开，后台不得替人占用当天名额。
-            days.list(owner).filter { it.profileId in mine && (it.offline || it.id == starting) }.map { Upload(it.createdAt, it.profileId, day = it) } +
-            db.pendingSessionDao().listAll().filter { it.owner == owner && it.profileId in mine }.map { Upload(it.createdAt, it.profileId, session = it) }
-        ).sortedBy { it.time }
+        val queue = stateLock.withLock {
+            check(tokenStore.loadCredentials() == creds) { VERIFY_IDENTITY }
+            val sessions = db.pendingSessionDao().listAll()
+            creds.grants.keys.flatMap { id ->
+                val owner = creds.owner(id)
+                restoreLock(id)
+                // 未执行的实时开练只能由本人重新点开，后台不得替人占用当天名额。
+                days.list(owner).filter { it.profileId == id && (it.offline || it.id == starting) }.map { Upload(it.createdAt, id, day = it) } +
+                    sessions.filter { it.owner == owner && it.profileId == id }.map { Upload(it.createdAt, id, session = it) }
+            }.sortedBy { it.time }
+        }
         var synced = 0
         var clockSkew = false
         var lastError: String? = null
@@ -1040,31 +1087,42 @@ class YangXiaRepository(context: Context) {
         val unreachable = mutableSetOf<String>()
         val rejected = mutableSetOf<String>()
         for ((_, id, item, day) in queue) {
-            if (tokenStore.loadCredentials()?.token != creds.token) return SyncReport(synced, clockSkew, "登录已变化", current = current)
+            if (tokenStore.loadCredentials() != creds) return SyncReport(synced, clockSkew, "登录已变化", current = current)
+            // 只发送队列原授权，不把已换绑的旧记录套上现有授权。
+            val owner = item?.owner ?: checkNotNull(day).owner
+            check(owner == creds.owner(id))
+            val grant = owner.substringAfterLast('|')
             val isCurrent = item != null && item.idempotencyKey == currentKey
-            if (checked.add(id) && id in prefsStore.withdrawnFlow.first()) runCatching { fetchConsents(id) }
+            if (checked.add(id)) {
+                if ((day != null || item?.startEventId != null) && days.cache(id) == null) runCatching { refreshTodayForProfile(id, creds) }
+                if (id in prefsStore.withdrawnFlow.first() && tokenStore.loadCredentials() == creds) runCatching { fetchConsents(id) }
+            }
             if (id in prefsStore.withdrawnFlow.first()) {
                 lastError = "这份档案已撤回，记录留在本机"
                 if (isCurrent) current = SaveResult.WITHDRAWN
                 continue
             }
             if (id in unreachable) {
-                if (day != null && day.id == starting && id !in rejected) days.markOffline(day.id)
+                if (day != null && day.id == starting && id !in rejected) stateLock.withLock {
+                    if (tokenStore.loadCredentials() == creds) days.markOffline(day.id)
+                }
                 continue
             }
             if (id in rejected && day != null &&
                 (day.id == starting || !dayJson.decodeFromString<DayEvent>(day.event).checkedIds.isNullOrEmpty())) continue
             val request = begin(id)
             try {
-                val result = if (item != null) api.syncSession(
-                    creds.serverUrl, creds.token, id, item.idempotencyKey, item.courseRecordId, item.courseSnapshotHash,
-                    item.sessionJson, item.startEventId, item.completed,
-                ) else api.syncDay(creds.serverUrl, creds.token, id, json.parseToJsonElement(day!!.event).jsonObject, day.offline)
-                offline(id,false)
+                val result = profileCall(creds, id) {
+                    if (item != null) api.syncSession(
+                        creds.serverUrl, creds.token, id, item.idempotencyKey, item.courseRecordId, item.courseSnapshotHash,
+                        item.sessionJson, item.startEventId, item.completed, grant,
+                    ) else api.syncDay(creds.serverUrl, creds.token, id, json.parseToJsonElement(day!!.event).jsonObject, day.offline, grant)
+                }
                 check(result.ok && (day == null || result.status in listOf("accepted","duplicate"))) { "服务器没有确认收到记录，请重试" }
                 stateLock.withLock {
-                    if (tokenStore.loadCredentials()?.token != creds.token) return SyncReport(synced, clockSkew, "登录已变化", current = current)
+                    if (tokenStore.loadCredentials() != creds) return SyncReport(synced, clockSkew, "登录已变化", current = current)
                     check(request.current()) { REFRESH_DAY }
+                    offline(id, false)
                     db.withTransaction {
                         val ids = result.activeCourseRecordIds
                         if (ids != null) {
@@ -1092,11 +1150,12 @@ class YangXiaRepository(context: Context) {
                 val apiError = e as? ApiHttpException
                 val network = e.unreachable()
                 lastError = if (network) OFFLINE_DAY else apiError?.message ?: REFRESH_DAY
-                if (network) { unreachable += id; offline(id,true) } else rejected += id
+                if (network) unreachable += id else rejected += id
                 stateLock.withLock {
-                    if (tokenStore.loadCredentials()?.token != creds.token) return SyncReport(synced, clockSkew, "登录已变化", current = current)
+                    if (tokenStore.loadCredentials() != creds) return SyncReport(synced, clockSkew, "登录已变化", authLost = apiError?.isAuthLost == true, current = current)
                     if (item != null) db.pendingSessionDao().recordError(item.idempotencyKey, apiError?.code ?: "NETWORK_ERROR", lastError)
                     if (network) {
+                        offline(id, true)
                         if (day != null && day.id == starting && id !in rejected) days.markOffline(day.id)
                     } else {
                         request.invalidateOthers()
@@ -1112,7 +1171,7 @@ class YangXiaRepository(context: Context) {
                         }
                         // 未执行的实时申请收到明确业务拒绝，取消占用。已离线执行的事实和不适始终保留。
                         if (day != null && !day.offline && apiError?.status in listOf(400,403,404,409,422,426)) {
-                            db.withTransaction { days.remove(day.id); days.cancel(id) }
+                            db.withTransaction { days.remove(day.id); days.cancel(id, owner) }
                         }
                     }
                     if (apiError?.code == "CONSENT_WITHDRAWN" && request.acceptWithdrawal()) {
@@ -1130,7 +1189,7 @@ class YangXiaRepository(context: Context) {
                 }
             }
         }
-        if (!authLost) for (id in refresh) runCatching { refreshTodayForProfile(id) }
+        if (!authLost) for (id in refresh) runCatching { refreshTodayForProfile(id, creds) }
         return SyncReport(synced, clockSkew, lastError, authLost, current)
     }
 
@@ -1141,7 +1200,7 @@ class YangXiaRepository(context: Context) {
         countTiming: String?,
     ) {
         val creds = tokenStore.loadCredentials() ?: return
-        api.patchPlayback(creds.serverUrl, creds.token, profileId, breathLead, breathAfter, countTiming)
-        refreshTodayForProfile(profileId)
+        profileCall(creds, profileId) { api.patchPlayback(creds.serverUrl, creds.token, profileId, breathLead, breathAfter, countTiming) }
+        refreshTodayForProfile(profileId, creds)
     }
 }

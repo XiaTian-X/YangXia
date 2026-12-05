@@ -213,7 +213,7 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     expect((await post("/api/profiles", { profile: noScreen })).status).toBe(422);
     const waitDoc = await (
       await post("/api/profiles", {
-        profile: makeA18HomeProfile(manifest, "待医审", {
+        isManaged: true, profile: makeA18HomeProfile(manifest, "待医审", {
           screening: { ...screeningAllNo(manifest, "a18", "2026-11-02", false), answers: screeningAllNo(manifest, "a18", "2026-11-02", false).answers.map((a, idx) => (idx === 0 ? { ...a, answer: "是" } : a)) },
         }),
       })
@@ -537,7 +537,7 @@ describe("阶段 3：对抗性安全、青少年只读隔离、熔断护栏与�
       cookie: adminCookie,
       csrf: true,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: makeA13Profile(manifest, "青青"), isManaged: true, memberUserId: teenUserId }),
+      body: JSON.stringify({ profile: makeA13Profile(manifest, "青青"), isManaged: true, memberVerified: true, memberUserId: teenUserId }),
     });
     expect(teenProfRes.status).toBe(201);
     const teenProfileId = (await teenProfRes.json()).id as string;
@@ -873,7 +873,7 @@ describe("阶段 3 复审回归：迁移保数据、长对话窗口、TOCTOU 乐
       await (
         await srv.req("/api/profiles", {
           method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile: makeA65Profile(manifest, "长辈甲") }),
+          body: JSON.stringify({ isManaged: true, profile: makeA65Profile(manifest, "长辈甲") }),
         })
       ).json()
     ).id as string;

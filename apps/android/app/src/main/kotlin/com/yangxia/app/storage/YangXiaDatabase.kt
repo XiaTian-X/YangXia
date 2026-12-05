@@ -161,24 +161,8 @@ data class MotionHashTuple(val clipId: String, val hash: String)
 
 @Dao
 interface PendingSessionDao {
-    @Query("UPDATE pending_sessions SET owner=:owner WHERE owner='' AND profileId IN (:ids)")
-    suspend fun claimLegacy(owner: String, ids: List<String>)
-
-    // 旧库里原本就是孤儿且无来源的行不得日后误认领。
-    @Query("UPDATE pending_sessions SET owner='unassigned' WHERE owner=''")
-    suspend fun quarantineLegacy()
-
-    @Query("DELETE FROM pending_sessions WHERE profileId=:id AND owner=:owner")
-    suspend fun deleteOwned(id: String, owner: String)
-
-    @Query("DELETE FROM pending_sessions WHERE owner=:owner")
-    suspend fun clearMine(owner: String)
-
-    @Query("SELECT COUNT(*) FROM pending_sessions WHERE owner<>:owner OR (profileId<>:bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles))")
-    fun ownedOrphans(owner: String, bound: String): Flow<Int>
-
-    @Query("DELETE FROM pending_sessions WHERE owner<>:owner OR (profileId<>:bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles))")
-    suspend fun clearOwnedOrphans(owner: String, bound: String)
+    @Query("UPDATE pending_sessions SET owner=:next WHERE profileId=:id AND owner=:old")
+    suspend fun migrateOwner(id: String, old: String, next: String)
 
     @Query("SELECT * FROM pending_sessions WHERE profileId = :profileId ORDER BY createdAt ASC")
     fun observeByProfile(profileId: String): Flow<List<PendingSessionEntity>>
@@ -186,8 +170,8 @@ interface PendingSessionDao {
     @Query("SELECT * FROM pending_sessions ORDER BY createdAt ASC")
     suspend fun listAll(): List<PendingSessionEntity>
 
-    @Query("SELECT * FROM pending_sessions WHERE profileId = :profileId AND lastErrorCode = 'CLOCK_SKEW_FUTURE' LIMIT 1")
-    fun observeClockSkewAlert(profileId: String): Flow<PendingSessionEntity?>
+    @Query("SELECT * FROM pending_sessions WHERE profileId = :profileId AND owner=:owner AND lastErrorCode = 'CLOCK_SKEW_FUTURE' LIMIT 1")
+    fun observeClockSkewAlert(profileId: String, owner: String): Flow<PendingSessionEntity?>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(item: PendingSessionEntity): Long
@@ -195,37 +179,14 @@ interface PendingSessionDao {
     @Query("UPDATE pending_sessions SET lastErrorCode = :code, lastErrorMessage = :msg, retryCount = retryCount + 1 WHERE idempotencyKey = :key")
     suspend fun recordError(key: String, code: String?, msg: String?)
 
-    @Query("SELECT EXISTS(SELECT 1 FROM pending_sessions WHERE profileId = :profileId AND lastErrorCode = 'CONSENT_WITHDRAWN')")
-    suspend fun hadWithdrawal(profileId: String): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_sessions WHERE profileId = :profileId AND owner=:owner AND lastErrorCode = 'CONSENT_WITHDRAWN')")
+    suspend fun hadWithdrawal(profileId: String, owner: String): Boolean
 
-    @Query("UPDATE pending_sessions SET lastErrorCode = NULL, lastErrorMessage = NULL WHERE profileId = :profileId AND lastErrorCode = 'CONSENT_WITHDRAWN'")
-    suspend fun clearWithdrawalErrors(profileId: String)
+    @Query("UPDATE pending_sessions SET lastErrorCode = NULL, lastErrorMessage = NULL WHERE profileId = :profileId AND owner=:owner AND lastErrorCode = 'CONSENT_WITHDRAWN'")
+    suspend fun clearWithdrawalErrors(profileId: String, owner: String)
 
     @Query("DELETE FROM pending_sessions WHERE idempotencyKey = :key")
     suspend fun deleteByKey(key: String)
-
-    @Query("SELECT COUNT(*) FROM pending_sessions WHERE profileId = :profileId")
-    suspend fun countFor(profileId: String): Int
-
-    @Query("SELECT COUNT(*) FROM pending_sessions")
-    fun observeCount(): Flow<Int>
-
-    @Query("DELETE FROM pending_sessions WHERE profileId = :profileId")
-    suspend fun deleteFor(profileId: String)
-
-    /**
-     * 别的档案没传的（以前绑的、以前登录的账号的）：不往现在的服务器送，问过才清。
-     * 现在绑的那份、本机一份档案都没有（还没取回列表）的时候不算：免得把自己的当成别人的。
-     */
-    @Query("SELECT COUNT(*) FROM pending_sessions WHERE profileId <> :bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles)")
-    fun observeOrphans(bound: String): Flow<Int>
-
-    @Query("DELETE FROM pending_sessions WHERE profileId <> :bound AND profileId NOT IN (SELECT profileId FROM cached_profiles) AND EXISTS (SELECT 1 FROM cached_profiles)")
-    suspend fun deleteOrphans(bound: String)
-
-    /** 除了别的档案的：本机有档案的那几份的，一份都没有的就是全部。 */
-    @Query("DELETE FROM pending_sessions WHERE profileId IN (SELECT profileId FROM cached_profiles) OR NOT EXISTS (SELECT 1 FROM cached_profiles)")
-    suspend fun deleteMine()
 
     @Query("DELETE FROM pending_sessions")
     suspend fun clearAll()
@@ -238,7 +199,7 @@ interface PendingSessionDao {
         CachedMotionEntity::class,
         PendingSessionEntity::class, DayCache::class, DayHold::class, StartTicket::class, PendingDay::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class YangXiaDatabase : RoomDatabase() {
@@ -272,7 +233,7 @@ abstract class YangXiaDatabase : RoomDatabase() {
         /** 打开（测试用别的文件名）。清表重建只留给降级和没有迁移的版本，往上走的版本都要有迁移。 */
         fun build(context: Context, name: String = NAME): YangXiaDatabase =
             Room.databaseBuilder(context.applicationContext, YangXiaDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
 

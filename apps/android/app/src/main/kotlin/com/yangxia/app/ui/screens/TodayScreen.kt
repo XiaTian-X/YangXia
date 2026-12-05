@@ -97,10 +97,6 @@ fun TodayScreen(
     onOpenConsent: () -> Unit = {},
     onSuggestLater: () -> Unit = {},
     onOpenSuggested: () -> Unit = {},
-    /** 别的档案没传的练习记录几条（0 不显示）。 */
-    orphanPending: Int = 0,
-    onClearOrphans: () -> Unit = {},
-    onKeepOrphans: () -> Unit = {},
     dayActions: DayActions? = null,
 ) {
     val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
@@ -160,7 +156,6 @@ fun TodayScreen(
             }
 
             if (suggestConsent && gate == com.yangxia.app.consent.TodayGate.OPEN) ConsentSuggestCard(busy = busy, onOpen = onOpenSuggested, onLater = onSuggestLater)
-            if (orphanPending > 0) OrphanCard(count = orphanPending, busy = busy, onClear = onClearOrphans, onKeep = onKeepOrphans)
 
             when {
                 activeProfile != null && !activeProfile.supportedForWorkout -> InfoCard(

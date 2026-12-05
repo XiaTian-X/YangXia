@@ -7,7 +7,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import { cleanText } from "@yangxia/course-core";
 import { presentPayload } from "./api/present.ts";
-import { createAuthMiddleware } from "./auth/middleware.ts";
+import { createAuthMiddleware, requireLiveSession } from "./auth/middleware.ts";
 import type { AuthActor } from "./auth/permissions.ts";
 import type { ServerContext } from "./context.ts";
 import { AppError } from "./db/lock.ts";
@@ -67,6 +67,7 @@ export function createApp(ctx: ServerContext): Hono {
   // 基础安全头（防 MIME 嗅探、点击劫持与跨站引用泄漏）
   app.use("*", async (c, next) => {
     await next();
+    if (c.req.path.startsWith("/api/")) c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "same-origin");
     c.header("X-Frame-Options", "DENY");
@@ -112,6 +113,15 @@ export function createApp(ctx: ServerContext): Hono {
   dynamicAuthed.use("/api/*", async (c, next) => {
     const mw = createAuthMiddleware(ctx.getDb(), ctx.config, ctx.now);
     return mw(c, next);
+  });
+  // 认证后等正文收齐再复核。Hono 缓存 text，后续 json() 从同一份正文解析。
+  // 文件上传和耗时的密码、备份、助手操作在各自提交点另行检查。
+  dynamicAuthed.use("/api/*", async (c, next) => {
+    if (c.req.raw.body && !c.req.header("content-type")?.startsWith("multipart/form-data")) {
+      await c.req.text();
+      requireLiveSession(ctx.getDb(), c.get("actor"), ctx.now());
+    }
+    await next();
   });
   // 返回给网页、手机的 issues / warnings 换成界面说法（不出现命令、档案文件名）
   dynamicAuthed.use("/api/*", async (c, next) => {

@@ -40,6 +40,7 @@ a { color: var(--accent); }
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
 
 /* 布局骨架（设计稿"养夏自托管版 · 第一轮修复设计"）：顶部导航；手机宽度时导航收到底部 4 项加"更多" */
+.app-shell[hidden] { display: none; }
 .app-shell { min-height: 100vh; display: flex; flex-direction: column; }
 .appbar { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
 .appbar-in { max-width: 1200px; margin: 0 auto; padding: 10px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }

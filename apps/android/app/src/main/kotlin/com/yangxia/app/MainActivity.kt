@@ -95,12 +95,7 @@ class MainActivity : ComponentActivity() {
                 val withdrawLeft by vm.withdrawLeft.collectAsState()
                 val upgradeMin by vm.upgradeMin.collectAsState()
                 val lostKind by vm.lostKind.collectAsState()
-                val goneCodes by vm.goneCodes.collectAsState()
                 val pendingTotal by vm.pendingTotal.collectAsState()
-                val pendingMine by vm.pendingMine.collectAsState()
-                val goneKept by vm.goneKept.collectAsState()
-                val orphanPending by vm.orphanPending.collectAsState()
-                val orphansLater by vm.orphansLater.collectAsState()
 
                 // 跟练界面保持屏幕常亮并切深色状态栏图标，离开后恢复浅色暖纸状态栏图标
                 LaunchedEffect(screen) {
@@ -183,9 +178,6 @@ class MainActivity : ComponentActivity() {
                             onOpenConsent = { vm.openConsent() },
                             onSuggestLater = { vm.suggestLater() },
                             onOpenSuggested = { vm.openSuggested() },
-                            orphanPending = if (orphansLater) 0 else orphanPending,
-                            onClearOrphans = { vm.clearOrphans() },
-                            onKeepOrphans = { vm.keepOrphans() },
                         )
 
                         AppScreen.WORKOUT -> WorkoutScreen(
@@ -271,12 +263,11 @@ class MainActivity : ComponentActivity() {
                             onMenuConsent = { vm.openMenuConsent() },
                             onWithdraw = { vm.withdraw() },
                             onReconfirm = { vm.backToToday(); vm.openConsent() },
-                            withdrawLeft = withdrawLeft,
-                            onWithdrawForce = { vm.withdraw(force = true) },
+                            withdrawLeft = withdrawLeft?.pending?.count,
+                            onWithdrawForce = withdrawLeft.let { dialog -> { if (dialog != null) vm.withdraw(dialog) } },
                             onWithdrawCancel = { vm.cancelWithdraw() },
                             totalPending = pendingTotal,
-                            orphanPending = orphanPending,
-                            onClearOrphans = { vm.clearOrphans() },
+                            connection = creds?.username?.let { "账号 $it" } ?: "扫码绑定，仅此档案",
                         )
 
                         AppScreen.CONSENT -> {
@@ -295,13 +286,12 @@ class MainActivity : ComponentActivity() {
 
                         AppScreen.UPGRADE -> UpgradeScreen(
                             versionName = BuildConfig.VERSION_NAME, versionCode = BuildConfig.VERSION_CODE, minVersionCode = upgradeMin,
-                            pendingCount = pendingMine, busy = busy, message = message, error = error, loggedIn = creds != null,
+                            pendingCount = pendingTotal, busy = busy, message = message, error = error, loggedIn = creds != null,
                             onUpload = { vm.syncPendingNow() }, onRetry = { vm.retryAfterUpgrade() }, onBack = { vm.backToToday() },
                         )
 
                         AppScreen.LOST -> LostScreen(
-                            kind = lostKind, goneCodes = goneCodes, pendingCount = if (lostKind == "gone") goneKept else pendingMine, busy = busy,
-                            onClearPending = { vm.clearPendingAfterLost() }, onContinue = { vm.leaveLost() },
+                            kind = lostKind, busy = busy, onContinue = vm::leaveLost, onLogout = vm::logout,
                         )
                     }
                 }
