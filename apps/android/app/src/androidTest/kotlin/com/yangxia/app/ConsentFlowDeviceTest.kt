@@ -537,6 +537,68 @@ class ConsentFlowDeviceTest {
     }
 
     @Test
+    fun 撤回补传时增删其他档案_仍核对原待传并显示结果() = runBlocking {
+        val more = java.util.concurrent.atomic.AtomicBoolean(false)
+        val withdrawn = java.util.concurrent.atomic.AtomicBoolean(false)
+        val srv = start {
+            when {
+                it.path == "/api/mobile/profiles" && more.get() -> list(idA, idB)
+                it.path == "/api/mobile/sessions" -> err(503, "BUSY")
+                it.path == "/api/mobile/withdraw" -> ok().also { withdrawn.set(true) }
+                it.path == "/api/mobile/today" && withdrawn.get() -> today(idA, required = status(idA, withdrawn = "今天"))
+                else -> normal(it, idA)
+            }
+        }
+        val v = settingsWithPending(srv)
+        more.set(true)
+        onMain { v.withdraw() }
+        until("增档后仍提示待传") { v.withdrawLeft.value != null && !v.busy.value }
+        val dialog = checkNotNull(v.withdrawLeft.value)
+        assertEquals(1, dialog.pending.count)
+        assertTrue(idB in v.creds.value!!.grants)
+        assertFalse(withdrawn.get())
+        more.set(false)
+        onMain { v.withdraw(dialog) }
+        until("移除其他档案后仍显示撤回结果") {
+            v.screen.value == AppScreen.TODAY && !v.busy.value && v.message.value?.contains("已经撤回") == true
+        }
+        assertEquals(setOf(idA), v.creds.value!!.grants.keys)
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/withdraw" && it.body.contains(idA) })
+        assertTrue(pendingIds().isEmpty())
+        assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(v.repo.consents.value[idA]?.required))
+    }
+
+    private suspend fun settingsWithPending(srv: FakeServer): AppViewModel {
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("初次刷新") { v.repo.consents.value[idA] != null && !v.busy.value && v.devicePrefs.value.activeProfileId == idA }
+        onMain { v.openSettings() }
+        until("本档设置") { v.settingsConsent.value?.profileId == idA }
+        seed(idA)
+        return v
+    }
+
+    @Test
+    fun 撤回二次确认时本档授权已换_关闭旧页并保留记录() = runBlocking {
+        val srv = start { if (it.path == "/api/mobile/sessions") err(503, "BUSY") else normal(it, idA) }
+        val v = settingsWithPending(srv)
+        onMain { v.withdraw() }
+        until("提示待传") { v.withdrawLeft.value != null && !v.busy.value }
+        val dialog = checkNotNull(v.withdrawLeft.value)
+        srv.identity.generation = "-new"
+        srv.identity.changed = true
+        onMain { v.withdraw(dialog) }
+        until("本档失权") { v.screen.value == AppScreen.LOST && !v.busy.value }
+        assertNull(v.settingsConsent.value)
+        assertNull(v.withdrawLeft.value)
+        assertTrue(srv.log.none { it.path == "/api/mobile/withdraw" })
+        assertEquals(listOf(idA), pendingIds())
+    }
+
+    @Test
     fun 清理中断重启先锁住_原登录联网重核后才解锁() = runBlocking {
         val srv = start { normal(it,idA) }
         seed(idA,pending=0)
@@ -766,7 +828,8 @@ class ConsentFlowDeviceTest {
     }
 
     @Test
-    fun 今天和确认的明确撤回_迟到也要停课() = runBlocking {
+    fun 今天和确认的明确撤回_名单新增其他档案且回执迟到也要停课() = runBlocking {
+        val idC = "00000000-0000-4000-8000-00000000000c"
         val entered = java.util.concurrent.CountDownLatch(2)
         val release = java.util.concurrent.CountDownLatch(1)
         val first = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -783,17 +846,22 @@ class ConsentFlowDeviceTest {
                     today(idA, required = status(idA, withdrawn = "今天"))
                 }
                 it.path == "/api/mobile/today" -> today(idB, required = status(idB, item("健康信息", "缺", true)))
-                else -> normal(it, idA, idB)
+                else -> normal(it, idA, idB, idC)
             }
         }
         seed(idA, pending = 0)
         seed(idB, pending = 0)
         repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setLookOk(idA, true)
+        repo.prefsStore.setLookOk(idB, true)
         val lateToday = async(Dispatchers.IO) { repo.refreshTodayForProfile(idA) }
         val lateConsent = async(Dispatchers.IO) { repo.fetchConsents(idB) }
         assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
         try {
             repo.refreshTodayForProfile(idB)
+            // 补传只核对名单，不再取 A 的课程。原会话和 A、B 的授权均未变。
+            repo.flushPendingSessions()
+            assertEquals(setOf(idA, idB, idC), repo.tokenStore.loadCredentials()!!.grants.keys)
         } finally {
             release.countDown()
         }
@@ -802,6 +870,8 @@ class ConsentFlowDeviceTest {
         for (id in listOf(idA, idB)) {
             assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(repo.consents.value[id]?.required))
             assertFalse(repo.consentAllows(id))
+            assertTrue(id in repo.prefsStore.withdrawnFlow.first())
+            assertTrue(repo.db.courseDao().listByProfile(id).none { it.status == "active" })
         }
     }
 
@@ -1111,6 +1181,48 @@ class ConsentFlowDeviceTest {
         srv.identity.bound = idA
         repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
         assertEquals(YangXiaRepository.StartBlock.OLD_SERVER, repo.startBlock(idA))
+    }
+
+    @Test
+    fun 旧确认晚于撤回_回到撤回提示而不直接进入恢复确认() = runBlocking {
+        val missing = item("健康信息", "缺", true)
+        val withdrawn = status(idA, missing, withdrawn = "今天").replace("v-健康信息", "撤回后的版本")
+        val srv = start {
+            when {
+                it.path == "/api/mobile/today" -> today(idA, required = status(idA, missing))
+                it.path == "/api/mobile/consents" && it.method == "POST" -> err(409, "CONSENT_CHANGED")
+                it.path == "/api/mobile/consents" -> ok("""{"blocked":true,"status":$withdrawn}""")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("原确认页") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
+        onMain { v.confirmConsentStep() }
+        until("回到撤回提示") {
+            v.screen.value == AppScreen.TODAY && !v.busy.value &&
+                ConsentLogic.gate(v.activeConsent.value.first.required) == TodayGate.WITHDRAWN
+        }
+        assertNull(v.consentView.value)
+        assertNull(v.error.value)
+        assertTrue(idA in repo.prefsStore.withdrawnFlow.first())
+        assertEquals(1, srv.log.count { it.method == "POST" && it.path == "/api/mobile/consents" })
+    }
+
+    @Test
+    fun 换版告知先收到撤回_立即锁本档并保留待传() = runBlocking {
+        val srv = start { if (it.path == "/api/mobile/change-notice") err(409, "CONSENT_WITHDRAWN") else normal(it, idA, idB) }
+        seed(idA)
+        seed(idB, pending = 0)
+        val login = creds(srv.url)
+        repo.tokenStore.saveCredentials(login)
+        assertTrue(runCatching { repo.changeNotice(login, idA, null, null) }.isFailure)
+        assertEquals(setOf(idA), repo.prefsStore.withdrawnFlow.first())
+        assertNull(repo.db.courseDao().getByRecordId("c-$idA"))
+        assertNotNull(repo.db.courseDao().getByRecordId("c-$idB"))
+        assertEquals(listOf(idA), pendingIds())
     }
 
     @Test

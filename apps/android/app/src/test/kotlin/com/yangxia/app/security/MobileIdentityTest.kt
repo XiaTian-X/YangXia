@@ -1,6 +1,7 @@
 package com.yangxia.app.security
 
 import org.junit.Assert.*
+import com.yangxia.app.data.PendingWithdrawal
 import com.yangxia.app.ui.screens.parsePairScan
 import org.junit.Test
 
@@ -13,6 +14,18 @@ class MobileIdentityTest {
         assertEquals(login.ownerOrNull("p"), again.ownerOrNull("p"))
         assertNotEquals(login.legacyOwner(), again.legacyOwner())
         assertNull(login.ownerOrNull("unknown"))
+    }
+
+    @Test fun repliesRequireTheSameSessionAndProfileGrantOnly() {
+        val more = login.copy(grants = login.grants + ("q" to "another"))
+        assertTrue(more.sameAccess(login, "p"))
+        assertTrue(login.sameAccess(more, "p"))
+        assertFalse(login.sameAccess(more, "q"))
+        assertFalse(login.sameAccess(login, "unknown"))
+        assertFalse(login.copy(token = "renewed").sameAccess(login, "p"))
+        assertFalse(login.copy(serverUrl = "https://other").sameAccess(login, "p"))
+        assertFalse(login.copy(identity = MobileIdentity("other", "person")).sameAccess(login, "p"))
+        assertFalse(login.copy(grants = mapOf("p" to "replaced")).sameAccess(login, "p"))
     }
 
     @Test fun serverPrincipalGrantAndBindingAreSeparate() {
@@ -29,6 +42,18 @@ class MobileIdentityTest {
         val valid = paired.copy(identity = MobileIdentity("installation", "p"))
         assertNotNull(valid.ownerOrNull("p"))
         assertNotEquals(valid.ownerOrNull("p"), valid.copy(sessionKind = "mobile_account", boundProfileId = null).ownerOrNull("p"))
+    }
+
+    @Test fun withdrawalConfirmationFollowsOnlyTheOriginalSessionProfileAndGrant() {
+        val both = login.copy(grants = login.grants + ("q" to "grant-1"))
+        val confirmed = PendingWithdrawal(both, "p", setOf("session"), setOf("event"))
+        assertTrue(confirmed.matches(login, "p"))
+        assertTrue(confirmed.matches(both.copy(grants = both.grants + ("r" to "new")), "p"))
+        assertFalse(confirmed.matches(both, "q"))
+        assertFalse(confirmed.matches(login.copy(token = "new"), "p"))
+        assertFalse(confirmed.matches(login.copy(identity = MobileIdentity("installation", "other")), "p"))
+        assertFalse(confirmed.matches(login.copy(grants = mapOf("p" to "new")), "p"))
+        assertFalse(confirmed.matches(login.copy(grants = emptyMap()), "p"))
     }
 
     @Test fun incompleteQrCannotReusePreviousCodeOrSilentlySelectAnAddress() {

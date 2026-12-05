@@ -1,3 +1,4 @@
+import { stepDownAdmin } from "../src/domain/admin-handover.ts";
 // v4 阶段 9-0a：开下一段的接口和助手工具（docs/v4 阶段 9-0 子方案（开下一段）.md r2 第五、六节）。
 // 照网页的走法：建档 → 四周复盘（表单）→ 段末评估（表单）→ 列选项 → 开第 2 段；409、重复提交、审计、旧课作废、撤回；助手不经确认不写、不代答培训期。
 import { afterEach, describe, expect, it } from "vitest";
@@ -368,7 +369,7 @@ it("升入初中必须先由新角色看完告知，绑定手机只能签本人�
   expect(rescreen.status, await rescreen.clone().text()).toBe(200);
 });
 
-it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不能重新授权，交接后仍可撤回", async () => {
+it.each([false,true])("成年交接核对双方，撤销原访问，保留限制并阻止旧库恢复授权，原有青少年本人账号=%s", async linked => {
   const env = await setup(undefined, true);
   const { s, call } = env;
   srv = s;
@@ -379,15 +380,21 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
     const cookie = r.headers.get("set-cookie")!.split(";")[0];
     return (path: string, method = "GET", body?: unknown) => s.req(path, { method, cookie, csrf: method !== "GET", origin: "http://localhost", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   };
-  for (const username of ["guardian", "adult"]) expect((await call("/api/admin/users", "POST", { username, password: "DemoPassword123", role: "member" })).status).toBe(201);
+  for (const username of ["guardian", "adult"]) expect((await call("/api/admin/users", "POST", { username, password: "DemoPassword123", role: linked && username==="guardian" ? "admin" : "member" })).status).toBe(201);
   s.setNow(new Date(when(0) + "T03:00Z"));
   let former = await login("guardian");
   const p = makeA13Profile(s.ctx.templates.current().manifest, "毕业甲", { school: { stage: "高中", entry: 2023 }, stage: "高中" });
   p.startDate = p.segments[0].start = when(0);
   p.screening.date = when(28-366); // 交接当天恰好超过筛查有效期。
-  const created = await former("/api/profiles", "POST", { profile: p, initialAssessment: { schema: ASSESS_FORMAT, kind: "入门", date: when(0), base: 2, tests: [], conclusion: {} } });
+  const memberId = String(s.ctx.getDb().prepare("SELECT id FROM users WHERE username='adult'").get()!.id);
+  const created = await former("/api/profiles", "POST", { profile: p, ...(linked ? {isManaged:true,memberUserId:memberId,memberVerified:true} : {}), initialAssessment: { schema: ASSESS_FORMAT, kind: "入门", date: when(0), base: 2, tests: [], conclusion: {} } });
   expect(created.status, await created.clone().text()).toBe(201);
   const id = (await created.json()).id, base = "/api/profiles/" + id;
+  if (linked) {
+    await env.relogin();
+    stepDownAdmin(s.ctx.getDb(),"guardian","admin",s.getNow(),s.tempDir);
+    former = await login("guardian");
+  }
   for (let w = 1; w <= 4; w++) {
     s.setNow(new Date(when(w * 7) + "T03:00Z")); former = await login("guardian");
     const rf = (await (await former(base + "/reviews/form", "POST", { symptoms: false })).json()).form;
@@ -399,9 +406,9 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   const endRec = buildAssessmentRecord({ ...end, lines: [] }, fill(end, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8 }), when(28));
   // 留给已成年的本人在接收并重新确认后补做段末评估。
   const thread = (await (await former("/api/agent/threads", "POST", { skill: "weekly-review", profileId: id, title: "此前对话" })).json()).thread.id;
-  const expectedVersion = (await (await former(base)).json()).version;
   const verified = { code: p.code, adult: true, devices: true, access: true };
   const issue = async () => {
+    const expectedVersion = (await (await former(base)).json()).version;
     const response = await former(base + "/handover", "POST", { ...verified, recipient: "adult", expectedVersion });
     expect(response.status, await response.clone().text()).toBe(200);
     return (await response.json()).id;
@@ -409,7 +416,8 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   const product = "18-39岁-纯徒手版", url = base + "/change-plan";
   expect((await former(url + "?product=" + product)).ok).toBe(false);
   let adult = await login("adult");
-  expect((await adult(base)).status).toBe(403);
+  expect((await adult(base)).status).toBe(linked ? 200 : 403);
+  expect((await (await adult("/api/auth/me")).json()).isTeen).toBe(linked);
   const accept = (code: string) => adult("/api/handover/accept", "POST", { ...verified, id: code, password: "NewSecretExample123" });
   const beforeReset = await issue();
   await env.relogin();
@@ -451,6 +459,7 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   expect((await (await former("/api/agent/threads")).json()).threads).toEqual([]);
   expect(() => s.ctx.restoreSqliteBytes(old)).toThrow(/交接/);
   adult = await login("adult", "NewSecretExample123");
+  expect((await (await adult("/api/auth/me")).json()).isTeen).toBe(false);
   const pending = await snapshot("pending.db");
   expect((await adult(base + "/assessments/form?kind=段末")).ok).toBe(false);
   expect((await adult(base + "/pairing-code", "POST", {})).ok).toBe(false);
@@ -492,7 +501,9 @@ it("成年交接核对双方，撤销原访问，保留限制，恢复旧库不�
   expect(deleted.status, await deleted.clone().text()).toBe(200);
   s.ctx.restoreSqliteBytes(current);
   expect(s.ctx.getDb().prepare("SELECT id FROM profiles WHERE id=?").get(id)).toBeUndefined();
-  expect(s.ctx.getDb().prepare("SELECT * FROM ownership_receipts").all()).toEqual([expect.objectContaining({ profile_id:null, former:null, owner:null }), expect.objectContaining({ profile_id:null, former:null, owner:null })]);
+  const receipts=s.ctx.getDb().prepare("SELECT profile_id,former,owner FROM ownership_receipts").all();
+  expect(receipts).toHaveLength(linked ? 4 : 2);
+  expect(receipts.every(r => r.profile_id===null && r.former===null && r.owner===null)).toBe(true);
 });
 
 it.each([1, 4])("稳定期第 %i 周满四十，先补开工前提，不改版或提前开新段", async week => {

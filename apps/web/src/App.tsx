@@ -82,10 +82,13 @@ export function App() {
     try {
       rememberLogout(id);
       notifyOtherTabs();
-      const switched = await finishLogout(id);
+      const result = await finishLogout(id);
       notifyOtherTabs();
-      if (switched) setLock("浏览器已切换登录，未操作新账号。请在设备管理中核实原会话是否已退出。");
-      else returnToLogin("已退出原会话。");
+      if (result === "revoked") returnToLogin("已退出原会话。");
+      else {
+        const reason = result === "changed" ? "浏览器已切换登录，未操作新账号。" : "当前登录凭据已丢失或失效。";
+        setLock(reason + "无法确认原会话是否已退出，请勿交出设备。请用原账号登录，在“家庭与档案”的“登录和绑定的设备”中核对。如果原设备仍在列表中，请让它下线。");
+      }
     } catch {
       setLock("尚未确认退出，请勿交给他人。联网后重试。");
     } finally { setExiting(false); }
@@ -250,7 +253,7 @@ export function App() {
       </header>
 
         <main class="page">
-          {selectedProfile && selectedProfile.identityState !== "active" && ["schedule","assess","agent"].includes(tab)
+          {selectedProfile && selectedProfile.identityState !== "active" && ["schedule","assess"].includes(tab)
             ? <section class="card"><p>{suspendedHint(selectedProfile)}</p><button class="btn" onClick={() => go("profiles")}>去家庭与档案核对</button></section>
             : <>
           {tab === "schedule" && (
@@ -280,7 +283,7 @@ export function App() {
           {tab === "agent" && (
             <AgentChatPage key={scope ?? undefined}
               me={me}
-              profile={selectedProfile}
+              profile={selectedProfile?.identityState === "active" ? selectedProfile : null}
               onNavigate={handleNavigate}
               onRefreshProfiles={() => void loadProfiles()}
             />

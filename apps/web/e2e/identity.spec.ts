@@ -54,9 +54,43 @@ test("断网退出遮住所有标签，刷新仍须核实，重试撤销原会�
     await expect(button(page, "重试退出")).toBeVisible();
     await button(page, "重试退出").click();
     await expect(page.getByRole("heading", { name: "登录家庭排课台" })).toBeVisible();
+    await expect(page.getByText("已退出原会话。", { exact: true })).toBeVisible();
     expect((await page.request.get(srv.baseUrl + "/api/auth/me")).status()).toBe(401);
   } finally { await srv.close(); }
 });
+
+for (const state of ["丢失凭据", "换成失效凭据", "换成有效凭据"] as const) {
+  test(`断网退出后${state}，提醒核对仍然有效的原会话`, async ({ page }) => {
+    const srv = await startLiveTestServer();
+    try {
+      await init(page, srv);
+      const original = (await api(page, "/api/auth/me")).session.id;
+      await page.route("**/api/auth/logout", r => r.abort(), { times: 1 });
+      await button(page, "退出").click();
+      await expect(button(page, "重试退出")).toBeVisible();
+      if (state === "丢失凭据") await page.context().clearCookies();
+      else {
+        await api(page, "/api/auth/login", { username: "admin", password });
+        if (state === "换成失效凭据") await api(page, "/api/auth/logout", {});
+      }
+
+      await button(page, "重试退出").click();
+      await expect(page.getByRole("alert")).toContainText("无法确认原会话是否已退出");
+      await expect(page.getByRole("alert")).toContainText("登录和绑定的设备");
+      await expect(page.locator(".app-shell")).toHaveCount(0);
+      await button(page, "重新进入").click();
+      if (state !== "换成有效凭据") {
+        await page.locator('input[name="username"]').fill("admin");
+        await page.locator('input[name="password"]').fill(password);
+        await button(page, "登录").click();
+      }
+      await expect(button(page, "家庭与档案")).toBeVisible();
+      expect((await api(page, "/api/auth/devices")).devices).toContainEqual(
+        expect.objectContaining({ id: original, isCurrent: false }),
+      );
+    } finally { await srv.close(); }
+  });
+}
 
 test("没有广播时旧表单仍不能借新 Cookie 写入，同账号重登也须丢弃旧页面", async ({ page }) => {
   const srv = await startLiveTestServer();
@@ -110,6 +144,10 @@ test("换绑核对按目标重置，解除保留档案，其他管理员不能�
     await approve();
     await button(page, "确认关联本人账号").click();
     await expect(page.getByText("本人账号 linked", { exact: true })).toBeVisible();
+    await button(page,"撤回并删除…").click();
+    await expect(page.getByText("只解除与成员账号 linked 的关联，保留该账号")).toBeVisible();
+    await expect(page.getByText(/独立对话会保留/)).toBeVisible();
+    await button(page,"不删了").click();
     await panel.click();
     await button(page, "解除原关联").click();
     await approve();
@@ -278,6 +316,7 @@ test("历史资料可查原菜单和月度总结，不提供写入、开练或�
   try {
     await init(page, srv);
     const {id} = await profile(page, "已归档");
+    await api(page, "/api/agent/threads", { profileId:null, title:"保留的独立对话" });
     srv.retainHistory(id);
     await page.reload();
     await button(page, "家庭与档案").click();
@@ -292,5 +331,8 @@ test("历史资料可查原菜单和月度总结，不提供写入、开练或�
     }
     await button(page, "返回家庭与档案查阅记录").click();
     await expect(button(page,"撤回并删除…")).toBeVisible();
+    await button(page,"养夏助手").click();
+    await expect(button(page,"保留的独立对话")).toBeVisible();
+    await expect(button(page,"回到当前档案对话")).toHaveCount(0);
   } finally { await srv.close(); }
 });

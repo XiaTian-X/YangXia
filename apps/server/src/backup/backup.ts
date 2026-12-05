@@ -53,6 +53,7 @@ const REQUIRED_TABLES = [
   "day_conflicts",
   "ownership_receipts",
   "instance_identity",
+  "teen_accounts",
   "review_versions",
 ] as const;
 

@@ -491,4 +491,43 @@ DROP TABLE identity_reset;
 DROP TABLE uncertain_consents;
 `,
   },
+  {
+    version: 13,
+    name: "013_member_login_and_teen_accounts",
+    sql: `
+-- 旧版无法证明曾改过的本人关联一直有效。即使当前关系合法，升级前打开的
+-- 本人页面也不能继续写确认。012 也可能将已登录账号直接指定为新档本人。
+-- 核对审计的入库先后，不用设备日期。缺少关联或该会话登录凭据时要求重登。
+UPDATE auth_sessions AS s SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+WHERE s.revoked_at IS NULL AND s.kind IN ('web','mobile_account') AND EXISTS (
+  SELECT 1 FROM profiles p WHERE p.is_managed=1 AND p.member_user_id=s.user_id AND (
+    (s.identity_protocol=0 AND p.grant_changed=1) OR NOT EXISTS (
+      SELECT 1 FROM audit_logs login WHERE login.action='auth.login'
+        AND login.actor_session_id=s.id AND login.actor_user_id=s.user_id
+        AND login.rowid > (SELECT max(change.rowid) FROM audit_logs change WHERE change.profile_id=p.id
+          AND change.action IN ('profile.create','profile.import_v1','profile.member','cli.identity_review','profile.update'))
+    )
+  )
+);
+-- 账号限制独立于档案生命周期。仅保留账号编号，不复制被删档案或监护人资料。
+CREATE TABLE teen_accounts(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+INSERT INTO teen_accounts(user_id)
+  SELECT DISTINCT p.member_user_id FROM profiles p JOIN users u ON u.id=p.member_user_id
+  WHERE p.is_managed=1 AND p.age='a13' AND u.role='member'
+    AND NOT EXISTS (SELECT 1 FROM profiles q WHERE q.owner_user_id=u.id
+      OR (q.member_user_id=u.id AND q.age<>'a13'));
+-- 既有部署也不能用尚未保留青少年限制的快照覆盖当前库。
+INSERT INTO ownership_receipts(id) SELECT lower(hex(randomblob(32))) WHERE EXISTS (SELECT 1 FROM teen_accounts);
+CREATE TRIGGER protect_new_teen AFTER INSERT ON profiles
+  WHEN NEW.is_managed=1 AND NEW.age='a13' AND NEW.member_user_id IS NOT NULL AND NEW.identity_state='active'
+BEGIN
+  INSERT OR IGNORE INTO teen_accounts(user_id) VALUES (NEW.member_user_id);
+END;
+CREATE TRIGGER protect_linked_teen AFTER UPDATE OF member_user_id,identity_state ON profiles
+  WHEN NEW.is_managed=1 AND NEW.age='a13' AND NEW.member_user_id IS NOT NULL AND NEW.identity_state='active'
+BEGIN
+  INSERT OR IGNORE INTO teen_accounts(user_id) VALUES (NEW.member_user_id);
+END;
+`,
+  },
 ];

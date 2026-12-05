@@ -50,12 +50,13 @@ export function isAllowedForMobileBound(method: string, path: string): boolean {
   return MOBILE_BOUND_WHITELIST.some((r) => r.method === m && r.pattern.test(path));
 }
 
-/** 判断该账号是否为绑定了 13–17 岁代管档案的青少年账号（需受严格白名单约束）。 */
+/** 青少年专属账号在解绑或删档后仍受限。待核对的旧关联也按受限处理。 */
 export function isTeenMemberAccount(db: DatabaseSync, actor: AuthActor): boolean {
   if (actor.role === "admin") return false;
   const row = db
-    .prepare("SELECT 1 AS ok FROM profiles WHERE is_managed = 1 AND member_user_id = ? AND age = 'a13' LIMIT 1")
-    .get(actor.userId) as { ok: number } | undefined;
+    .prepare(`SELECT 1 AS ok FROM teen_accounts WHERE user_id=?
+      UNION ALL SELECT 1 FROM profiles WHERE is_managed=1 AND member_user_id=? AND age='a13' LIMIT 1`)
+    .get(actor.userId,actor.userId) as { ok: number } | undefined;
   return !!row;
 }
 

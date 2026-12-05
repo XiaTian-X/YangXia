@@ -8,7 +8,7 @@ import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState } from "../db/bundle.ts";
 import { AppError, type ProfileRowMeta } from "../db/lock.ts";
 import { rotateGrant } from "./identity.ts";
-import { assertLinkableMember, canChangeMember } from "./membership.ts";
+import { assertLinkableMember, canChangeMember, revokeAccountLogins } from "./membership.ts";
 import { withRevocationReceipt } from "./ownership-ledger.ts";
 
 export const ChangeMember = z.object({
@@ -21,8 +21,8 @@ export const ChangeMember = z.object({
 export function resetSubjectAccess(db: DatabaseSync, id: string, now: Date) {
   rotateGrant(db, id, now);
   const at = now.toISOString();
-  db.prepare(`UPDATE auth_sessions SET revoked_at=? WHERE revoked_at IS NULL AND kind<>'mobile_bound' AND user_id IN
-    (SELECT subject FROM profile_subjects WHERE id=?)`).run(at, id);
+  const subject = db.prepare("SELECT subject FROM profile_subjects WHERE id=?").get(id)?.subject;
+  if (typeof subject === "string") revokeAccountLogins(db, subject, now);
   db.prepare("UPDATE consents SET withdrawn_at=? WHERE profile_id=? AND by_whom='本人' AND withdrawn_at IS NULL").run(at, id);
   db.prepare("UPDATE courses SET status='invalidated',invalidated_reason='本人关系变更，请重新核对并发布',updated_at=? WHERE profile_id=? AND status='active'").run(at, id);
   db.prepare("UPDATE agent_threads SET sealed=1 WHERE profile_id=?").run(id);
@@ -57,8 +57,7 @@ export function changeMember(ctx: ServerContext, actor: AuthActor, id: string, i
     if (p.identity_state !== "relink" && day.pendingIds.length)
       throw new AppError(409, "MEMBER_PENDING", "请本人先在原设备补完待答并同步。无法核实时保持暂停。");
     resetSubjectAccess(db, id, now);
-    // 新关联不能把档案自动交给接收账号早先登录的设备。其他家人的单档扫码会话不受影响。
-    if (member) db.prepare("UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND kind<>'mobile_bound' AND revoked_at IS NULL").run(at, member);
+    if (member && member !== p.member_user_id) revokeAccountLogins(db, member, now);
     db.prepare("UPDATE profiles SET member_user_id=?,identity_state='active',version=version+1,updated_at=? WHERE id=?").run(member, at, id);
     writeAuditLog(db, {
       actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: id, action: "profile.member",

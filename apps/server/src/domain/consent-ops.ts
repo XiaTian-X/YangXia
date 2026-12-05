@@ -27,12 +27,12 @@ import {
 } from "@yangxia/course-core";
 import { minorAge as isMinor, pausedIdentity, type AuthActor } from "../auth/permissions.ts";
 import type { ConsentItem, ConsentNotice, ConsentStatus } from "../api/contracts.ts";
-import { newId } from "../crypto/tokens.ts";
+import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
 import { consentChannel } from "../db/settings.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
-import { appendLedger, newWithdrawal, recordWithdrawalInTx, resumeInTx, revokeInTx, withLedger, type WithdrawalEntry } from "./withdraw.ts";
+import { appendLedger, lastWithdrawalRequest, newWithdrawal, recordWithdrawalInTx, resumeInTx, revokeInTx, withLedger, type WithdrawalEntry } from "./withdraw.ts";
 
 type Obj = Record<string, any>;
 
@@ -143,6 +143,12 @@ export interface ConfirmInput {
   inPerson?: boolean;
 }
 
+// 恢复后仍沿用最近一次撤回编号。同一毫秒再次撤回、时钟回拨、恢复旧备份重放都按事件区分。
+// 只变客户端看到并回传的版本。入库和判断是否缺确认仍用原文版本，未撤回的档案沿用原协议。
+function displayedVersion(version: string, withdrawal: string | undefined): string {
+  return withdrawal ? sha256Hex(JSON.stringify([withdrawal, version])) : version;
+}
+
 /** 在已有事务里写一条确认（建档、确认接口共用）。 */
 export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, input: ConfirmInput, now: Date): { version: string; by: ConsentBy; via: ConsentVia } {
   if (meta.adult_pending && meta.age !== "a18") throw new AppError(409,"ADULT_CHANGE_REQUIRED","已交接，请由本人从换版入口确认成人告知");
@@ -155,7 +161,11 @@ export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot
   const ctx = consentContext(db, templates, meta, scope);
   const version = input.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion;
   if (!version) throw new AppError(422, "CONSENT_NO_SECTION", "成品里找不到《安全须知》一节，没法确认风险告知：先把模板更新好");
-  if (input.seenVersion !== version) throw new AppError(409, "CONSENT_CHANGED", `「${noticeName(input.kind, scope)}」的告知在看过以后变了：请重新看一遍再确认`, { kind: input.kind, seen: input.seenVersion, version });
+  const withdrawal = lastWithdrawalRequest(db, meta.id);
+  if (input.seenVersion !== displayedVersion(version, withdrawal)) {
+    if (withdrawal) throw new AppError(409, "CONSENT_CHANGED", "这份档案有过撤回，原页面的确认已失效。请先核对当前状态，需要继续时重新阅读并确认。", { reviewWithdrawal: true });
+    throw new AppError(409, "CONSENT_CHANGED", `「${noticeName(input.kind, scope)}」的告知在看过以后变了：请重新看一遍再确认`, { kind: input.kind, seen: input.seenVersion, version });
+  }
   db.prepare(
     `INSERT INTO consents (id, profile_id, kind, scope, version, by_whom, via, actor_user_id, session_kind, product, template_version, consent_date, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -173,7 +183,9 @@ export function confirmConsentOp(db: DatabaseSync, ledgerPath: string, templates
     if (meta.withdraw_requested_at && input.kind === "健康信息") {
       const left = consentGaps(consentRecords(db, profileId), consentContext(db, templates, meta)).some((g) => g.kind === "健康信息");
       if (!left) {
-        resumed = newWithdrawal("恢复", profileId, now, actor.userId);
+        const request = lastWithdrawalRequest(db, profileId);
+        if (!request) throw new AppError(409, "WITHDRAWAL_MISSING", "找不到对应撤回记录，请核对撤回账本后再恢复");
+        resumed = { ...newWithdrawal("恢复", profileId, now, actor.userId), resumes: request };
         recordWithdrawalInTx(db, resumed);
         resumeInTx(db, profileId, resumed.at);
       }
@@ -226,6 +238,7 @@ export function consentNotice(db: DatabaseSync, templates: TemplatesSnapshot, o:
 /** 这份档案的确认：每一条齐不齐、这个会话能不能确认，以及要看的告知全文。 */
 export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, opts: { allNotices?: boolean } = {}): ConsentStatus {
   const records = consentRecords(db, meta.id);
+  const withdrawal = lastWithdrawalRequest(db, meta.id);
   const age = String(meta.age);
   const items: ConsentItem[] = [];
   const notices: ConsentNotice[] = [];
@@ -239,11 +252,12 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
       const last = records.filter((r) => r.kind === need.kind && r.by === need.by && (need.kind === "健康信息" || (r.product === MENU_PRODUCT) === (scope === "菜单"))).at(-1);
       const plain = consentActor(actor, meta, need.by, false);
       const inPerson = "error" in plain && plain.code === "CONSENT_IN_PERSON";
+      const version = need.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion;
       items.push({
         kind: need.kind, by: need.by, scope,
         status: gap?.status ?? "齐",
         ...(need.kind === "健康信息" ? { needsHealthUpdate: collection.some(g => g.by === need.by) } : {}),
-        version: need.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion,
+        version: version && displayedVersion(version, withdrawal),
         message: gap ? gapMessage(gap) : null,
         have: last ? { version: last.version, date: last.date, via: last.via } : null,
         canConfirm: !("error" in plain) || inPerson,
@@ -251,7 +265,8 @@ export function consentStatus(db: DatabaseSync, templates: TemplatesSnapshot, ac
         why: "error" in plain && !inPerson ? plain.error : null,
       });
       if ((gap || opts.allNotices) && !notices.some((n) => n.kind === need.kind && n.audience === need.by && n.scope === scope) && !(need.kind === "风险告知" && !ctx.riskVersion)) {
-        notices.push(consentNotice(db, templates, { kind: need.kind, audience: need.by, age, scope, product: productFor(meta, scope) }));
+        const notice = consentNotice(db, templates, { kind: need.kind, audience: need.by, age, scope, product: productFor(meta, scope) });
+        notices.push({ ...notice, version: displayedVersion(notice.version, withdrawal) });
       }
     }
   }

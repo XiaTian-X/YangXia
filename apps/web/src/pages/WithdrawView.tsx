@@ -15,7 +15,7 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
     let live = true;
     apiRequest<{ preview: WithdrawPreview }>(`/api/profiles/${profile.id}/withdraw/preview`).then((r) => {
       if (!live) return;
-      if (!r.preview.scopeHash) throw new Error("请更新服务端再核对删除范围");
+      if (!r.preview.scopeHash || r.preview.memberDeleted !== false) throw new Error("请更新服务端再核对删除范围");
       setPre(r.preview);
     }).catch((e) => { if (live) setError(formatApiError(e)); });
     return () => { live = false; };
@@ -32,9 +32,9 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
     setBusy(true);
     setError(null);
     try {
-      const r = await apiRequest<{ deletedMember: boolean; scrubbed: boolean }>(`/api/profiles/${profile.id}/withdraw`, { method: "POST", body: { code: typed.trim(), scopeHash: pre.scopeHash } });
+      const r = await apiRequest<{ scrubbed: boolean }>(`/api/profiles/${profile.id}/withdraw`, { method: "POST", body: { code: typed.trim(), scopeHash: pre.scopeHash } });
       notifyOtherTabs();
-      await onDone(`已经删除「${profile.code}」。${r.deletedMember && pre?.memberUsername ? `成员账号 ${pre.memberUsername} 一起删了；` : ""}绑定的手机已经失效。自动备份里的到期清掉，导出过的备份文件请自己删。${r.scrubbed ? "" : "服务器上删过的内容还没擦干净（磁盘空间不够，或者数据库被占用）：重启服务会再擦。"}`);
+      await onDone(`已经删除「${profile.code}」。账号和独立对话已保留。绑定的手机已经失效。自动备份里的到期清掉，导出过的备份文件请自己删。${r.scrubbed ? "" : "服务器上删过的内容还没擦干净（磁盘空间不够，或者数据库被占用）：重启服务会再擦。"}`);
     } catch (e) {
       // 上一次其实删了、回应没收到：按已经删了处理
       if (e instanceof ApiError && e.code === "PROFILE_NOT_FOUND") await onDone(`「${profile.code}」已经删除了。`);
@@ -65,17 +65,17 @@ export function WithdrawView({ profile, onCancel, onDone }: { profile: ProfileSu
               <li>绑这份档案的助手对话</li>
               {!!pre?.dayRecords && <li>同时删除当天状态和其他运动记录，共 {pre.dayRecords} 条。</li>}
               <li>{pre ? (pre.devices ? `扫码绑定的手机（${pre.devices} 台）绑定失效，手机联网得知后锁课` : "现在没有扫码绑定的手机") : "扫码绑定的手机马上失效"}</li>
-              {pre?.memberUsername && <li>{pre.memberDeleted ? `成员账号 ${pre.memberUsername}：只关联这一份档案，一起删` : `成员账号 ${pre.memberUsername} 不删（还有别的档案，或者是管理员），只解除关联`}</li>}
               <li>操作留痕；只留什么时候确认、什么时候撤回、看的是哪一版、谁操作的，和档案、账号的编号</li>
               <li>自动备份里的，到期清掉{pre ? `（${pre.backupKeep}；备份一直没做成的，最新的一份会留着，请自己删）` : ""}</li>
             </ul>
           </div>
           <div class="stack">
-            <h2 class="h2" style={{ color: "var(--warn-ink)" }}>删不到</h2>
+            <h2 class="h2" style={{ color: "var(--warn-ink)" }}>会保留或需自行处理</h2>
             <ul class="tell-list">
+              <li>{pre?.memberUsername ? `只解除与成员账号 ${pre.memberUsername} 的关联，保留该账号` : "保留登录账号"}</li>
               <li>已经发给大模型服务商的内容</li>
               <li>别人手里导出的备份文件、以前从命令行导入时的原文件</li>
-              <li>不绑档案的助手对话：自己到助手页删</li>
+              <li>独立对话会保留。如需删除，请本人到助手页操作</li>
               <li>家里别人的档案、全家菜单里写到的</li>
               <li>手机上已经下好的课，联网之前还打得开</li>
               <li>硬盘、快照这一层做不到物理擦除</li>

@@ -390,7 +390,7 @@ export function OnboardWizard({ username, isAdmin, members, sendsTo, onCreated, 
                         ? "您是孩子的监护人：健康信息、安全须知都由您看完确认。13–17 岁建好以后，孩子还要在自己的手机上（或者在您旁边、网页上）看完确认，没确认之前不出课。"
                         : "请本人坐在旁边：健康信息要本人看完，请本人亲自勾选。安全须知可以现在一起看，也可以建好以后本人在自己手机上看，没看完之前不出课。"}
                     </span>
-                    <label class="field2" for="wz-member" style={{ maxWidth: "380px" }}>关联的成员账号<span class="hint">只关联本人独用的账号。青少年须用专属普通账号，6–12 岁不关联。无需关联也能按年龄规定扫码跟练。</span>
+                    <label class="field2" for="wz-member" style={{ maxWidth: "380px" }}>关联的成员账号<span class="hint">只关联本人独用的账号。关联后该账号须重新登录。青少年须用专属普通账号，6–12 岁不关联。无需关联也能按年龄规定扫码跟练。</span>
                       <select id="wz-member" disabled={busy} value={memberUserId} onChange={(e) => { setMemberUserId(e.currentTarget.value); resetAnswers(); }}>
                         <option value="">不关联</option>
                         {candidates.map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}

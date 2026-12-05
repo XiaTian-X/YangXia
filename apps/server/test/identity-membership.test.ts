@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { MIGRATIONS } from "../src/db/schema.ts";
 import { resolveDuplicate, reviewCandidates } from "../src/domain/identity-review.ts";
+import { stepDownAdmin } from "../src/domain/admin-handover.ts";
 import { verifyOwnership } from "../src/domain/ownership-ledger.ts";
 import { createTestServer, extractSessionCookie, makeA06Profile, makeA13Profile, makeA18HomeProfile, TEST_SETUP_CODE } from "./helpers.ts";
 
@@ -65,11 +66,16 @@ describe("管理、监护和本人分别核对", () => {
     const { s, call, owner, user, m } = await family();
     const a = await user("alice");
     const b = await user("bobby");
+    const phone = await (await call("", "auth/login", { username:"alice", password:"Membership1234", kind:"mobile_account" })).json();
     const { id } = await (await call(owner, "profiles", {
       profile: makeA13Profile(m, "少年"), isManaged: true, memberUserId: a.id, memberVerified: true,
     })).json();
     const db = s.ctx.getDb(), p = "profiles/" + id;
     const grant = async () => (await (await call(owner, p)).json()).grantId;
+    expect((await call(a.web, p)).status).toBe(401);
+    expect((await s.req("/api/mobile/profiles", {token:phone.token})).status).toBe(401);
+    const beforeChange = extractSessionCookie(await call("", "auth/login", { username:"alice", password:"Membership1234" }));
+    expect((await call(beforeChange, p)).status).toBe(200);
     const first = await grant();
     const issue = async () => (await (await call(owner, p + "/pairing-code", {})).json()).code;
     const { token } = await (await call("", "auth/pair", { code: await issue() })).json();
@@ -84,6 +90,7 @@ describe("管理、监护和本人分别核对", () => {
     const r = await change(1, "bobby");
     expect(r.status, await r.clone().text()).toBe(200);
     const second = await grant();
+    expect((await call(beforeChange, p)).status).toBe(401);
     expect((await call(b.web, p)).status).toBe(401);
     const stale = (path: string, body: object) => s.req("/api/"+p+path, {
       method:"POST", cookie:owner, csrf:true, origin:"http://localhost",
@@ -222,4 +229,101 @@ it("当天只能精简跟练时，不能通过把该档转历史来恢复完整�
   resolve("甲");
   expect(state("甲")).toBe("active");
   expect(profileDayState(loadProfileState(db,"甲").bundle,s.ctx.templates.current(),date).allowedVariants).toEqual(["short"]);
+});
+
+it("升级时原代管关系即使仍合法，也不能用变更前的账号会话重新确认", () => {
+  const db = new DatabaseSync(":memory:");
+  cleanup.push(() => db.close());
+  for (const m of MIGRATIONS.filter(m => m.version <= 10)) db.exec(m.sql);
+  for (const name of ["owner", "member", "stable"])
+    db.prepare("INSERT INTO users(id,username,password_hash,role,created_at) VALUES (?,?, 'x',?,'2026')").run(name,name,name==="owner"?"admin":"member");
+  for (const name of ["member","stable"])
+    db.prepare(`INSERT INTO profiles(id,code,owner_user_id,is_managed,member_user_id,profile_json,updated_at,created_at)
+      VALUES (?,?,'owner',1,?,'{"age":"a18"}','2026','2026')`).run(name,name,name);
+  db.exec("INSERT INTO audit_logs(id,actor_user_id,profile_id,action,created_at) VALUES ('edit','owner','member','profile.update','2026')");
+  const login = (id: string, user: string, kind: string) => db.prepare(`INSERT INTO auth_sessions
+    (id,token_hash,user_id,kind,expires_at,absolute_expires_at,last_used_at,created_at)
+    VALUES (?,?,?,?,'2027','2027','2026','2026')`).run(id,id,user,kind);
+  db.exec(`INSERT INTO audit_logs(id,profile_id,action,created_at) VALUES
+    ('created-member','member','profile.create','2026'),('created-stable','stable','profile.create','2026')`);
+  const recorded = (id:string,user:string) => db.prepare("INSERT INTO audit_logs(id,actor_user_id,actor_session_id,action,created_at) VALUES (?,?,?,'auth.login','2026')").run("log-"+id,user,id);
+  login("web","member","web");
+  login("phone","member","mobile_account");
+  login("unaffected","stable","mobile_account");
+  recorded("unaffected","stable");
+  for (const m of MIGRATIONS.filter(m => m.version > 10 && m.version <= 12)) db.exec(m.sql);
+  login("renewed","member","mobile_account");
+  recorded("renewed","member");
+  // 012 已签发新协议会话，随后才在新建 / 导入时指给档案。所有时间相同，按实际先后核对。
+  for (const kind of ["profile.create","profile.import_v1"]) {
+    db.prepare("INSERT INTO users(id,username,password_hash,role,created_at) VALUES (?,?,'x','member','2026')").run(kind,kind);
+    login(kind,kind,"mobile_account");
+    recorded(kind,kind);
+    db.prepare(`INSERT INTO profiles(id,code,owner_user_id,is_managed,member_user_id,profile_json,updated_at,created_at) VALUES (?,?,'owner',1,?,'{"age":"a18"}','2026','2026')`).run(kind,kind,kind);
+    db.prepare("INSERT INTO audit_logs(id,profile_id,action,created_at) VALUES (?,?,?,'2026')").run("bound-"+kind,kind,kind);
+  }
+  db.exec("UPDATE auth_sessions SET identity_protocol=1 WHERE id IN ('renewed','profile.create','profile.import_v1')");
+  for (const m of MIGRATIONS.filter(m => m.version > 12)) db.exec(m.sql);
+  expect(db.prepare("SELECT identity_state FROM profiles WHERE id='member'").get()?.identity_state).toBe("active");
+  expect(db.prepare("SELECT id FROM auth_sessions WHERE revoked_at IS NULL ORDER BY id").all())
+    .toEqual([{id:"renewed"},{id:"unaffected"}]);
+});
+
+it("普通持有人可核实关联和删档，但不能连带删除家人的账号或独立对话", async () => {
+  const {s,call,owner,user,m} = await family();
+  await user("keeper", "admin");
+  const person = await user("person");
+  const {thread} = await (await call(person.web,"agent/threads",{title:"独立对话"})).json();
+  const {id,version} = await (await call(owner,"profiles",{
+    profile:makeA18HomeProfile(m,"核对"),isManaged:true,
+  })).json();
+  stepDownAdmin(s.ctx.getDb(),"owner","keeper",s.getNow(),s.tempDir);
+  const login = async (username: string) =>
+    extractSessionCookie(await call("", "auth/login", {username,password:"Membership1234"}));
+  const ordinary = await login("owner");
+  const path = "profiles/"+id;
+  expect((await call(ordinary,path+"/member",{
+    ...verified,expectedVersion:version,code:"核对",username:"person",
+  })).status).toBe(200);
+  const {preview} = await (await call(ordinary,path+"/withdraw/preview")).json();
+  expect(preview.memberDeleted).toBe(false);
+  expect((await call(ordinary,path+"/withdraw",{code:"核对",scopeHash:preview.scopeHash})).status).toBe(200);
+  const fresh = await login("person");
+  expect((await call(fresh,"agent/threads/"+thread.id)).status).toBe(200);
+  expect((await call(fresh,path)).status).toBe(404);
+});
+
+it.each(["解除","删除"])("青少年档案%s后保留账号和独立对话，原登录及重新登录都不能获得成人权限", async op => {
+  const {s,call,owner,user,m} = await family();
+  const teen = await user("youth");
+  const {thread} = await (await call(teen.web,"agent/threads",{title:"独立对话"})).json();
+  const code = "小青";
+  const {id,version} = await (await call(owner,"profiles",{
+    profile:makeA13Profile(m,code),isManaged:true,memberVerified:true,memberUserId:teen.id,
+  })).json();
+  const p = "profiles/"+id;
+  const login = async () => extractSessionCookie(await call("", "auth/login", {username:"youth",password:"Membership1234"}));
+  const before = await login();
+  if (op === "解除") {
+    expect((await call(owner,p+"/member",{...verified,expectedVersion:version,code,username:null})).status).toBe(200);
+    expect((await call(before,"auth/me")).status).toBe(401);
+  } else {
+    const {preview} = await (await call(owner,p+"/withdraw/preview")).json();
+    expect((await call(owner,p+"/withdraw",{code,scopeHash:preview.scopeHash})).status).toBe(200);
+    expect((await (await call(before,"auth/me")).json()).isTeen).toBe(true);
+  }
+  const again = await login();
+  expect((await (await call(again,"auth/me")).json()).isTeen).toBe(true);
+  expect((await call(again,"agent/threads/"+thread.id)).status).toBe(200);
+  expect((await call(again,"intake/identity",{who:"self"})).status).toBe(403);
+  expect((await call(again,"profiles",{profile:makeA18HomeProfile(m,"成人")})).status).toBe(403);
+  expect((await call(again,"profiles/import-v1",{directoryPath:"x"})).status).toBe(403);
+  const attempt = await call(owner,"profiles",{
+    profile:makeA18HomeProfile(m,"代管成人"),isManaged:true,memberVerified:true,memberUserId:teen.id,
+  });
+  expect((await attempt.json()).code).toBe("TEEN_ACCOUNT_RESTRICTED");
+  expect((await call(owner,"profiles",{
+    profile:makeA13Profile(m,"再次关联"),isManaged:true,memberVerified:true,memberUserId:teen.id,
+  })).status).toBe(201);
+  expect(s.ctx.getDb().prepare("SELECT count(*) AS n FROM teen_accounts").get()?.n).toBe(1);
 });
