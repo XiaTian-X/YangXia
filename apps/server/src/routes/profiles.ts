@@ -54,7 +54,7 @@ import { reviewWorkspace } from "../domain/review-history.ts";
 import { management, managementPatch, ManagementChange } from "../domain/management.ts";
 import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
 import { assertHandoverReview, assertConsent, assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
-import { memberToDelete, withdrawalsPath, withdrawProfile } from "../domain/withdraw.ts";
+import { withdrawalsPath, withdrawProfile } from "../domain/withdraw.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import {
   appendProgressLogOp, outstandingReports, linkExistingAssessment,
@@ -100,7 +100,7 @@ function withdrawalPreview(ctx: ServerContext, actor: AuthActor, id: string, now
   const visible = {
     dayRecords: Number(db.prepare("SELECT COUNT(*) AS n FROM day_events WHERE profile_id=?").get(id)?.n),
     devices: devices.length, memberUsername: member?.username ?? null,
-    memberDeleted: memberToDelete(db, id) !== null,
+    memberDeleted: false, // 保留旧客户端的预览字段。
     backupKeep: hours % 24 === 0 ? `最多 ${hours / 24} 天` : `最多 ${hours} 小时`,
   };
   // 同名成员或同样台数也可能已经换人、换设备。
@@ -403,7 +403,7 @@ export function registerProfileRoutes(
   app.post("/api/profiles", async (c) => {
     const actor = c.get("actor");
     const body = CreateProfileSchema.parse(await c.req.json());
-    const res = createProfileOp(ctx.getDb(), ctx.templates.current(), actor, body, ctx.now());
+    const res = createProfileOp(ctx.getDb(), ctx.templates.current(), actor, body, ctx.config.dataDir, ctx.now());
     return c.json({ ok: true, declaration: DECLARATION, ...res }, 201);
   });
 
@@ -444,6 +444,7 @@ export function registerProfileRoutes(
         ...(body.initialAssessment ? { initialAssessment: body.initialAssessment } : {}),
         consents: body.consents,
       },
+      ctx.config.dataDir,
       ctx.now(),
     );
     return c.json({ ok: true, declaration: DECLARATION, ...res }, 201);
@@ -548,13 +549,13 @@ export function registerProfileRoutes(
         if (actor.sessionKind !== "web") throw new AppError(403, "WITHDRAW_ON_WEB", "删除档案要在网页上做。手机上可以先撤回同意、停用");
         if (body.code.trim() !== meta.code) throw new AppError(400, "WITHDRAW_CODE_MISMATCH", "输入的代号和档案的代号不一样，没有删除");
         if (body.scopeHash !== withdrawalPreview(ctx, actor, id, now).scopeHash) {
-          throw new AppError(409, "WITHDRAW_PREVIEW_CHANGED", "请重新核对删除范围，再输入代号。没有删除。");
+          throw new AppError(409, "WITHDRAW_PREVIEW_CHANGED", "没有删除。档案状态或删除范围已变化，请先核对是否已恢复使用，重新征询本人或监护人后再决定。");
         }
         aborted = abortTurnsForProfile(db, id);
       },
     });
     const left = removeRestoreLeftovers(ctx.config.dbPath, db);
-    return c.json({ ok: true, deletedMember: res.deletedMemberUserId !== null, abortedTurns: aborted, scrubbed: res.scrubbed && left.length === 0 });
+    return c.json({ ok: true, deletedMember: false, abortedTurns: aborted, scrubbed: res.scrubbed && left.length === 0 });
   });
 
   // 补筛入口先检查收集范围。旧档仍可打开告知页和补答页，不能用旧题序推断。

@@ -15,7 +15,7 @@ import { registerHandoverRoutes } from "./routes/handover.ts";
 import { registerAgentRoutes } from "./routes/agent.ts";
 import { registerProtectedAuthRoutes, registerPublicAuthRoutes } from "./routes/auth.ts";
 import { registerMobileRoutes } from "./routes/mobile.ts";
-import { registerOpsRoutes } from "./routes/ops.ts";
+import { isFileUpload, registerOpsRoutes } from "./routes/ops.ts";
 import { registerProfileRoutes } from "./routes/profiles.ts";
 import { registerTemplateRoutes } from "./routes/templates.ts";
 
@@ -117,7 +117,7 @@ export function createApp(ctx: ServerContext): Hono {
   // 认证后等正文收齐再复核。Hono 缓存 text，后续 json() 从同一份正文解析。
   // 文件上传和耗时的密码、备份、助手操作在各自提交点另行检查。
   dynamicAuthed.use("/api/*", async (c, next) => {
-    if (c.req.raw.body && !c.req.header("content-type")?.startsWith("multipart/form-data")) {
+    if (c.req.raw.body && !isFileUpload(c.req.method, c.req.path, c.req.header("content-type"))) {
       await c.req.text();
       requireLiveSession(ctx.getDb(), c.get("actor"), ctx.now());
     }

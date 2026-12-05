@@ -51,6 +51,8 @@ function ready(ctx: ServerContext, meta: ProfileRowMeta, recipient: string, now:
   const owner = db.prepare("SELECT role FROM users WHERE id=? AND disabled_at IS NULL").get(meta.owner_user_id);
   if (owner?.role === "admin") return stop("原持有人仍有管理员权限。先建立并核实可信的接任管理员，移交主机、密钥和备份权限，按维护说明停服交出管理员身份，再重新登录。");
   if (!owner || recipient === meta.owner_user_id || (meta.member_user_id && meta.member_user_id !== recipient)) return changed();
+  if (meta.member_user_id !== recipient && db.prepare("SELECT 1 FROM teen_accounts WHERE user_id=?").get(recipient))
+    return stop("这个青少年账号没有关联本档案，不能借其他档案的交接解除限制。请先核对归属。");
   const to = db.prepare("SELECT * FROM users WHERE id=? AND role='member' AND disabled_at IS NULL").get(recipient) as Account | undefined;
   if (!to || db.prepare("SELECT 1 FROM profiles WHERE id<>? AND (owner_user_id=? OR member_user_id=?)").get(meta.id, recipient, recipient))
     return stop("请指定本人单独使用的普通账号。已有本人关联账号时使用该账号，接收账号不能关联其他档案。");
@@ -121,6 +123,7 @@ export function registerHandoverRoutes(app: Hono<{ Variables: { actor: AuthActor
       if (today !== inv.today || to.password_hash !== old || inv.credentials !== credentials(db, inv.owner, inv.recipient)) return changed();
       const id = inv.profile;
       rotateGrant(db, id, now);
+      db.prepare("DELETE FROM teen_accounts WHERE user_id=?").run(actor.userId);
       db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hash, actor.userId);
       db.prepare("UPDATE auth_sessions SET revoked_at=? WHERE revoked_at IS NULL AND (bound_profile_id=? OR user_id IN (?,?))").run(iso, id, inv.owner, actor.userId);
       db.prepare("UPDATE agent_threads SET sealed=1 WHERE profile_id=?").run(id);

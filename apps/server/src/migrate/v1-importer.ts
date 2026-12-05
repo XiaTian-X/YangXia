@@ -30,14 +30,15 @@ import type { AuthActor } from "../auth/permissions.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
-import { assertInitialMembership } from "../domain/membership.ts";
-import { AppError, withTransaction } from "../db/lock.ts";
+import { withInitialMembership } from "../domain/membership.ts";
+import { AppError } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { DEFAULT_ZIP_LIMITS, extractZipStrict, type ZipEntry } from "./zip.ts";
 
 type Obj = Record<string, any>;
 
 export interface ImportV1Options {
+  dataDir: string;
   timezone?: string;
   isManaged?: boolean;
   memberUserId?: string | null;
@@ -191,7 +192,7 @@ export function importV1Entries(
   templates: TemplatesSnapshot,
   actor: AuthActor,
   rawEntries: ZipEntry[],
-  opts: ImportV1Options = {},
+  opts: ImportV1Options,
 ): ImportV1Report {
   if (actor.sessionKind === "mobile_bound") {
     throw new AppError(403, "FORBIDDEN", "扫码绑定设备不能执行迁移导入");
@@ -361,7 +362,7 @@ export function importV1Entries(
     throw new AppError(422, "MIGRATE_AUDIT_FAILED", "迁移档案未通过规则核对，已取消导入", { issues: auditIssues });
   }
 
-  return withTransaction(db, () => {
+  return withInitialMembership(db, opts.dataDir, actor, profile.age, opts, now, () => {
     const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(profile.code);
     if (dup) {
       throw new AppError(409, "PROFILE_CODE_CONFLICT", "该档案代号不可用，请更换其他代号");
@@ -369,7 +370,6 @@ export function importV1Entries(
 
     const profileId = newId();
     const nowIso = now.toISOString();
-    assertInitialMembership(db, actor, profile.age, opts);
     db.prepare(
       `INSERT INTO profiles
         (id, code, owner_user_id, is_managed, member_user_id, timezone, profile_json, version, has_conflict, updated_at, created_at)
@@ -572,7 +572,7 @@ export function importV1Zip(
   templates: TemplatesSnapshot,
   actor: AuthActor,
   zipBuffer: Buffer,
-  opts: ImportV1Options = {},
+  opts: ImportV1Options,
 ): ImportV1Report {
   const entries = extractZipStrict(zipBuffer);
   return importV1Entries(db, templates, actor, entries, opts);
@@ -584,7 +584,7 @@ export function importV1Directory(
   actor: AuthActor,
   dirPath: string,
   migrateRoot: string | undefined,
-  opts: ImportV1Options = {},
+  opts: ImportV1Options,
 ): ImportV1Report {
   if (actor.role !== "admin") {
     throw new AppError(403, "FORBIDDEN", "只有管理员可从服务器本地目录导入迁移档案");

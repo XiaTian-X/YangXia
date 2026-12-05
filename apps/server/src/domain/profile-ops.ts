@@ -60,14 +60,14 @@ import {
 } from "@yangxia/course-core";
 import type { DayPreview } from "../api/contracts.ts";
 import type { AuthActor } from "../auth/permissions.ts";
-import { assertInitialMembership } from "./membership.ts";
+import { withInitialMembership } from "./membership.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
 import { repeatBlocked, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
-import { AppError, withProfileLock, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
+import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { assertHandoverReview, assertConsent, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
 
@@ -416,6 +416,7 @@ export function createProfileOp(
   templates: TemplatesSnapshot,
   actor: AuthActor,
   input: CreateProfileInput,
+  dataDir: string,
   now = new Date(),
 ) {
   if (actor.sessionKind === "mobile_bound") {
@@ -504,14 +505,13 @@ export function createProfileOp(
     throw new AppError(422, "PROFILE_VALIDATION_FAILED", "档案未通过规则校验", { issues: auditIssues });
   }
 
-  return withTransaction(db, () => {
+  return withInitialMembership(db, dataDir, actor, profile.age, input, now, () => {
     const dup = db.prepare("SELECT 1 FROM profiles WHERE code = ?").get(profile.code);
     if (dup) {
       // 通用错误提示，避免探测该代号是否属于其他家庭成员
       throw new AppError(409, "PROFILE_CODE_CONFLICT", "该档案代号不可用，请更换其他代号");
     }
 
-    assertInitialMembership(db, actor, profile.age, input);
     const id = newId();
     const nowIso = now.toISOString();
     db.prepare(

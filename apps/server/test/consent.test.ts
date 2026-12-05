@@ -1,6 +1,6 @@
 // 有记录的确认、撤回和删除、最低客户端版本、服务商在哪、备份设置（安全与适配 S1b）。
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,7 +16,6 @@ import { openDatabase } from "../src/db/database.ts";
 import { openServerDatabase } from "../src/db/open.ts";
 import { MIGRATIONS } from "../src/db/schema.ts";
 import { backupSettings, consentChannel } from "../src/db/settings.ts";
-import { consentContext } from "../src/domain/consent-ops.ts";
 import { appendLedger, applyWithdrawals, readLedger, withdrawalsPath } from "../src/domain/withdraw.ts";
 import { createTestServer, extractSessionCookie, makeA06Profile, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
@@ -48,10 +47,12 @@ async function setup(opts: Parameters<typeof createTestServer>[0] = {}) {
   // 看的是哪一版：照现在的版本补上（要测"看过以后变了"的自己写）
   const health = () => healthVersion(consentChannel(srv.ctx.getDb()));
   const risk = (product: string) => riskVersion(safetySection(srv.ctx.templates.current().readProduct(product) ?? "") ?? "");
-  const seen = (id: string, kind: string, scope: "训练" | "菜单" = "训练") => {
-    const meta = srv.ctx.getDb().prepare("SELECT * FROM profiles WHERE id = ?").get(id) as any;
-    const x = consentContext(srv.ctx.getDb(), srv.ctx.templates.current(), meta, scope);
-    return kind === "健康信息" ? x.healthVersion : x.riskVersion;
+  const seen = async (who: Record<string, unknown>, path: string, body: Record<string, any>) => {
+    if (body.seenVersion) return body.seenVersion;
+    const { status } = await (await call(who, path)).json();
+    // 越权用例即使取不到告知也要验证写入被拒。
+    return status?.notices.find((n: any) => n.kind === body.kind && n.scope === (body.scope ?? "训练")
+      && n.audience === (body.by ?? "本人"))?.version ?? "无权读取";
   };
   const withSeen = (cs: any[], product: string) => cs.map((x) => ({ seenVersion: x.kind === "健康信息" ? health() : risk(product), ...x }));
   const create = async (who: Record<string, unknown>, raw: Record<string, any>, path = "/api/profiles") => {
@@ -61,8 +62,12 @@ async function setup(opts: Parameters<typeof createTestServer>[0] = {}) {
     return { status: r.status, body: await r.json() };
   };
   const rows = (profileId: string) => srv.ctx.getDb().prepare("SELECT kind, scope, version, by_whom, via, session_kind, withdrawn_at FROM consents WHERE profile_id = ? ORDER BY rowid").all(profileId) as Record<string, any>[];
-  const confirm = (who: Record<string, unknown>, id: string, body: Record<string, any>) => call(who, `/api/profiles/${id}/consents`, "POST", { seenVersion: seen(id, body.kind, body.scope), ...body });
-  const mconfirm = (who: Record<string, unknown>, id: string, body: Record<string, any>) => call(who, "/api/mobile/consents", "POST", { seenVersion: seen(id, body.kind, body.scope), ...body });
+  const confirm = async (who: Record<string, unknown>, id: string, body: Record<string, any>) => {
+    const path = `/api/profiles/${id}/consents`;
+    return call(who, path, "POST", { seenVersion: await seen(who, path, body), ...body });
+  };
+  const mconfirm = async (who: Record<string, unknown>, id: string, body: Record<string, any>) =>
+    call(who, "/api/mobile/consents", "POST", { seenVersion: await seen(who, "/api/mobile/consents?includeMenu=1&profileId=" + id, body), ...body });
   const entry = async (id: string) => {
     const r = await call(admin, `/api/profiles/${id}/assessments`, "POST", { record: { schema: ASSESS_FORMAT, kind: "入门", date: "2026-11-02", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] } });
     expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
@@ -494,6 +499,56 @@ describe("大模型服务商：换了只停助手、不停课；在哪要说清�
 });
 
 describe("本人在手机上撤回：立即停课、停助手，等网页上删", () => {
+  it("撤回前打开的网页和手机确认不能恢复或补记，恢复后仍拒绝旧版。再次撤回即使同一毫秒也要重读", async () => {
+    const { admin, call, create, manifest, pair, confirm, mconfirm, rows } = await setup();
+    const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }] })).body.id;
+    const dev = await pair(p);
+    const notices = async () => {
+      const { status } = await (await call(dev, "/api/mobile/consents?includeMenu=1")).json();
+      return status.notices.map((n: any) => {
+        // 安卓按条目与全文的版本相同来组装阅读步骤。
+        expect(status.items).toContainEqual(expect.objectContaining({ kind: n.kind, scope: n.scope, version: n.version }));
+        return { kind: n.kind, scope: n.scope, seenVersion: n.version };
+      });
+    };
+    const old = await notices();
+    expect(old).toHaveLength(3);
+    const withdraw = async () => expect((await call(dev, "/api/mobile/withdraw", "POST", {})).status).toBe(200);
+    await withdraw();
+    expect(await code(await confirm(admin, p, { ...old[0], by: "本人" }))).toBe("CONSENT_CHANGED");
+    expect(await code(await mconfirm(dev, p, old[0]))).toBe("CONSENT_CHANGED");
+    expect(await code(await mconfirm(dev, p, old[1]))).toBe("CONSENT_CHANGED");
+    expect(rows(p).every(r => r.withdrawn_at)).toBe(true);
+    const fresh = await notices();
+    const {preview} = await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json();
+    const resumed = await (await mconfirm(dev, p, fresh[0])).json();
+    const staleDeletion = await call(admin, `/api/profiles/${p}/withdraw`, "POST", {code:"小夏",scopeHash:preview.scopeHash});
+    expect(await code(staleDeletion)).toBe("WITHDRAW_PREVIEW_CHANGED");
+    expect(resumed.status.withdrawRequestedAt).toBeNull();
+    for (const stale of old) expect(await code(await confirm(admin, p, { ...stale, by: "本人" }))).toBe("CONSENT_CHANGED");
+    for (const wanted of fresh.slice(1)) expect((await mconfirm(dev, p, wanted)).status).toBe(201);
+    expect(rows(p).filter(r => !r.withdrawn_at).map(r => r.version)).toEqual(old.map((n: any) => n.seenVersion));
+    await withdraw();
+    expect(await code(await mconfirm(dev, p, fresh[0]))).toBe("CONSENT_CHANGED");
+    expect((await (await call(dev, "/api/mobile/consents")).json()).status.withdrawRequestedAt).toBeTruthy();
+  });
+  it("换版也要按撤回后的告知确认，恢复后旧页面和换新版号的旧告知都不能提交", async () => {
+    const { admin, call, create, manifest, pair, mconfirm } = await setup();
+    const id = (await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }] })).body.id;
+    const dev = await pair(id), product = "18-39岁-纯徒手版";
+    const path = "/api/profiles/" + id + "/change-plan";
+    const read = async () => (await (await call(admin, path + "?product=" + product)).json());
+    const old = await read();
+    expect(old.need.kind).toBe("风险告知");
+    expect((await call(dev, "/api/mobile/withdraw", "POST", {})).status).toBe(200);
+    expect((await mconfirm(dev, id, { kind: "健康信息" })).status).toBe(201);
+    const fresh = await read();
+    const submit = (expectedVersion: number, seenVersion: string) =>
+      call(dev, "/api/mobile/change-notice", "POST", { profileId: id, product, expectedVersion, kind: "风险告知", seenVersion });
+    expect(await code(await submit(old.version, old.need.notice.version))).toBe("VERSION_CONFLICT");
+    expect(await code(await submit(fresh.version, old.need.notice.version))).toBe("CONSENT_CHANGED");
+    expect((await submit(fresh.version, fresh.need.notice.version)).status).toBe(200);
+  });
   it("课作废、取不到课、不收记录、助手停；管理员不能替人撤回；本人重新确认就恢复", async () => {
     const { srv, admin, call, pair, login, create, confirm, mconfirm, entry, rows, manifest } = await setup({ agentRuntimeFactory: () => ({ async *streamTurn() { yield { type: "done", finishReason: "stop", text: "" }; } }) as unknown as AgentRuntime });
     const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "老李"), isManaged: true, consents: [{ kind: "健康信息", by: "本人", inPerson: true }, { kind: "风险告知", by: "本人", inPerson: true }] })).body.id;
@@ -544,17 +599,57 @@ describe("本人在手机上撤回：立即停课、停助手，等网页上删"
     let t = await today();
     expect(t.activeCourses).toEqual([]);
     expect(t.consentRequired.withdrawRequestedAt).toBe("2026-11-02T04:00:00.000Z");
+    const displayed = t.consentRequired.items[0].version;
+    expect(displayed).not.toBe("H3-无");
+    const late = () => s.confirm(admin, p, { kind: "健康信息", by: "本人", inPerson: true, seenVersion: "H3-无" });
+    expect(await code(await late())).toBe("CONSENT_CHANGED");
     expect(await code(await publish(p))).toBe("CONSENT_WITHDRAWN");
     // 本人重新确认：恢复
     srv.setNow(new Date("2026-11-02T05:00:00.000Z"));
     for (const kind of ["健康信息", "风险告知"]) expect((await s.confirm(admin, p, { kind, by: "本人", inPerson: true })).status).toBe(201);
     expect((await today()).consentRequired).toBeNull();
     expect(readLedger(withdrawalsPath(srv.tempDir)).map((e) => e.kind)).toEqual(["撤回请求", "恢复"]);
+    // 旧版没有 resumes 字段，正常顺序的恢复仍生效。
+    const oldLedger = readLedger(withdrawalsPath(srv.tempDir)).map(({ resumes: _resumes, ...rest }) => JSON.stringify(rest));
+    writeFileSync(withdrawalsPath(srv.tempDir), oldLedger.join("\n") + "\n");
     await restore();
     t = await today();
     expect(t.consentRequired.withdrawRequestedAt).toBeNull();
     expect(t.consentRequired.items.map((i: any) => i.status)).toEqual(["缺", "缺"]);
+    expect(t.consentRequired.items[0].version).toBe(displayed);
+    expect(await code(await late())).toBe("CONSENT_CHANGED");
     expect(t.activeCourses).toEqual([]);
+  });
+  it.each([false, true])("恢复写文件失败后同毫秒再次撤回，恢复旧备份仍停用（旧版已补写=%s）", async oldBackfill => {
+    const { srv, admin, call, pair, create, manifest, mconfirm, rows } = await setup({ fileBackedDb: true });
+    const id = (await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }] })).body.id;
+    const dev = await pair(id);
+    const passphrase = "backup-pass-1234";
+    const backupBase64 = Buffer.from(await (await call(admin, "/api/admin/backup/export", "POST", { passphrase })).arrayBuffer()).toString("base64");
+    const ledger = withdrawalsPath(srv.tempDir);
+    const withdraw = async () => expect((await call(dev, "/api/mobile/withdraw", "POST", {})).status).toBe(200);
+    await withdraw();
+    const first = readLedger(ledger)[0];
+    renameSync(ledger, ledger + ".saved");
+    mkdirSync(ledger);
+    try {
+      expect((await mconfirm(dev, id, { kind: "健康信息" })).status).toBe(201);
+    } finally {
+      rmSync(ledger, { recursive: true });
+      renameSync(ledger + ".saved", ledger);
+    }
+    await withdraw();
+    if (oldBackfill) {
+      const recovery = srv.ctx.getDb().prepare("SELECT id, actor_user_id AS actor FROM withdrawals WHERE profile_id=? AND kind='恢复'").get(id)!;
+      appendLedger(ledger, { kind: "恢复", id: String(recovery.id), profileId: id, at: first.at, actorUserId: String(recovery.actor), memberUserId: null });
+    }
+    applyWithdrawals(srv.ctx.getDb(), ledger);
+    expect((await call(admin, "/api/admin/backup/restore", "POST", { passphrase, backupBase64 })).status).toBe(200);
+    const db = srv.ctx.getDb();
+    applyWithdrawals(db, ledger);
+    expect(db.prepare("SELECT withdraw_requested_at FROM profiles WHERE id=?").get(id)?.withdraw_requested_at).toBe(first.at);
+    expect(rows(id).every(r => r.withdrawn_at)).toBe(true);
+    expect(readLedger(ledger)).toMatchObject([first, { kind: "撤回请求" }, { kind: "恢复", resumes: first.id }]);
   });
   it("平常重启不动确认和课：撤回 → 恢复 → 又确认、发课 → 重启；再撤回 → 重启照停；时钟回拨也一样", async () => {
     const s = await setup({ fileBackedDb: true });
@@ -658,13 +753,13 @@ it("没有预览、成员或绑定设备变了都不删除，也不记撤回", a
 });
 
 describe("撤回之前给人看的、列表、服务商名字", () => {
-  it("预览：能管的人才看得到；手机几台、成员账号删不删、备份多久清；列表写拦没拦；服务商名字和在哪", async () => {
+  it("预览：能管的人才看得到；手机几台、保留成员账号、备份多久清；列表写拦没拦；服务商名字和在哪", async () => {
     const s = await setup();
     const { srv, admin, call, user, login, create, manifest } = s;
     const member = await user("laowang");
     await user("bob");
     const { p } = await fullProfile(s, "预览", member);
-    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ dayRecords: 0, scopeHash: expect.stringMatching(/^[a-f0-9]{64}$/), devices: 1, memberUsername: "laowang", memberDeleted: true, backupKeep: "最多 7 天" });
+    expect((await (await call(admin, `/api/profiles/${p}/withdraw/preview`)).json()).preview).toEqual({ dayRecords: 0, scopeHash: expect.stringMatching(/^[a-f0-9]{64}$/), devices: 1, memberUsername: "laowang", memberDeleted: false, backupKeep: "最多 7 天" });
     for (const who of ["laowang", "bob"]) expect((await call(await login(who, "web"), `/api/profiles/${p}/withdraw/preview`)).status, who).toBe(403);
     const list = async () => (await (await call(admin, "/api/profiles")).json()).profiles.find((x: any) => x.id === p);
     expect(await list()).toMatchObject({ consentBlocked: false, consentMissing: 0 });
@@ -690,31 +785,34 @@ describe("撤回并删除", () => {
     const MARK = "擦除标记甲乙丙";
     const member = await s.user("laowang");
     const { p, dev } = await fullProfile(s, MARK, member);
-    // 成员账号自己也登录过、开过对话、看过绑定码：一起删得掉
+    // 独立对话及账号保留，档案对话和属于该档的记录删除。
     const memberWeb = await login("laowang", "web");
-    expect((await call(memberWeb, "/api/agent/threads", "POST", { title: "成员的对话" })).status).toBe(201);
+    const independent = (await (await call(memberWeb, "/api/agent/threads", "POST", { title: "成员的对话" })).json()).thread.id;
+    srv.ctx.getDb().prepare("INSERT INTO agent_messages(id,thread_id,role,content_json,created_at) VALUES (?,?,?,?,?)")
+      .run("kept", independent, "user", JSON.stringify({text:"独立内容"}), srv.getNow().toISOString());
     expect(contains(srv.tempDir, MARK)).toBe(true);
     expect(await code(await call(admin, `/api/profiles/${p}/withdraw`, "POST", { code: "不对" }))).toBe("WITHDRAW_CODE_MISMATCH");
     expect(await code(await call(await login("admin", "mobile_account"), `/api/profiles/${p}/withdraw`, "POST", { code: MARK }))).toBe("WITHDRAW_ON_WEB");
     expect((await call(await login("laowang", "web"), `/api/profiles/${p}/withdraw`, "POST", { code: MARK })).status).toBe(403);
     const r = await (await withdraw(call, admin, p, MARK)).json();
-    expect(r).toMatchObject({ ok: true, deletedMember: true, scrubbed: true });
+    expect(r).toMatchObject({ ok: true, deletedMember: false, scrubbed: true });
     const db = srv.ctx.getDb();
     const tables = (db.prepare("SELECT m.name AS t, c.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name IN ('profile_id', 'bound_profile_id')").all() as { t: string; col: string }[]).filter((x) => !["audit_logs", "withdrawals"].includes(x.t));
     expect(tables.length).toBeGreaterThan(8);
     for (const { t, col } of tables) expect((db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE ${col} = ?`).get(p) as { n: number }).n, t).toBe(0);
-    expect((db.prepare("SELECT COUNT(*) AS n FROM agent_messages").get() as { n: number }).n).toBe(0);
-    expect((db.prepare("SELECT COUNT(*) AS n FROM agent_threads").get() as { n: number }).n).toBe(0);
-    expect((await call(memberWeb, "/api/auth/me")).status).toBe(401);
+    expect(db.prepare("SELECT id FROM agent_messages").all()).toEqual([{id:"kept"}]);
+    expect(db.prepare("SELECT id FROM agent_threads").all()).toEqual([{id:independent}]);
+    expect((await call(memberWeb, "/api/agent/threads/"+independent)).status).toBe(200);
+    expect((await call(memberWeb, "/api/profiles/"+p)).status).toBe(404);
     expect(db.prepare("SELECT scrubbed_at FROM withdrawals WHERE profile_id = ?").get(p)).toMatchObject({ scrubbed_at: expect.any(String) });
-    expect(db.prepare("SELECT 1 FROM users WHERE id = ?").get(member)).toBeUndefined();
+    expect(db.prepare("SELECT id FROM users WHERE id = ?").get(member)).toBeDefined();
     const acts = (db.prepare("SELECT DISTINCT action FROM audit_logs WHERE profile_id = ?").all(p) as { action: string }[]).map((a) => a.action).sort();
     expect(acts).toEqual(["consent.confirm", "profile.withdraw"]);
     expect((await call(dev, "/api/mobile/today")).status).toBe(401);
     expect((await call(admin, `/api/profiles/${p}`)).status).toBe(404);
     expect(contains(srv.tempDir, MARK)).toBe(false);
     expect(contains(srv.tempDir, "膝盖疼")).toBe(false);
-    expect(readLedger(withdrawalsPath(srv.tempDir))).toMatchObject([{ profileId: p, memberUserId: member }]);
+    expect(readLedger(withdrawalsPath(srv.tempDir))).toMatchObject([{ profileId: p, memberUserId: null }]);
     expect(readFileSync(withdrawalsPath(srv.tempDir), "utf8")).not.toContain(MARK);
   });
   it("独立成年人自己删；成员账号还有别的档案、是管理员的不删，只解除关联", async () => {
@@ -855,19 +953,26 @@ it("同版本启动和恢复都重查有效课，正确课程不动，候选库�
 });
 
 describe("撤回过的档案不复活", () => {
-  it("网页恢复、离线命令恢复旧备份：档案、一起删的成员账号都再删一遍", async () => {
+  it.each([false,true])("网页和停服恢复均按原账本重放删除，旧版曾连带删除账号=%s", async legacy => {
     const s = await setup({ fileBackedDb: true });
     const { srv, admin, call } = s;
     const MARK = "复活标记丁戊己";
     const member = await s.user("laozhang");
     const { p } = await fullProfile(s, MARK, member);
     const backup = Buffer.from(await (await call(admin, "/api/admin/backup/export", "POST", { passphrase: "backup-pass-1234" })).arrayBuffer());
-    expect((await withdraw(call, admin, p, MARK)).status).toBe(200);
+    if (legacy) {
+      // 模拟旧版已经执行过的删除，不能按今天的规则复活账号。
+      appendLedger(withdrawalsPath(srv.tempDir), {
+        id:"legacy-delete",kind:"删除",profileId:p,at:srv.getNow().toISOString(),actorUserId:null,memberUserId:member,
+      });
+    } else {
+      expect((await withdraw(call, admin, p, MARK)).status).toBe(200);
+    }
     const res = await call(admin, "/api/admin/backup/restore", "POST", { passphrase: "backup-pass-1234", backupBase64: backup.toString("base64") });
     expect(res.status).toBe(200);
     const gone = (db: DatabaseSync) => {
       expect(db.prepare("SELECT 1 FROM profiles WHERE id = ?").get(p)).toBeUndefined();
-      expect(db.prepare("SELECT 1 FROM users WHERE id = ?").get(member)).toBeUndefined();
+      expect(!!db.prepare("SELECT 1 FROM users WHERE id = ?").get(member)).toBe(!legacy);
       expect((db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE profile_id = ? AND action = 'session.submit'").get(p) as { n: number }).n).toBe(0);
       expect((db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE profile_id = ? AND rule_or_reason = 'withdraw_reapplied'").get(p) as { n: number }).n).toBeGreaterThan(0);
     };

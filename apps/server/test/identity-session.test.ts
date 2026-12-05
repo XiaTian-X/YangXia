@@ -121,24 +121,29 @@ it("助手按当前档案权限过滤，空参数只列无档案对话，旧对�
   expect((await s.req("/api/agent/threads",{cookie,...post({profileId:id})})).status).toBe(403);
 });
 
-it("受保护请求在等待正文时退出，正文到达后不能继续执行", async () => {
-  const {cookie,sessionId} = await setup();
-  let finish!: () => void;
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      finish = () => {
-        controller.enqueue(new TextEncoder().encode(JSON.stringify({username:"late",password})));
+it.each(["application/json", "multipart/form-data; boundary=test"])(
+  "普通写接口收到 %s 时，读完正文前已退出的会话不能写入",
+  async contentType => {
+    const { cookie, sessionId } = await setup();
+    let loggedOut = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        // highWaterMark 为零，首次读取发生在会话初检之后。
+        const logout = await s.req("/api/auth/logout", { cookie, ...post({}) });
+        loggedOut = logout.status === 200;
+        const payload = { items: [{ key: "test.late", value: "late" }] };
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
         controller.close();
-      };
-    },
-  });
-  const req = new Request("http://localhost/api/admin/users", {
-    method:"POST", headers:{...headers,Cookie:cookie,Origin:"http://localhost","X-YangXia-CSRF":"1","X-YangXia-Session":sessionId},
-    body, duplex:"half",
-  } as RequestInit);
-  const writing = s.app.fetch(req);
-  expect((await s.req("/api/auth/logout",{cookie,...post({})})).status).toBe(200);
-  finish();
-  expect((await writing).status).toBe(401);
-  expect(s.ctx.getDb().prepare("SELECT id FROM users WHERE username='late'").get()).toBeUndefined();
-});
+      },
+    }, { highWaterMark: 0 });
+    const req = new Request("http://localhost/api/admin/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": contentType, Cookie: cookie, Origin: "http://localhost",
+        "X-YangXia-CSRF": "1", "X-YangXia-Session": sessionId },
+      body, duplex: "half",
+    } as RequestInit);
+    expect((await s.app.fetch(req)).status).toBe(401);
+    expect(loggedOut).toBe(true);
+    expect(s.ctx.getDb().prepare("SELECT 1 FROM app_settings WHERE key='test.late'").get()).toBeUndefined();
+  },
+);

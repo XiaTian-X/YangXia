@@ -14,6 +14,8 @@ import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.ChangeNoticeDto
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.ownerOrNull
+import com.yangxia.app.security.sameAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -21,7 +23,7 @@ import kotlinx.coroutines.launch
 /** 换版的确认从服务端逐条取。独立于当前课的首次阅读，不缓存未提交的勾选。 */
 @Composable
 fun ChangeNoticeButton(repo: YangXiaRepository, creds: AuthCredentials, profileId: String, code: String) {
-    key(creds, profileId) {
+    key(creds.serverUrl, creds.token, profileId, creds.ownerOrNull(profileId)) {
         var open by remember { mutableStateOf(false) }
         OutlinedButton({ open = true }, modifier = Modifier.fillMaxWidth()) { Text("换场地或年龄段的告知") }
         if (open) ChangeNoticeDialog(repo, creds, profileId, code) { open = false }
@@ -41,9 +43,10 @@ private fun ChangeNoticeDialog(repo: YangXiaRepository, creds: AuthCredentials, 
         scope.launch {
             try {
                 val selected = repo.prefsStore.prefsFlow.first().activeProfileId.ifBlank { creds.boundProfileId.orEmpty() }
-                check(selected == profileId && repo.tokenStore.loadCredentials() == creds)
+                check(selected == profileId && repo.tokenStore.loadCredentials()?.sameAccess(creds, profileId) == true)
                 val result = repo.changeNotice(creds, profileId, product, if (confirm) checkNotNull(data) else null)
-                check(result.profileId == profileId && result.product == product && repo.tokenStore.loadCredentials() == creds)
+                check(result.profileId == profileId && result.product == product &&
+                    repo.tokenStore.loadCredentials()?.sameAccess(creds, profileId) == true)
                 data = result
             } catch (e: CancellationException) {
                 throw e

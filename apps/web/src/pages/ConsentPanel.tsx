@@ -65,7 +65,11 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
     } catch (e) {
       setCheckedVersion("");
       setError(formatApiError(e));
-      if (!(e instanceof ApiError) || e.code !== "CONSENT_CHANGED") setOpen(null);
+      if (e instanceof ApiError && e.code === "CONSENT_CHANGED" && (e.details as { reviewWithdrawal?: boolean } | undefined)?.reviewWithdrawal) {
+        // 先让本人看到撤回状态和重新确认的后果，不能在原弹窗里直接恢复。
+        setOpen(null);
+        onChanged();
+      } else if (!(e instanceof ApiError) || e.code !== "CONSENT_CHANGED") setOpen(null);
     } finally {
       // 新的状态、告知取回来之前不让再点
       await load();

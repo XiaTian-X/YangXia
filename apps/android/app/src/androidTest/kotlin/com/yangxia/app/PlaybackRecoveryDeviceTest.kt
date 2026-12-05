@@ -50,6 +50,8 @@ class PlaybackRecoveryDeviceTest {
 
     @Test fun syncedPartContinues() = runBlocking { exercise(201) }
     @Test fun invalidatedDayStopsNextPartAfterSuccessfulRetry() = runBlocking { exercise(200) }
+    @Test fun losingOtherProfileKeepsCompletedPart() = runBlocking { exercise(201, lostProfile = b) }
+    @Test fun losingCurrentProfileKeepsOriginalPendingPart() = runBlocking { exercise(201, lostProfile = a) }
     @Test fun queuedPartContinues() = runBlocking { exercise(503) }
     @Test fun withdrawalStopsNextPart() = runBlocking {
         exercise(409, InstrumentationRegistry.getArguments().getString("coldStart"))
@@ -74,7 +76,8 @@ class PlaybackRecoveryDeviceTest {
             repo.json.encodeToString(envelope), repo.json.encodeToString(plan), "active", null, "t", part = n, parts = 2, batchId = "batch-$id")
     }
 
-    private suspend fun exercise(code: Int, phase: String? = null) {
+    private suspend fun exercise(code: Int, phase: String? = null, lostProfile: String? = null) {
+        val visible = java.util.concurrent.atomic.AtomicReference(listOf(a, b))
         require(phase == null || phase == "prepare" || phase == "verify")
         assumeTrue("只在独立包名中跑", app.packageName != "com.yangxia.app")
         val repo = YangXiaRepository(app)
@@ -106,7 +109,7 @@ class PlaybackRecoveryDeviceTest {
                 }
                 server = FakeServer {
                     when (it.path) {
-                        "/api/mobile/profiles" -> directory(a,b)
+                        "/api/mobile/profiles" -> directory(*visible.get().toTypedArray())
                         "/api/mobile/day-events" -> {
                             val e = dayJson.decodeFromJsonElement(DayEvent.serializer(),dayJson.parseToJsonElement(it.body).jsonObject.getValue("event"))
                             starts += Start(e.id,e.courseRecordId!!,e.batchId!!,e.variant!!,e.half!!,e.part!!,e.parts!!)
@@ -138,8 +141,13 @@ class PlaybackRecoveryDeviceTest {
                 host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
                 await(v, "离线刷新结束") { !v.busy.value && v.error.value != null && v.devicePrefs.value.activeProfileId == a }
                 if (phase == "verify") verifyOffline(v) else {
-                    playAndContinue(v, code)
-                    assertEquals(if (code == 503) 0 else 1, server!!.log.count { it.path == "/api/mobile/sessions" })
+                    playAndContinue(v, code, lostProfile) { visible.set(visible.get().filterNot { it == lostProfile }) }
+                    val uploads = server!!.log.filter { it.path == "/api/mobile/sessions" }
+                    assertEquals(if (code == 503 || lostProfile == a) 0 else 1, uploads.size)
+                    if (lostProfile == b) {
+                        assertEquals("grant-$a", uploads.single().grant)
+                        assertTrue(org.json.JSONObject(uploads.single().body).getBoolean("completed"))
+                    }
                 }
             }
             if (code == 409 && phase == null) {
@@ -190,15 +198,37 @@ class PlaybackRecoveryDeviceTest {
         }
     }
 
-    private suspend fun playAndContinue(v: AppViewModel, code: Int) {
+    private suspend fun playAndContinue(v: AppViewModel, code: Int, lostProfile: String?, removeProfile: () -> Unit) {
         val first = v.repo.db.courseDao().getByRecordId("$a-1")!!
         val answers = DayAnswers(v.repo.requireDay(a).identity,safetyChecked=true)
         inst.runOnMainSync { v.startCourse(first,answers) }
         playing(v, "$a-1")
         await(v, "第一部分自然播完") { v.screen.value == AppScreen.SUMMARY && bus.state.value.status == WorkoutPhaseStatus.COMPLETED }
         assertEquals(bus.state.value.plan!!.timeline.events.indices.toList(), bus.state.value.playedEventIndices)
+        val originalOwner = v.creds.value!!.owner(a)
+        if (lostProfile != null) {
+            val sets = sample.plannedPerItem().map { it.first }
+            assertEquals(sets, v.summarySetsDone.value)
+            removeProfile()
+            inst.runOnMainSync { v.reconnect() }
+            await(v, "名单刷新，练完页仍可保存") {
+                !v.busy.value && v.creds.value?.grants?.keys == setOf(a, b) - lostProfile
+            }
+            assertEquals(AppScreen.SUMMARY, v.screen.value)
+            assertEquals(sets, v.summarySetsDone.value)
+        }
         inst.runOnMainSync { v.submitSummary(emptyList(), "正好", "", emptyMap(), continueNextPart = true) }
-        if (code == 200) {
+        if (lostProfile == a) {
+            await(v, "失权后只保留原身份的记录") { !v.busy.value && v.screen.value == AppScreen.TODAY }
+            val pending = v.repo.db.pendingSessionDao().listAll().single()
+            assertEquals(a, pending.profileId)
+            assertEquals(originalOwner, pending.owner)
+            assertEquals(true, pending.completed)
+            assertEquals(b, v.devicePrefs.value.activeProfileId)
+            assertTrue(v.summarySetsDone.value.isEmpty())
+            assertTrue(v.repo.db.courseDao().listByProfile(a).isEmpty())
+            assertEquals(WorkoutPhaseStatus.IDLE, bus.state.value.status)
+        } else if (code == 200) {
             await(v, "同步成功但整天已作废") { !v.busy.value && v.screen.value == AppScreen.TODAY && !foreground() }
             assertEquals("第 1 部分记录已保存并同步至服务端", v.message.value)
             assertTrue(v.repo.db.pendingSessionDao().listAll().isEmpty())

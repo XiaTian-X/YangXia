@@ -82,11 +82,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // 主线程在切页、换档时立即使先前的异步操作失效。即使很快回到原页也要重新核对。
     private var visit = 0L
+    private var settingsVisit = 0L
+
+    private fun invalidateVisit(keepSettings: Boolean = false) {
+        visit++
+        if (!keepSettings) {
+            settingsVisit = visit
+            _withdrawLeft.value = null
+        }
+    }
 
     private fun navigate(next: AppScreen) {
         if (_screen.value != next) {
-            visit++
-            _withdrawLeft.value = null
+            invalidateVisit()
+            if (_screen.value.isWorkout() && !next.isWorkout()) clearWorkoutViews()
         }
         if (next != AppScreen.SUMMARY) _gripPrompt.value = null
         _screen.value = next
@@ -173,6 +182,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val consentView: StateFlow<ConsentView?> = _consentView.asStateFlow()
 
     /** 设置里看的：这份档案的确认。 */
+    private var settingsProfileId: String? = null
     private val _settingsConsent = MutableStateFlow<ConsentStatusDto?>(null)
     val settingsConsent: StateFlow<ConsentStatusDto?> = _settingsConsent.asStateFlow()
 
@@ -266,8 +276,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (current == null || current.token != old.token || current == old) return@collect
                 _creds.value = current
                 if (old.grants.any { (id, grant) -> current.grants[id] != grant }) {
-                    clearPrivateViews()
-                    if (!inWorkout()) {
+                    // 其他档案失权也要清除深链和预备课程，但不打断本档正在核对的告知或撤回。
+                    val shown = when (_screen.value) {
+                        AppScreen.SETTINGS -> settingsProfileId
+                        AppScreen.CONSENT -> _consentView.value?.profileId
+                        else -> null
+                    }
+                    val keepPage = shown != null && shown == activePid && current.sameAccess(old, shown)
+                    clearPrivateViews(keepPage)
+                    if (!keepPage && !inWorkout()) {
                         _lostKind.value = "gone"
                         navigate(AppScreen.LOST)
                     }
@@ -341,7 +358,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingLost = false
     private var pendingUpgrade: Int? = null
 
-    private fun inWorkout() = _screen.value == AppScreen.WORKOUT || _screen.value == AppScreen.SUMMARY || WorkoutPlaybackBus.isActiveWorkout()
+    private fun AppScreen.isWorkout() = this == AppScreen.WORKOUT || this == AppScreen.SUMMARY
+    private fun inWorkout() = _screen.value.isWorkout() || WorkoutPlaybackBus.isActiveWorkout()
 
     private fun showUpgrade(min: Int) {
         clearBanner()
@@ -378,22 +396,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         navigate(AppScreen.LOST)
     }
 
-    private fun clearPrivateViews() {
-        visit++
+    private fun clearPrivateViews(keepConsentPage: Boolean = false) {
+        invalidateVisit(keepConsentPage)
+        if (!keepConsentPage || _consentView.value?.profileId != activePid) _consentView.value = null
+        if (!keepConsentPage || settingsProfileId != activePid) {
+            settingsProfileId = null
+            _settingsConsent.value = null
+        }
         prepareJob?.cancel()
         preparedPlan.set(null)
-        _consentView.value = null
-        _settingsConsent.value = null
-        _withdrawLeft.value = null
         _suggestDismissed.value = emptySet()
         _deepLinkDialog.value = null
         _deferredDeepLink.value = null
         _focusCourseId.value = null
+        // 名单变化会清掉旧档案页面。正在练或尚未保存的这一节仍按开练身份记实，离开后再清。
+        if (!inWorkout()) clearWorkoutViews()
+        clearBanner()
+    }
+
+    private fun clearWorkoutViews() {
         _motionRawMap.value = emptyMap()
         _motionMetaMap.value = emptyMap()
         _summarySetsDone.value = emptyList()
         _revertibleItems.value = null
-        clearBanner()
     }
 
     private fun verifyUpgrade() = viewModelScope.launch {
@@ -523,11 +548,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     openConsentIfNeeded()
                 }
             }.onFailure { e ->
-                if (_creds.value != expected || _consentView.value != v) return@onFailure
+                if (_creds.value?.sameAccess(expected, v.profileId) != true || _consentView.value != v) return@onFailure
                 if (e is ApiHttpException && e.code == "CONSENT_CHANGED") {
                     val menu = step.scope == "菜单"
                     val fresh = runCatching { repo.fetchConsents(v.profileId, includeMenu = menu)?.status }.getOrNull()
                     if (_consentView.value != v || v.profileId != activePid) return@onFailure
+                    // 旧确认晚于撤回到达时，必须先看撤回提示，由本人决定是否重新开始。
+                    if (repo.consents.value[v.profileId]?.required?.withdrawRequestedAt != null) {
+                        showWithdrawal()
+                        return@onFailure
+                    }
                     if (menu) _settingsConsent.value = fresh
                     val steps = fresh?.let { s ->
                         if (menu) listOfNotNull(ConsentLogic.menuStep(s))
@@ -536,9 +566,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (steps.isNotEmpty()) _consentView.value = v.copy(steps = steps, index = 0) else closeConsent()
                     _error.value = "告知刚刚变了，请重新看一遍再确认"
                 } else if (e is ApiHttpException && e.code == "CONSENT_WITHDRAWN") {
-                    _settingsConsent.value = null
-                    _consentView.value = null
-                    navigate(AppScreen.TODAY)
+                    showWithdrawal()
                 } else {
                     onFailure(e, "没记上：检查网络再试一次")
                 }
@@ -547,19 +575,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun showWithdrawal() {
+        _settingsConsent.value = null
+        _consentView.value = null
+        clearBanner()
+        navigate(AppScreen.TODAY)
+    }
+
     /** 撤回同意：先把没传的记录传上去；传不上去的先问一句。 */
     fun withdraw(dialog: WithdrawalDialog? = null) {
         val pid = activePid
         val expected = _creds.value ?: return
         val known = _settingsConsent.value?.takeIf { it.profileId == pid } ?: return
-        val opened = visit
-        fun current() = _screen.value == AppScreen.SETTINGS && visit == opened && activePid == pid && _creds.value == expected
+        val opened = settingsVisit
+        fun current() = _screen.value == AppScreen.SETTINGS && settingsVisit == opened && activePid == pid &&
+            _creds.value?.sameAccess(expected, pid) == true
         if (!current() || _busy.value || dialog !== _withdrawLeft.value || (dialog != null && dialog.visit != opened)) return
         _busy.value = true
         _withdrawLeft.value = null
         clearBanner()
         viewModelScope.launch {
-            runCatching { repo.withdraw(pid, dialog?.pending, known, ::current) }
+            runCatching { repo.withdraw(pid, dialog?.pending, known, expected, ::current) }
                 .onSuccess { left ->
                     if (!current()) return@onSuccess
                     if (left != null) _withdrawLeft.value = WithdrawalDialog(opened, left)
@@ -588,11 +624,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         navigate(AppScreen.SETTINGS)
         _settingsConsent.value = null
         val pid = activePid
+        settingsProfileId = pid
+        val opened = settingsVisit
         val expected = _creds.value ?: return
         if (pid.isBlank()) return
         viewModelScope.launch {
             runCatching { repo.fetchConsents(pid, includeMenu = true)?.status }.onSuccess {
-                if (_creds.value == expected && pid == activePid && _screen.value == AppScreen.SETTINGS) _settingsConsent.value = it
+                if (settingsVisit == opened && pid == activePid && _screen.value == AppScreen.SETTINGS &&
+                    _creds.value?.sameAccess(expected, pid) == true) _settingsConsent.value = it
             }
         }
     }
@@ -685,8 +724,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun selectProfile(id: String): Boolean {
         if (switchingProfile || _creds.value == null || inWorkout()) return false
-        val selection = ++visit
-        _withdrawLeft.value = null
+        invalidateVisit()
+        val selection = visit
         switchingProfile = true
         try {
             val previous = storedPid()

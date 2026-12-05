@@ -14,6 +14,15 @@ import { writeAuditLog } from "../db/audit.ts";
 import { AppError, withTransaction } from "../db/lock.ts";
 import { importV1Directory, importV1Zip } from "../migrate/v1-importer.ts";
 
+const IMPORT_PATH = "/api/profiles/import-v1";
+const RESTORE_PATH = "/api/admin/backup/restore";
+
+// 只有这两个接口按文件解析正文，并各自在上传、解密完成后复核会话。
+export function isFileUpload(method: string, path: string, contentType?: string) {
+  return method === "POST" && (path === IMPORT_PATH || path === RESTORE_PATH)
+    && contentType?.split(";", 1)[0].trim().toLowerCase() === "multipart/form-data";
+}
+
 const MAX_UPLOAD_ZIP_BYTES = 55 * 1024 * 1024;
 const MAX_ZIP_B64_LEN = Math.ceil((MAX_UPLOAD_ZIP_BYTES * 4) / 3) + 16;
 const MAX_BACKUP_B64_LEN = 4 * Math.ceil(backupLimits.fileBytes / 3);
@@ -61,18 +70,17 @@ export function registerOpsRoutes(
   };
 
   // v1.0.0 迁移：独立成年人可传 ZIP 导入本人名下；管理员可导入代管档案或读 YANGXIA_MIGRATE_DIR 白名单目录
-  app.post("/api/profiles/import-v1", async (c) => {
+  app.post(IMPORT_PATH, async (c) => {
     const actor = c.get("actor");
     // 在解压 ZIP 或读取大请求体之前前置做基础权限拦截
     if (actor.sessionKind === "mobile_bound" || isTeenMemberAccount(ctx.getDb(), actor)) {
       throw new AppError(403, "FORBIDDEN", "当前账号无权执行迁移导入");
     }
 
-    const ct = c.req.header("content-type") ?? "";
     const snap = ctx.templates.current();
     const now = ctx.now();
 
-    if (ct.includes("multipart/form-data")) {
+    if (isFileUpload(c.req.method, c.req.path, c.req.header("content-type"))) {
       const form = await c.req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) {
@@ -88,6 +96,7 @@ export function registerOpsRoutes(
       const buf = Buffer.from(await file.arrayBuffer());
       requireLiveSession(ctx.getDb(), actor, ctx.now());
       const report = importV1Zip(ctx.getDb(), snap, actor, buf, {
+        dataDir: ctx.config.dataDir,
         timezone: typeof form.get("timezone") === "string" ? String(form.get("timezone")) || undefined : undefined,
         isManaged,
         memberVerified: form.get("memberVerified") === "true",
@@ -103,6 +112,7 @@ export function registerOpsRoutes(
       throw new AppError(403, "FORBIDDEN", "只有管理员可以导入代管子档案");
     }
     const opts = {
+      dataDir: ctx.config.dataDir,
       timezone: body.timezone,
       isManaged: body.isManaged,
       memberUserId: body.memberUserId,
@@ -193,14 +203,13 @@ export function registerOpsRoutes(
   });
 
   // 换机可用加密备份恢复
-  app.post("/api/admin/backup/restore", async (c) => {
+  app.post(RESTORE_PATH, async (c) => {
     const actor = c.get("actor");
     requireAdmin(actor);
-    const ct = c.req.header("content-type") ?? "";
     let backupBuf: Buffer;
     let passphrase: string;
 
-    if (ct.includes("multipart/form-data")) {
+    if (isFileUpload(c.req.method, c.req.path, c.req.header("content-type"))) {
       const form = await c.req.formData();
       const file = form.get("file");
       const pass = form.get("passphrase");

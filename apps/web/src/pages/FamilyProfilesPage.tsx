@@ -315,6 +315,7 @@ export function FamilyProfilesPage({
 
       {!profiles.length && <p class="banner info" role="status">
         当前账号暂无可用档案。若已有档案，请联系持有人核对本人关联和档案状态。仍可在本页查看登录设备并让其他设备下线。
+        {me.isTeen && "青少年账号在解除关联或删档后仍受限。成年后优先由双方办理档案交接。原档已删除且无法交接时，请本人和原监护人联系部署者当面核实。"}
       </p>}
       {(!showCreate || !profiles.length) && !withdrawing && <HandoverPanel key={me.user.id+":"+selectedProfile?.id+":"+selectedProfile?.version}
         profile={active && selectedProfile?.ownerUserId===me.user.id ? selectedProfile : null} username={me.user.username}/>}

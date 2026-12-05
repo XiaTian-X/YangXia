@@ -93,7 +93,7 @@ export interface WithdrawPreview {
   /** 绑定这份档案的手机几台。 */
   devices: number;
   memberUsername: string | null;
-  /** 关联的成员账号会不会一起删（只关联这一份、名下没有别的档案、不是管理员的才删）。 */
+  /** 保留旧协议字段。当前服务端恒为 false，旧端返回 true 时不可继续删除。 */
   memberDeleted: boolean;
   /** 自动备份多久清掉，一句话。 */
   backupKeep: string;

@@ -183,13 +183,19 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
     await expect(row(page, "健康信息-本人-训练")).toContainText("齐了");
 
-    // 本人在手机上撤回 → 网页上写着 → 输代号删
-    expect((await phone("/api/mobile/withdraw", { method: "POST", body: "{}" }, token)).status).toBe(200);
-    await page.reload();
-    await tab(page, "家庭与档案");
+    // 网页上已勾选的当面确认晚于手机撤回提交，必须退回档案核对，不能恢复。
     await pick(page, "夏老");
+    await row(page, "健康信息-本人-训练").getByRole("button", { name: "本人在场，一起看" }).click();
+    await readNotice(page, /健康信息告知全文/);
+    expect((await phone("/api/mobile/withdraw", { method: "POST", body: "{}" }, token)).status).toBe(200);
+    await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("alert").filter({ hasText: "原页面的确认已失效" })).toBeVisible();
     await expect(page.getByText("夏老 2026-11-02 撤回了同意")).toBeVisible();
     await expect(page.locator(".grid-3 .card", { hasText: "夏老" })).toContainText("本人撤回了，等删除");
+    await row(page, "健康信息-本人-训练").getByRole("button", { name: "本人在场，一起看" }).click();
+    await expect(page.getByRole("dialog").getByRole("button", { name: "确认", exact: true })).toBeDisabled();
+    await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
     // 详情失败时不能把刚刚选中的另一份档案表单保存给夏老。
     await pick(page, "小夏");
     await expect(page.getByRole("heading", { name: "小夏 的设置" })).toBeVisible();
@@ -241,7 +247,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await expect(del).toBeDisabled();
     await page.locator("#wd-code").fill("夏老");
     await del.click();
-    await expect(page.getByText(/已经删除「夏老」。绑定的手机已经失效/)).toBeVisible();
+    await expect(page.getByText(/已经删除「夏老」。账号和独立对话已保留。绑定的手机已经失效/)).toBeVisible();
     await expect(page.locator(".grid-3 .card", { hasText: "夏老" })).toHaveCount(0);
     expect((await phone("/api/mobile/today", {}, token)).status).toBe(401);
 

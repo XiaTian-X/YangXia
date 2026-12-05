@@ -25,6 +25,11 @@ internal fun AuthCredentials.ownerOrNull(id: String): String? {
     return "v1|${key.instanceId}|$sessionKind|${key.principalId}|$grant"
 }
 
+// 在途回执只认原会话和本档授权。别的档案增删不能使已经收到的停练或撤回失效。
+internal fun AuthCredentials.sameAccess(expected: AuthCredentials, id: String): Boolean =
+    serverUrl == expected.serverUrl && token == expected.token &&
+        ownerOrNull(id)?.let { it == expected.ownerOrNull(id) } == true
+
 // 旧数据不能凭地址猜归属。碰到同一档案编号，先核对限制。
 internal fun sameOrUnknownInstance(a: String, b: String): Boolean {
     fun instance(key: String) = if (key.startsWith("v1|")) key.substringAfter('|').substringBefore('|') else null
