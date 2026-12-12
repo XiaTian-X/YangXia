@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -25,8 +26,8 @@ import kotlinx.coroutines.launch
 import com.yangxia.app.ui.screens.ReminderDialog
 import com.yangxia.app.ui.screens.equipmentToggle
 import androidx.compose.ui.Modifier
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+import com.yangxia.app.network.serverBase
+import com.yangxia.app.ui.screens.HttpTrustDialog
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.day.canPlay
 import com.yangxia.app.day.seniorPolicy
@@ -46,15 +47,7 @@ import com.yangxia.app.ui.theme.YangXiaTheme
 class MainActivity : ComponentActivity() {
 
     private val vm: AppViewModel by viewModels()
-    private var pendingQrCallback: ((String) -> Unit)? = null
-
-    private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
-        val text = result.contents
-        if (!text.isNullOrBlank()) {
-            pendingQrCallback?.invoke(text)
-        }
-        pendingQrCallback = null
-    }
+    private val qrLauncher = PairScanLauncher(this) { vm.finishScan(it) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,6 +90,8 @@ class MainActivity : ComponentActivity() {
                 val upgradeMin by vm.upgradeMin.collectAsState()
                 val lostKind by vm.lostKind.collectAsState()
                 val problem by vm.repo.tokenStore.problem.collectAsState()
+                val httpTrust by vm.repo.httpTrust.state.collectAsState()
+                val review by vm.httpReview.collectAsState()
                 val pendingTotal by vm.pendingTotal.collectAsState()
                 // 锁定信号先于导航到达时直接遮住旧内容。保留本人刚结束的这一节总结。
                 val storageLocked = problem != null || lostKind == "storage"
@@ -106,9 +101,17 @@ class MainActivity : ComponentActivity() {
                     else -> AppScreen.LOST
                 }
 
+                var tailscale by remember(screen) {
+                    mutableStateOf((screen == AppScreen.CONNECT || screen == AppScreen.SETTINGS) &&
+                        vm.repo.tokenStore.isAllowTailscaleCleartext())
+                }
+                val toggleTailscale: (Boolean) -> Unit = {
+                    vm.setAllowTailscale(it)
+                    tailscale = vm.repo.tokenStore.isAllowTailscaleCleartext()
+                }
+
                 // 跟练界面保持屏幕常亮并切深色状态栏图标，离开后恢复浅色暖纸状态栏图标
                 LaunchedEffect(screen) {
-                    if (screen != AppScreen.CONNECT) pendingQrCallback = null
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
                     if (screen == AppScreen.WORKOUT) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -130,7 +133,7 @@ class MainActivity : ComponentActivity() {
                 val firstVisit = screen == AppScreen.CONNECT ||
                     (screen == AppScreen.TODAY && activeConsent.first.required == null && !WorkoutPlaybackBus.isActiveWorkout())
                 val manualVisit = openReminders && (screen == AppScreen.CONNECT || screen == AppScreen.SETTINGS)
-                if (!storageLocked && dlDialog == null && withdrawLeft == null &&
+                if (!storageLocked && review == null && dlDialog == null && withdrawLeft == null &&
                     (manualVisit || (firstVisit && reminder?.seen == false))) {
                     ReminderDialog(
                         askedNotifications = reminder?.askedNotifications == true,
@@ -146,26 +149,21 @@ class MainActivity : ComponentActivity() {
                     when (screen) {
                         AppScreen.CHECKING -> CheckingLoginScreen()
                         AppScreen.CONNECT -> ConnectScreen(
-                            initialServerUrl = vm.repo.tokenStore.getServerUrl(),
-                            initialAllowTailscale = vm.repo.tokenStore.isAllowTailscaleCleartext(),
+                            form = vm.connection,
+                            trust = httpTrust,
+                            onReviewHttp = vm::reviewHttp,
+                            allowTailscale = tailscale,
                             busy = busy,
                             error = error,
                             message = message,
-                            onToggleTailscale = { vm.setAllowTailscale(it) },
+                            onToggleTailscale = toggleTailscale,
                             onOpenReminders = { openReminders = true },
                             onLoginPassword = { url, user, pw -> vm.loginWithPassword(url, user, pw) },
                             onLoginPairCode = { url, code -> vm.loginWithPairCode(url, code) },
-                            onRequestQrScan = { cb ->
-                                pendingQrCallback = cb
-                                qrLauncher.launch(
-                                    ScanOptions().apply {
-                                        setCaptureActivity(PortraitCaptureActivity::class.java)
-                                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                        setPrompt("请竖屏对准网页端 5 分钟配对二维码")
-                                        setBeepEnabled(true)
-                                        setOrientationLocked(true)
-                                    },
-                                )
+                            onRequestQrScan = {
+                                if (vm.beginScan()) {
+                                    try { qrLauncher.launch() } catch (_: RuntimeException) { vm.finishScan("") }
+                                }
                             },
                         )
 
@@ -184,7 +182,11 @@ class MainActivity : ComponentActivity() {
                             onSyncPending = { vm.syncPendingNow() },
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
-                            dayActions = com.yangxia.app.ui.screens.DayActions(day, vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse, activeProfile?.profileId in offline, vm::appendSafety, vm.repo::requireDay),
+                            dayActions = com.yangxia.app.ui.screens.DayActions(
+                                day, vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
+                                activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true,
+                                vm::appendSafety, vm.repo::requireDay,
+                            ),
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
                             onOpenConsent = { vm.openConsent() },
@@ -250,17 +252,19 @@ class MainActivity : ComponentActivity() {
 
                         AppScreen.SETTINGS -> SettingsScreen(
                             placeView = day.view?.takeIf { it.profileId == activeProfile?.profileId && it.spec.age in setOf("a13","a18","a40") },
-                            serverUrl = vm.repo.tokenStore.getServerUrl(),
+                            serverUrl = serverBase(creds?.serverUrl.orEmpty()) ?: "地址格式无效",
+                            trust = httpTrust,
+                            onReviewHttp = vm::reviewHttp,
                             profileCode = activeProfile?.code,
                             profilePlaybackJson = activeProfile?.playbackJson,
                             pendingSessionCount = pendingSessions.size + (day.view?.takeIf { it.profileId == activeProfile?.profileId }?.queued ?: 0),
-                            allowTailscale = vm.repo.tokenStore.isAllowTailscaleCleartext(),
+                            allowTailscale = tailscale,
                             devicePrefs = devicePrefs,
                             busy = busy,
                             message = message,
                             error = error,
                             onBack = { vm.backToToday() },
-                            onToggleTailscale = { vm.setAllowTailscale(it) },
+                            onToggleTailscale = toggleTailscale,
                             onUpdateDevicePrefs = { vm.updateDevicePrefs(it) },
                             onSyncProfilePlayback = { lead, after, timing -> vm.updateProfilePlayback(lead, after, timing) },
                             onTestOfflineVoice = { vm.testOfflineVoiceSample() },
@@ -307,10 +311,16 @@ class MainActivity : ComponentActivity() {
 
                         AppScreen.LOST -> LostScreen(
                             kind = if (storageLocked) "storage" else lostKind, busy = busy, onContinue = vm::leaveLost, onLogout = vm::logout,
-                            reason = problem?.message ?: "请重新读取本机登录信息，并到网页的设备管理核对这次登录。",
+                            reason = if (storageLocked) problem?.message ?: "请重新读取本机登录信息，并到网页的设备管理核对这次登录。"
+                                else if (lostKind == "upgrade") error else null,
+                            message = message,
+                            onForgetHttp = if (httpTrust.remembered) ({ vm.reviewHttp(forget = true) }) else null,
                         )
                     }
                 }
+
+                review?.takeIf { !storageLocked && it.screen == screen && dlDialog == null && withdrawLeft == null }
+                    ?.let { HttpTrustDialog(it, vm::resolveHttp) }
 
                 // M8 Deep Link 弹窗（防误练他人档案二次确认 / 正在跟练拦截 / 无效链接提示）
                 dlDialog?.takeUnless { storageLocked || screen == AppScreen.CHECKING }?.let { dlg ->

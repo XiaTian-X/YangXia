@@ -4,13 +4,11 @@ import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
-import android.net.Uri
 import android.os.*
 import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
+import androidx.core.net.toUri
 import com.yangxia.app.R
 import com.yangxia.app.data.YangXiaRepository
 import java.util.UUID
@@ -61,7 +59,7 @@ class RelaxTimerService : Service() {
     }
 
     private inner class Session(val startId: Int) {
-        val key: Uri = Uri.parse("timer:" + UUID.randomUUID())
+        val key = "timer:${UUID.randomUUID()}".toUri()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val tick = Channel<Unit>(Channel.CONFLATED)
         fun signal(action: String): PendingIntent = PendingIntent.getBroadcast(
@@ -149,7 +147,7 @@ class RelaxTimerService : Service() {
             .setContentTitle("养夏正在计时").setOngoing(true).setOnlyAlertOnce(true)
             .setUsesChronometer(true).setChronometerCountDown(true).setWhen(System.currentTimeMillis() + seconds * 1000L)
             .addAction(0, "结束", session.cancel).build()
-        ServiceCompat.startForeground(this, ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        startMediaPlaybackForeground(ID, notice)
         val start = SystemClock.elapsedRealtime()
         val deadline = start + seconds * 1000L
         val exact = walking && session.schedule(deadline)

@@ -1,11 +1,11 @@
 package com.yangxia.app.network
 
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
+import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
-import java.net.Inet4Address
-import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
@@ -14,11 +14,11 @@ class CleartextPublicHostException(message: String) : IOException(message)
 
 /**
  * 架构 6.2 三层组合网络安全校验器：
- * 1. 明文 http:// 仅允许 RFC1918 私网（10/8、172.16/12、192.168/16）、回环（127/8、::1），
+ * 1. 明文 http:// 仅允许 RFC1918 私网、IPv6 ULA 和链路本地、回环（127/8、::1），
  *    以及用户显式开启的 Tailscale CGNAT（100.64.0.0/10）；
  * 2. 自动解包 IPv4-mapped IPv6（::ffff:x.x.x.x），防止绕过；
- * 3. DNS 解析校验全部返回 IP（任意一个公网 IP 即拒绝）并固定交付同一解析结果，根治 DNS Rebinding；
- * 4. 配合 OkHttp followSslRedirects(false) 与 addNetworkInterceptor 拦截所有公网明文跳转。
+ * 3. DNS 解析校验全部返回 IP（任意一个公网 IP 即拒绝）并固定交付同一解析结果；
+ * 4. 客户端禁用自动重定向，不解析跳转目标。
  */
 object PrivateNetworkGuard {
 
@@ -71,7 +71,7 @@ object PrivateNetworkGuard {
  * 自定义 DNS + 双层拦截器：
  * - 发起 http:// 请求前由 SafePrivateNetAppInterceptor 调用 verifyAndPinCleartextHost 预校验所有 DNS 结果并钉选，
  *   确保底层 Socket 绝不向公网 IP 发起哪怕一次 TCP SYN；
- * - SafePrivateNetNetworkInterceptor 在真实连接建立层再次核验 Socket 目标 IP，拦截 301/302 重定向到公网明文。
+ * - SafePrivateNetNetworkInterceptor 在真实连接建立层再次核验 Socket 目标 IP 和许可。
  */
 class SafePrivateNetDns(
     private val allowTailscale: () -> Boolean,
@@ -117,20 +117,35 @@ class SafePrivateNetDns(
     }
 }
 
-/** 应用层拦截器：在 TCP 建连前对明文 http:// 做全量 DNS IP 私网验证与钉选。 */
+/** 只绑定这一次实际请求，随 OkHttp 重试传递，绝不放在请求头里。 */
+internal class HttpRequestApproval(
+    private val destination: HttpUrl,
+    private val trust: HttpTrust,
+    private val expected: HttpTrustState,
+) {
+    fun valid(url: HttpUrl) = url == destination && trust.state.value === expected
+}
+
+private fun Request.requireApproval() {
+    if (tag(HttpRequestApproval::class.java)?.valid(url) != true) throw HttpApprovalRequired()
+}
+
+/** 在 DNS 查询前检查许可，查询期间撤销也不得继续建连。 */
 class SafePrivateNetAppInterceptor(
     private val safeDns: SafePrivateNetDns,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val req = chain.request()
         if (!req.url.isHttps) {
+            req.requireApproval()
             safeDns.verifyAndPinCleartextHost(req.url.host)
+            req.requireApproval()
         }
         return chain.proceed(req)
     }
 }
 
-/** 网络层拦截器：覆查每一跳真实连接（含 301/302 重定向目标），确保明文 HTTP 绝不流向公网。 */
+/** 每一次实际发送（包括自动重试）前复查连接和许可。已收到的失权、撤回等响应仍须处理。 */
 class SafePrivateNetNetworkInterceptor(
     private val allowTailscale: () -> Boolean,
     private val safeDns: SafePrivateNetDns,
@@ -147,25 +162,12 @@ class SafePrivateNetNetworkInterceptor(
                     )
                 }
             } else {
+                req.requireApproval()
                 safeDns.verifyAndPinCleartextHost(req.url.host)
             }
+            req.requireApproval()
         }
-        val resp = chain.proceed(req)
-        // 拦截响应头中的跨公网明文重定向，异常前先关闭 Response 防止连接泄漏
-        if (resp.isRedirect) {
-            val loc = resp.header("Location")
-            if (!loc.isNullOrBlank()) {
-                val target = req.url.resolve(loc)
-                if (target != null && !target.isHttps) {
-                    try {
-                        safeDns.verifyAndPinCleartextHost(target.host)
-                    } catch (e: IOException) {
-                        resp.close()
-                        throw e
-                    }
-                }
-            }
-        }
-        return resp
+        // followRedirects 和 followSslRedirects 均已关闭，3xx 原样交还错误处理，不解析未批准的地址。
+        return chain.proceed(req)
     }
 }

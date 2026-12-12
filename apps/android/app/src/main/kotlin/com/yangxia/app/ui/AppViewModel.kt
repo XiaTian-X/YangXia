@@ -17,6 +17,7 @@ import com.yangxia.app.data.LoginRefreshException
 import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.network.ApiHttpException
+import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.ConsentMode
 import com.yangxia.app.ui.screens.SummaryDraft
 import com.yangxia.app.deeplink.DeepLinkParseResult
@@ -89,11 +90,16 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     val screen: StateFlow<AppScreen> = _screen.asStateFlow()
 
     // 主线程在切页、换档时立即使先前的异步操作失效。即使很快回到原页也要重新核对。
+    internal val connection = ConnectionForm()
+    private val _httpReview = MutableStateFlow<HttpReview?>(null)
+    internal val httpReview = _httpReview.asStateFlow()
+    private var scanInterrupted = false
     private var visit = 0L
     private var settingsVisit = 0L
 
     private fun invalidateVisit(keepSettings: Boolean = false) {
         visit++
+        _httpReview.value = null
         if (!keepSettings) {
             settingsVisit = visit
             _withdrawLeft.value = null
@@ -104,6 +110,12 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         // 旧请求不能在凭据锁定后切回普通页面。只允许本次练习进入总结。
         if (storageLocked && next != AppScreen.LOST && next != AppScreen.SUMMARY && next != AppScreen.CHECKING) return
         if (_screen.value != next) {
+            if (_screen.value == AppScreen.CONNECT) connection.reset()
+            if (next == AppScreen.CONNECT) {
+                connection.reset(repo.tokenStore.getServerUrl())
+                if (scanInterrupted) connection.interrupted()
+            }
+            scanInterrupted = false
             invalidateVisit()
             if (_screen.value.isWorkout() && !next.isWorkout()) clearWorkoutViews()
         }
@@ -558,6 +570,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             } else {
                 _creds.value = state.credentials
                 navigate(AppScreen.TODAY)
+                requestHttpIfNeeded(state.credentials.serverUrl)
+                // 即使未批准网络，仍须先从本机恢复已知撤回和离线限制。
                 refreshAll()
             }
         }
@@ -567,6 +581,12 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     private fun verifyUpgrade() = viewModelScope.launch {
+        val address = serverBase(repo.tokenStore.getServerUrl())
+        if (address == null) {
+            _error.value = "原服务端地址格式无效，无法发送请求。请先在网页核对原登录和待传记录。"
+            return@launch
+        }
+        if (requestHttpIfNeeded(address)) return@launch
         val attempt = loginVisit
         _busy.value = true
         try {
@@ -780,6 +800,11 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         if (storageLocked || _creds.value == null || _screen.value != AppScreen.TODAY) return
         clearBanner()
         navigate(AppScreen.SETTINGS)
+        loadSettingsConsent()
+    }
+
+    private fun loadSettingsConsent() {
+        if (storageLocked || _screen.value != AppScreen.SETTINGS) return
         _settingsConsent.value = null
         val pid = activePid
         settingsProfileId = pid
@@ -813,19 +838,106 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         repo.tokenStore.setAllowTailscaleCleartext(allow)
     }
 
+    private fun canConnect() = !storageLocked && _screen.value == AppScreen.CONNECT &&
+        !_busy.value && _creds.value == null && _httpReview.value == null && _deepLinkDialog.value == null
+
+    internal fun beginScan() = canConnect() && connection.begin()
+
+    internal fun finishScan(raw: String?) {
+        // 空串来自已失去进程上下文的扫码页，不能自动绑定。null 表示用户取消。
+        if (raw == "" && !connection.scanning) {
+            if (_screen.value == AppScreen.CHECKING) scanInterrupted = true
+            else if (canConnect()) connection.interrupted()
+            return
+        }
+        val base = connection.finish(raw, canConnect()) ?: return
+        if (!requestHttpIfNeeded(base)) loginWithPairCode(base, connection.code)
+    }
+
+    private fun currentServer(): String? {
+        val raw = when (_screen.value) {
+            AppScreen.CONNECT -> connection.address
+            AppScreen.LOST -> if (_lostKind.value == "upgrade") repo.tokenStore.getServerUrl() else return null
+            AppScreen.SETTINGS, AppScreen.TODAY -> _creds.value?.serverUrl ?: return null
+            else -> return null
+        }
+        return serverBase(raw)
+    }
+
+    private fun requestHttpIfNeeded(raw: String): Boolean {
+        val base = serverBase(raw) ?: return false
+        if (repo.httpTrust.state.value.allows(base)) return false
+        if (!storageLocked && base == currentServer() && _httpReview.value == null) {
+            if (_screen.value == AppScreen.CONNECT) connection.bindCodeToAddress()
+            _httpReview.value = HttpReview(base, _screen.value, visit)
+        }
+        return true
+    }
+
+    internal fun reviewHttp(forget: Boolean) {
+        if (storageLocked || _httpReview.value != null || _busy.value) return
+        // 原登录联网核验失败后仍可停止明文通信，无须退出或丢失迁移凭据。
+        val awaitingVerification = _screen.value == AppScreen.LOST && _lostKind.value == "upgrade"
+        if (_screen.value != AppScreen.CONNECT && _screen.value != AppScreen.SETTINGS && !(forget && awaitingVerification)) return
+        if (forget) {
+            if (repo.httpTrust.state.value.remembered) _httpReview.value = HttpReview(null, _screen.value, visit)
+        } else currentServer()?.let { requestHttpIfNeeded(it) }
+    }
+
+    internal fun resolveHttp(prompt: HttpReview, agree: Boolean) {
+        if (_httpReview.value !== prompt || prompt.saving || storageLocked) return
+        fun current() = _httpReview.value === prompt && !storageLocked && prompt.visit == visit &&
+            prompt.screen == _screen.value && (prompt.base == null || prompt.base == currentServer())
+        if (!current() || !agree) {
+            if (prompt.base != null && prompt.screen == AppScreen.CONNECT) connection.editCode("")
+            _httpReview.value = null
+            return
+        }
+        prompt.saving = true
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (prompt.base == null) repo.httpTrust.forget() else repo.httpTrust.approve(prompt.base)
+            }
+            prompt.saving = false
+            if (!current()) return@launch
+            if (!ok) {
+                prompt.failed = true
+                return@launch
+            }
+            _httpReview.value = null
+            clearBanner()
+            when {
+                prompt.base == null -> _message.value = "已清除本机的明文许可，后续 HTTP 请求将暂停。"
+                prompt.screen == AppScreen.CONNECT -> Unit
+                prompt.screen == AppScreen.LOST -> verifyUpgrade()
+                else -> {
+                    refreshAll()
+                    if (prompt.screen == AppScreen.SETTINGS) loadSettingsConsent()
+                }
+            }
+        }
+    }
+
     fun loginWithPassword(serverUrl: String, username: String, password: String) =
-        signIn("登录失败，请检查服务器地址与账密") { repo.loginWithPassword(serverUrl, username, password) }
+        signIn(serverUrl, "登录失败，请检查服务器地址与账密") { repo.loginWithPassword(it, username, password) }
 
     fun loginWithPairCode(serverUrl: String, pairCode: String) =
-        signIn("绑定失败，请核对 5 分钟绑定码与局域网地址") { repo.loginWithPairCode(serverUrl, pairCode) }
+        signIn(serverUrl, "绑定失败，请核对 5 分钟绑定码与局域网地址") { repo.loginWithPairCode(it, pairCode) }
 
-    private fun signIn(fallback: String, login: suspend () -> AuthCredentials) {
-        if (storageLocked || _screen.value != AppScreen.CONNECT || _busy.value || _creds.value != null) return
+    private fun signIn(serverUrl: String, fallback: String, login: suspend (String) -> AuthCredentials) {
+        if (!canConnect() || connection.scanning) return
+        val base = serverBase(serverUrl)
+        if (base == null) {
+            _error.value = "请填写完整的 HTTPS 或局域网 HTTP 地址，不含用户信息、查询参数或片段。"
+            return
+        }
+        if (requestHttpIfNeeded(base)) return
+        connection.bindCodeToAddress()
         val attempt = ++loginVisit
         _busy.value = true
         viewModelScope.launch {
             clearBanner()
-            runCatching { login() }.onSuccess { c ->
+            runCatching { login(base) }.onSuccess { c ->
                 if (attempt != loginVisit || storageLocked || repo.access.value != c) return@onSuccess
                 _creds.value = c
                 navigate(AppScreen.TODAY)

@@ -285,7 +285,10 @@ fun CheckingLoginScreen() {
 
 /** 失效后不显示旧档案的代号、数量或删除入口。 */
 @Composable
-fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: () -> Unit, reason: String? = null) {
+fun LostScreen(
+    kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: () -> Unit,
+    reason: String? = null, message: String? = null, onForgetHttp: (() -> Unit)? = null,
+) {
     var confirmExit by remember(kind) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).padding(18.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -302,7 +305,11 @@ fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: ()
                 reason?.let { Text(it, color = YangXiaColors.Ink) }
                 Text("待传记录和限制已保留。重新读取前不能查看档案、开练或同步。请勿卸载或清除应用数据。")
             } else Text("待传记录和限制保留在本机。原授权有效时可用原身份联网同步。已换绑或无法确认归属的记录不能靠重新登录恢复，请保持暂停，与档案持有人核对旧设备和停练情况。")
-            if (kind == "upgrade") Text("请先升级服务端并用原登录重试。退出后将无法通过原凭据核对旧记录。")
+            if (kind == "upgrade") {
+                reason?.let { Text(it, color = YangXiaColors.Danger) }
+                message?.let { Text(it, color = YangXiaColors.Ink) }
+                Text("请先升级服务端并用原登录重试。退出后将无法通过原凭据核对旧记录。")
+            }
         }
         Button(onClick = onContinue, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(when (kind) {
@@ -313,7 +320,10 @@ fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: ()
                 else -> "扫码重新绑定"
             })
         }
-        if (kind == "upgrade") OutlinedButton(onClick = onLogout, enabled = !busy) { Text("无法恢复原登录，退出并保留旧记录") }
+        if (kind == "upgrade") {
+            if (onForgetHttp != null) ForgetHttpButton(!busy, onForgetHttp)
+            OutlinedButton(onClick = onLogout, enabled = !busy) { Text("无法恢复原登录，退出并保留旧记录") }
+        }
         if (kind == "storage") OutlinedButton(onClick = { confirmExit = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text("退出本机登录")
         }

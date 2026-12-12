@@ -42,18 +42,23 @@ class Mi6LiveServerE2eTest {
     fun fullLiveServerWorkoutSyncAndDeepLinkFlowOnMi6() = runBlocking {
         assumeTrue(context.packageName != "com.yangxia.app")
         val repo = YangXiaRepository(context)
-        assumeTrue("需要空白隔离包", repo.isEmptyFixture())
-        // 服务端在不在：健康检查只回 ok；有没有初始化看 /api/setup/status
-        val serverReachable = runCatching { repo.api.health(baseUrl).ok }.getOrDefault(false)
-        assumeTrue("未检测到运行在 127.0.0.1:8787 的本地测试服务端（需 adb reverse tcp:8787 tcp:8787），跳过联调 E2E", serverReachable)
-        val initialized = runCatching { !repo.api.setupStatus(baseUrl).needsSetup }.getOrDefault(false)
-        assertTrue(
-            "服务端还没初始化：先用启动日志（或数据目录 setup-code.txt）里的一次性初始化口令在网页上建管理员 admin，再建成人档案「小夏」、儿童档案「小宝」并发第 1 周 A 日的课",
-            initialized,
-        )
-
+        var ownsApproval = false
+        var ownsData = false
         try {
+            assumeTrue("需要空白隔离包", repo.isEmptyFixture() && !repo.httpTrust.state.value.remembered)
+            // 服务端在不在：健康检查只回 ok；有没有初始化看 /api/setup/status
+            ownsApproval = true
+            approveFixtureServer(baseUrl)
+            val serverReachable = runCatching { repo.api.health(baseUrl).ok }.getOrDefault(false)
+            assumeTrue("未检测到运行在 127.0.0.1:8787 的本地测试服务端（需 adb reverse tcp:8787 tcp:8787），跳过联调 E2E", serverReachable)
+            val initialized = runCatching { !repo.api.setupStatus(baseUrl).needsSetup }.getOrDefault(false)
+            assertTrue(
+                "服务端还没初始化：先用启动日志（或数据目录 setup-code.txt）里的一次性初始化口令在网页上建管理员 admin，再建成人档案「小夏」、儿童档案「小宝」并发第 1 周 A 日的课",
+                initialized,
+            )
+
             // 1. 真实账密登录（走 PrivateNetworkGuard 127.0.0.1 回环放行 + Keystore 加密落盘）
+            ownsData = true
             val creds = repo.loginWithPassword(baseUrl, "admin", "YangXia2026!")
             assertEquals("mobile_account", creds.sessionKind)
             assertNotNull(repo.tokenStore.loadCredentials())
@@ -198,9 +203,14 @@ class Mi6LiveServerE2eTest {
             assertTrue("登出后本地课程缓存应清空", repo.db.courseDao().listByProfile(adult.profileId).isEmpty())
             assertTrue("本次已同步，无待传记录", repo.db.pendingSessionDao().listAll().isEmpty())
         } finally {
-            WorkoutPlaybackBus.abortAndStop(context)
-            repo.clearFixture()
-            repo.quickJsProvider.close()
+            try {
+                if (ownsData) {
+                    WorkoutPlaybackBus.abortAndStop(context)
+                    repo.clearFixture()
+                } else if (ownsApproval) check(repo.httpTrust.forget())
+            } finally {
+                repo.quickJsProvider.close()
+            }
         }
     }
 }

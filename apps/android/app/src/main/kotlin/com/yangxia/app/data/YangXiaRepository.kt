@@ -19,7 +19,10 @@ import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.consent.MobileConsentResponse
 import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.network.ApiHttpException
+import com.yangxia.app.network.HttpTrust
+import com.yangxia.app.network.HttpTrustState
 import com.yangxia.app.network.YangXiaApiClient
+import com.yangxia.app.network.serverBase
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.player.MotionClipMetaDto
@@ -144,7 +147,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     /** 登录失效的令牌（随便哪个请求碰上的）：界面收到就锁。 */
     val authLost: SharedFlow<String> = _authLost.asSharedFlow()
 
-    val api = YangXiaApiClient(allowTailscale = { tokenStore.isAllowTailscaleCleartext() }, onAuthLost = { server, token ->
+    internal val httpTrust = HttpTrust(appContext)
+    val api = YangXiaApiClient(allowTailscale = { tokenStore.isAllowTailscaleCleartext() }, httpTrust = httpTrust, onAuthLost = { server, token ->
         // 先持久撤掉可读权限，即使界面暂时还在保存实际练习、进程随即重启也不会解锁。
         invalidateSession(server, token)
     })
@@ -173,14 +177,14 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     fun deviceDisplayName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
     suspend fun loginWithPassword(serverUrl: String, username: String, password: String): AuthCredentials =
-        signIn(serverUrl) { url ->
-            val r = api.login(url, username, password, deviceDisplayName())
+        signIn(serverUrl) { url, approval ->
+            val r = api.login(url, username, password, deviceDisplayName(), approval)
             AuthCredentials(url, r.token, "mobile_account", null, null, username.trim(), r.mobileIdentity)
         }
 
     suspend fun loginWithPairCode(serverUrl: String, pairCode: String): AuthCredentials =
-        signIn(serverUrl) { url ->
-            val r = api.redeemPairCode(url, pairCode.trim(), deviceDisplayName())
+        signIn(serverUrl) { url, approval ->
+            val r = api.redeemPairCode(url, pairCode.trim(), deviceDisplayName(), approval)
             AuthCredentials(url, r.token, "mobile_bound", r.profileId, r.profileCode, null, r.mobileIdentity)
         }
 
@@ -199,16 +203,20 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         CredentialState.Empty -> null
     }
 
-    private suspend fun signIn(serverUrl: String, login: suspend (String) -> AuthCredentials): AuthCredentials {
+    private suspend fun signIn(serverUrl: String, login: suspend (String, HttpTrustState) -> AuthCredentials): AuthCredentials {
+        val base = requireNotNull(serverBase(serverUrl)) { "服务端地址无效，请核对地址" }
+        val approval = httpTrust.state.value
+        httpTrust.check(base, approval)
         val attempt = stateLock.withLock { ++loginGeneration }
         return withContext(Dispatchers.IO) {
             preflightCredentials {
                 stateLock.withLock {
                     check(attempt == loginGeneration && storedLogin() == null) { "登录状态已变化，请重新核对" }
+                    httpTrust.check(base, approval)
                     tokenStore.preflight()
                 }
             }
-            val candidate = login(serverUrl.trim().trimEnd('/'))
+            val candidate = login(base, approval)
             val current = try {
                 directoryLock.withLock { installDirectory(null, candidate, newLogin = true, attempt = attempt).first }
             } catch (e: Exception) {

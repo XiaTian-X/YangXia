@@ -4,6 +4,7 @@ import com.yangxia.app.data.preflightCredentials
 import com.sun.net.httpserver.HttpServer
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.YangXiaApiClient
+import com.yangxia.app.trustedHttp
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,8 +32,8 @@ class CredentialPreflightTest {
         }
         server.start()
         try {
-            val api = YangXiaApiClient(allowTailscale = { false })
             val url = "http://127.0.0.1:${server.address.port}"
+            val api = YangXiaApiClient(allowTailscale = { false }, httpTrust = trustedHttp(url))
             val login = runCatching { api.login(url, "fixture", "sample", "test") }.exceptionOrNull()
             val pair = runCatching { api.redeemPairCode(url, "sample", "test") }.exceptionOrNull()
             assertEquals(408, (login as ApiHttpException).status)

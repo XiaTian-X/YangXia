@@ -9,6 +9,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+/** 登录和明文许可只有在写盘成功后才能生效。KTX edit 不返回 commit 的结果。 */
+internal fun SharedPreferences.commitChecked(edit: SharedPreferences.Editor.() -> Unit) {
+    check(this.edit().apply(edit).commit())
+}
+
 data class AuthCredentials(
     val serverUrl: String,
     val token: String,
@@ -198,7 +203,7 @@ class SecureTokenStore internal constructor(
     // commit 返回 false 时内存可能已经换成新值。普通重读和明确重试都不能据此恢复访问。
     private fun persist(edit: SharedPreferences.Editor.() -> Unit) {
         try {
-            check(prefs.edit().apply(edit).commit())
+            prefs.commitChecked(edit)
         } catch (_: Exception) {
             writeFailed = true
             val issue = CredentialProblem("本机登录信息未能可靠保存，请退出本机登录后重试。")

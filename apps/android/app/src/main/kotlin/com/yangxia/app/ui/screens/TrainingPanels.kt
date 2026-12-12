@@ -141,7 +141,7 @@ private fun LandscapeTraining(chrome: TrainingChrome, panels: @Composable RowSco
                     EndButton(chrome.onFinish)
                 }
                 Spacer(Modifier.weight(1f))
-                PauseButton(chrome.isPaused, chrome.onTogglePause, height = if (largeText) 56.dp else 70.dp)
+                PauseButton(chrome.isPaused, chrome.onTogglePause, Modifier.fillMaxWidth(), height = if (largeText) 56.dp else 70.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StageButton("上一段", true, chrome.onPrevStage, Modifier.weight(1f), height = 48.dp)
                     StageButton("下一段", chrome.canNextStage, chrome.onNextStage, Modifier.weight(1f), height = 48.dp)

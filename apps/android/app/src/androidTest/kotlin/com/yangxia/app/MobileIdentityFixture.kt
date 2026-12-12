@@ -2,6 +2,7 @@ package com.yangxia.app
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.network.HttpTrust
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.security.CredentialState
 import com.yangxia.app.security.MobileIdentity
@@ -64,6 +65,15 @@ internal suspend fun YangXiaRepository.clearFixture() {
     check(InstrumentationRegistry.getInstrumentation().targetContext.packageName != "com.yangxia.app")
     tokenStore.clearToken()
     logout()
+    check(httpTrust.forget())
     db.pendingSessionDao().clearAll()
     db.dayDao().apply { clearAll(); clearHolds(); clearTickets() }
+}
+
+/** 只为合成数据的回环服务显式设置许可。正式网络层不为测试地址开例外。 */
+internal fun approveFixtureServer(url: String) {
+    val app = InstrumentationRegistry.getInstrumentation().targetContext
+    check(app.packageName != "com.yangxia.app")
+    check(Regex("http://(127[.]0[.]0[.]1|localhost):[0-9]+").matches(url))
+    check(HttpTrust(app).approve(url))
 }
