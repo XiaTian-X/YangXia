@@ -1,6 +1,7 @@
 package com.yangxia.app
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.consent.ConsentLogic
@@ -10,6 +11,7 @@ import com.yangxia.app.data.SaveResult
 import com.yangxia.app.day.*
 import com.yangxia.app.security.legacyOwner
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.CredentialState
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.PendingSessionEntity
@@ -18,6 +20,7 @@ import com.yangxia.app.ui.AppViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -116,16 +119,20 @@ class ConsentFlowDeviceTest {
 
     @Before
     fun setUp(): Unit = runBlocking {
-        repo = YangXiaRepository(app)
-        assumeTrue("请使用没有登录和待传记录的隔离测试包", repo.tokenStore.loadCredentials() == null &&
-            repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first() == 0)
         assumeTrue(app.packageName != "com.yangxia.app")
+        repo = YangXiaRepository(app)
+        assumeTrue("请使用没有登录和待传记录的隔离测试包", repo.isEmptyFixture())
         ready = true
         repo.logout()
     }
 
     @After
     fun tearDown() {
+        if (!::repo.isInitialized) return
+        vm?.let { v ->
+            onMain { v.viewModelScope.cancel() }
+            v.repo.quickJsProvider.close()
+        }
         runBlocking {
             if (ready) runCatching {
                 repo.clearFixture()
@@ -177,6 +184,7 @@ class ConsentFlowDeviceTest {
 
     private fun openVm(): AppViewModel {
         inst.runOnMainSync { vm = AppViewModel(app) }
+        until("本机登录检查完成") { vm!!.screen.value != AppScreen.CHECKING && !vm!!.busy.value }
         return vm!!
     }
 
@@ -264,7 +272,7 @@ class ConsentFlowDeviceTest {
         repo.tokenStore.saveCredentials(creds(srv.url, user = "a"))
         repo.markLost()
         assertEquals("account", repo.prefsStore.lostFlow.first())
-        assertNull(repo.tokenStore.loadCredentials())
+        assertTrue(repo.tokenStore.readState() is CredentialState.Empty)
         repo.loginWithPassword(srv.url, "b", "x")
         assertEquals(listOf(idB), repo.db.profileDao().listAll().map { it.profileId })
         assertTrue(repo.db.courseDao().listByProfile(idA).isEmpty())
@@ -314,7 +322,7 @@ class ConsentFlowDeviceTest {
         onMain { v.loginWithPassword(srv.url, "b", "x") }
         until("登录报错") { v.error.value != null && !v.busy.value }
         assertEquals(AppScreen.CONNECT, v.screen.value)
-        assertNull(repo.tokenStore.loadCredentials())
+        assertTrue(repo.tokenStore.readState() is CredentialState.Empty)
         assertEquals("account", repo.prefsStore.lostFlow.first())
         assertEquals(listOf(idA), pendingIds())
     }
@@ -517,7 +525,7 @@ class ConsentFlowDeviceTest {
             repo.logout()
         } finally { release.countDown() }
         assertTrue(late.await().isFailure)
-        assertNull(repo.tokenStore.loadCredentials())
+        assertTrue(repo.tokenStore.readState() is CredentialState.Empty)
         assertTrue(repo.db.profileDao().listAll().isEmpty())
         assertTrue(srv.log.any { it.path == "/api/auth/logout" })
     }
@@ -645,7 +653,7 @@ class ConsentFlowDeviceTest {
         patch = err(401, "SESSION_REVOKED")
         onMain { v.updateProfilePlayback(null, "pluck", null) }
         until("锁住") { v.screen.value == AppScreen.LOST }
-        assertNull(repo.tokenStore.loadCredentials())
+        assertTrue(repo.tokenStore.readState() is CredentialState.Empty)
         onMain { v.backToToday() }
         assertEquals("回不了今天页", AppScreen.CONNECT, v.screen.value)
         // 锁住以后拿着课直接开：不给练

@@ -74,8 +74,7 @@ class MenuConsentUiDeviceTest {
         var ready = false
         var server: ConsentFlowDeviceTest.FakeServer? = null
         try {
-            assumeTrue("测试包应为空", repo.tokenStore.loadCredentials() == null &&
-                repo.db.profileDao().listAll().isEmpty() && repo.db.pendingSessionDao().listAll().isEmpty())
+            assumeTrue("测试包应为空", repo.isEmptyFixture())
             ready = true
             repo.logout()
             // 模拟服务端。首次提交旧版时换版，只有新版的本人菜单提交才能成功。
@@ -198,8 +197,7 @@ class MenuConsentUiDeviceTest {
         var ready = false
         var server: ConsentFlowDeviceTest.FakeServer? = null
         try {
-            assumeTrue("测试包应为空", repo.tokenStore.loadCredentials() == null &&
-                repo.db.profileDao().listAll().isEmpty() && repo.db.pendingSessionDao().listAll().isEmpty())
+            assumeTrue("测试包应为空", repo.isEmptyFixture())
             ready = true
             repo.logout()
             val revision = java.util.concurrent.atomic.AtomicInteger(1)

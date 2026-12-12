@@ -42,8 +42,7 @@ class GymSwapDeviceTest {
         val url = "http://127.0.0.1:8787"
         var ownsData = false
         try {
-            Assume.assumeTrue(repo.tokenStore.loadCredentials() == null && repo.db.profileDao().listAll().isEmpty() &&
-                repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first() == 0)
+            Assume.assumeTrue(repo.isEmptyFixture())
             Assume.assumeTrue("需要临时联调服务", runCatching { repo.api.health(url).ok }.getOrDefault(false))
             ownsData = true
             repo.loginWithPassword(url,"admin","YangXia2026!")
@@ -61,7 +60,8 @@ class GymSwapDeviceTest {
             rule.setContent {
                 YangXiaTheme {
                     if (resume) {
-                        Button(onClick = equipmentToggle(bus.state.value)) { Text("打开恢复核对") }
+                        val state by bus.state.collectAsState()
+                        Button(onClick = equipmentToggle(state)) { Text("打开恢复核对") }
                     } else key(day) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
                             DayPanel(actions,profile,rows.filter { it.day == day },null,false)
@@ -141,6 +141,7 @@ class GymSwapDeviceTest {
             if (ownsData) {
                 WorkoutPlaybackBus.abortAndStop(app)
                 repo.logout()
+                repo.clearFixture()
             }
             repo.quickJsProvider.close()
         }

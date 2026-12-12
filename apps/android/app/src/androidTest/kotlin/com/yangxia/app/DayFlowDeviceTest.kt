@@ -15,6 +15,7 @@ import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.*
 import com.yangxia.app.player.*
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.CredentialState
 import com.yangxia.app.storage.*
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.ui.screens.ConditionChecks
@@ -50,8 +51,7 @@ class DayFlowDeviceTest {
     private suspend fun setup(handler: (ConsentFlowDeviceTest.Req) -> Pair<Int,String>) {
         Assume.assumeTrue(app.packageName != "com.yangxia.app")
         repo = YangXiaRepository(app)
-        Assume.assumeTrue(repo.tokenStore.loadCredentials() == null && repo.db.profileDao().listAll().isEmpty() &&
-            repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first() == 0)
+        Assume.assumeTrue(repo.isEmptyFixture())
         ownsData = true
         val srv = FakeServer { if (it.path == "/api/mobile/profiles") directory(id) else handler(it) }.also { server=it; it.identity.bound=id }
         val c = AuthCredentials(srv.url,"sample-token","mobile_bound",id,"样例",null).verified(id)
@@ -581,7 +581,7 @@ class DayFlowDeviceTest {
         repo.recordDay(v,DayEvent(v.date,Symptoms(chest=true),decision="今天不练"))
         server!!.close()
         Assert.assertFalse(repo.logout())
-        Assert.assertNull(repo.tokenStore.loadCredentials())
+        Assert.assertTrue(repo.tokenStore.readState() is CredentialState.Empty)
         Assert.assertTrue(repo.db.profileDao().listAll().isEmpty())
         Assert.assertTrue(repo.db.courseDao().listByProfile(id).isEmpty())
         Assert.assertEquals(1,repo.db.dayDao().list(owner).size)

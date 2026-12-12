@@ -3,6 +3,7 @@ package com.yangxia.app
 import com.yangxia.app.day.*
 import java.time.Instant
 import android.app.ActivityManager
+import android.content.Context
 import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.ViewModelProvider
@@ -15,6 +16,7 @@ import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.player.*
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.CredentialState
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutPlaybackService
@@ -25,6 +27,7 @@ import com.yangxia.app.ui.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -47,11 +50,21 @@ class PlaybackRecoveryDeviceTest {
     private val b = "00000000-0000-4000-8000-00000000000b"
     private val fixtureToken = "playback-fixture-"
     private val bus = WorkoutPlaybackBus
+    private enum class Interruption { LOCK, LOCK_WITH_SYMPTOMS, LEAVE_SUMMARY }
 
     @Test fun syncedPartContinues() = runBlocking { exercise(201) }
     @Test fun invalidatedDayStopsNextPartAfterSuccessfulRetry() = runBlocking { exercise(200) }
     @Test fun losingOtherProfileKeepsCompletedPart() = runBlocking { exercise(201, lostProfile = b) }
     @Test fun losingCurrentProfileKeepsOriginalPendingPart() = runBlocking { exercise(201, lostProfile = a) }
+    @Test fun credentialFailureStopsPlaybackAndKeepsOneOriginalSummary() = runBlocking {
+        exercise(201, interruption = Interruption.LOCK)
+    }
+    @Test fun lockedSummaryRetainsSymptomsAcrossReopenAndDuringSave() = runBlocking {
+        exercise(201, interruption = Interruption.LOCK_WITH_SYMPTOMS)
+    }
+    @Test fun laterCredentialFailureCannotReopenAnotherProfilesOldSummary() = runBlocking {
+        exercise(201, interruption = Interruption.LEAVE_SUMMARY)
+    }
     @Test fun queuedPartContinues() = runBlocking { exercise(503) }
     @Test fun withdrawalStopsNextPart() = runBlocking {
         exercise(409, InstrumentationRegistry.getArguments().getString("coldStart"))
@@ -65,18 +78,18 @@ class PlaybackRecoveryDeviceTest {
         json.decodeFromJsonElement(CourseDto.serializer(), first.getValue("course"))
     }
 
-    private fun course(repo: YangXiaRepository, id: String, n: Int): CachedCourseEntity {
+    private fun course(repo: YangXiaRepository, id: String, n: Int, longFirst: Boolean = false): CachedCourseEntity {
         val key = "$id-$n"
         val c = sample.copy(id = key, coaching = CoachingDto(part = PartDto(n = n, of = 2)))
         val envelope = DeliveryEnvelopeDto(profileId = id, day = "A", snapshotHash = key, course = c, checks = listOf(PreSessionCheckDto(kind="readiness")))
         val beats = c.plannedPerItem().flatMapIndexed { i,p -> List(p.first) { TimelineEventDto(cueType="rep",isSetFinalRep=true,itemIndex=i) } }
-        val timeline = TimelineDto(events = beats, totalDuration = if (n == 1) 2.5 else 30.0)
+        val timeline = TimelineDto(events = beats, totalDuration = if (n == 1 && !longFirst) 2.5 else 30.0)
         val plan = PlayerPlanResultDto(c, PlaybackSettingsDto(), timeline = timeline, units = c.units())
         return CachedCourseEntity(key, id, c.id, c.name, 1, 1, "A", false, key,
             repo.json.encodeToString(envelope), repo.json.encodeToString(plan), "active", null, "t", part = n, parts = 2, batchId = "batch-$id")
     }
 
-    private suspend fun exercise(code: Int, phase: String? = null, lostProfile: String? = null) {
+    private suspend fun exercise(code: Int, phase: String? = null, lostProfile: String? = null, interruption: Interruption? = null) {
         val visible = java.util.concurrent.atomic.AtomicReference(listOf(a, b))
         require(phase == null || phase == "prepare" || phase == "verify")
         assumeTrue("只在独立包名中跑", app.packageName != "com.yangxia.app")
@@ -86,8 +99,8 @@ class PlaybackRecoveryDeviceTest {
         var ownsData = false
         var keep = false
         try {
-            val login = repo.tokenStore.loadCredentials()
             if (phase == "verify") {
+                val login = repo.tokenStore.loadCredentials()
                 check(login != null && login.token.startsWith(fixtureToken) && login.serverUrl.startsWith("http://127.0.0.1:"))
                 check(login.token.removePrefix(fixtureToken).toInt() != Process.myPid()) { "请强停测试应用后再验冷启动" }
                 check(repo.db.profileDao().listAll().map { it.profileId }.toSet() == setOf(a, b))
@@ -95,7 +108,7 @@ class PlaybackRecoveryDeviceTest {
                 ownsData = true
                 assertTrue(a in repo.prefsStore.withdrawnFlow.first())
             } else {
-                check(login == null && repo.db.profileDao().listAll().isEmpty() && repo.db.pendingSessionDao().listAll().isEmpty()) {
+                check(repo.isEmptyFixture()) {
                     "请使用空的隔离测试包"
                 }
                 ownsData = true
@@ -128,7 +141,7 @@ class PlaybackRecoveryDeviceTest {
                 repo.tokenStore.saveCredentials(AuthCredentials(server.url, fixtureToken + Process.myPid(), "mobile_account", null, null, "测试").verified(a,b))
                 for (id in listOf(a, b)) {
                     repo.db.profileDao().upsert(CachedProfileEntity(id, "样例", "a18", "18-39岁-居家版", true, false, null, null, "t"))
-                    repo.db.courseDao().upsertAll(listOf(course(repo, id, 1), course(repo, id, 2)))
+                    repo.db.courseDao().upsertAll(listOf(course(repo, id, 1, longFirst = interruption != null), course(repo, id, 2)))
                     repo.prefsStore.setLookOk(id, true)
                     repo.db.dayDao().store(dayFixture(id,"a18",repo.tokenStore.loadCredentials()!!.owner(id)).cache)
                 }
@@ -140,7 +153,8 @@ class PlaybackRecoveryDeviceTest {
                 lateinit var v: AppViewModel
                 host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
                 await(v, "离线刷新结束") { !v.busy.value && v.error.value != null && v.devicePrefs.value.activeProfileId == a }
-                if (phase == "verify") verifyOffline(v) else {
+                if (interruption != null) interruptPlayback(v, interruption)
+                else if (phase == "verify") verifyOffline(v) else {
                     playAndContinue(v, code, lostProfile) { visible.set(visible.get().filterNot { it == lostProfile }) }
                     val uploads = server!!.log.filter { it.path == "/api/mobile/sessions" }
                     assertEquals(if (code == 503 || lostProfile == a) 0 else 1, uploads.size)
@@ -149,6 +163,13 @@ class PlaybackRecoveryDeviceTest {
                         assertTrue(org.json.JSONObject(uploads.single().body).getBoolean("completed"))
                     }
                 }
+            }
+            if (interruption != null) {
+                if (interruption == Interruption.LEAVE_SUMMARY) reopenAndSwitchBeforeLock()
+                else saveInterruptedSummary(interruption == Interruption.LOCK_WITH_SYMPTOMS)
+                val requests = checkNotNull(server).log
+                assertEquals(1, requests.count { it.path == "/api/mobile/day-events" })
+                assertTrue(requests.none { it.path == "/api/mobile/sessions" })
             }
             if (code == 409 && phase == null) {
                 // 常规套件也检查离线重建。先看撤回卡，避免开练检查主动恢复锁而掩盖缺失。
@@ -195,6 +216,120 @@ class PlaybackRecoveryDeviceTest {
             val s = bus.state.value
             v.screen.value == AppScreen.WORKOUT && s.courseRecordId == key && s.status == WorkoutPhaseStatus.PLAYING &&
                 s.elapsedSec > 0.15 && foreground()
+        }
+    }
+
+    private fun lockLogin(v: AppViewModel) {
+        // 只损坏本用例的身份字段。正常的读取路径通知播放服务，不直接发送停止命令。
+        val prefs = app.getSharedPreferences("yangxia_secure_prefs", Context.MODE_PRIVATE)
+        check(prefs.edit().putString("identity", "broken-fixture").commit())
+        assertTrue(v.repo.tokenStore.readState() is CredentialState.Locked)
+    }
+
+    private suspend fun interruptPlayback(v: AppViewModel, interruption: Interruption) {
+        val first = v.repo.db.courseDao().getByRecordId("$a-1")!!
+        val answers = DayAnswers(v.repo.requireDay(a).identity, safetyChecked = true)
+        inst.runOnMainSync { v.startCourse(first, answers) }
+        playing(v, first.courseRecordId)
+        val active = bus.state.value
+        assertEquals(v.creds.value!!.owner(a), active.originalOwner)
+        assertTrue(active.startEventId.isNotBlank())
+        if (interruption == Interruption.LEAVE_SUMMARY) {
+            inst.runOnMainSync { v.finishWorkoutEarly() }
+            await(v, "正常结束后离开总结") { v.screen.value == AppScreen.SUMMARY && !foreground() }
+            return
+        }
+        lockLogin(v)
+        await(v, "凭据失效后停止前台播放并显示总结") {
+            v.screen.value == AppScreen.SUMMARY && v.lostKind.value == "storage" &&
+                bus.state.value.status == WorkoutPhaseStatus.COMPLETED && !foreground()
+        }
+        val stopped = bus.state.value
+        assertTrue(stopped.early && stopped.elapsedSec < active.plan!!.timeline.totalDuration)
+        assertEquals(active.startEventId, stopped.startEventId)
+        assertEquals(active.originalOwner, stopped.originalOwner)
+        assertEquals("Asia/Shanghai", stopped.originalTimezone)
+        assertNull(v.creds.value)
+        assertTrue(v.repo.db.pendingSessionDao().listAll().isEmpty())
+        if (interruption == Interruption.LOCK_WITH_SYMPTOMS) inst.runOnMainSync {
+            val draft = checkNotNull(v.summaryFor(stopped))
+            draft.note.value = "不可带回的样例备注"
+            repeat(2) { v.recordSymptom(draft, "头晕") }
+            // 不等本机写入完成就销毁 Activity，下一次打开仍必须能看到停止信号。
+        }
+    }
+
+    private suspend fun reopenAndSwitchBeforeLock() {
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "正常重开") { v.screen.value == AppScreen.TODAY && !v.busy.value }
+            host.onActivity { v.switchProfile(b) }
+            await(v, "改看另一份档案") { v.devicePrefs.value.activeProfileId == b && !v.busy.value }
+            lockLogin(v)
+            await(v, "只显示受阻页") { v.screen.value == AppScreen.LOST && v.lostKind.value == "storage" }
+            assertEquals(WorkoutPhaseStatus.IDLE, bus.state.value.status)
+            assertTrue(v.repo.db.pendingSessionDao().listAll().isEmpty())
+        }
+    }
+
+    // 销毁第一个 Activity 及其 ViewModel，保留进程内尚未保存的本次播放事实。
+    private suspend fun saveInterruptedSummary(withSymptoms: Boolean) {
+        val stopped = bus.state.value
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "受阻状态下找回未保存的总结") { v.screen.value == AppScreen.SUMMARY && !v.busy.value }
+            if (withSymptoms) {
+                val row = withTimeout(5_000) { v.repo.db.dayDao().observePending(a).first { it.isNotEmpty() }.single() }
+                assertEquals(stopped.originalOwner, row.owner)
+                assertTrue(row.offline)
+                val event = dayJson.decodeFromString<DayEvent>(row.event)
+                assertEquals(Symptoms(dizzy = true), event.symptoms)
+                assertEquals("今天不练", event.decision)
+                assertEquals(blankDay().date, event.date)
+            }
+            host.onActivity {
+                val draft = checkNotNull(v.summaryFor(stopped))
+                if (withSymptoms) {
+                    assertEquals(listOf("头晕"), draft.symptoms.toList())
+                    assertEquals("", draft.note.value)
+                    v.discardSummary(draft)
+                    assertSame(draft, v.summaryFor(stopped))
+                }
+                repeat(2) { v.submitSummary(emptyList(), "正好", "", emptyMap(), continueNextPart = true, draft = draft) }
+                if (withSymptoms) {
+                    assertTrue(draft.submitting)
+                    v.recordSymptom(draft, "疼痛")
+                }
+            }
+            await(v, "仅保留本次记录并返回受阻页") {
+                v.screen.value == AppScreen.LOST && v.lostKind.value == "storage" && !v.busy.value
+            }
+            val pending = v.repo.db.pendingSessionDao().listAll().single()
+            assertEquals(a, pending.profileId)
+            assertEquals("$a-1", pending.courseRecordId)
+            assertEquals(stopped.startEventId, pending.startEventId)
+            assertEquals(stopped.originalOwner, pending.owner)
+            assertEquals(false, pending.completed)
+            if (withSymptoms) {
+                val saved = dayJson.parseToJsonElement(pending.sessionJson).jsonObject.getValue("symptoms")
+                assertEquals(Symptoms(dizzy = true), dayJson.decodeFromJsonElement(Symptoms.serializer(), saved))
+                val rows = v.repo.db.dayDao().list(pending.owner)
+                assertEquals(2, rows.size)
+                assertTrue(rows.all { it.profileId == a && it.offline })
+                val events = rows.map { dayJson.decodeFromString<DayEvent>(it.event) }
+                assertEquals(setOf(Symptoms(dizzy = true), Symptoms(pain = true)), events.map { it.symptoms }.toSet())
+                assertTrue(events.all { it.decision == "今天不练" && it.courseRecordId == null })
+                assertTrue(bus.state.value.reportedSymptoms.isEmpty())
+            }
+            val next = v.repo.db.courseDao().getByRecordId("$a-2")!!
+            host.onActivity { v.startCourse(next) }
+            assertEquals(AppScreen.LOST, v.screen.value)
+            assertNull(v.focusCourseId.value)
+            assertEquals(WorkoutPhaseStatus.IDLE, bus.state.value.status)
+            assertNull(bus.pendingStartPayload)
+            assertFalse(foreground())
         }
     }
 

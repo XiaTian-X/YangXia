@@ -26,7 +26,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.net.Proxy
 import java.net.ProxySelector
@@ -275,6 +277,14 @@ class YangXiaApiClient(
     private val UUID_RE = Regex("^[0-9a-fA-F-]{36}$")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    // 登录与配对每次只发送一次。即使收到 408 或要求立即重试的 503，也交给本人决定。
+    private class SingleUseBody(private val body: RequestBody) : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
+    }
+
     private fun buildUrl(serverUrl: String, pathSegments: List<String>, query: Map<String, String> = emptyMap()): String {
         val base = serverUrl.trim().trimEnd('/').toHttpUrl()
         val b = base.newBuilder()
@@ -291,6 +301,7 @@ class YangXiaApiClient(
         token: String? = null,
         bodyJson: String? = null,
         grant: String? = null,
+        singleUse: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
         val url = buildUrl(serverUrl, pathSegments, query)
         // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
@@ -302,7 +313,10 @@ class YangXiaApiClient(
         }
         when (method.uppercase()) {
             "GET" -> reqBuilder.get()
-            "POST" -> reqBuilder.post((bodyJson ?: "{}").toRequestBody(jsonMedia))
+            "POST" -> {
+                val body = (bodyJson ?: "{}").toRequestBody(jsonMedia)
+                reqBuilder.post(if (singleUse) SingleUseBody(body) else body)
+            }
             "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(jsonMedia))
             "DELETE" -> reqBuilder.delete(bodyJson?.toRequestBody(jsonMedia))
         }
@@ -345,7 +359,7 @@ class YangXiaApiClient(
             put("kind", "mobile_account")
             put("deviceName", deviceName)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "auth", "login"), method = "POST", bodyJson = body)
+        val raw = executeJson(serverUrl, listOf("api", "auth", "login"), method = "POST", bodyJson = body, singleUse = true)
         return json.decodeFromString(LoginResponse.serializer(), raw)
     }
 
@@ -354,7 +368,7 @@ class YangXiaApiClient(
             put("code", code)
             put("deviceName", deviceName)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "auth", "pair"), method = "POST", bodyJson = body)
+        val raw = executeJson(serverUrl, listOf("api", "auth", "pair"), method = "POST", bodyJson = body, singleUse = true)
         return json.decodeFromString(PairResponse.serializer(), raw)
     }
 

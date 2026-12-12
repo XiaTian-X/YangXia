@@ -35,8 +35,7 @@ class ReminderSetupDeviceTest {
         val repo = YangXiaRepository(app)
         try {
             val prefs = repo.prefsStore
-            assumeTrue("需要空的独立包", repo.tokenStore.loadCredentials() == null &&
-                repo.db.profileDao().listAll().isEmpty() && !prefs.reminderSetup.first().seen)
+            assumeTrue("需要空的独立包", repo.isEmptyFixture() && !prefs.reminderSetup.first().seen)
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
                 await("跟练提醒")
                 activity.recreate()

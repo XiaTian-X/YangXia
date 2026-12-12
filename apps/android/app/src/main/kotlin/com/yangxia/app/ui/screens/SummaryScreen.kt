@@ -76,7 +76,7 @@ class SummaryDraft internal constructor(session: WorkoutSessionState? = null) {
             start == s.startEventId && snapshot == s.courseSnapshotHash
 
     internal val feeling = mutableStateOf<String?>(null)
-    internal val symptoms = mutableStateListOf<String>()
+    internal val symptoms = mutableStateListOf<String>().apply { addAll(session?.reportedSymptoms.orEmpty()) }
     internal val notes = mutableStateMapOf<Int, ItemNote>()
     internal val note = mutableStateOf("")
 

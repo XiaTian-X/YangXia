@@ -76,6 +76,9 @@ data class WorkoutSessionState(
     val stopReason: String? = null,
     val jumped: Boolean = false,
     val sets: PlayedSets = PlayedSets(),
+    val originalTimezone: String = "",
+    // 只随这次播放保留停止信号，不把感受或备注留在播放服务里。
+    val reportedSymptoms: Set<String> = emptySet(),
 ) {
     /** 已播过的划船不能再换。循环中只要还有未播的一轮，就保留暂停时的手动替换入口。 */
     fun remainingGripText(): String? {
@@ -132,6 +135,7 @@ object WorkoutPlaybackBus {
         val gripText: String? = null,
         val gear: List<String> = emptyList(),
         val supervision: String? = null,
+        val originalTimezone: String = "",
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -283,6 +287,7 @@ class WorkoutPlaybackService : Service() {
                 status = if (manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING,
                 startEventId = payload.startEventId,
                 originalOwner = payload.originalOwner,
+                originalTimezone = payload.originalTimezone,
                 gripText = payload.gripText,
                 gear = payload.gear,
                 supervision = payload.supervision,
