@@ -3,6 +3,7 @@ package com.yangxia.app
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.CredentialState
 import com.yangxia.app.security.MobileIdentity
 import org.json.JSONObject
 
@@ -47,6 +48,15 @@ internal class FixtureIdentity {
         }
         return response.first to body.toString()
     }
+}
+
+/** 读取受阻时也会返回空令牌。只在确实空白的隔离包上写入合成数据。 */
+internal fun YangXiaRepository.isEmptyFixture(): Boolean {
+    if (InstrumentationRegistry.getInstrumentation().targetContext.packageName == "com.yangxia.app" ||
+        tokenStore.readState() !is CredentialState.Empty) return false
+    val data = db.openHelper.readableDatabase
+    return listOf("cached_profiles", "cached_courses", "pending_sessions", "pending_day", "day_cache", "day_holds", "start_ticket")
+        .none { table -> data.query("SELECT 1 FROM $table LIMIT 1").use { it.moveToFirst() } }
 }
 
 /** 普通退出会保留队列。只有空白隔离测试包才能在用例结束时清合成数据。 */

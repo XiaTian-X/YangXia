@@ -33,6 +33,7 @@ import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConnectScreen
+import com.yangxia.app.ui.screens.CheckingLoginScreen
 import com.yangxia.app.ui.screens.ConsentScreen
 import com.yangxia.app.ui.screens.LostScreen
 import com.yangxia.app.ui.screens.SettingsScreen
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             YangXiaTheme {
-                val screen by vm.screen.collectAsState()
+                val currentScreen by vm.screen.collectAsState()
                 val creds by vm.creds.collectAsState()
                 val profiles by vm.profiles.collectAsState()
                 val courses by vm.courses.collectAsState()
@@ -95,10 +96,19 @@ class MainActivity : ComponentActivity() {
                 val withdrawLeft by vm.withdrawLeft.collectAsState()
                 val upgradeMin by vm.upgradeMin.collectAsState()
                 val lostKind by vm.lostKind.collectAsState()
+                val problem by vm.repo.tokenStore.problem.collectAsState()
                 val pendingTotal by vm.pendingTotal.collectAsState()
+                // 锁定信号先于导航到达时直接遮住旧内容。保留本人刚结束的这一节总结。
+                val storageLocked = problem != null || lostKind == "storage"
+                val screen = when {
+                    !storageLocked || currentScreen == AppScreen.SUMMARY -> currentScreen
+                    currentScreen == AppScreen.CHECKING || currentScreen == AppScreen.WORKOUT -> AppScreen.CHECKING
+                    else -> AppScreen.LOST
+                }
 
                 // 跟练界面保持屏幕常亮并切深色状态栏图标，离开后恢复浅色暖纸状态栏图标
                 LaunchedEffect(screen) {
+                    if (screen != AppScreen.CONNECT) pendingQrCallback = null
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
                     if (screen == AppScreen.WORKOUT) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -116,10 +126,11 @@ class MainActivity : ComponentActivity() {
                 val prefs = vm.repo.prefsStore
                 val reminder by prefs.reminderSetup.collectAsState(initial = null)
                 var openReminders by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(storageLocked) { if (storageLocked) openReminders = false }
                 val firstVisit = screen == AppScreen.CONNECT ||
                     (screen == AppScreen.TODAY && activeConsent.first.required == null && !WorkoutPlaybackBus.isActiveWorkout())
                 val manualVisit = openReminders && (screen == AppScreen.CONNECT || screen == AppScreen.SETTINGS)
-                if (dlDialog == null && withdrawLeft == null &&
+                if (!storageLocked && dlDialog == null && withdrawLeft == null &&
                     (manualVisit || (firstVisit && reminder?.seen == false))) {
                     ReminderDialog(
                         askedNotifications = reminder?.askedNotifications == true,
@@ -133,6 +144,7 @@ class MainActivity : ComponentActivity() {
 
                 Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
                     when (screen) {
+                        AppScreen.CHECKING -> CheckingLoginScreen()
                         AppScreen.CONNECT -> ConnectScreen(
                             initialServerUrl = vm.repo.tokenStore.getServerUrl(),
                             initialAllowTailscale = vm.repo.tokenStore.isAllowTailscaleCleartext(),
@@ -197,7 +209,7 @@ class MainActivity : ComponentActivity() {
                             val draft = vm.summaryFor(workoutState)
                             if (c != null && draft != null) {
                                 val current = day.view?.takeIf { view ->
-                                    view.profileId == workoutState.profileId && view.cache.owner == workoutState.originalOwner && courses.any { row ->
+                                    !storageLocked && view.profileId == workoutState.profileId && view.cache.owner == workoutState.originalOwner && courses.any { row ->
                                         row.profileId == workoutState.profileId && row.status == "active" &&
                                             row.courseRecordId == workoutState.courseRecordId &&
                                             row.snapshotHash == workoutState.courseSnapshotHash &&
@@ -207,14 +219,15 @@ class MainActivity : ComponentActivity() {
                                 SummaryScreen(
                                     draft = draft,
                                     error = error,
-                                    profileCode = workoutState.profileCode,
+                                    profileCode = if (storageLocked) "本次练习" else workoutState.profileCode,
                                     course = c,
                                     initialSetsDone = summarySets,
                                     manualSets = manualSets.takeIf { current != null },
                                     balancePolicy = current?.seniorPolicy(c)?.retaining(workoutState.supervision),
-                                    stopReason = workoutState.stopReason,
-                                    gripText = workoutState.remainingGripText(),
-                                    gripPrompt = gripPrompt,
+                                    stopReason = if (storageLocked) listOfNotNull(workoutState.stopReason,
+                                        "本机登录信息暂时不可用。请保存这次记录，恢复登录后再同步。").joinToString("\n") else workoutState.stopReason,
+                                    gripText = if (storageLocked) null else workoutState.remainingGripText(),
+                                    gripPrompt = if (storageLocked) null else gripPrompt,
                                     onAdvanceGrip = vm::advanceGrip,
                                     onCloseGrip = vm::closeGrip,
                                     onSymptom = { vm.recordSymptom(draft, it) },
@@ -223,10 +236,10 @@ class MainActivity : ComponentActivity() {
                                     revertible = revertibleItems,
                                     onSubmit = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, draft = draft) },
                                     onDiscard = { vm.discardSummary(draft) },
-                                    nextPartMinutes = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
+                                    nextPartMinutes = if (storageLocked) null else androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
                                     endedEarly = workoutState.plan?.timeline?.let { workoutState.early || workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
-                                    nextPartAsks = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
-                                    onSubmitAndContinue = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
+                                    nextPartAsks = !storageLocked && androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
+                                    onSubmitAndContinue = if (storageLocked) null else { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
                                 )
                             } else {
                                 LaunchedEffect(workoutState.startEventId) {
@@ -293,13 +306,14 @@ class MainActivity : ComponentActivity() {
                         )
 
                         AppScreen.LOST -> LostScreen(
-                            kind = lostKind, busy = busy, onContinue = vm::leaveLost, onLogout = vm::logout,
+                            kind = if (storageLocked) "storage" else lostKind, busy = busy, onContinue = vm::leaveLost, onLogout = vm::logout,
+                            reason = problem?.message ?: "请重新读取本机登录信息，并到网页的设备管理核对这次登录。",
                         )
                     }
                 }
 
                 // M8 Deep Link 弹窗（防误练他人档案二次确认 / 正在跟练拦截 / 无效链接提示）
-                dlDialog?.let { dlg ->
+                dlDialog?.takeUnless { storageLocked || screen == AppScreen.CHECKING }?.let { dlg ->
                     AlertDialog(
                         onDismissRequest = { vm.dismissDeepLinkDialog() },
                         title = { Text(dlg.title) },

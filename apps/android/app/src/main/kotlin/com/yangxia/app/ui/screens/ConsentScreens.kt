@@ -276,24 +276,37 @@ fun UpgradeScreen(versionName: String, versionCode: Int, minVersionCode: Int?, p
     }
 }
 
+@Composable
+fun CheckingLoginScreen() {
+    Box(Modifier.fillMaxSize().background(YangXiaColors.Ground).padding(18.dp), contentAlignment = Alignment.Center) {
+        Text("正在检查本机登录信息…", fontSize = 18.sp, color = YangXiaColors.Ink)
+    }
+}
+
 /** 失效后不显示旧档案的代号、数量或删除入口。 */
 @Composable
-fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: () -> Unit) {
+fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: () -> Unit, reason: String? = null) {
+    var confirmExit by remember(kind) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).padding(18.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("养夏 · 跟练", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
         Panel {
             Text(when (kind) {
+                "storage" -> "暂时无法读取本机登录信息"
                 "upgrade" -> "升级后请联网核对原登录身份"
                 "gone" -> "档案访问权限已变化"
                 "account" -> "要重新登录"
                 else -> "这台手机的绑定失效了"
             }, fontSize = 24.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink)
-            Text("待传记录和限制保留在本机。原授权有效时可用原身份联网同步。已换绑或无法确认归属的记录不能靠重新登录恢复，请保持暂停，与档案持有人核对旧设备和停练情况。")
+            if (kind == "storage") {
+                reason?.let { Text(it, color = YangXiaColors.Ink) }
+                Text("待传记录和限制已保留。重新读取前不能查看档案、开练或同步。请勿卸载或清除应用数据。")
+            } else Text("待传记录和限制保留在本机。原授权有效时可用原身份联网同步。已换绑或无法确认归属的记录不能靠重新登录恢复，请保持暂停，与档案持有人核对旧设备和停练情况。")
             if (kind == "upgrade") Text("请先升级服务端并用原登录重试。退出后将无法通过原凭据核对旧记录。")
         }
         Button(onClick = onContinue, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(when (kind) {
+                "storage" -> "重新读取"
                 "upgrade" -> if (busy) "正在核对" else "联网重试"
                 "gone" -> "查看当前可用档案"
                 "account" -> "重新登录"
@@ -301,6 +314,22 @@ fun LostScreen(kind: String, busy: Boolean, onContinue: () -> Unit, onLogout: ()
             })
         }
         if (kind == "upgrade") OutlinedButton(onClick = onLogout, enabled = !busy) { Text("无法恢复原登录，退出并保留旧记录") }
+        if (kind == "storage") OutlinedButton(onClick = { confirmExit = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text("退出本机登录")
+        }
+    }
+    if (confirmExit) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("要退出本机登录吗？") },
+            text = { Text("将清除本机登录信息和可读缓存，保留待传记录和限制。只有原身份和授权仍有效才能补传。退出后可能无法再核对旧记录。服务端可能仍保留这次登录，请到网页的设备管理撤销。") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { confirmExit = false; onLogout() }) {
+                    Text("确认退出并保留待传", color = YangXiaColors.Danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("取消") } }
+        )
     }
 }
 

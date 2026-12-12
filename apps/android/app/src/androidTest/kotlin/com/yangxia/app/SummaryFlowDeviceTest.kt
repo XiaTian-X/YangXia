@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.SeniorPolicy
 import com.yangxia.app.player.*
 import com.yangxia.app.service.WorkoutPhaseStatus
@@ -83,7 +84,10 @@ class SummaryFlowDeviceTest {
     }
 
     @Test fun activityRecreationKeepsOnlyThisSessionsAnswersAndDoesNotReopenContinuation() {
-        assumeTrue(InstrumentationRegistry.getInstrumentation().targetContext.packageName != "com.yangxia.app")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(app.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(app)
+        try { assumeTrue(repo.isEmptyFixture()) } finally { repo.quickJsProvider.close() }
         val bus = WorkoutPlaybackBus
         assumeTrue(bus.state.value.status == WorkoutPhaseStatus.IDLE)
         val state = WorkoutSessionState(
@@ -118,7 +122,7 @@ class SummaryFlowDeviceTest {
                 vm = ViewModelProvider(activity)[AppViewModel::class.java]
                 activity.setContent { Box(Modifier.size(1.dp)) {} }
             }
-            rule.waitForIdle()
+            rule.waitUntil(10_000) { vm.screen.value != AppScreen.CHECKING && !vm.busy.value }
             rule.runOnIdle {
                 // 只模拟进入跟练，不播放、不联网。完成事件之后走真实的总结准备流程。
                 val field = AppViewModel::class.java.getDeclaredField("_screen").apply { isAccessible = true }

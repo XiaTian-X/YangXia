@@ -83,8 +83,7 @@ class GripDeviceTest {
             .getValue("byProduct").jsonObject.getValue(product).jsonObject
         val rules = JsonObject(spec + ("version" to JsonPrimitive(1)))
         runBlocking {
-            check(repo.tokenStore.loadCredentials()==null && repo.db.profileDao().listAll().isEmpty() &&
-                repo.db.pendingSessionDao().listAll().isEmpty() && repo.db.dayDao().count().first()==0)
+            check(repo.isEmptyFixture())
             original = repo.prefsStore.prefsFlow.first()
             // 没设置回执时假服务直接断开，沿用离线用例。
             val srv = ConsentFlowDeviceTest.FakeServer { if (it.path == "/api/mobile/profiles") directory(id) else reply?.invoke(it) ?: error("离线") }
@@ -105,13 +104,14 @@ class GripDeviceTest {
             val busy by vm.busy.collectAsState()
             val state by bus.state.collectAsState()
             val prompt by vm.gripPrompt.collectAsState()
+            val summarySetsDone by vm.summarySetsDone.collectAsState()
             YangXiaTheme {
                 when (screen) {
                     AppScreen.TODAY -> TodayScreen(listOf(profile),profile,true,rows,emptyList(),null,busy,null,null,
                         {},{},{},{}, dayActions=DayActions(day,vm.repo.dayRules,vm::saveDay,vm::answerDay,vm::startCourse,{}))
                     AppScreen.WORKOUT -> WorkoutScreen(state,emptyMap(),emptyMap(),{bus.togglePause(app)},{},{},vm::finishWorkoutEarly,vm::stopForGrip)
                     AppScreen.SUMMARY -> SummaryScreen(
-                        profileCode = "样例", course = state.course!!, initialSetsDone = vm.summarySetsDone.value,
+                        profileCode = "样例", course = state.course!!, initialSetsDone = summarySetsDone,
                         busy = busy, endedEarly = state.early, gripText = state.remainingGripText(),
                         gripPrompt = prompt, onAdvanceGrip = vm::advanceGrip,
                         onSubmit = { _,_,_,_ -> }, onDiscard = {},

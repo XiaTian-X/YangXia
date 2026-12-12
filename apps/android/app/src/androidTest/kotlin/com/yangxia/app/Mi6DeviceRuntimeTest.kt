@@ -7,8 +7,10 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.security.CredentialState
 import com.yangxia.app.security.SecureTokenStore
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedMotionEntity
@@ -19,6 +21,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -113,6 +116,9 @@ class Mi6DeviceRuntimeTest {
 
     @Test
     fun keystoreTokenStoreRoundTripWorksOnMi6() {
+        assumeTrue(context.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(context)
+        try { assumeTrue(repo.isEmptyFixture()) } finally { repo.quickJsProvider.close() }
         val store = SecureTokenStore(context)
         val creds = AuthCredentials(
             serverUrl = "http://192.168.1.50:3000",
@@ -122,12 +128,15 @@ class Mi6DeviceRuntimeTest {
             boundProfileCode = "测试甲",
             username = null,
         )
-        store.saveCredentials(creds)
-        val loaded = store.loadCredentials()
-        assertNotNull(loaded)
-        assertEquals(creds.token, loaded!!.token)
-        assertEquals(creds.boundProfileId, loaded.boundProfileId)
-        store.clearToken()
+        store.preflight()
+        try {
+            store.saveCredentials(creds)
+            val loaded = SecureTokenStore(context).readState()
+            assertTrue(loaded is CredentialState.Ready && loaded.credentials == creds && loaded.needsVerification)
+        } finally {
+            store.clearToken()
+        }
+        assertTrue(store.readState() is CredentialState.Empty)
     }
 
     @Test

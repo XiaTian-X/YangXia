@@ -9,6 +9,7 @@ import com.yangxia.app.deeplink.DeepLinkResolution
 import com.yangxia.app.deeplink.DeepLinkRouter
 import com.yangxia.app.deeplink.DeepLinkRuntimeContext
 import com.yangxia.app.deeplink.DeepLinkTarget
+import com.yangxia.app.security.CredentialState
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutPlaybackBus
 import kotlinx.coroutines.delay
@@ -17,7 +18,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -40,7 +40,9 @@ class Mi6LiveServerE2eTest {
 
     @Test
     fun fullLiveServerWorkoutSyncAndDeepLinkFlowOnMi6() = runBlocking {
+        assumeTrue(context.packageName != "com.yangxia.app")
         val repo = YangXiaRepository(context)
+        assumeTrue("需要空白隔离包", repo.isEmptyFixture())
         // 服务端在不在：健康检查只回 ok；有没有初始化看 /api/setup/status
         val serverReachable = runCatching { repo.api.health(baseUrl).ok }.getOrDefault(false)
         assumeTrue("未检测到运行在 127.0.0.1:8787 的本地测试服务端（需 adb reverse tcp:8787 tcp:8787），跳过联调 E2E", serverReachable)
@@ -51,9 +53,6 @@ class Mi6LiveServerE2eTest {
         )
 
         try {
-            check(context.packageName != "com.yangxia.app")
-            repo.logout()
-
             // 1. 真实账密登录（走 PrivateNetworkGuard 127.0.0.1 回环放行 + Keystore 加密落盘）
             val creds = repo.loginWithPassword(baseUrl, "admin", "YangXia2026!")
             assertEquals("mobile_account", creds.sessionKind)
@@ -194,12 +193,13 @@ class Mi6LiveServerE2eTest {
             // 6. 登出应吊销服务端会话，清掉可读副本与本机凭据。已同步的记录不再待传。
             check(context.packageName != "com.yangxia.app")
             repo.logout()
-            assertNull("登出后本地 Keystore 凭据应清空", repo.tokenStore.loadCredentials())
+            assertTrue("登出后本地 Keystore 凭据应清空", repo.tokenStore.readState() is CredentialState.Empty)
             assertTrue("登出后本地档案缓存应清空", repo.db.profileDao().listAll().isEmpty())
             assertTrue("登出后本地课程缓存应清空", repo.db.courseDao().listByProfile(adult.profileId).isEmpty())
             assertTrue("本次已同步，无待传记录", repo.db.pendingSessionDao().listAll().isEmpty())
         } finally {
             WorkoutPlaybackBus.abortAndStop(context)
+            repo.clearFixture()
             repo.quickJsProvider.close()
         }
     }
