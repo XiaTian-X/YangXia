@@ -465,7 +465,7 @@ private fun Section(title: String, sub: String? = null, content: @Composable () 
 }
 
 @Composable
-private fun Toggle(label: String, on: Boolean, danger: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun Toggle(label: String, on: Boolean, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val bg = when {
         on && danger -> YangXiaColors.Danger
         on -> YangXiaColors.Accent

@@ -49,13 +49,14 @@ class ConsentFlowDeviceTest {
     internal class Req(val method: String, val path: String, val body: String, val client: String?, val query: String, val grant: String? = null)
 
     /** 只够测试用的 HTTP 服务端。 */
-    internal class FakeServer(val handle: (Req) -> Pair<Int, String>) {
+    internal class FakeServer(approveHttp: Boolean = true, val handle: (Req) -> Pair<Int, String>) {
         val identity = FixtureIdentity()
         val log = CopyOnWriteArrayList<Req>()
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${socket.localPort}"
 
         init {
+            if (approveHttp) approveFixtureServer(url)
             thread(isDaemon = true) {
                 while (!socket.isClosed) {
                     val s = runCatching { socket.accept() }.getOrNull() ?: break
@@ -156,7 +157,7 @@ class ConsentFlowDeviceTest {
     private fun list(vararg ids: String) = ok("""{"profiles":[${ids.joinToString(",") { """{"id":"$it","code":"档案","age":"a65","product":"65岁以上-椅子辅助版"}""" }}]}""")
     private val done = item("健康信息", "齐", true) to item("风险告知", "齐", true)
 
-    private fun start(handle: (Req) -> Pair<Int, String>): FakeServer = FakeServer(handle).also { server = it }
+    private fun start(handle: (Req) -> Pair<Int, String>): FakeServer = FakeServer(handle = handle).also { server = it }
 
     /** 正常的服务端：账号看得到 ids；确认都齐；交记录照收。 */
     private fun normal(r: Req, vararg ids: String): Pair<Int, String> = when {
@@ -383,7 +384,9 @@ class ConsentFlowDeviceTest {
         repo.logout()
         assertEquals(listOf(idA), pendingIds())
         accept = true
-        val same = repo.loginWithPassword(srv.url.replace("127.0.0.1","localhost"), "a", "x")
+        val changedUrl = srv.url.replace("127.0.0.1","localhost")
+        approveFixtureServer(changedUrl)
+        val same = repo.loginWithPassword(changedUrl, "a", "x")
         assertEquals(migrated, same.owner(idA))
         assertTrue(pendingIds().isEmpty())
         assertEquals("grant-$idA", srv.log.single { it.path == "/api/mobile/sessions" }.grant)

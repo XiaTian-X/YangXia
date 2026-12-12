@@ -15,7 +15,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -237,11 +236,9 @@ class WorkoutPlaybackService : Service() {
                 val payload = WorkoutPlaybackBus.pendingStartPayload
                 if (payload == null) {
                     // Android 12–15 经 startForegroundService 拉起后必须先进入前台再停止，防 ForegroundServiceDidNotStartInTimeException
-                    ServiceCompat.startForeground(
-                        this,
+                    startMediaPlaybackForeground(
                         NOTIFICATION_ID,
                         buildNotification("养夏跟练", "正在准备结束"),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
                     )
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -311,12 +308,7 @@ class WorkoutPlaybackService : Service() {
             title = "${payload.profileCode} · ${payload.course.name}",
             text = if (manual) "坐站起请看手机提示，坐稳后再开始播放" else "正在跟练（息屏持续语音播报中）",
         )
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
+        startMediaPlaybackForeground(NOTIFICATION_ID, notification)
         if (!manual) acquireWakeLock()
         permissionJob?.cancel()
         permissionJob = scope.launch {

@@ -40,9 +40,12 @@ class GymSwapDeviceTest {
         Assume.assumeTrue(app.packageName != "com.yangxia.app")
         val repo = YangXiaRepository(app)
         val url = "http://127.0.0.1:8787"
+        var ownsApproval = false
         var ownsData = false
         try {
-            Assume.assumeTrue(repo.isEmptyFixture())
+            Assume.assumeTrue(repo.isEmptyFixture() && !repo.httpTrust.state.value.remembered)
+            ownsApproval = true
+            approveFixtureServer(url)
             Assume.assumeTrue("需要临时联调服务", runCatching { repo.api.health(url).ok }.getOrDefault(false))
             ownsData = true
             repo.loginWithPassword(url,"admin","YangXia2026!")
@@ -138,12 +141,15 @@ class GymSwapDeviceTest {
                 }
             }
         } finally {
-            if (ownsData) {
-                WorkoutPlaybackBus.abortAndStop(app)
-                repo.logout()
-                repo.clearFixture()
+            try {
+                if (ownsData) {
+                    WorkoutPlaybackBus.abortAndStop(app)
+                    repo.logout()
+                    repo.clearFixture()
+                } else if (ownsApproval) check(repo.httpTrust.forget())
+            } finally {
+                repo.quickJsProvider.close()
             }
-            repo.quickJsProvider.close()
         }
     }
 }

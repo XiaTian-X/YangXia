@@ -218,7 +218,7 @@ fun WorkoutScreen(
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             if (!largeText) NextCard(frame?.next.orEmpty(), stacked = true)
                         }
-                        PauseButton(isPaused, onTogglePause, height = if (largeText) 56.dp else 68.dp)
+                        PauseButton(isPaused, onTogglePause, Modifier.fillMaxWidth(), height = if (largeText) 56.dp else 68.dp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StageButton("上一段", true, onPrevStage, Modifier.weight(1f), height = 50.dp)
                             StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = 50.dp)
@@ -803,7 +803,7 @@ private fun NextCard(next: String, stacked: Boolean) {
 }
 
 @Composable
-internal fun PauseButton(isPaused: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), height: Dp) {
+internal fun PauseButton(isPaused: Boolean, onClick: () -> Unit, modifier: Modifier, height: Dp) {
     Button(
         onClick = onClick,
         modifier = modifier.height(height).testTag("workout-pause"),

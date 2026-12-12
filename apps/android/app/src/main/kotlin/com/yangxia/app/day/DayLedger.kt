@@ -1,6 +1,7 @@
 package com.yangxia.app.day
 
 import android.os.SystemClock
+import com.yangxia.app.network.HttpApprovalRequired
 import com.yangxia.app.network.MobileTodayResponse
 import com.yangxia.app.network.SessionSyncResponse
 import com.yangxia.app.player.DeliveryEnvelopeDto
@@ -218,7 +219,9 @@ internal fun DayView.canPlay(course: CachedCourseEntity, startId: String): Boole
         s.half == course.half && s.part == course.part && s.parts == course.parts
 }
 
-internal fun Throwable.unreachable() = this is java.net.ConnectException || this is java.net.SocketTimeoutException ||
+// 本机拒绝明文时沿用断网规则。地址无效、私网检查失败和服务端拒绝仍不能离线放行。
+internal fun Throwable.unreachable() = this is HttpApprovalRequired ||
+    this is java.net.ConnectException || this is java.net.SocketTimeoutException ||
     this is java.net.NoRouteToHostException || this is java.net.UnknownHostException ||
     this is java.net.SocketException || this is java.io.EOFException || (this is java.io.IOException && cause is java.io.EOFException)
 

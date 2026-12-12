@@ -45,8 +45,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToInt
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     serverUrl: String,
+    trust: com.yangxia.app.network.HttpTrustState,
+    onReviewHttp: (Boolean) -> Unit,
     profileCode: String?,
     profilePlaybackJson: String?,
     pendingSessionCount: Int,
@@ -284,6 +286,7 @@ fun SettingsScreen(
                 Text("断网只能执行本机已知限制。同一天请只用一台设备，换设备或换绑前先联网同步。")
                 Text("退出后清除可读缓存，保留待传记录和限制。只有原身份及档案授权仍有效才能补传。")
                 Text("当前服务端：$serverUrl", fontSize = 12.sp, color = YangXiaColors.Ink2)
+                HttpTrustControls(serverUrl, trust, !busy, onReviewHttp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("允许 Tailscale (100.64/10) 明文", fontSize = 13.sp)
                     Switch(checked = allowTailscale, onCheckedChange = onToggleTailscale)

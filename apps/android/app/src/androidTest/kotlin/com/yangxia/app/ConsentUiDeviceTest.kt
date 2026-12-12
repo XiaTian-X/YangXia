@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -247,9 +249,9 @@ class ConsentUiDeviceTest {
         rule.waitForIdle()
         listOf("不要先卸载", "还有 2 条记录没传", "装好了，再试一次").forEach { inside(it) }
         shot("请升级")
-        rule.onNodeWithText("现在传").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("请覆盖安装，保留本机待核记录。").assertExists()
+        rule.onNodeWithText("现在传").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        rule.runOnIdle { assertEquals(0, pending) }
+        rule.onNodeWithText("请覆盖安装，保留本机待核记录。").performScrollTo().assertIsDisplayed()
         pending = 2
         which = "bound"
         rule.waitForIdle()

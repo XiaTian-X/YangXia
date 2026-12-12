@@ -118,7 +118,7 @@ class ConsentLogicTest {
         server.start()
         try {
             val url = "http://127.0.0.1:${server.address.port}"
-            val api = YangXiaApiClient(allowTailscale = { false })
+            val api = YangXiaApiClient(allowTailscale = { false }, httpTrust = trustedHttp(url))
             api.fetchConsents(url, "t", "p")
             api.fetchConsents(url, "t", "p", includeMenu = true)
             api.confirmConsent(url, "t", "p", "风险告知", "v", scope = "菜单")
@@ -177,7 +177,7 @@ class ConsentLogicTest {
         server.start()
         try {
             val url = "http://127.0.0.1:${server.address.port}"
-            val api = YangXiaApiClient(allowTailscale = { false })
+            val api = YangXiaApiClient(allowTailscale = { false }, httpTrust = trustedHttp(url))
             api.health(url)
             val up = runCatching { api.fetchToday(url, "t", null) }.exceptionOrNull() as ApiHttpException
             assertTrue(up.isUpgradeRequired)

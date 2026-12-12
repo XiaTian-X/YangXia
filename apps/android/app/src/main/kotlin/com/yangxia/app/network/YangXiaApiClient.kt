@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -235,8 +236,10 @@ data class SessionSyncResponse(
 )
 
 @OptIn(ExperimentalSerializationApi::class)
-class YangXiaApiClient(
+class YangXiaApiClient internal constructor(
     private val allowTailscale: () -> Boolean,
+    private val httpTrust: HttpTrust,
+    dns: Dns = Dns.SYSTEM,
     private val versionCode: Int = BuildConfig.VERSION_CODE,
     /** 带着令牌的请求收到登录失效（哪个接口都一样）：不靠每个调用的地方记得处理。 */
     private val onAuthLost: suspend (serverUrl: String, token: String) -> Unit = { _, _ -> },
@@ -246,10 +249,10 @@ class YangXiaApiClient(
         explicitNulls = false
     },
 ) {
-    private val safeDns = SafePrivateNetDns(allowTailscale)
+    private val safeDns = SafePrivateNetDns(allowTailscale, dns)
 
     /** 局域网明文 HTTP 请求绝不经由系统 HTTP 代理转发，防止不可信 Wi-Fi 代理窃取 Bearer Token。 */
-    private val cleartextNoProxySelector = object : ProxySelector() {
+    internal val cleartextNoProxySelector: ProxySelector = object : ProxySelector() {
         private val systemDefault = ProxySelector.getDefault()
         override fun select(uri: URI?): List<Proxy> {
             if (uri?.scheme.equals("http", ignoreCase = true)) {
@@ -262,8 +265,8 @@ class YangXiaApiClient(
         }
     }
 
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .dns(safeDns)
+    private val httpsClient = OkHttpClient.Builder()
+        .dns(dns)
         .proxySelector(cleartextNoProxySelector)
         .addInterceptor(SafePrivateNetAppInterceptor(safeDns))
         .addNetworkInterceptor(SafePrivateNetNetworkInterceptor(allowTailscale, safeDns))
@@ -273,6 +276,9 @@ class YangXiaApiClient(
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
+
+    // 只有 HTTP 才使用私网解析缓存。同名服务改用 HTTPS 后不再沿用旧地址或私网限制。
+    private val httpClient = httpsClient.newBuilder().dns(safeDns).build()
 
     private val UUID_RE = Regex("^[0-9a-fA-F-]{36}$")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -285,12 +291,10 @@ class YangXiaApiClient(
         override fun isOneShot() = true
     }
 
-    private fun buildUrl(serverUrl: String, pathSegments: List<String>, query: Map<String, String> = emptyMap()): String {
-        val base = serverUrl.trim().trimEnd('/').toHttpUrl()
-        val b = base.newBuilder()
+    private fun buildUrl(base: String, pathSegments: List<String>, query: Map<String, String>) = base.toHttpUrl().newBuilder().let { b ->
         for (seg in pathSegments) b.addPathSegment(seg)
         for ((k, v) in query) b.addQueryParameter(k, v)
-        return b.build().toString()
+        b.build()
     }
 
     private suspend fun executeJson(
@@ -302,11 +306,16 @@ class YangXiaApiClient(
         bodyJson: String? = null,
         grant: String? = null,
         singleUse: Boolean = false,
+        approval: HttpTrustState = httpTrust.state.value,
     ): String = withContext(Dispatchers.IO) {
-        val url = buildUrl(serverUrl, pathSegments, query)
+        // 旧登录按原始 serverUrl 核对失效和迁移，只有请求地址与 HTTP 许可用规范化结果。
+        val base = requireNotNull(serverBase(serverUrl)) { "服务端地址无效，请核对地址" }
+        httpTrust.check(base, approval)
+        val url = buildUrl(base, pathSegments, query)
         // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
         val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "4")
             .header("X-YangXia-Identity", "1")
+        if (!url.isHttps) reqBuilder.tag(HttpRequestApproval::class.java, HttpRequestApproval(url, httpTrust, approval))
         if (grant != null) reqBuilder.header("X-YangXia-Grant", grant)
         if (!token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
@@ -320,7 +329,8 @@ class YangXiaApiClient(
             "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(jsonMedia))
             "DELETE" -> reqBuilder.delete(bodyJson?.toRequestBody(jsonMedia))
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        val client = if (url.isHttps) httpsClient else httpClient
+        client.newCall(reqBuilder.build()).execute().use { resp ->
             // 已拿到拒绝状态码时，即使错误正文中途断流，也不能把它降为“网络不可达”。
             val raw = if (resp.isSuccessful) resp.body?.string().orEmpty()
                 else runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
@@ -352,23 +362,28 @@ class YangXiaApiClient(
         return json.decodeFromString(SetupStatusResponse.serializer(), raw)
     }
 
-    suspend fun login(serverUrl: String, username: String, password: String, deviceName: String): LoginResponse {
+    internal suspend fun login(
+        serverUrl: String, username: String, password: String, deviceName: String,
+        approval: HttpTrustState = httpTrust.state.value,
+    ): LoginResponse {
         val body = buildJsonObject {
             put("username", username)
             put("password", password)
             put("kind", "mobile_account")
             put("deviceName", deviceName)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "auth", "login"), method = "POST", bodyJson = body, singleUse = true)
+        val raw = executeJson(serverUrl, listOf("api", "auth", "login"), method = "POST", bodyJson = body, singleUse = true, approval = approval)
         return json.decodeFromString(LoginResponse.serializer(), raw)
     }
 
-    suspend fun redeemPairCode(serverUrl: String, code: String, deviceName: String): PairResponse {
+    internal suspend fun redeemPairCode(
+        serverUrl: String, code: String, deviceName: String, approval: HttpTrustState = httpTrust.state.value,
+    ): PairResponse {
         val body = buildJsonObject {
             put("code", code)
             put("deviceName", deviceName)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "auth", "pair"), method = "POST", bodyJson = body, singleUse = true)
+        val raw = executeJson(serverUrl, listOf("api", "auth", "pair"), method = "POST", bodyJson = body, singleUse = true, approval = approval)
         return json.decodeFromString(PairResponse.serializer(), raw)
     }
 

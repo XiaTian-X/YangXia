@@ -26,6 +26,16 @@ class PrivateNetworkGuardTest {
     }
 
     @Test
+    fun allowOnlyLocalIpv6Ranges() {
+        for (ip in listOf("fc00::1", "fdff::1", "fe80::1", "febf::1")) {
+            assertTrue(ip, PrivateNetworkGuard.isAllowedCleartextAddress(InetAddress.getByName(ip), false))
+        }
+        for (ip in listOf("::", "2001:db8::1", "fbff::1", "fe7f::1", "fec0::1", "ff02::1")) {
+            assertFalse(ip, PrivateNetworkGuard.isAllowedCleartextAddress(InetAddress.getByName(ip), true))
+        }
+    }
+
+    @Test
     fun tailscaleCgnatOnlyAllowedWhenExplicitlyEnabled() {
         val tsIp = InetAddress.getByName("100.100.12.34")
         val nonTsIp = InetAddress.getByName("100.128.0.1")
