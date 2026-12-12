@@ -358,11 +358,12 @@ export function buildGoldenFixture(): GoldenFixtureFile {
         const squatTop = plan.timeline.events.findIndex((e) => e.itemIndex === 0 && /顶点/.test(e.label));
         const plankAction = plan.timeline.events.findIndex((e) => e.itemIndex === 1 && e.state === "action");
         const sidePlankAction = plan.timeline.events.findIndex((e) => e.itemIndex === 2 && e.state === "action");
+        const sidePlankPreview = plan.timeline.events.findIndex((e) => e.itemIndex === 1 && e.state === "rest");
         const walkAction = plan.timeline.events.findIndex((e) => e.itemIndex === 3 && e.state === "action");
         const swap = plan.timeline.events.findIndex((e) => /^(左侧|右侧)$/.test(e.display));
         const timedDone = plan.timeline.events.findIndex((e) => e.isTimedMode && /✓/.test(e.display));
         const rest321 = plan.timeline.events.findIndex((e) => e.state === "rest" && e.display === "3");
-        return [squatTop, plankAction, sidePlankAction, walkAction, swap, timedDone, rest321].filter((i) => i >= 0);
+        return [squatTop, plankAction, sidePlankPreview, sidePlankAction, walkAction, swap, timedDone, rest321].filter((i) => i >= 0);
       },
     }),
     buildCase("up-first-half-perside-reps", "先发力(start=up) + 每侧按次换边 + 半量标记", upFirstHalfCourse, clips, {

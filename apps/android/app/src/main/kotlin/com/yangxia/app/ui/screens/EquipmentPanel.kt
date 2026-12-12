@@ -1,7 +1,10 @@
 package com.yangxia.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutPhaseStatus
@@ -9,15 +12,18 @@ import com.yangxia.app.service.WorkoutSessionState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.yangxia.app.day.DayView
 import com.yangxia.app.player.PreSessionCheckDto
 import com.yangxia.app.storage.DevicePrefsStore
+import com.yangxia.app.ui.theme.YangXiaColors
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.launch
 
@@ -48,8 +54,25 @@ internal fun Places(v: DayView, selected: String, onChange: (String) -> Unit) {
     }
     if (alias.isNotEmpty()) Text("场地代号 · $alias")
     for ((kind, label) in kinds) {
-        FilterChip(selected == kind, { onChange(kind) }, label = { Text(label) },
-            modifier = Modifier.fillMaxWidth().testTag("bar-$kind"))
+        FilterChip(
+            selected = selected == kind,
+            onClick = { onChange(kind) },
+            shape = RoundedCornerShape(12.dp),
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = YangXiaColors.Ground,
+                selectedContainerColor = YangXiaColors.AccentSoft,
+                selectedLabelColor = YangXiaColors.AccentStrong,
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selected == kind,
+                borderColor = YangXiaColors.Line,
+                selectedBorderColor = YangXiaColors.Accent,
+                selectedBorderWidth = 1.5.dp,
+            ),
+            label = { Text(label, modifier = Modifier.padding(vertical = 4.dp)) },
+            modifier = Modifier.fillMaxWidth().testTag("bar-$kind"),
+        )
     }
     TextButton(onClick = { edit = !edit }) { Text(if (edit) "收起" else "保存或修改常用场地") }
     if (edit) {
@@ -85,22 +108,56 @@ internal class FieldChecks {
 internal fun FieldQuestions(questions: List<String>, state: FieldChecks, isBar: Boolean, view: DayView? = null) {
     DisposableEffect(state) { onDispose { state.clear() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.clear() }
-    Text("每次按现场情况核对", fontWeight = FontWeight.Bold)
-    if (isBar && view != null) {
-        Places(view,state.kind) { state.clear(); state.kind = it }
-        if (state.kind !in setOf("low","both")) {
-            Text("这里没有合适的低杠，请返回选择符合条件的无杠安排。高杠动作暂只供查阅。")
-            return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(YangXiaColors.Surface)
+            .border(1.dp, YangXiaColors.CardLine, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("每次按现场情况核对", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = YangXiaColors.Ink)
+        if (isBar && view != null) {
+            Places(view, state.kind) { state.clear(); state.kind = it }
+            if (state.kind !in setOf("low", "both")) {
+                Text("这里没有合适的低杠，请返回选择符合条件的无杠安排。高杠动作暂只供查阅。", fontSize = 14.sp, lineHeight = 20.sp, color = YangXiaColors.WarnInk)
+                return@Column
+            }
         }
-    }
-    Text("只有能答“是”才点选，再点可取消。有一项不符合或不确定就不用这一版。换地方要重新核对。")
-    if (!isBar) TextButton(onClick = { state.clear() }, modifier = Modifier.testTag("gear-clear")) {
-        Text("换场地，重新核对")
-    }
-    for ((i,q) in questions.withIndex()) {
-        FilterChip(state.has(q), { state.answer(q,!state.has(q)) },
-            label = { Text((if (state.has(q)) "已核对 · " else "") + q, modifier = Modifier.padding(vertical=6.dp)) },
-            modifier = Modifier.fillMaxWidth().testTag("gear-$i"))
+        Text("只有能答“是”才点选，再点可取消。有一项不符合或不确定就不用这一版。换地方要重新核对。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2)
+        if (!isBar) TextButton(onClick = { state.clear() }, modifier = Modifier.testTag("gear-clear")) {
+            Text("换场地，重新核对")
+        }
+        for ((i, q) in questions.withIndex()) {
+            val checked = state.has(q)
+            FilterChip(
+                selected = checked,
+                onClick = { state.answer(q, !state.has(q)) },
+                shape = RoundedCornerShape(12.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = YangXiaColors.Ground,
+                    selectedContainerColor = YangXiaColors.AccentSoft,
+                    selectedLabelColor = YangXiaColors.AccentStrong,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = checked,
+                    borderColor = YangXiaColors.Line,
+                    selectedBorderColor = YangXiaColors.Accent,
+                    selectedBorderWidth = 1.5.dp,
+                ),
+                label = {
+                    Text(
+                        text = (if (checked) "已核对 · " else "") + q,
+                        lineHeight = 20.sp,
+                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().testTag("gear-$i"),
+            )
+        }
     }
 }
 
@@ -111,21 +168,31 @@ internal fun LevelCards(v: DayView, cards: List<PreSessionCheckDto>) {
     val prefs = remember(ctx) { DevicePrefsStore(ctx) }
     val id = v.profileId
     val owner = v.cache.owner
-    val seen by remember(owner,id) { prefs.seenLevels(id,owner) }.collectAsState(null)
+    val seen by remember(owner, id) { prefs.seenLevels(id, owner) }.collectAsState(null)
     val scope = rememberCoroutineScope()
     for (card in cards) {
-        val hash = remember(card) { DevicePrefsStore.digest(listOf(card.condition,card.ask,card.hint).joinToString("\u0000")) }
+        val hash = remember(card) { DevicePrefsStore.digest(listOf(card.condition, card.ask, card.hint).joinToString("\u0000")) }
         key(hash) {
             val read = seen?.contains(hash) == true
             var show by remember { mutableStateOf(false) }
-            Text(card.ask, fontWeight = FontWeight.Bold)
-            if (!read || show) {
-                Text(card.hint.orEmpty())
-                TextButton(onClick = {
-                    show = false
-                    if (!read) scope.launch { prefs.markLevel(id,owner,hash) }
-                }) { Text(if (read) "收起要领" else "看过了，下次收起") }
-            } else TextButton(onClick = { show = true }) { Text("再看要领") }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(YangXiaColors.Surface)
+                    .border(1.dp, YangXiaColors.CardLine, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(card.ask, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = YangXiaColors.Ink)
+                if (!read || show) {
+                    Text(card.hint.orEmpty(), fontSize = 14.sp, lineHeight = 21.sp, color = YangXiaColors.Ink2)
+                    TextButton(onClick = {
+                        show = false
+                        if (!read) scope.launch { prefs.markLevel(id, owner, hash) }
+                    }) { Text(if (read) "收起要领" else "看过了，下次收起") }
+                } else TextButton(onClick = { show = true }) { Text("再看要领") }
+            }
         }
     }
 }
@@ -149,11 +216,12 @@ internal fun equipmentToggle(st: WorkoutSessionState): () -> Unit {
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { cancel() }
         AlertDialog(
             onDismissRequest = { cancel() },
-            title = { Text(if (senior) "继续前重新核对陪护" else "继续前核对器材") },
+            containerColor = YangXiaColors.Surface,
+            title = { Text(if (senior) "继续前重新核对陪护" else "继续前核对器材", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SeniorFields(check)
-                    if (st.gear.isNotEmpty()) FieldQuestions(st.gear,fields,false)
+                    if (st.gear.isNotEmpty()) FieldQuestions(st.gear, fields, false)
                 }
             },
             confirmButton = {

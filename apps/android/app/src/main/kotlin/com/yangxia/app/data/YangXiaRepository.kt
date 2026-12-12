@@ -973,14 +973,13 @@ class YangXiaRepository(context: Context) {
                 val obj = root["clip"]?.jsonObject ?: root
                 val lottieEl = obj["lottie"] ?: obj
                 val lottieObj = lottieEl.jsonObject
-                rawMap[row.clipId] = lottieEl.toString()
                 val phasesMap = obj["phases"]?.jsonObject?.mapValues { (_, v) ->
-                    v.jsonArray.mapNotNull { it.jsonPrimitive.doubleOrNull }
+                    v.jsonArray.map { requireNotNull(it.jsonPrimitive.doubleOrNull) }
                 }
                 metaMap[row.clipId] = MotionClipMetaDto(
                     exercises = obj["exercises"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
-                    frames = obj["frames"]?.jsonPrimitive?.intOrNull ?: 24,
-                    dur = obj["dur"]?.jsonPrimitive?.doubleOrNull ?: 2.0,
+                    frames = obj["frames"]?.jsonPrimitive?.intOrNull ?: 0,
+                    dur = obj["dur"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
                     w = obj["w"]?.jsonPrimitive?.intOrNull ?: 200,
                     h = obj["h"]?.jsonPrimitive?.intOrNull ?: 200,
                     phases = phasesMap,
@@ -989,6 +988,7 @@ class YangXiaRepository(context: Context) {
                     lottieIp = lottieObj["ip"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
                     lottieOp = lottieObj["op"]?.jsonPrimitive?.doubleOrNull,
                 )
+                rawMap[row.clipId] = lottieEl.toString()
             }
         }
         return rawMap to metaMap

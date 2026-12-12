@@ -3,7 +3,7 @@
 import type { Course, Timeline } from "@yangxia/course-core";
 import type { Ref } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { fmtClock, segTitle, type LiveFrame } from "../live/view.ts";
+import { fmtClock, restPreviewLabel, segTitle, type LiveFrame } from "../live/view.ts";
 import { Expand, Next, Pause, Play, Prev } from "./icons.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
 
@@ -107,6 +107,7 @@ export function LiveView(p: Props) {
     </div>
   );
   const nowSeg = f.segs.findIndex((s) => s.now);
+  const nextLabel = restPreviewLabel(f);
   const nextCard = rest && f.nextItem && (
     <><b>{f.nextItem.name}</b> · {f.nextItem.set}<br /><span class="detail">{f.nextItem.detail}</span></>
   );
@@ -136,9 +137,9 @@ export function LiveView(p: Props) {
 
       <div class="live-figure" ref={p.figureWrapRef} data-fig="0">
         <canvas ref={p.figureRef} width={840} height={540} aria-label="动作示意" />
-        <div class="none">{rest ? "休息一下，下一组准备好再开始" : f.title}</div>
+        <div class="none">{rest ? "休息一下，准备好再开始" : f.title}</div>
         <span class="cap" ref={p.captionRef} />
-        {nextCard && <div class="fig-next"><span>下一组</span> {nextCard}</div>}
+        {nextCard && <div class="fig-next"><span>{nextLabel}</span> {nextCard}</div>}
       </div>
 
       <div class="live-center" ref={center}>
@@ -151,7 +152,7 @@ export function LiveView(p: Props) {
                 <span class={`in ${f.breath === "inhale" ? "on" : ""}`}><i style={{ background: "var(--inhale)" }} />深吸气 2 秒</span>
                 <span class={`ex ${f.breath === "exhale" ? "on" : ""}`}><i style={{ background: "var(--exhale)" }} />慢呼气 2 秒</span>
               </div>
-              {nextCard && <div class="next-inline"><span>下一组</span> {nextCard}</div>}
+              {nextCard && <div class="next-inline"><span>{nextLabel}</span> {nextCard}</div>}
             </>
           ) : (
             f.phase && (
@@ -167,7 +168,7 @@ export function LiveView(p: Props) {
 
       {nextCard ? (
         <div class="live-next card-next">
-          <span>下一组</span>
+          <span>{nextLabel}</span>
           <span style={{ textAlign: "right" }}>{nextCard}</span>
         </div>
       ) : (

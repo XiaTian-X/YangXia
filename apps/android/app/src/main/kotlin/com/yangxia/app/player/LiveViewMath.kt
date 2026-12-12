@@ -97,17 +97,26 @@ object LiveViewMath {
         return if (sec != null && sec > 0) sec.tempoSecondsText() else ""
     }
 
+    private fun sideDose(item: CourseItemDto): String? = when {
+        item.mode == "alternating" -> "交替每侧 ${item.reps} 次"
+        !item.perSide -> null
+        item.mode == "timed" -> "每侧 ${item.duration} 秒"
+        else -> "每侧 ${item.reps} 次"
+    }
+
     internal fun tempoText(item: CourseItemDto): String {
         val tp = item.tempo
-        if (item.mode == "timed" || tp == null) return "${item.duration ?: ""} 秒"
-        if (item.mode == "alternating") return "交替每侧 ${item.reps} 次 · 伸 ${tp.up.tempoSecondsText()}、收 ${tp.down.tempoSecondsText()}"
+        val dose = sideDose(item)
+        if (item.mode == "timed" || tp == null) return dose ?: "${item.duration ?: ""} 秒"
+        if (item.mode == "alternating") return "$dose · 伸 ${tp.up.tempoSecondsText()}、收 ${tp.down.tempoSecondsText()}"
         val parts = tp.ordered(
             up = "起 ${tp.up.tempoSecondsText()}",
             top = tp.top?.takeIf { it > 0 }?.let { "停 ${it.tempoSecondsText()}" },
             down = "下 ${tp.down.tempoSecondsText()}",
             bottom = tp.bottom?.takeIf { it > 0 }?.let { "停 ${it.tempoSecondsText()}" },
         )
-        return "${item.reps ?: ""} 次 · ${parts.joinToString("、")}"
+        val count = dose ?: "${item.reps ?: ""} 次"
+        return "$count · ${parts.joinToString("、")}"
     }
 
     private fun setTotalOf(tl: TimelineDto, itemIndex: Int): Int =
@@ -274,6 +283,7 @@ object LiveViewMath {
                 LiveNextItem(
                     name = ni.name,
                     detail = tempoText(ni),
+                    sideDose = sideDose(ni),
                     set = "第 ${if (nInfo.set != 0) nInfo.set else 1} / ${setTotalOf(tl, nInfo.itemIndex).coerceAtLeast(1)} ${units.getOrElse(nInfo.itemIndex) { "组" }}",
                     itemIndex = nInfo.itemIndex,
                 )
@@ -320,11 +330,15 @@ object LiveViewMath {
         if (course.source.plan.isNullOrBlank() || fig.isNullOrBlank()) return null
         val clip = clips[fig] ?: return null
         if (!clip.exercises.contains(item.exercise) || clip.frames <= 0) return null
-        if (item.mode == "reps") {
+        if (item.mode != "timed") {
             val p = clip.phases ?: return null
-            return if (p["up"] != null && p["down"] != null && item.tempo != null) clip else null
+            if (p["up"] == null || p["down"] == null || item.tempo == null) return null
+            if (p.values.any { it.size != 2 || !it[0].isFinite() || !it[1].isFinite() }) return null
+            return clip
         }
-        return if (clip.loop || clip.hold != null) clip else null
+        // 循环用时长算帧，即使有 hold 也不能略过时长检查。
+        if (clip.loop) return clip.takeIf { it.dur.isFinite() && it.dur > 0.0 }
+        return clip.takeIf { it.hold?.isFinite() == true }
     }
 
     fun motionAt(
@@ -354,20 +368,45 @@ object LiveViewMath {
             return endOf(if (phase == "top") p["up"]!! else p["down"]!!)
         }
 
+        fun previewFrame(elapsed: Double): Double {
+            if (item.mode == "timed") return if (clip.loop) (max(0.0, elapsed) / clip.dur) * n else (clip.hold ?: 0.0)
+            val tp = item.tempo!!
+            val active = tp.ordered(
+                up = "up" to tp.up, top = tp.top?.takeIf { it > 0.0 }?.let { "top" to it },
+                down = "down" to tp.down, bottom = tp.bottom?.takeIf { it > 0.0 }?.let { "bottom" to it },
+            )
+            val cycle = active.sumOf { it.second }
+            if (cycle <= 0.0 || active.isEmpty()) return startPose()
+            var dt = max(0.0, elapsed) % cycle
+            for ((ph, dur) in active) {
+                if (dt < dur) return phaseFrame(ph, dt / dur)
+                dt -= dur
+            }
+            return phaseFrame(active.last().first, 1.0)
+        }
+
         val rawFrame = when (span.kind) {
             "phase" -> {
+                if (item.mode == "timed") return null
                 val len = span.end - span.start
                 val progress = if (len > 0.0) ((t - span.start) / len).coerceIn(0.0, 1.0) else 1.0
                 phaseFrame(span.phase ?: "up", progress)
             }
-            "timed" -> if (clip.loop) ((t - span.start) / clip.dur) * n else (clip.hold ?: 0.0)
-            else -> if (span.pose == "start") startPose() else lastPose()
+            "timed" -> {
+                if (item.mode != "timed") return null
+                if (clip.loop) ((t - span.start) / clip.dur) * n else (clip.hold ?: 0.0)
+            }
+            "preview" -> previewFrame(t - span.start)
+            else -> if (span.pose == "last") lastPose() else startPose()
         }
+        if (!rawFrame.isFinite()) return null
         val wrapped = ((rawFrame % n) + n) % n
         val ip = clip.lottieIp
         val op = clip.lottieOp ?: n
         val lottieProgress = ((wrapped - ip) / max(1e-6, op - ip)).toFloat().coerceIn(0f, 1f)
 
+        if (!lottieProgress.isFinite()) return null
+        val staticHold = item.mode == "timed" && !clip.loop
         return FigureFrame(
             clip = item.figure!!,
             frame = wrapped,
@@ -375,6 +414,8 @@ object LiveViewMath {
             note = span.note,
             perSide = item.perSide,
             itemIndex = span.itemIndex,
+            isAnimatedPreview = span.kind == "preview" && !staticHold,
+            isStaticHold = staticHold,
         )
     }
 

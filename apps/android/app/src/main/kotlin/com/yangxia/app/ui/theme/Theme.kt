@@ -5,9 +5,16 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+
+/** 计时与计数统一启用等宽数字（tnum）并去除 Android 额外上下字体留白，防止跳秒抖动和圆环内文字虚高越界。 */
+val TabularNumTextStyle = TextStyle(
+    fontFeatureSettings = "tnum",
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
 
 // 复用阶段 8b 与网页端一致的暖白纸面 + 叶绿主色 + 深色跟练色板
 object YangXiaColors {
@@ -59,6 +66,14 @@ object YangXiaColors {
     val ExhaleText = Color(0xFFFBE3C6)
     val WorkoutDanger = Color(0xFFF28B7A)
     val WorkoutStop = Color(0xFFF6B9AE)
+    val WorkoutRestArc = Color(0xFF7FA392)
+    val MotionPillBg = Color(0xFFEBEEEC)
+    val NextItemBannerBg = Color(0xFFF8E6D3)
+    val NextItemBannerInk = Color(0xFF7A4214)
+    val NextItemBannerLine = Color(0xFFE8C6A0)
+    val NextSetBannerBg = Color(0xFFDDEFE5)
+    val NextSetBannerInk = Color(0xFF1F5C42)
+    val NextSetBannerLine = Color(0xFFB6DEC9)
 }
 
 private val YangXiaLightScheme = lightColorScheme(

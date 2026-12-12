@@ -267,7 +267,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
           view: { explain: { itemIndex: i, secLeft: total - k, total } }, ...(k === 0 ? { narration: text } : {}) });
         t += 1;
       }
-      addMotion({ kind: "pose", pose: "start", itemIndex: i, start: from, end: t, note: "ready" });
+      addMotion({ kind: "preview", itemIndex: i, start: from, end: t, note: "explain" });
     }
   };
 
@@ -502,6 +502,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             voice, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false, isSetFinalRep: true,
             isCountJumpBeat: true, dotIdx: 0, totalDots: 1, barProgress: 100, phaseGroup: stageId, itemIndex,
             view: { rep: { n: reps, of: reps }, done: true } });
+          addMotion({ kind: "pose", pose: "last", itemIndex, start: t, end: t + dur, note: "doing" });
           t += dur;
         }
       }
@@ -523,20 +524,27 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
       const countFrom = Math.min(3, restSeconds);
       const preTicks = nextExplain.length ? restSeconds - countFrom : restSeconds;
       if (preTicks > 0) stages.push({ id: restId, label: toNextItem ? "换项休" : `休${s}`, isRest: true, firstEventIdx: events.length });
+      const restNote = toNextItem ? "next-item" : "next-set";
       let explained = false;
-      let afterExplain = t;
+      let poseFrom = restStart;
       const explainNow = () => {
         if (explained || !nextExplain.length) return;
         explained = true;
-        addMotion({ kind: "pose", pose: "start", itemIndex: next.itemIndex, start: restStart, end: t, note: toNextItem ? "next-item" : "next-set" });
+        addMotion({ kind: "preview", itemIndex: next.itemIndex, start: restStart, end: t, note: restNote });
         pushExplain(nextExplain);
-        afterExplain = t;
+        poseFrom = t;
         stages.push({ id: prepId, label: "准备", isRest: false, firstEventIdx: events.length });
       };
       const window = Math.max(0, restSeconds - 3 - 2);
       const maxBreathElapsed = 2 + Math.floor(window / 4) * 4;
       for (let secLeft = restSeconds; secLeft >= 1; secLeft--) {
-        if (secLeft === countFrom) explainNow();
+        if (secLeft === countFrom) {
+          if (nextExplain.length) explainNow();
+          else {
+            addMotion({ kind: "preview", itemIndex: next.itemIndex, start: restStart, end: t, note: restNote });
+            poseFrom = t;
+          }
+        }
         const elapsed = restSeconds - secLeft;
         const last3 = secLeft <= 3;
         let mainVoice: string | null = null;
@@ -585,7 +593,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
         breathText: "💨 准备呼气", srtText: null, voice: null, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false,
         isSetFinalRep: false, isCountJumpBeat: false, dotIdx: 3, totalDots: 4, barProgress: nextTimed ? 100 : 0, phaseGroup: goGroup, itemIndex: goItem });
       t += 0.85;
-      addMotion({ kind: "pose", pose: "start", itemIndex: next.itemIndex, start: explained ? afterExplain : restStart, end: t, note: toNextItem ? "next-item" : "next-set" });
+      addMotion({ kind: "pose", pose: "start", itemIndex: next.itemIndex, start: poseFrom, end: t, note: restNote });
     }
   });
 

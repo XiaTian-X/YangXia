@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,10 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -35,14 +38,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.day.GripPrompt
 import com.yangxia.app.day.SeniorPolicy
+import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -55,6 +63,51 @@ val ITEM_FEELS = listOf("做不到下限或后面几下变形", "能做到下限
 
 /** 一个动作的补充（核心库 ItemNote）。 */
 data class ItemNote(val feel: String? = null, val spare: Int? = null, val reverted: Boolean = false)
+
+/** 每次练完新建，随 ViewModel 跨旋转保留。只在内存中，陪护选择仍须重新核对。 */
+class SummaryDraft internal constructor(session: WorkoutSessionState? = null) {
+    private val owner = session?.originalOwner
+    private val profile = session?.profileId
+    private val record = session?.courseRecordId
+    private val start = session?.startEventId
+    private val snapshot = session?.courseSnapshotHash
+    internal fun matches(s: WorkoutSessionState) =
+        profile == s.profileId && owner == s.originalOwner && record == s.courseRecordId &&
+            start == s.startEventId && snapshot == s.courseSnapshotHash
+
+    internal val feeling = mutableStateOf<String?>(null)
+    internal val symptoms = mutableStateListOf<String>()
+    internal val notes = mutableStateMapOf<Int, ItemNote>()
+    internal val note = mutableStateOf("")
+
+    // 当天记录可以同时保存，不能用它的 busy 标志判断本次总结是否已提交。
+    internal var submitting by mutableStateOf(false)
+    private val supplements = mutableListOf<CompletableDeferred<Boolean>>()
+    internal var warning by mutableStateOf<CompletableDeferred<Unit>?>(null)
+    internal fun edit(change: () -> Unit) { if (!submitting) change() }
+
+    internal fun supplement() = if (submitting) CompletableDeferred<Boolean>().also { supplements.add(it) } else null
+
+    internal fun submissionFailed() {
+        submitting = false
+        // 下一次会连同所有新增不适一起保存。
+        supplements.clear()
+    }
+
+    internal suspend fun awaitSupplements() {
+        // 等待时可能继续报告其他不适。每项都要核对本机结果。
+        var index = 0
+        var missed = false
+        while (index < supplements.size) {
+            if (!supplements[index++].await()) missed = true
+        }
+        if (missed) {
+            val acknowledgement = CompletableDeferred<Unit>()
+            warning = acknowledgement
+            acknowledgement.await()
+        }
+    }
+}
 
 /** {"itemIndex": {feel, spare, reverted}}：只写填了的。 */
 fun perItemToJson(perItem: Map<Int, ItemNote>): String {
@@ -99,6 +152,8 @@ fun SummaryScreen(
     onSymptom: ((String) -> Unit)? = null,
     manualSets: androidx.compose.runtime.MutableIntState? = null,
     balancePolicy: SeniorPolicy? = null,
+    draft: SummaryDraft = remember(profileCode, course.id) { SummaryDraft() },
+    error: String? = null,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
@@ -106,18 +161,26 @@ fun SummaryScreen(
     val items = remember(course.id) { course.allItems() }
     val planned = remember(course.id) { course.plannedPerItem() }
     val gym = course.source.product.contains("健身房")
-    var feeling by remember { mutableStateOf<String?>(null) }
-    val symptoms = remember { mutableStateListOf<String>() }
-    val notes = remember(course.id) { mutableStateMapOf<Int, ItemNote>() }
-    var note by remember { mutableStateOf("") }
+    var feeling by draft.feeling
+    val symptoms = draft.symptoms
+    val notes = draft.notes
+    var note by draft.note
     val doneSets = items.indices.sumOf { initialSetsDone.getOrElse(it) { 0 } }
     val totalSets = planned.sumOf { it.first }
+    val editable = !draft.submitting
+    val blocked = busy || !editable
 
-    Box(modifier = Modifier.fillMaxSize().background(YangXiaColors.Ground)) {
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 150.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
+    draft.warning?.let { ack ->
+        AlertDialog(
+            onDismissRequest = {},
+            text = { Text("练习记录已保存，但刚补报的不适未能记好。今天请先停练，回到原档案后补报不适。") },
+            confirmButton = { Button(onClick = { ack.complete(Unit) }) { Text("知道了，返回") } },
+        )
+    }
+
+    SummaryLayout(
+        hasError = error != null,
+        form = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(YangXiaColors.AccentSoft), contentAlignment = Alignment.Center) {
                     Text("✓", color = YangXiaColors.Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -154,14 +217,14 @@ fun SummaryScreen(
                     SYMPTOM_OPTIONS.forEach { s ->
                         val on = s in symptoms
                         Toggle(s, on, danger = true, modifier = Modifier.weight(1f)) {
-                            if (!on) { symptoms.add(s); onSymptom?.invoke(s) }
-                            else if (onSymptom == null) symptoms.remove(s)
+                            if (s !in symptoms) { symptoms.add(s); onSymptom?.invoke(s) }
+                            else if (onSymptom == null && !draft.submitting) symptoms.remove(s)
                         }
                     }
                 }
                 if (symptoms.isNotEmpty()) {
                     Text(
-                        (if (more) "今天先停下，第 ${part!!.n + 1} 部分不练。" else "") + "下次先不加量，照成品\"疼了怎么办\"处理；头晕站不稳、胸闷胸痛，去看医生。",
+                        (if (more) "今天先停下，第 ${part.n + 1} 部分不练。" else "") + "下次先不加量，照成品\"疼了怎么办\"处理；头晕站不稳、胸闷胸痛，去看医生。",
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(YangXiaColors.DangerSoft).padding(12.dp),
                         color = Color(0xFF7A2416),
                         fontSize = 14.sp,
@@ -191,7 +254,7 @@ fun SummaryScreen(
             }
             if (course.coaching?.manualAlternate?.at == items.size && manualSets != null &&
                 !endedEarly && stopReason == null && symptoms.isEmpty()) {
-                val show = manualAlternateAction(course, course.id, !busy, manualSets, atEnd = true)
+                    val show = manualAlternateAction(course, course.id, !blocked, manualSets, atEnd = true)
                 OutlinedButton(onClick = { show?.invoke() }, enabled = show != null,
                     modifier = Modifier.testTag("summary-manual-card")) {
                     Text("最后一项 · 肩点卡（已做 ${manualSets.intValue} 组）")
@@ -199,13 +262,15 @@ fun SummaryScreen(
             }
 
             if (endedEarly && gripText != null && symptoms.isEmpty() && stopReason == null) {
-                if (gripPrompt != null) GripCard(gripPrompt, busy, onAdvanceGrip, onCloseGrip)
+                if (gripPrompt != null) GripCard(gripPrompt, blocked, onAdvanceGrip, onCloseGrip)
                 else Text("当前无法确认剩余整组，先停下。仅握力累时可核对成品 D 日说明和本次安排，不沿用划船报数。")
             }
 
             Section("整体感受") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FEELING_OPTIONS.forEach { f -> Toggle(f, feeling == f, modifier = Modifier.weight(1f)) { feeling = f } }
+                    FEELING_OPTIONS.forEach { f ->
+                        Toggle(f, feeling == f, enabled = editable, modifier = Modifier.weight(1f)) { draft.edit { feeling = f } }
+                    }
                 }
             }
 
@@ -225,6 +290,7 @@ fun SummaryScreen(
                                 if (done == 0) "0 / ${plan.first} ${plan.second} · 跳过" else "$done / ${plan.first} ${plan.second}",
                                 fontSize = 13.sp,
                                 color = if (done == 0) YangXiaColors.Ink2 else YangXiaColors.AccentStrong,
+                                style = TabularNumTextStyle,
                                 modifier = Modifier.clip(RoundedCornerShape(50)).background(if (done == 0) YangXiaColors.Surface2 else YangXiaColors.AccentSoft).padding(horizontal = 10.dp, vertical = 3.dp),
                             )
                         }
@@ -235,7 +301,7 @@ fun SummaryScreen(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
                                         .background(if (on) YangXiaColors.AccentSoft else YangXiaColors.Ground)
                                         .border(1.5.dp, if (on) YangXiaColors.Accent else Color.Transparent, RoundedCornerShape(12.dp))
-                                        .clickable(role = Role.RadioButton) { notes[i] = n.copy(feel = if (on) null else f) }
+                                        .clickable(enabled = editable, role = Role.RadioButton) { draft.edit { notes[i] = n.copy(feel = if (on) null else f) } }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -249,20 +315,42 @@ fun SummaryScreen(
                                 }
                             }
                             if (gym) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("最后一组还能做几下", fontSize = 15.sp, color = YangXiaColors.Ink, modifier = Modifier.weight(1f))
-                                    OutlinedButton(onClick = { notes[i] = n.copy(spare = ((n.spare ?: 1) - 1).coerceAtLeast(0)) }, modifier = Modifier.size(44.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("−") }
-                                    Text(n.spare?.toString() ?: "—", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
-                                    OutlinedButton(onClick = { notes[i] = n.copy(spare = ((n.spare ?: -1) + 1).coerceAtMost(30)) }, modifier = Modifier.size(44.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("+") }
+                                    OutlinedButton(
+                                        enabled = editable,
+                                        onClick = { draft.edit { notes[i] = n.copy(spare = ((n.spare ?: 1) - 1).coerceAtLeast(0)) } },
+                                        modifier = Modifier.size(42.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                                    ) { Text("−", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+                                    Text(
+                                        text = n.spare?.toString() ?: "—",
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = YangXiaColors.Ink,
+                                        textAlign = TextAlign.Center,
+                                        style = TabularNumTextStyle,
+                                        modifier = Modifier.widthIn(min = 36.dp),
+                                    )
+                                    OutlinedButton(
+                                        enabled = editable,
+                                        onClick = { draft.edit { notes[i] = n.copy(spare = ((n.spare ?: -1) + 1).coerceAtMost(30)) } },
+                                        modifier = Modifier.size(42.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                                    ) { Text("+", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
                                 }
                             }
                             // 只给在难度阶梯上、现在不是最低一级的动作（服务端按训练单和档案算；旧服务端没给的照旧都显示）
                             if (revertible == null || i in revertible) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Checkbox) { notes[i] = n.copy(reverted = !n.reverted) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = editable, role = Role.Checkbox) {
+                                        draft.edit { notes[i] = n.copy(reverted = !n.reverted) }
+                                    },
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Checkbox(checked = n.reverted, onCheckedChange = { notes[i] = n.copy(reverted = it) })
+                                    Checkbox(checked = n.reverted, enabled = editable, onCheckedChange = { draft.edit { notes[i] = n.copy(reverted = it) } })
                                     Text("升了级做不到，当场退回上一级", fontSize = 15.sp, color = Color(0xFF2D3B33))
                                 }
                             }
@@ -272,61 +360,85 @@ fun SummaryScreen(
             }
 
             Section("备注", sub = "不写病名、用药、血压体重数字") {
-                OutlinedTextField(value = note, onValueChange = { if (it.codePointCount(0, it.length) <= 500) note = it }, modifier = Modifier.fillMaxWidth().testTag("summary-note"), minLines = 2)
+                OutlinedTextField(value = note, enabled = editable,
+                    onValueChange = { draft.edit { if (it.codePointCount(0, it.length) <= 500) note = it } },
+                    modifier = Modifier.fillMaxWidth().testTag("summary-note"), minLines = 2)
             }
-        }
-
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().testTag("summary-bottom").background(YangXiaColors.Ground).padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (part != null && endedEarly && symptoms.isEmpty()) {
-                Text("这一部分提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
-            }
-            if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
-                // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
-                Button(
-                    onClick = { onSubmitAndContinue(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
-                    enabled = !busy && feeling != null,
-                    modifier = Modifier.fillMaxWidth().height(58.dp).testTag("summary-continue"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (busy) "正在保存…" else if (feeling == null) "先选整体感受" else "保存，接着练第 ${part!!.n + 1} 部分", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        if (feeling != null && !busy) Text(listOfNotNull(nextPartMinutes?.let { "约 $it 分钟" }, if (nextPartAsks) "先答练前确认" else "先做呼吸练习").joinToString(" · "), fontSize = 12.sp)
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().testTag("summary-bottom").background(YangXiaColors.Surface)) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(YangXiaColors.Line))
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (error != null && editable) Text(error, color = YangXiaColors.Danger, fontSize = 14.sp)
+                if (part != null && endedEarly && symptoms.isEmpty()) {
+                    Text("这一部分提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
+                }
+                if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
+                    // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
+                    Button(
+                        onClick = { if (symptoms.isEmpty()) onSubmitAndContinue(emptyList(), feeling ?: "正好", note, notes.toMap()) },
+                        enabled = !blocked && feeling != null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).testTag("summary-continue"),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (blocked) "正在保存…" else if (feeling == null) "先选整体感受" else "保存，接着练第 ${part.n + 1} 部分", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            if (feeling != null && !blocked) Text(listOfNotNull(nextPartMinutes?.let { "约 $it 分钟" }, if (nextPartAsks) "先答练前确认" else "先做呼吸练习").joinToString(" · "), fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onSubmit(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
+                        enabled = !blocked && feeling != null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("summary-later"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("保存，今天晚点再练", fontSize = 15.sp, color = YangXiaColors.Ink) }
+                } else {
+                    Button(
+                        onClick = { onSubmit(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
+                        enabled = !blocked && feeling != null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("summary-save"),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (more && symptoms.isNotEmpty()) YangXiaColors.Danger else YangXiaColors.Accent),
+                    ) {
+                        Text(
+                            when {
+                                blocked -> "正在保存…"
+                                feeling == null -> "先选整体感受"
+                                more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part.n + 1} 部分"
+                                else -> "保存并传回服务器"
+                            },
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
-                OutlinedButton(
-                    onClick = { onSubmit(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
-                    enabled = !busy && feeling != null,
-                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("summary-later"),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("保存，今天晚点再练", fontSize = 15.sp, color = YangXiaColors.Ink) }
-            } else {
-                Button(
-                    onClick = { onSubmit(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
-                    enabled = !busy && feeling != null,
-                    modifier = Modifier.fillMaxWidth().height(56.dp).testTag("summary-save"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (more && symptoms.isNotEmpty()) YangXiaColors.Danger else YangXiaColors.Accent),
-                ) {
-                    Text(
-                        when {
-                            busy -> "正在保存…"
-                            feeling == null -> "先选整体感受"
-                            more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part!!.n + 1} 部分"
-                            else -> "保存并传回服务器"
-                        },
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (part != null) "每部分各存一条练习记录，没网时先存在手机上" else "没网时先存在手机上，连上家里的服务器自动传", fontSize = 12.sp, color = YangXiaColors.Ink2, modifier = Modifier.weight(1f))
+                    if (symptoms.isEmpty()) Text("不保存", fontSize = 14.sp, color = YangXiaColors.Danger,
+                        modifier = Modifier.clickable(enabled = !blocked, role = Role.Button) { if (symptoms.isEmpty()) onDiscard() }.padding(8.dp))
                 }
             }
-            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(if (part != null) "每部分各存一条练习记录，没网时先存在手机上" else "没网时先存在手机上，连上家里的服务器自动传", fontSize = 12.sp, color = YangXiaColors.Ink2, modifier = Modifier.weight(1f))
-                if (symptoms.isEmpty()) Text("不保存", fontSize = 14.sp, color = YangXiaColors.Danger, modifier = Modifier.clickable(role = Role.Button) { onDiscard() }.padding(8.dp))
-            }
+        }
+    }
+}
+
+/** 普通窗口先量操作栏，正文只在剩余区域滚动。键盘挤压或大字时改成整页滚动。 */
+@Composable
+private fun SummaryLayout(hasError: Boolean, form: @Composable () -> Unit, actions: @Composable () -> Unit) {
+    val scroll = rememberScrollState()
+    BoxWithConstraints(Modifier.fillMaxSize().background(YangXiaColors.Ground)) {
+        val wholePage = hasError || maxHeight < 460.dp || maxWidth < 320.dp || LocalDensity.current.fontScale >= 1.4f
+        Column(Modifier.fillMaxSize().then(if (wholePage) Modifier.verticalScroll(scroll) else Modifier)) {
+            val body = if (wholePage) Modifier else Modifier.weight(1f).verticalScroll(scroll)
+            Column(
+                modifier = body.fillMaxWidth().padding(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) { form() }
+            actions()
         }
     }
 }
@@ -336,7 +448,7 @@ private fun Stat(value: String, label: String, modifier: Modifier) {
     Column(
         modifier = modifier.clip(RoundedCornerShape(16.dp)).background(YangXiaColors.Surface).border(1.dp, Color(0xFFE9E4DA), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+        Text(value, fontSize = 22.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink, style = TabularNumTextStyle)
         Text(label, fontSize = 12.sp, color = YangXiaColors.Ink2)
     }
 }
@@ -353,7 +465,7 @@ private fun Section(title: String, sub: String? = null, content: @Composable () 
 }
 
 @Composable
-private fun Toggle(label: String, on: Boolean, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun Toggle(label: String, on: Boolean, danger: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val bg = when {
         on && danger -> YangXiaColors.Danger
         on -> YangXiaColors.Accent
@@ -362,7 +474,7 @@ private fun Toggle(label: String, on: Boolean, danger: Boolean = false, modifier
     Box(
         modifier = modifier.height(50.dp).clip(RoundedCornerShape(14.dp)).background(bg)
             .border(1.dp, if (on) Color.Transparent else YangXiaColors.Line, RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 16.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = if (on) Color.White else YangXiaColors.Ink)

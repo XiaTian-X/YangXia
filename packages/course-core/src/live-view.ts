@@ -2,6 +2,7 @@
 // 段落编号由核心库的时间轴给：ex-<动作下标>-prep / ex-<动作下标>-set-<第几组> / ex-<动作下标>-rest-<第几组>。
 // 吸呼、左右侧、数到第几、倒数几秒一律读时间轴事件的 view 字段，不从显示文字里解析（v2 第一轮审查 P1-10）。
 import { courseItems } from "./figure-motion.ts";
+import { TEMPO_ORDER } from "./tempo.ts";
 import { breathOf, type Timeline, type TimelineEvent } from "./timeline.ts";
 import type { Course, CourseItem } from "./types.ts";
 
@@ -77,10 +78,12 @@ function tempoSeconds(item: CourseItem | undefined, tempo: TimelineEvent["view"]
 
 function tempoText(item: CourseItem): string {
   const tp = item.tempo;
-  if (item.mode === "timed" || !tp) return `${item.duration ?? ""} 秒`;
+  const side = item.perSide ? "每侧 " : "";
+  if (item.mode === "timed" || !tp) return `${side}${item.duration ?? ""} 秒`;
   if (item.mode === "alternating") return `交替每侧 ${item.reps} 次 · 伸 ${tp.up} 秒、收 ${tp.down} 秒`;
-  const parts = tp.start === "down" ? [`下 ${tp.down} 秒`, tp.bottom ? `停 ${tp.bottom} 秒` : "", `起 ${tp.up} 秒`] : [`起 ${tp.up} 秒`, tp.top ? `停 ${tp.top} 秒` : "", `下 ${tp.down} 秒`];
-  return `${item.reps ?? ""} 次 · ${parts.filter(Boolean).join("、")}`;
+  const names = { up: "起", top: "停", down: "下", bottom: "停" };
+  const parts = TEMPO_ORDER[tp.start].filter((phase) => tp[phase]).map((phase) => `${names[phase]} ${tp[phase]} 秒`);
+  return `${side}${item.reps ?? ""} 次 · ${parts.join("、")}`;
 }
 
 /** 某一组一共几组（按次、计时动作）：数这个动作的组段。 */

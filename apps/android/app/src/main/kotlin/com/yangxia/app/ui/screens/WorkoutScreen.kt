@@ -2,6 +2,7 @@ package com.yangxia.app.ui.screens
 
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,10 +35,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,11 +56,13 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.yangxia.app.player.FigureFrame
 import com.yangxia.app.player.LiveFrame
+import com.yangxia.app.player.LiveNextItem
 import com.yangxia.app.player.LiveViewMath
 import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.TimelineDto
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
@@ -174,81 +181,137 @@ fun WorkoutScreen(
         val compact = !isLandscape && maxHeight < 640.dp
 
         if (isLandscape) {
-            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(
-                    modifier = Modifier.weight(1.05f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TitleBlock(frame, titleSp = 19)
-                    MotionLottieCard(
-                        figure = figure,
-                        rawJson = figure?.let { motionRawMap[it.clip] },
-                        fallbackNote = frame?.phase ?: "",
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        paused = isPaused,
-                    )
-                    WorkoutSafetyNote()
-                }
-                Column(
-                    modifier = Modifier.weight(1.2f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    SegmentBar(fills)
-                    CounterRing(frame, ringSize = 170.dp, bigFontSp = 72)
-                    PhasePill(frame)
-                }
-                Column(
-                    modifier = Modifier.weight(0.8f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        LeftClock(leftText, manual)
-                        EndButton(onFinish)
+            val largeText = LocalDensity.current.fontScale > 1.2f
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1.08f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TitleBlock(frame, titleSp = 18)
+                        MotionLottieCard(
+                            figure = figure,
+                            rawJson = figure?.let { motionRawMap[it.clip] },
+                            frame = frame,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            paused = isPaused,
+                        )
+                        if (!largeText) WorkoutSafetyNote()
                     }
-                    NextCard(frame?.next ?: "", stacked = true)
-                    Spacer(Modifier.weight(1f))
-                    PauseButton(isPaused, onTogglePause, height = 72.dp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StageButton("上一段", true, onPrevStage, Modifier.weight(1f), height = 52.dp)
-                        StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = 52.dp)
+                    Column(
+                        modifier = Modifier.weight(1.16f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        SegmentBar(fills)
+                        FittedCounter(frame, Modifier.weight(1f).fillMaxWidth(), 176.dp)
+                        PhasePill(frame, compact = true)
+                    }
+                    Column(
+                        modifier = (if (largeText) Modifier.width(landscapeControlWidth()) else Modifier.weight(0.82f)).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            LeftClock(leftText, manual)
+                            EndButton(onFinish)
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if (!largeText) NextCard(frame?.next.orEmpty(), stacked = true)
+                        }
+                        PauseButton(isPaused, onTogglePause, height = if (largeText) 56.dp else 68.dp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StageButton("上一段", true, onPrevStage, Modifier.weight(1f), height = 50.dp)
+                            StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = 50.dp)
+                        }
                     }
                 }
+                if (largeText) WorkoutSafetyNote()
             }
         } else {
-            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    TitleBlock(frame, titleSp = if (compact) 19 else 21, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TitleBlock(frame, titleSp = if (compact) 18 else 20, modifier = Modifier.weight(1f))
                     LeftClock(leftText, manual)
-                    Spacer(Modifier.width(10.dp))
                     EndButton(onFinish)
                 }
                 SegmentBar(fills)
-                MotionLottieCard(
-                    figure = figure,
-                    rawJson = figure?.let { motionRawMap[it.clip] },
-                    fallbackNote = frame?.phase ?: "",
-                    modifier = Modifier.fillMaxWidth().height(if (compact) 92.dp else 150.dp),
-                    paused = isPaused,
-                )
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                ) {
-                    CounterRing(frame, ringSize = if (compact) 128.dp else 206.dp, bigFontSp = if (compact) 52 else 88)
-                    PhasePill(frame)
-                    NextCard(frame?.next ?: "", stacked = false)
+                PortraitPacing(frame, compact, Modifier.weight(1f).fillMaxWidth()) { modifier ->
+                    MotionLottieCard(
+                        figure = figure,
+                        rawJson = figure?.let { motionRawMap[it.clip] },
+                        frame = frame,
+                        modifier = modifier,
+                        paused = isPaused,
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StageButton("上一段", true, onPrevStage, Modifier.weight(1f), height = if (compact) 54.dp else 62.dp)
-                    PauseButton(isPaused, onTogglePause, Modifier.weight(1.5f), height = if (compact) 58.dp else 70.dp)
-                    StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = if (compact) 54.dp else 62.dp)
+                    StageButton("上一段", true, onPrevStage, Modifier.weight(1f), height = if (compact) 52.dp else 60.dp)
+                    PauseButton(isPaused, onTogglePause, Modifier.weight(1.5f), height = if (compact) 56.dp else 66.dp)
+                    StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = if (compact) 52.dp else 60.dp)
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(YangXiaColors.WorkoutTrack))
                 WorkoutSafetyNote()
             }
         }
+    }
+}
+
+/** 先排好标题、操作和安全声明，再按实际剩余高度排示意、计数与口令。 */
+@Composable
+private fun PortraitPacing(frame: LiveFrame?, compact: Boolean, modifier: Modifier, motion: @Composable (Modifier) -> Unit) {
+    BoxWithConstraints(modifier) {
+        val gap = if (compact) 7.dp else 9.dp
+        val spaceHeight = maxHeight
+        val spaceWidth = maxWidth
+        val tight = maxHeight < 252.dp
+        val showNext = maxHeight >= 310.dp
+        val motionHeight = if (compact || maxHeight < 390.dp) 94.dp else 150.dp
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            if (tight && frame?.mode == "rest") {
+                // 换项用整行显示名称和每侧用量，倒数和呼吸并排。
+                motion(Modifier.fillMaxWidth().height(spaceHeight * 0.46f))
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                ) {
+                    FittedCounter(frame, Modifier.fillMaxHeight().width(spaceWidth * 0.39f), 124.dp)
+                    PhasePill(frame, compact = true)
+                }
+            } else {
+                if (tight) {
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        motion(Modifier.weight(1f).fillMaxHeight())
+                        FittedCounter(frame, Modifier.fillMaxHeight().width(spaceWidth * 0.44f), 156.dp)
+                    }
+                } else {
+                    motion(Modifier.fillMaxWidth().height(motionHeight))
+                    FittedCounter(frame, Modifier.weight(1f).fillMaxWidth(), minOf(spaceWidth * 0.64f, 210.dp))
+                }
+                PhasePill(frame, compact = compact || tight)
+                if (showNext) NextCard(frame?.next.orEmpty(), stacked = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FittedCounter(frame: LiveFrame?, modifier: Modifier, limit: Dp) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val size = minOf(maxWidth, maxHeight, limit)
+        if (size > 0.dp) CounterRing(frame, ringSize = size)
     }
 }
 
@@ -269,6 +332,12 @@ private fun TitleBlock(frame: LiveFrame?, titleSp: Int, modifier: Modifier = Mod
     }
 }
 
+/** 两个三字按钮，按单字换算。大字号下 sp 的缩放比例随字号变化。 */
+@Composable
+internal fun landscapeControlWidth(): Dp = with(LocalDensity.current) {
+    maxOf(140.dp, 15.sp.toDp() * 6 + 38.dp)
+}
+
 @Composable
 internal fun LeftClock(leftText: String, manual: (() -> Unit)? = null) {
     if (manual != null) {
@@ -278,8 +347,8 @@ internal fun LeftClock(leftText: String, manual: (() -> Unit)? = null) {
         return
     }
     Column(horizontalAlignment = Alignment.End, modifier = Modifier.testTag("workout-left")) {
-        Text("还剩", color = YangXiaColors.WorkoutInkMuted, fontSize = 12.sp)
-        Text(leftText, color = YangXiaColors.WorkoutInk, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text("还剩", color = YangXiaColors.WorkoutInkMuted, fontSize = 11.sp, lineHeight = 14.sp)
+        Text(leftText, color = YangXiaColors.WorkoutInk, fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold, style = TabularNumTextStyle)
     }
 }
 
@@ -297,9 +366,9 @@ internal fun EndButton(onFinish: () -> Unit) {
         Button(
             onClick = onFinish,
             modifier = Modifier.height(44.dp).testTag("workout-end"),
-            contentPadding = PaddingValues(horizontal = 12.dp),
+            contentPadding = PaddingValues(horizontal = 5.dp),
             colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Danger, contentColor = Color.White),
-        ) { Text("再点一次结束", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+        ) { Text("确认结束", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
     } else {
         OutlinedButton(
             onClick = { armed = true },
@@ -325,86 +394,343 @@ internal fun SegmentBar(fills: List<Float>) {
 }
 
 @Composable
-internal fun MotionLottieCard(
-    figure: FigureFrame?,
-    rawJson: String?,
-    fallbackNote: String,
-    modifier: Modifier,
-    paused: Boolean,
-) {
-    Box(
-        modifier = modifier.testTag("workout-motion").clip(RoundedCornerShape(20.dp)).background(YangXiaColors.MotionCardLight).padding(8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (!rawJson.isNullOrBlank() && figure != null) {
-            val composition by rememberLottieComposition(LottieCompositionSpec.JsonString(rawJson), cacheKey = figure.clip)
-            // 真机核对用：动图载没载进来、现在播到哪（不靠截图认）
-            LottieAnimation(
-                composition = composition,
-                progress = { figure.lottieProgress },
-                modifier = Modifier.fillMaxSize().testTag("workout-motion-lottie").semantics {
-                    stateDescription = if (composition != null) "动图已载入 ${figure.clip} 进度 ${"%.3f".format(figure.lottieProgress)}" else "动图载入中"
-                },
-            )
-        } else {
+private fun PausedBadge(modifier: Modifier = Modifier) {
+    Text(
+        text = "已暂停",
+        color = YangXiaColors.WorkoutGround,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(YangXiaColors.ExhaleRing)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+    )
+}
+
+/** 横屏的示意栏很窄，先给动作名单独一行，避免标记和组次挤掉名称。 */
+@Composable
+private fun RestHeading(next: LiveNextItem, change: Boolean, light: Boolean, modifier: Modifier = Modifier) {
+    val accent = when {
+        light && change -> YangXiaColors.NextItemBannerInk
+        light -> YangXiaColors.NextSetBannerInk
+        change -> Color(0xFF5A3918)
+        else -> YangXiaColors.WorkoutAccent
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val narrow = maxWidth < with(LocalDensity.current) { 13.sp.toDp() * 17 + 12.dp }
+        val title: @Composable (Modifier) -> Unit = { textModifier ->
             Text(
-                text = fallbackNote.ifBlank { "跟着语音和呼吸节拍做" },
-                color = YangXiaColors.Ink2,
-                fontSize = 15.sp,
+                next.name,
+                modifier = textModifier.testTag("workout-next-name"),
+                color = if (light) YangXiaColors.Ink else YangXiaColors.WorkoutInk,
+                fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = if (figure?.perSide == true) "动作示意 · 示意一侧" else "动作示意",
-            color = YangXiaColors.Ink2,
-            fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
-        )
-        if (paused) {
-            Text(
-                text = "已暂停",
-                color = YangXiaColors.WorkoutGround,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopEnd).clip(RoundedCornerShape(50)).background(YangXiaColors.ExhaleRing).padding(horizontal = 10.dp, vertical = 3.dp),
-            )
+        Column {
+            if (narrow) title(Modifier.fillMaxWidth())
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    if (narrow) (if (change) "换项" else "下组") else (if (change) "下一个动作" else "下一组继续"),
+                    color = if (light) Color.White else if (change) YangXiaColors.ExhaleText else YangXiaColors.WorkoutGround,
+                    fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(accent).padding(horizontal = 7.dp, vertical = 1.dp),
+                )
+                if (!narrow) title(Modifier.weight(1f))
+                Text(
+                    next.set,
+                    color = if (light) accent else YangXiaColors.WorkoutInk,
+                    fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
+                    style = TabularNumTextStyle, maxLines = 1, softWrap = false,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun CounterRing(frame: LiveFrame?, ringSize: Dp, bigFontSp: Int) {
+internal fun MotionLottieCard(
+    figure: FigureFrame?,
+    rawJson: String?,
+    frame: LiveFrame? = null,
+    explainMode: Boolean = false,
+    fallbackNote: String = "",
+    modifier: Modifier,
+    paused: Boolean,
+) {
+    val nextItem = if (frame?.mode == "rest") frame.nextItem else null
+    val isNextItem = nextItem != null && nextItem.itemIndex != frame?.itemIndex
+    val result = if (figure != null && !rawJson.isNullOrBlank()) {
+        val cacheKey = remember(figure.clip, rawJson) { "${figure.clip}:${rawJson.hashCode()}" }
+        rememberLottieComposition(LottieCompositionSpec.JsonString(rawJson), cacheKey = cacheKey)
+    } else null
+    val failed = result?.isFailure == true
+    val composition = result?.value
+    if (figure != null && result != null && !failed && nextItem != null) {
+        val bannerBg = if (isNextItem) YangXiaColors.NextItemBannerBg else YangXiaColors.NextSetBannerBg
+        val bannerLine = if (isNextItem) YangXiaColors.NextItemBannerLine else YangXiaColors.NextSetBannerLine
+        val poseLabel = when {
+            figure.isAnimatedPreview -> "提前动画示范"
+            figure.isStaticHold && frame?.over == "还剩" -> "静态保持"
+            else -> "准备起姿"
+        }
+        val subCaption = listOfNotNull(poseLabel, "示意一侧".takeIf { figure.perSide }, nextItem.sideDose).joinToString(" · ")
+        Column(
+            modifier = modifier
+                .testTag("workout-motion")
+                .clip(RoundedCornerShape(20.dp))
+                .background(YangXiaColors.MotionCardLight)
+                .border(1.5.dp, bannerLine, RoundedCornerShape(20.dp)),
+        ) {
+            RestHeading(
+                nextItem, isNextItem, light = true,
+                modifier = Modifier.background(bannerBg).padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                LottieAnimation(
+                    composition = composition,
+                    progress = { figure.lottieProgress },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 10.dp, end = 10.dp, top = 2.dp)
+                        .testTag("workout-motion-lottie")
+                        .semantics {
+                            stateDescription = if (composition != null) "动图已载入 ${figure.clip} 进度 ${"%.3f".format(figure.lottieProgress)}" else "动图载入中"
+                        },
+                )
+                if (paused) PausedBadge(Modifier.align(Alignment.TopEnd).padding(6.dp))
+            }
+            Text(
+                text = subCaption,
+                lineHeight = 14.sp,
+                color = YangXiaColors.Ink2,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .testTag("workout-preview-caption")
+                    .padding(start = 8.dp, bottom = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(YangXiaColors.MotionPillBg)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+        return
+    }
+
+    if (figure != null && result != null && !failed) {
+        val caption = when {
+            explainMode || figure.note == "explain" -> {
+                val base = when {
+                    figure.isAnimatedPreview -> "动作示范 · 循环演示"
+                    figure.isStaticHold -> "动作示范 · 静态保持"
+                    else -> "动作示范 · 起始姿势"
+                }
+                if (figure.perSide) "$base · 示意一侧" else base
+            }
+            figure.note == "switch-side" -> "换另一侧 · 起始姿势"
+            figure.note == "done" -> "完成"
+            figure.note == "ready" || frame?.mode == "prep" -> if (figure.perSide) "准备起姿 · 示意一侧" else "准备 · 起始姿势"
+            else -> {
+                val base = if (figure.isStaticHold) "动作示意 · 静态保持" else "动作示意"
+                if (figure.perSide) "$base · 示意一侧" else base
+            }
+        }
+        Box(
+            modifier = modifier
+                .testTag("workout-motion")
+                .clip(RoundedCornerShape(20.dp))
+                .background(YangXiaColors.MotionCardLight),
+            contentAlignment = Alignment.Center,
+        ) {
+            // 真机核对用：动图载没载进来、现在播到哪（不靠截图认）
+            LottieAnimation(
+                composition = composition,
+                progress = { figure.lottieProgress },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 24.dp)
+                    .testTag("workout-motion-lottie")
+                    .semantics {
+                        stateDescription = if (composition != null) "动图已载入 ${figure.clip} 进度 ${"%.3f".format(figure.lottieProgress)}" else "动图载入中"
+                    },
+            )
+            Text(
+                text = caption,
+                color = YangXiaColors.Ink2,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(YangXiaColors.MotionPillBg)
+                    .padding(horizontal = 9.dp, vertical = 2.dp),
+            )
+            if (paused) PausedBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
+        }
+        return
+    }
+
+    // 无动图时采用深色沉浸提示卡：休息态直接展示下一组预告，平时展示呼吸节拍引导，不标错误的"动作示意"
+    Box(
+        modifier = modifier
+            .testTag("workout-motion")
+            .clip(RoundedCornerShape(20.dp))
+            .background(YangXiaColors.WorkoutCard)
+            .border(1.dp, YangXiaColors.WorkoutLine, RoundedCornerShape(20.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (nextItem != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                RestHeading(nextItem, isNextItem, light = false)
+                if (nextItem.detail.isNotBlank()) {
+                    Text(
+                        text = if (failed) "${nextItem.detail} · 示意图未载入" else nextItem.detail,
+                        modifier = Modifier.testTag("workout-next-detail"),
+                        color = YangXiaColors.WorkoutInkMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            val hint = fallbackNote.ifBlank { frame?.phase.orEmpty() }.ifBlank { "跟着语音和呼吸节拍做" }
+            Text(
+                text = if (failed) "示意图未载入 · $hint" else hint,
+                color = YangXiaColors.WorkoutInkMuted,
+                fontSize = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (paused) PausedBadge(Modifier.align(Alignment.TopEnd))
+    }
+}
+
+@Composable
+private fun CounterRing(frame: LiveFrame?, ringSize: Dp) {
+    val isRest = frame?.mode == "rest"
     val (disc, edge) = when (frame?.breath) {
         "inhale" -> YangXiaColors.InhaleDisc to YangXiaColors.InhaleRing
         "exhale" -> YangXiaColors.ExhaleDisc to YangXiaColors.ExhaleRing
         else -> YangXiaColors.WorkoutCard to YangXiaColors.WorkoutLine
     }
+    val bigText = frame?.big?.ifBlank { "--" } ?: "--"
+    val isWord = bigText != "--" && bigText.any { !it.isDigit() }
+    val isThreePlus = !isWord && bigText.length >= 3
+    val bigFontSp = when {
+        isWord -> (ringSize.value * 0.20f).coerceIn(22f, 44f)
+        isThreePlus -> (ringSize.value * 0.28f).coerceIn(30f, 60f)
+        else -> (ringSize.value * 0.37f).coerceIn(36f, 80f)
+    }
+    val overSp = (ringSize.value * 0.064f).coerceIn(11f, 13f)
+    val smallSp = if (isRest) {
+        (ringSize.value * 0.064f).coerceIn(11.5f, 13.5f)
+    } else {
+        (ringSize.value * 0.076f).coerceIn(12f, 15.5f)
+    }
+
+    // 圈内数字随实际直径缩放，避免系统大字把倒计数挤出圆外。
+    val density = LocalDensity.current
+    val numberSize = with(density) { minOf(bigFontSp.sp.toDp(), ringSize * 0.42f).toSp() }
     val sweep = ((frame?.ring ?: 0.0) * 360.0).toFloat()
     Box(modifier = Modifier.size(ringSize).testTag("workout-ring"), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val stroke = 10.dp.toPx()
-            drawArc(color = YangXiaColors.WorkoutTrack, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = Stroke(width = stroke))
-            drawArc(color = YangXiaColors.WorkoutAccent, startAngle = -90f, sweepAngle = sweep, useCenter = false, style = Stroke(width = stroke, cap = StrokeCap.Round))
-            val r = size.minDimension / 2f * 0.79f
-            drawCircle(color = disc, radius = r)
-            drawCircle(color = edge, radius = r, style = Stroke(width = 3.dp.toPx()))
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (!frame?.over.isNullOrBlank()) Text(frame.over, color = YangXiaColors.WorkoutInkMuted, fontSize = 13.sp)
-            Text(
-                text = frame?.big?.ifBlank { "--" } ?: "--",
-                color = YangXiaColors.WorkoutInk,
-                fontSize = bigFontSp.sp,
-                lineHeight = bigFontSp.sp,
-                fontWeight = FontWeight.ExtraBold,
+            val stroke = (ringSize.value * 0.046f).coerceIn(6f, 10f).dp.toPx().coerceAtMost(size.minDimension / 4f)
+            val half = stroke / 2f
+            val arcTopLeft = Offset(half, half)
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            drawArc(
+                color = YangXiaColors.WorkoutTrack,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = stroke),
             )
-            if (!frame?.small.isNullOrBlank()) Text(frame.small, color = YangXiaColors.WorkoutInkMuted, fontSize = 17.sp)
+            drawArc(
+                color = if (isRest) YangXiaColors.WorkoutRestArc else YangXiaColors.WorkoutAccent,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            val outerInnerR = size.minDimension / 2f - stroke
+            val r = outerInnerR * (if (isRest) 0.90f else 0.86f)
+            drawCircle(color = if (isRest) YangXiaColors.WorkoutCard else disc, radius = r)
+            if (!isRest) {
+                drawCircle(color = edge, radius = r, style = Stroke(width = 2.dp.toPx()))
+                if (frame?.breath != null) {
+                    val innerDashR = r - 9.dp.toPx()
+                    if (innerDashR > 16f) {
+                        drawCircle(
+                            color = edge.copy(alpha = 0.28f),
+                            radius = innerDashR,
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 6.dp.toPx())),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (!frame?.over.isNullOrBlank()) {
+                Text(
+                    // 换项名称和组次已在示意卡上，圈内只提示倒数。
+                    text = if (isRest && frame.small.isBlank()) "准备" else frame.over,
+                    color = YangXiaColors.WorkoutInkMuted,
+                    fontSize = overSp.sp,
+                    lineHeight = (overSp + 3f).sp,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                )
+            }
+            Text(
+                text = bigText,
+                color = YangXiaColors.WorkoutInk,
+                modifier = Modifier.testTag("workout-count"),
+                fontSize = numberSize,
+                lineHeight = numberSize,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                style = TabularNumTextStyle,
+            )
+            if (!frame?.small.isNullOrBlank()) {
+                Text(
+                    text = if (isRest && ringSize < 120.dp) "秒" else frame.small,
+                    color = YangXiaColors.WorkoutInkMuted,
+                    fontSize = smallSp.sp,
+                    lineHeight = (smallSp + 3f).sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = TabularNumTextStyle,
+                )
+            }
         }
     }
 }
 
 /** 这一拍在做什么：吸气蓝、呼气橙，带节奏秒数。 */
 @Composable
-private fun PhasePill(frame: LiveFrame?) {
+private fun PhasePill(frame: LiveFrame?, compact: Boolean = false) {
     val phase = frame?.phase.orEmpty()
     if (phase.isBlank()) return
     val (bg, line, dot, text) = when (frame?.breath) {
@@ -413,34 +739,65 @@ private fun PhasePill(frame: LiveFrame?) {
         else -> listOf(YangXiaColors.WorkoutCard, YangXiaColors.WorkoutLine, YangXiaColors.WorkoutAccent, YangXiaColors.WorkoutInk)
     }
     Row(
-        modifier = Modifier.testTag("workout-phase").clip(RoundedCornerShape(50)).background(bg).border(1.dp, line, RoundedCornerShape(50)).padding(horizontal = 16.dp, vertical = 7.dp),
+        modifier = Modifier
+            .testTag("workout-phase")
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, line, RoundedCornerShape(50))
+            .padding(horizontal = if (compact) 13.dp else 16.dp, vertical = if (compact) 5.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(dot))
-        Text(phase, color = text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!frame?.phaseSec.isNullOrBlank()) Text(frame!!.phaseSec, color = dot, fontSize = 16.sp)
+        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dot))
+        Text(
+            text = phase,
+            modifier = Modifier.weight(1f, fill = false).testTag("workout-phase-label"),
+            color = text,
+            fontSize = (if (compact) 16 else 19).sp,
+            lineHeight = (if (compact) 20 else 24).sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val phaseSec = frame?.phaseSec.orEmpty()
+        if (phaseSec.isNotBlank()) {
+            Text(phaseSec, modifier = Modifier.testTag("workout-phase-seconds"), color = dot, fontSize = (if (compact) 14 else 15).sp, style = TabularNumTextStyle, maxLines = 1, softWrap = false)
+        }
     }
 }
 
 @Composable
-internal fun NextCard(next: String, stacked: Boolean) {
+private fun NextCard(next: String, stacked: Boolean) {
     if (next.isBlank()) return
+    val label = "接下来"
     if (stacked) {
         Column(
-            modifier = Modifier.fillMaxWidth().testTag("workout-next-card").clip(RoundedCornerShape(14.dp)).background(YangXiaColors.WorkoutCard).padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("workout-next-card")
+                .clip(RoundedCornerShape(14.dp))
+                .background(YangXiaColors.WorkoutCard)
+                .border(1.dp, YangXiaColors.WorkoutLine, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text("接下来", color = YangXiaColors.WorkoutInkMuted, fontSize = 12.sp)
-            Text(next, color = YangXiaColors.WorkoutInk, fontSize = 14.sp)
+            Text(label, color = YangXiaColors.WorkoutInkMuted, fontSize = 12.sp)
+            Text(next, color = YangXiaColors.WorkoutInk, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     } else {
         Row(
-            modifier = Modifier.fillMaxWidth().testTag("workout-next-card").clip(RoundedCornerShape(14.dp)).background(YangXiaColors.WorkoutCard).padding(horizontal = 14.dp, vertical = 9.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("workout-next-card")
+                .clip(RoundedCornerShape(14.dp))
+                .background(YangXiaColors.WorkoutCard)
+                .border(1.dp, YangXiaColors.WorkoutLine, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("接下来", color = YangXiaColors.WorkoutInkMuted, fontSize = 14.sp)
-            Text(next, color = YangXiaColors.WorkoutInk, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp))
+            Text(label, color = YangXiaColors.WorkoutInkMuted, fontSize = 13.sp)
+            Text(next, color = YangXiaColors.WorkoutInk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp))
         }
     }
 }
@@ -450,6 +807,7 @@ internal fun PauseButton(isPaused: Boolean, onClick: () -> Unit, modifier: Modif
     Button(
         onClick = onClick,
         modifier = modifier.height(height).testTag("workout-pause"),
+        contentPadding = PaddingValues(horizontal = 6.dp),
         shape = RoundedCornerShape(22.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isPaused) YangXiaColors.ExhaleRing else YangXiaColors.WorkoutAccent,
@@ -465,7 +823,7 @@ internal fun StageButton(label: String, enabled: Boolean, onClick: () -> Unit, m
         enabled = enabled,
         modifier = modifier.height(height).testTag("workout-stage-$label"),
         shape = RoundedCornerShape(20.dp),
-        contentPadding = PaddingValues(horizontal = 6.dp),
+        contentPadding = PaddingValues(horizontal = 3.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, YangXiaColors.WorkoutLine),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = YangXiaColors.WorkoutCard, contentColor = YangXiaColors.WorkoutInk),
     ) { Text(label, fontSize = 15.sp, maxLines = 1, softWrap = false) }

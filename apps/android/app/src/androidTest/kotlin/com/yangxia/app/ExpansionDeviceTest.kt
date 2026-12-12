@@ -1,6 +1,9 @@
 package com.yangxia.app
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -43,20 +46,20 @@ class ExpansionDeviceTest {
             check(runCatching { prefs.savePlace(id,owner,"不能/保存","both") }.isFailure)
         }
         rule.setContent { YangXiaTheme {
-            androidx.compose.foundation.layout.Column {
+            androidx.compose.foundation.layout.Column(Modifier.verticalScroll(rememberScrollState())) {
                 FieldQuestions(prompts, fields, true, view)
             }
         } }
         rule.waitUntil(5000) { rule.onAllNodesWithText("甲 · 低杠").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("甲 · 低杠").performClick()
-        rule.onNodeWithTag("gear-0").performClick()
+        rule.onNodeWithText("甲 · 低杠").performScrollTo().performClick()
+        rule.onNodeWithTag("gear-0").performScrollTo().performClick()
         check(fields.confirmed(prompts) == null)
-        rule.onNodeWithTag("gear-1").performClick()
+        rule.onNodeWithTag("gear-1").performScrollTo().performClick()
         val proof = checkNotNull(fields.confirmed(prompts))
         check(proof() == prompts)
-        rule.onNodeWithText("乙 · 高杠").performClick()
+        rule.onNodeWithText("乙 · 高杠").performScrollTo().performClick()
         rule.onNodeWithTag("gear-0").assertDoesNotExist()
-        rule.onNodeWithTag("bar-both").performClick()
+        rule.onNodeWithTag("bar-both").performScrollTo().performClick()
         check(proof().isEmpty() && fields.confirmed(prompts) == null)
         runBlocking {
             prefs.savePlace(id,owner,"甲",null)

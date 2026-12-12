@@ -148,6 +148,9 @@ class GoldenPlayerParityTest {
                     assertEquals("[$caseId] frame[$idx].breath", expBreath, actualFrame.breath)
                     assertEquals("[$caseId] frame[$idx].phase", expFrame["phase"]!!.jsonPrimitive.content, actualFrame.phase)
                     assertEquals("[$caseId] frame[$idx].next", expFrame["next"]!!.jsonPrimitive.content, actualFrame.next)
+                    val nextItem = expFrame["nextItem"]?.takeIf { it.toString() != "null" }?.jsonObject
+                    assertEquals("[$caseId] frame[$idx].nextItem.detail", nextItem?.get("detail")?.jsonPrimitive?.content, actualFrame.nextItem?.detail)
+                    assertEquals("[$caseId] frame[$idx].nextItem.itemIndex", nextItem?.get("itemIndex")?.jsonPrimitive?.int, actualFrame.nextItem?.itemIndex)
 
                     val expMotion = fsObj["motion"]?.takeIf { it.toString() != "null" }?.jsonObject
                     val actualMotion = LiveViewMath.motionAt(plan.timeline, plan.course, clipMetaMap, t)
@@ -392,5 +395,142 @@ class GoldenPlayerParityTest {
         val batch = json.decodeFromString(MotionsBatchResponse.serializer(), batchPayload)
         assertEquals("h-squat", batch.clips["squat"]?.hash)
         assertNotNull(batch.clips["squat"]?.clip?.jsonObject?.get("lottie"))
+    }
+
+    @Test
+    fun explainAndRestPreviewAnimateAndSettleBeforeCountdown() = runTest {
+        val runtimeFile = File("src/main/assets/player-runtime.js")
+        val motionsFile = resolveRepoFile("contracts/fixtures/data/motions.json")
+        val clipsJson = json.parseToJsonElement(motionsFile.readText()).jsonObject["clips"]!!.jsonObject
+        val clipMetaMap = clipsJson.entries.associate { (k, v) ->
+            val obj = v.jsonObject
+            val lottie = obj["lottie"]?.jsonObject
+            val phases = obj["phases"]?.jsonObject?.mapValues { (_, pv) ->
+                pv.jsonArray.mapNotNull { it.jsonPrimitive.doubleOrNull }
+            }
+            k to MotionClipMetaDto(
+                exercises = obj["exercises"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
+                frames = obj["frames"]?.jsonPrimitive?.intOrNull ?: 1,
+                dur = obj["dur"]?.jsonPrimitive?.doubleOrNull ?: 1.0,
+                phases = phases,
+                hold = obj["hold"]?.jsonPrimitive?.doubleOrNull,
+                loop = obj["loop"]?.jsonPrimitive?.booleanOrNull ?: false,
+                lottieIp = lottie?.get("ip")?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                lottieOp = lottie?.get("op")?.jsonPrimitive?.doubleOrNull,
+            )
+        }
+
+        val trainingCourseJson = """
+            {
+              "schema": "yangxia.course/1",
+              "id": "c_preview_check",
+              "name": "培训动图预览核对",
+              "age": "a18",
+              "source": { "product": "18-39岁-居家版", "week": 1, "plan": "yangxia.plans/1" },
+              "coaching": { "training": true, "explain": { "charsPerSecond": 4 } },
+              "blocks": [{
+                "kind": "sets",
+                "items": [
+                  {
+                    "exercise": "squat",
+                    "name": "徒手深蹲",
+                    "mode": "reps",
+                    "sets": 1,
+                    "reps": 2,
+                    "rest": 15,
+                    "figure": "squat",
+                    "tempo": { "start": "down", "down": 2, "up": 1 },
+                    "cues": { "how": "下蹲两秒再站起一秒", "points": "膝盖朝脚尖", "errors": "塌腰", "force": "大腿和臀部", "breath": "下吸起呼" },
+                    "quote": ["测试"]
+                  },
+                  {
+                    "exercise": "gym-flat-press",
+                    "name": "哑铃平板卧推",
+                    "mode": "reps",
+                    "sets": 1,
+                    "reps": 2,
+                    "rest": 15,
+                    "figure": "gym-flat-press",
+                    "tempo": { "start": "down", "down": 2, "up": 1 },
+                    "quote": ["测试"]
+                  },
+                  {
+                    "exercise": "plank",
+                    "name": "平板支撑",
+                    "mode": "timed",
+                    "sets": 1,
+                    "duration": 10,
+                    "rest": 0,
+                    "figure": "plank",
+                    "quote": ["测试"]
+                  }
+                ]
+              }]
+            }
+        """.trimIndent()
+
+        val provider = QuickJsTimelineProvider({ runtimeFile.readText() }, json)
+        try {
+            val plan = provider.buildPlayerPlan(trainingCourseJson, "{}", null)
+            val tl = plan.timeline
+
+            // 1. 培训期动作讲解段应为 preview 并动态变化
+            val explainSpan = tl.motion.firstOrNull { it.note == "explain" }
+            assertNotNull("应生成培训期动作讲解动图段", explainSpan)
+            assertEquals("preview", explainSpan!!.kind)
+            val ex0 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, explainSpan.start + 0.1)!!
+            val ex1 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, explainSpan.start + 1.2)!!
+            assertTrue("讲解期间动图应循环推进而非静止", abs(ex1.frame - ex0.frame) > 1.0)
+            assertTrue(ex0.isAnimatedPreview && !ex0.isStaticHold)
+
+            // 2. 换项休息前段（next-item）应循环动画，末 3 秒倒数回到起始姿势静止准备
+            val nextPreview = tl.motion.firstOrNull { it.note == "next-item" && it.itemIndex == 1 && it.kind == "preview" }
+            val nextCountdown = tl.motion.firstOrNull { it.note == "next-item" && it.itemIndex == 1 && it.kind == "pose" }
+            assertNotNull("换项休息前段应为 preview", nextPreview)
+            assertNotNull("换项休息末倒数应回起始 pose", nextCountdown)
+            val r0 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, nextPreview!!.start + 0.1)!!
+            val r1 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, nextPreview.start + 1.1)!!
+            assertTrue("休息前段下一个动作应循环播放动画", abs(r1.frame - r0.frame) > 1.0)
+            val c0 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, nextCountdown!!.start + 0.2)!!
+            val c1 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, nextCountdown.start + 1.5)!!
+            assertEquals("倒数 3-2-1 应停在起始姿势", c0.frame, c1.frame, 1e-4)
+            assertTrue(r0.isAnimatedPreview && !c0.isAnimatedPreview)
+
+            // 旧预计算课程的讲解和休息只有起姿，不能依据页面状态宣称有动画。
+            val oldTimeline = tl.copy(motion = listOf(
+                explainSpan.copy(kind = "pose", pose = "start", note = "ready"),
+                nextPreview.copy(kind = "pose", pose = "start", end = nextCountdown.end),
+            ))
+            for (old in oldTimeline.motion) {
+                val frame = LiveViewMath.motionAt(oldTimeline, plan.course, clipMetaMap, old.start + 0.1)!!
+                assertTrue(!frame.isAnimatedPreview && !frame.isStaticHold)
+                assertEquals(frame.frame, LiveViewMath.motionAt(oldTimeline, plan.course, clipMetaMap, old.start + 1.0)!!.frame, 1e-4)
+            }
+
+            // 3. 静态撑住类动作（plank）在休息预览期间保持标准 hold 帧不动
+            val plankPreview = tl.motion.firstOrNull { it.note == "next-item" && it.itemIndex == 2 && it.kind == "preview" }
+            assertNotNull("平板支撑休息预览段应存在", plankPreview)
+            val p0 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, plankPreview!!.start + 0.5)!!
+            val p1 = LiveViewMath.motionAt(tl, plan.course, clipMetaMap, plankPreview.start + 2.5)!!
+            assertEquals(17.0, p0.frame, 1e-4)
+            assertEquals(17.0, p1.frame, 1e-4)
+            assertTrue(p0.isStaticHold && !p0.isAnimatedPreview)
+
+            // 片段损坏只撤下动图，原来的文字、语音与计时仍可用。
+            val plank = clipMetaMap.getValue("plank")
+            val timed = tl.motion.first { it.itemIndex == 2 && it.kind == "timed" }
+            for (dur in listOf(0.0, -1.0, Double.POSITIVE_INFINITY, Double.NaN)) {
+                val invalid = mapOf("plank" to plank.copy(loop = true, dur = dur))
+                assertNull(LiveViewMath.motionAt(tl, plan.course, invalid, plankPreview.start + 0.5))
+                assertNull(LiveViewMath.motionAt(tl, plan.course, invalid, timed.start + 0.5))
+            }
+            val squat = clipMetaMap.getValue("squat")
+            for (bad in listOf("up" to listOf(1.0), "down" to emptyList(), "top" to listOf(0.0, Double.NaN))) {
+                val invalid = mapOf("squat" to squat.copy(phases = squat.phases!! + bad))
+                assertNull(LiveViewMath.motionAt(tl, plan.course, invalid, explainSpan.start + 0.5))
+            }
+        } finally {
+            provider.close()
+        }
     }
 }

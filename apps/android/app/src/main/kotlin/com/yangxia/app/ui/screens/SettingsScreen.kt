@@ -1,22 +1,26 @@
 package com.yangxia.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.storage.DevicePrefs
+import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -100,42 +105,85 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("跟练与设备设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
-            OutlinedButton(onClick = onBack) { Text("返回") }
+            OutlinedButton(
+                onClick = onBack,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, YangXiaColors.Line),
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) { Text("返回", color = YangXiaColors.Ink) }
         }
 
         if (!error.isNullOrBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.DangerSoft), shape = RoundedCornerShape(12.dp)) {
-                Text(error, modifier = Modifier.padding(10.dp), fontSize = 13.sp, color = YangXiaColors.Danger)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YangXiaColors.DangerSoft),
+                shape = RoundedCornerShape(14.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Text(error, modifier = Modifier.padding(12.dp), fontSize = 13.sp, color = YangXiaColors.Danger)
             }
         }
         if (!message.isNullOrBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.AccentSoft), shape = RoundedCornerShape(12.dp)) {
-                Text(message, modifier = Modifier.padding(10.dp), fontSize = 13.sp, color = YangXiaColors.AccentStrong)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YangXiaColors.AccentSoft),
+                shape = RoundedCornerShape(14.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Text(message, modifier = Modifier.padding(12.dp), fontSize = 13.sp, color = YangXiaColors.AccentStrong)
             }
         }
 
+        val sliderColors = SliderDefaults.colors(
+            thumbColor = YangXiaColors.Accent,
+            activeTrackColor = YangXiaColors.Accent,
+            inactiveTrackColor = YangXiaColors.Surface2,
+        )
+
         // 第一层：设备本机偏好（仅存本机）
-        Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("本机播放设置（仅留在本机）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text("语音音量：${devicePrefs.voiceVol}%", fontSize = 13.sp, color = YangXiaColors.Ink2)
-                Slider(
-                    value = devicePrefs.voiceVol.toFloat(),
-                    onValueChange = { v -> onUpdateDevicePrefs { it.copy(voiceVol = v.roundToInt()) } },
-                    valueRange = 0f..100f,
-                )
-                Text("打点提示音音量：${devicePrefs.cueVol}%", fontSize = 13.sp, color = YangXiaColors.Ink2)
-                Slider(
-                    value = devicePrefs.cueVol.toFloat(),
-                    onValueChange = { v -> onUpdateDevicePrefs { it.copy(cueVol = v.roundToInt()) } },
-                    valueRange = 0f..100f,
-                )
-                Text("换气提示音音量：${devicePrefs.breathVol}%（有安全下限时自动保持 ≥ 15%）", fontSize = 13.sp, color = YangXiaColors.Ink2)
-                Slider(
-                    value = devicePrefs.breathVol.toFloat(),
-                    onValueChange = { v -> onUpdateDevicePrefs { it.copy(breathVol = v.roundToInt()) } },
-                    valueRange = 0f..100f,
-                )
+        Card(
+            colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, YangXiaColors.CardLine),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("本机播放设置（仅留在本机）", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = YangXiaColors.Ink)
+                Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("语音音量", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = YangXiaColors.Ink)
+                        Text("${devicePrefs.voiceVol}%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Accent, style = TabularNumTextStyle)
+                    }
+                    Slider(
+                        value = devicePrefs.voiceVol.toFloat(),
+                        onValueChange = { v -> onUpdateDevicePrefs { it.copy(voiceVol = v.roundToInt()) } },
+                        valueRange = 0f..100f,
+                        colors = sliderColors,
+                    )
+                }
+                Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("打点提示音音量", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = YangXiaColors.Ink)
+                        Text("${devicePrefs.cueVol}%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Accent, style = TabularNumTextStyle)
+                    }
+                    Slider(
+                        value = devicePrefs.cueVol.toFloat(),
+                        onValueChange = { v -> onUpdateDevicePrefs { it.copy(cueVol = v.roundToInt()) } },
+                        valueRange = 0f..100f,
+                        colors = sliderColors,
+                    )
+                }
+                Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("换气提示音音量", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = YangXiaColors.Ink)
+                        Text("${devicePrefs.breathVol}%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Accent, style = TabularNumTextStyle)
+                    }
+                    Slider(
+                        value = devicePrefs.breathVol.toFloat(),
+                        onValueChange = { v -> onUpdateDevicePrefs { it.copy(breathVol = v.roundToInt()) } },
+                        valueRange = 0f..100f,
+                        colors = sliderColors,
+                    )
+                    Text("有安全下限时自动保持 ≥ 15%", fontSize = 12.sp, color = YangXiaColors.Ink2)
+                }
                 Text("打点音色", fontSize = 13.sp, color = YangXiaColors.Ink2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("woodblock" to "木鱼/钟", "marimba" to "马林巴", "perc" to "打击").forEach { (id, label) ->
@@ -178,9 +226,14 @@ fun SettingsScreen(
 
         // 第二层：档案级播放偏好（双向同步至服务端）
         if (!profileCode.isNullOrBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("档案级播报偏好（同步至服务端 · $profileCode）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, YangXiaColors.CardLine),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("档案级播报偏好（同步至服务端 · $profileCode）", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = YangXiaColors.Ink)
                     Text("注：65 岁以上或高血压保守模式下，领完以后仍自动保留换气提示音。", fontSize = 12.sp, color = YangXiaColors.Ink2)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = breathAfter == "pluck", onClick = { breathAfter = "pluck" }, label = { Text("领完后提示音") })
@@ -203,9 +256,11 @@ fun SettingsScreen(
                             )
                         },
                         enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
-                        Text("同步档案偏好到服务端")
+                        Text("同步档案偏好到服务端", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -217,9 +272,14 @@ fun SettingsScreen(
         changeNotice()
 
         // 网络与后台保活设置
-        Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(14.dp)) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("连接与提醒", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, YangXiaColors.CardLine),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("连接与提醒", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = YangXiaColors.Ink)
                 Text("$connection · 当前档案 ${profileCode ?: "未选择"}")
                 Text("断网只能执行本机已知限制。同一天请只用一台设备，换设备或换绑前先联网同步。")
                 Text("退出后清除可读缓存，保留待传记录和限制。只有原身份及档案授权仍有效才能补传。")

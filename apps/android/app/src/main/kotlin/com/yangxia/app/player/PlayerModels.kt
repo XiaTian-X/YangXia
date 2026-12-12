@@ -263,7 +263,7 @@ data class MotionSpanDto(
     val start: Double,
     val end: Double,
     val note: String = "doing",
-    val kind: String = "pose", // "phase" | "timed" | "pose"
+    val kind: String = "pose", // "phase" | "timed" | "preview" | "pose"
     val phase: String? = null, // "up" | "down" | "top" | "bottom"
     val pose: String? = null, // "start" | "last"
 )
@@ -304,6 +304,7 @@ data class LiveNextItem(
     val detail: String,
     val set: String,
     val itemIndex: Int,
+    val sideDose: String? = null,
 )
 
 data class LiveFrame(
@@ -331,6 +332,8 @@ data class FigureFrame(
     val note: String,
     val perSide: Boolean,
     val itemIndex: Int,
+    val isAnimatedPreview: Boolean = false,
+    val isStaticHold: Boolean = false,
 )
 
 /**

@@ -26,6 +26,8 @@ describe("交替按每侧处方，连续报总数", () => {
     expect(setsDoneFromPlayed(t.events, [t.events.indexOf(end), t.events.indexOf(end)])).toEqual({ 0: 1 });
     expect(t.stages.filter(s => s.isRest)).toHaveLength(1);
     expect(t.events.find(e => e.state === "rest")?.view.restTotal).toBe(item.rest);
+    const rest = t.events.findIndex(e => e.state === "rest");
+    expect(liveFrame(c, t, rest, t.events[rest].time).nextItem?.detail).toBe("交替每侧 12 次 · 伸 2 秒、收 2 秒");
   });
 
   it("最后三次按整组报，关语音后保留呼吸下限", () => {
