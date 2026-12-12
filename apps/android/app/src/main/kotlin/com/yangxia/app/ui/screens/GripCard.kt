@@ -1,25 +1,34 @@
 package com.yangxia.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.yangxia.app.day.GripPrompt
 import com.yangxia.app.player.CourseItemDto
 import com.yangxia.app.player.tempoSecondsText
+import com.yangxia.app.ui.theme.YangXiaColors
 
 /** 只列同批替换版中还没开始的整组。整轮做完再操作，不打断循环。 */
 @Composable
 internal fun GripCard(prompt: GripPrompt, busy: Boolean, advance: (GripPrompt) -> Unit, close: () -> Unit) {
     val g = prompt.guide
     val i = prompt.index
-    Card(Modifier.fillMaxWidth().testTag("grip-guide")) {
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("grip-guide"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface),
+        border = BorderStroke(1.dp, YangXiaColors.CardLine),
+    ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("握力替换 · 原课已停播", fontWeight = FontWeight.Bold)
-            Text("只保存原课已经跟练的部分。这张卡帮你记住本次做到哪一轮，不另记训练，不用于加量。可随时停下。若有不适，停练并在上方记录。")
+            Text("握力替换 · 原课已停播", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = YangXiaColors.Ink)
+            Text("只保存原课已经跟练的部分。这张卡帮你记住本次做到哪一轮，不另记训练，不用于加量。可随时停下。若有不适，停练并在上方记录。", fontSize = 14.sp, lineHeight = 21.sp, color = YangXiaColors.Ink2)
             if (i < 0) {
                 Button(onClick = { advance(prompt) }, enabled = !busy, modifier = Modifier.testTag("grip-open")) {
                     Text("只有握力累，没有不适，查看剩余安排")

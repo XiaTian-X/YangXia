@@ -20,7 +20,7 @@ export interface Beat {
   progress: number;
 }
 
-const ORDER: Record<Tempo["start"], Phase[]> = {
+export const TEMPO_ORDER: Record<Tempo["start"], readonly Phase[]> = {
   up: ["up", "top", "down", "bottom"],
   down: ["down", "bottom", "up", "top"],
 };
@@ -44,7 +44,7 @@ function chunks(seconds: number): number[] {
 export function repBeats(tempo: Tempo, age: Age): Beat[] {
   const secs: Record<Phase, number> = { up: tempo.up, top: tempo.top ?? 0, down: tempo.down, bottom: tempo.bottom ?? 0 };
   const beats: Beat[] = [];
-  for (const phase of ORDER[tempo.start]) {
+  for (const phase of TEMPO_ORDER[tempo.start]) {
     chunks(secs[phase]).forEach((dur, i) => {
       const first = i === 0;
       if (phase === "up") {

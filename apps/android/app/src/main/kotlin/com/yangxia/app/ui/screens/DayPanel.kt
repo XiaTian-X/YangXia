@@ -1,12 +1,18 @@
 package com.yangxia.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -19,6 +25,7 @@ import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
+import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors as C
 import java.time.Instant
 import java.time.ZoneId
@@ -41,8 +48,14 @@ class DayActions(
 
 @Composable
 private fun Panel(title: String, warning: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(if (warning) C.WarnSoft else androidx.compose.ui.graphics.Color.White,
-        RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (warning) C.WarnSoft else C.Surface, RoundedCornerShape(18.dp))
+            .border(1.dp, if (warning) C.WarnLine else C.CardLine, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = if (warning) C.WarnInk else C.Ink)
         body()
     }
@@ -50,14 +63,48 @@ private fun Panel(title: String, warning: Boolean = false, body: @Composable Col
 
 @Composable
 private fun Action(label: String, enabled: Boolean = true, tag: String = "", run: () -> Unit) {
-    Button(onClick = run, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag),
-        colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text(label) }
+    Button(
+        onClick = run,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag(tag),
+        colors = ButtonDefaults.buttonColors(containerColor = C.Accent),
+    ) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
 }
 
 @Composable
 private fun Pick(label: String, selected: Boolean, enabled: Boolean = true, tag: String = "", action: () -> Unit) {
-    FilterChip(selected, action, label = { Text(label, lineHeight = 22.sp, modifier = Modifier.padding(vertical = 6.dp)) },
-        enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(tag))
+    FilterChip(
+        selected = selected,
+        onClick = action,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = C.Ground,
+            labelColor = C.Ink,
+            selectedContainerColor = C.AccentSoft,
+            selectedLabelColor = C.AccentStrong,
+            disabledContainerColor = C.Ground.copy(alpha = 0.6f),
+            disabledSelectedContainerColor = C.AccentSoft.copy(alpha = 0.75f),
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = enabled,
+            selected = selected,
+            borderColor = C.Line,
+            selectedBorderColor = C.Accent,
+            selectedBorderWidth = 1.5.dp,
+        ),
+        label = {
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.padding(vertical = 7.dp),
+            )
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag(tag),
+    )
 }
 
 @Composable
@@ -361,12 +408,35 @@ private fun CourseChoice(
         if (policy != null && mode != null && env.checks.any { it.condition == "本次上下台阶陪同" })
             Text(if (mode == "family") "做上下台阶时须家人一直在旁。" else "这次没有家人全程在旁，跳过上下台阶。")
         val canStart = !busy && ok && recovered && here && supervision.ready && !conflict && !s.cannotStart
-        if (env.course.coaching?.manualStand != null) Text("先完成开练核对，再按屏幕提示练坐站起。坐稳后自行开始后续播放。")
+        if (env.course.coaching?.manualStand != null) {
+            Text(
+                text = "先完成开练核对，再按屏幕提示练坐站起。坐稳后自行开始后续播放。",
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+                color = C.Ink,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(C.Surface, RoundedCornerShape(16.dp))
+                    .border(1.dp, C.CardLine, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
         ManualAlternatePreview(env.course)
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
         if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
-        if (v.spec.gripNotice(env.course) != null)
-            Text("握力累了请先暂停。停播后核对剩余整组，能确认时可手动替换。不要沿用划船报数。", color = C.WarnInk)
+        if (v.spec.gripNotice(env.course) != null) {
+            Text(
+                text = "握力累了请先暂停。停播后核对剩余整组，能确认时可手动替换。不要沿用划船报数。",
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+                color = C.WarnInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(C.WarnSoft, RoundedCornerShape(16.dp))
+                    .border(1.dp, C.WarnLine, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
         Action(when {
             !supervision.ready || conflict -> "先核对这次陪护"
             !here -> "先核对现场器材"
@@ -403,16 +473,73 @@ private fun WalkReminder(timer: RelaxTimerService.Timer?) {
 }
 
 @Composable
+internal fun RelaxTimerCard(tm: RelaxTimerService.Timer, onStop: () -> Unit) {
+    val progress = if (tm.total > 0) (tm.left.toFloat() / tm.total).coerceIn(0f, 1f) else 0f
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(C.Ground)
+            .border(1.dp, C.Line, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(if (tm.walking) "正在散步计时" else "正在呼吸放松计时", fontSize = 12.sp, color = C.Ink2)
+        // 按整项换行，不能让倒计时挤掉停止按钮。
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "%02d:%02d".format(tm.left / 60, tm.left % 60),
+                modifier = Modifier.align(Alignment.CenterVertically).testTag("relax-time"),
+                fontSize = 30.sp,
+                lineHeight = 34.sp,
+                fontWeight = FontWeight.Black,
+                color = C.Ink,
+                style = TabularNumTextStyle,
+            )
+            if (tm.phase.isNotEmpty()) {
+                val (background, dot, ink) = when {
+                    tm.phase.contains("吸") -> Triple(C.InhaleSoft, C.Inhale, C.InhaleInk)
+                    tm.phase.contains("呼") -> Triple(C.ExhaleSoft, C.Exhale, C.ExhaleInk)
+                    else -> Triple(C.AccentSoft, C.Accent, C.AccentStrong)
+                }
+                Row(
+                    modifier = Modifier.align(Alignment.CenterVertically).testTag("relax-phase")
+                        .clip(RoundedCornerShape(50)).background(background)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                    Text(tm.phase, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ink)
+                }
+            }
+            OutlinedButton(
+                onClick = onStop,
+                modifier = Modifier.align(Alignment.CenterVertically).testTag("relax-stop"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, C.WarnLine),
+            ) {
+                Text("结束计时", modifier = Modifier.testTag("relax-stop-label"), color = C.Danger, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Line)) {
+            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(C.Accent))
+        }
+    }
+}
+
+@Composable
 private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean) {
     val context = LocalContext.current
     val timer by RelaxTimerService.timer.collectAsState()
     var done by remember(choices) { mutableStateOf(emptySet<String>()) }
     Panel(if (record) "按非训练日过" else "放松说明") {
         Text(if (record) "不算训练。只勾选实际做过的项目，计时不会自动记录。" else "这里只查看和计时，不记为放松日。")
-        if (timer != null) {
-            timer?.let { Text("%02d:%02d  %s".format(it.left / 60, it.left % 60, it.phase), fontSize = 28.sp) }
-            OutlinedButton({ RelaxTimerService.stop(context) }) { Text("结束计时") }
-        }
+        timer?.let { RelaxTimerCard(it) { RelaxTimerService.stop(context) } }
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)

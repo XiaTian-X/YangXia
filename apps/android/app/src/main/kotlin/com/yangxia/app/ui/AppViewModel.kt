@@ -17,6 +17,7 @@ import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.ui.screens.ConsentMode
+import com.yangxia.app.ui.screens.SummaryDraft
 import com.yangxia.app.deeplink.DeepLinkParseResult
 import com.yangxia.app.deeplink.DeepLinkResolution
 import com.yangxia.app.deeplink.DeepLinkRouter
@@ -29,10 +30,12 @@ import com.yangxia.app.security.*
 import com.yangxia.app.data.PendingWithdrawal
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutPlaybackBus
+import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.storage.PendingSessionEntity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,7 +100,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             invalidateVisit()
             if (_screen.value.isWorkout() && !next.isWorkout()) clearWorkoutViews()
         }
-        if (next != AppScreen.SUMMARY) _gripPrompt.value = null
+        if (next != AppScreen.SUMMARY) {
+            _gripPrompt.value = null
+            summaryDraft = null
+        }
         _screen.value = next
     }
 
@@ -130,6 +136,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _summarySetsDone = MutableStateFlow<List<Int>>(emptyList())
     val summarySetsDone: StateFlow<List<Int>> = _summarySetsDone.asStateFlow()
+    private var summaryDraft: SummaryDraft? = null
+
+    internal fun summaryFor(state: WorkoutSessionState): SummaryDraft? =
+        summaryDraft?.takeIf { _screen.value == AppScreen.SUMMARY && it.matches(state) }
+
+    internal fun discardSummary(draft: SummaryDraft) {
+        if (draft !== summaryFor(workoutState.value) || draft.submitting || draft.symptoms.isNotEmpty() || _busy.value) return
+        WorkoutPlaybackBus.resetToIdle()
+        backToToday()
+    }
     private var gripStopId: String? = null
     private val _gripPrompt = MutableStateFlow<GripPrompt?>(null)
     val gripPrompt = _gripPrompt.asStateFlow()
@@ -220,19 +236,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val dayWrite = Mutex()
 
-    private fun record(v: DayView, saved: () -> Unit = {}, make: suspend () -> DayEvent) {
-        if (activePid != v.profileId) return
+    private fun record(
+        v: DayView, saved: () -> Unit = {}, localResult: CompletableDeferred<Boolean>? = null,
+        make: suspend () -> DayEvent,
+    ) {
+        if (activePid != v.profileId) {
+            localResult?.complete(false)
+            return
+        }
         viewModelScope.launch {
-            _busy.value = true
+            if (localResult == null) _busy.value = true
             try {
                 dayWrite.withLock { repo.recordDay(v, make()) }
                 saved()
                 if (activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
+                localResult?.complete(true)
             } catch (e: Exception) {
+                localResult?.complete(false)
                 if (activePid == v.profileId) _error.value = readable(e) ?: "没有记好，请核对后重试"
                 return@launch
             } finally {
-                _busy.value = false
+                if (localResult == null) _busy.value = false
             }
             runCatching { repo.flushPendingSessions() }.onSuccess { report ->
                 if (activePid != v.profileId) return@onSuccess
@@ -243,11 +267,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun recordSymptom(label: String) {
+    internal fun recordSymptom(draft: SummaryDraft, label: String) {
+        val state = workoutState.value
+        if (draft !== summaryFor(state)) return
         _gripPrompt.value = null
-        val v = dayScreen.value.view?.takeIf { it.profileId == workoutState.value.profileId } ?: return
+        // 训练已开始保存时，新选的不适按当天事件补报。等它落到本机，不等同步。
+        if (label !in draft.symptoms) draft.symptoms.add(label)
+        val result = draft.supplement()
+        val v = dayScreen.value.view?.takeIf { it.profileId == state.profileId && it.cache.owner == state.originalOwner }
+        if (v == null) {
+            result?.complete(false)
+            return
+        }
         val symptom = Symptoms(label == "疼痛", label == "头晕", label == "胸闷")
-        saveDay(v, DayEvent(v.date, symptom, decision = "今天不练"))
+        record(v, localResult = result) { DayEvent(v.date, symptom, decision = "今天不练") }
     }
 
     fun appendSafety(v: DayView, event: DayEvent, saved: () -> Unit) = record(v, saved) { event }
@@ -952,19 +985,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
             repo.quickJsProvider.computeSetsDone(cJson, tJson, st.finishedIndices())
         }.getOrElse { course.allItems().map { 0 } }
-        _summarySetsDone.value = sets
         val guide = currentGrip()
-        if (_screen.value != AppScreen.WORKOUT || workoutState.value.startEventId != st.startEventId) return
+        val draft = SummaryDraft(st)
+        if (_screen.value != AppScreen.WORKOUT || !draft.matches(workoutState.value)) return
+        _summarySetsDone.value = sets
+        summaryDraft = draft
         navigate(AppScreen.SUMMARY)
         _gripPrompt.value = guide?.let { GripPrompt(it) }
     }
 
     /** 练完保存：完成组数照实际播放过的算（不手改）；perItem 是每个动作的感受、还能做几下、当场退回。 */
-    fun submitSummary(symptoms: List<String>, feel: String, note: String, perItem: Map<Int, com.yangxia.app.ui.screens.ItemNote>, continueNextPart: Boolean = false) {
+    fun submitSummary(
+        symptoms: List<String>, feel: String, note: String, perItem: Map<Int, com.yangxia.app.ui.screens.ItemNote>,
+        continueNextPart: Boolean = false, draft: SummaryDraft? = summaryDraft,
+    ) {
         viewModelScope.launch {
+            val st = workoutState.value
+            if (draft == null || draft !== summaryFor(st) || draft.submitting || _busy.value) return@launch
+            draft.submitting = true
+            // 点击到回调之间也可能刚报告不适。照本次已选的全部情况保存。
+            val reported = (symptoms + draft.symptoms).distinct()
             _busy.value = true
             clearBanner()
-            val st = workoutState.value
             val course = st.course
             val tl = st.plan?.timeline
             if (course == null || tl == null) {
@@ -976,7 +1018,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val cJson = st.courseJson.ifBlank { repo.json.encodeToString(CourseDto.serializer(), course) }
                 val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
                 val adjusted = gripStopId == st.startEventId
-                val completed = !adjusted && !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && symptoms.isEmpty() &&
+                val completed = !adjusted && !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && reported.isEmpty() &&
                     _summarySetsDone.value == course.plannedPerItem().map { it.first }
                 val report = repo.enqueueAndSyncSession(
                     originalOwner = st.originalOwner,
@@ -991,18 +1033,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     adjusted = adjusted,
                     startedAtIso = st.startedAtIso.ifBlank { Instant.now().toString() },
                     endedAtIso = Instant.now().toString(),
-                    symptoms = symptoms,
+                    symptoms = reported,
                     feel = feel,
                     note = note,
                     perItemJson = com.yangxia.app.ui.screens.perItemToJson(perItem),
                 )
                 val part = course.coaching?.part?.takeIf { it.of > 1 }
-                val cur = repo.db.courseDao().getByRecordId(st.courseRecordId)
-                val nextPart = if (part != null && cur?.status == "active" && continueNextPart && completed && part.n < part.of) {
+                // 练习已入队。即便无法查询下一部分也不能重新保存同一次练习。
+                val nextPart = runCatching findNext@{
+                    if (part == null || !continueNextPart || !completed || part.n >= part.of) return@findNext null
+                    val cur = repo.db.courseDao().getByRecordId(st.courseRecordId)?.takeIf { it.status == "active" }
+                        ?: return@findNext null
                     repo.db.courseDao().listByProfile(st.profileId).firstOrNull {
                         it.status == "active" && it.sameGroup(cur) && it.part == part.n + 1
                     }
-                } else null
+                }.getOrNull()
+                if (draft !== summaryFor(workoutState.value)) return@runCatching
+                draft.awaitSupplements()
+                if (draft !== summaryFor(workoutState.value)) return@runCatching
                 WorkoutPlaybackBus.resetToIdle()
                 navigate(AppScreen.TODAY)
                 if (report.authLost || pendingLost) {
@@ -1011,11 +1059,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     return@runCatching
                 }
                 // 每一部分重新核对，不能自动跳过续练自查。
-                if (nextPart != null) _focusCourseId.value = nextPart.courseRecordId
-                _message.value = report.current.message(part?.n) + if (nextPart != null) "。继续前请重新核对安全情况。" else ""
+                val continueTo = nextPart?.takeIf { draft.symptoms.isEmpty() }
+                if (continueTo != null) _focusCourseId.value = continueTo.courseRecordId
+                _message.value = report.current.message(part?.n) + if (continueTo != null) "。继续前请重新核对安全情况。" else ""
                 runCatching { repo.refreshTodayForProfile(st.profileId) }
             }.onFailure { e ->
-                _error.value = readable(e) ?: "保存练习记录失败"
+                if (draft === summaryFor(workoutState.value)) {
+                    draft.submissionFailed()
+                    _error.value = readable(e) ?: "保存练习记录失败"
+                }
             }
             _busy.value = false
         }

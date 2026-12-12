@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,11 +9,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -84,29 +87,43 @@ fun ConnectScreen(
         Text("养夏跟练 · 连接服务端", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
         Card(
             colors = CardDefaults.cardColors(containerColor = YangXiaColors.InhaleSoft),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
             Text(
                 "未经专业审核，不是医学建议，不能替代医生的判断",
-                modifier = Modifier.padding(10.dp),
-                fontSize = 12.sp,
-                color = YangXiaColors.Inhale,
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                fontSize = 13.sp,
+                color = YangXiaColors.InhaleInk,
             )
         }
 
         if (!error.isNullOrBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.DangerSoft), shape = RoundedCornerShape(12.dp)) {
-                Text(error, modifier = Modifier.padding(10.dp), fontSize = 13.sp, color = YangXiaColors.Danger)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YangXiaColors.DangerSoft),
+                shape = RoundedCornerShape(14.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Text(error, modifier = Modifier.fillMaxWidth().padding(12.dp), fontSize = 13.sp, color = YangXiaColors.Danger)
             }
         }
         if (!message.isNullOrBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.AccentSoft), shape = RoundedCornerShape(12.dp)) {
-                Text(message, modifier = Modifier.padding(10.dp), fontSize = 13.sp, color = YangXiaColors.AccentStrong)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YangXiaColors.AccentSoft),
+                shape = RoundedCornerShape(14.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Text(message, modifier = Modifier.fillMaxWidth().padding(12.dp), fontSize = 13.sp, color = YangXiaColors.AccentStrong)
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface), shape = RoundedCornerShape(16.dp)) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, YangXiaColors.CardLine),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
@@ -165,9 +182,11 @@ fun ConnectScreen(
                     Button(
                         onClick = { onLoginPairCode(serverUrl, pairCode) },
                         enabled = !busy && serverUrl.isNotBlank() && pairCode.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
-                        Text(if (busy) "绑定中..." else "绑定此档案设备")
+                        Text(if (busy) "绑定中..." else "绑定此档案设备", fontWeight = FontWeight.Bold)
                     }
                 } else {
                     OutlinedTextField(
@@ -188,15 +207,22 @@ fun ConnectScreen(
                     Button(
                         onClick = { onLoginPassword(serverUrl, username, password) },
                         enabled = !busy && serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
-                        Text(if (busy) "登录中..." else "登录")
+                        Text(if (busy) "登录中..." else "登录", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
-        OutlinedButton(onClick = onOpenReminders, modifier = Modifier.fillMaxWidth()) {
-            Text("通知、闹钟与省电设置")
+        OutlinedButton(
+            onClick = onOpenReminders,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, YangXiaColors.Line),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+        ) {
+            Text("通知、闹钟与省电设置", color = YangXiaColors.Ink)
         }
         Spacer(Modifier.height(12.dp))
     }

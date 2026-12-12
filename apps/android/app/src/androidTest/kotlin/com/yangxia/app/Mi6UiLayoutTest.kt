@@ -10,6 +10,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -24,10 +31,12 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -40,6 +49,8 @@ import com.yangxia.app.player.LiveViewMath
 import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.QuickJsTimelineProvider
+import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.ui.screens.RelaxTimerCard
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.CachedCourseEntity
@@ -64,6 +75,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+// Compose 的语义树会按父约束重排段落。短文本可能段落占满整行，实际字形只占一部分。
+// 检查每行真实边界、最后一个字符与省略号，同时拦住换行裁切和只显示部分按钮文案。
+internal fun TextLayoutResult.assertFullText() {
+    val value = layoutInput.text.text
+    assertFalse("文字高度不足或超过行数：$value", didOverflowHeight)
+    assertEquals("文字末尾被裁切：$value", value.length, getLineEnd(lineCount - 1))
+    for (line in 0 until lineCount) {
+        assertFalse("文字被省略：$value", isLineEllipsized(line))
+        assertTrue("文字超出布局：$value", getLineLeft(line) >= -1f && getLineRight(line) <= size.width + 1f &&
+            getLineBottom(line) <= size.height + 1f)
+    }
+}
 
 /**
  * 小米 6 真机界面核对（不靠截图认）：在真机的实际窗口里渲染今天、跟练（竖屏、横屏）、练完三页，
@@ -158,8 +182,8 @@ class Mi6UiLayoutTest {
 
     private fun describe(name: String, r: Rect) = "$name=[${dp(r.left).toInt()},${dp(r.top).toInt()} ${dp(r.width).toInt()}×${dp(r.height).toInt()}dp]"
 
-    private fun assertLayout(screen: String, tags: List<String>) {
-        val root = rootRect()
+    private fun assertLayout(screen: String, tags: List<String>, area: String = "safe-area") {
+        val root = bounds(area)
         val window = rule.onRoot().fetchSemanticsNode().boundsInRoot
         val rects = tags.associateWith { bounds(it) }
         Log.i("Mi6Ui", "$screen 窗口 ${dp(window.width).toInt()}×${dp(window.height).toInt()}dp、可用 ${describe("安全区", root)}；" + rects.entries.joinToString("；") { describe(it.key, it.value) })
@@ -248,6 +272,145 @@ class Mi6UiLayoutTest {
         val pause = bounds("workout-pause")
         assertTrue("横屏：示意图在次数左边", motion.right <= ring.left)
         assertTrue("横屏：暂停在次数右边", pause.left >= ring.right)
+    }
+
+    @Test
+    fun landscapeAtLargeFontShowsFullControlsAndPhase() {
+        val f = fixture()
+        setOrientation(true)
+        var t by mutableDoubleStateOf(motionTimes(f).first)
+        safe {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                Box(Modifier.size(640.dp, 320.dp).testTag("wide-area")) {
+                    WorkoutScreen(workoutState(f, t), f.rawMap, f.metaMap, {}, {}, {}, {})
+                }
+            }
+        }
+        assertLayout("大字横屏跟练", workoutTags, "wide-area")
+        assertSafetyNote("大字横屏跟练")
+        for (tag in listOf("workout-count", "workout-phase-label", "workout-phase-seconds")) {
+            textLayout(tag).assertFullText()
+        }
+        rule.runOnIdle {
+            t = f.plan.timeline.motion.first { it.kind == "preview" && it.note == "next-item" && it.itemIndex == 1 }.start + 0.3
+        }
+        rule.onNodeWithTag("workout-motion-lottie").assertIsDisplayed()
+        val title = textLayout("workout-next-name")
+        assertEquals("平板支撑", title.layoutInput.text.text)
+        title.assertFullText()
+        rule.onNodeWithTag("workout-end").performClick()
+        rule.onNodeWithText("确认结束").assertIsDisplayed()
+    }
+
+    @Test
+    fun shortWindowKeepsCounterBreathAndControls() {
+        val f = fixture()
+        setOrientation(false)
+        val (t, _) = motionTimes(f)
+        var pauses = 0
+        safe {
+            Box(Modifier.size(320.dp, 420.dp).testTag("short-area")) {
+                WorkoutScreen(workoutState(f, t), f.rawMap, f.metaMap, { pauses++ }, {}, {}, {})
+            }
+        }
+        assertLayout("小窗口跟练", workoutTags, "short-area")
+        val ring = bounds("workout-ring")
+        assertEquals(ring.width, ring.height, 1f)
+        assertTrue(dp(ring.width) >= 80f)
+        for (tag in listOf("workout-count", "workout-phase-label", "workout-phase-seconds")) {
+            textLayout(tag).assertFullText()
+        }
+        assertSafetyNote("小窗口跟练")
+        rule.onNodeWithTag("workout-pause").performClick()
+        assertEquals(1, pauses)
+    }
+
+    @Test
+    fun restPreviewDistinguishesCachedPoseAndMissingPerSideFigure() {
+        val f = fixture()
+        setOrientation(false)
+        val tl = f.plan.timeline
+        val preview = tl.motion.first { it.kind == "preview" && it.note == "next-set" }
+        val old = f.plan.copy(timeline = tl.copy(motion = tl.motion.map {
+            if (it == preview) it.copy(kind = "pose", pose = "start") else it
+        }))
+        var plan by androidx.compose.runtime.mutableStateOf(old)
+        var elapsed by mutableDoubleStateOf(preview.start + 0.3)
+        safe {
+            Box(Modifier.size(320.dp, 420.dp).testTag("short-area")) {
+                WorkoutScreen(workoutState(f, elapsed).copy(plan = plan), f.rawMap, f.metaMap, {}, {}, {}, {})
+            }
+        }
+        rule.onNodeWithText("准备起姿").assertIsDisplayed()
+        rule.runOnIdle { plan = f.plan }
+        rule.onNodeWithText("提前动画示范").assertIsDisplayed()
+        rule.runOnIdle {
+            elapsed = tl.motion.first { it.kind == "preview" && it.note == "next-item" && it.itemIndex == 2 }.start + 0.3
+        }
+        rule.onNodeWithText("下一个动作").assertIsDisplayed()
+        rule.onNodeWithText("每侧 6 秒").assertIsDisplayed()
+        assertLayout("小窗口换项", workoutTags, "short-area")
+        textLayout("workout-next-detail").assertFullText()
+        assertSafetyNote("小窗口换项")
+        rule.runOnIdle {
+            elapsed = tl.events.first { it.state == "rest" && it.itemIndex == 1 && it.view.count == 3 }.time + 0.1
+        }
+        val countdown = textLayout("workout-count")
+        assertEquals("3", countdown.layoutInput.text.text)
+        countdown.assertFullText()
+    }
+
+    @Test
+    fun restCardShowsSideDoseAndFallsBackOnBrokenAnimation() {
+        val f = fixture()
+        setOrientation(false)
+        val t = f.plan.timeline.motion.first { it.kind == "preview" && it.itemIndex == 2 }.start + 0.3
+        val item = f.plan.course.allItems()[2]
+        val clip = checkNotNull(item.figure)
+        // 样例这项原本缺图。只为渲染测试提供占位资源，不改课程、处方或时间轴。
+        val meta = mapOf(clip to f.metaMap.getValue("plank").copy(exercises = listOf(item.exercise)))
+        var raw by androidx.compose.runtime.mutableStateOf(f.rawMap.getValue("plank"))
+        safe {
+            WorkoutScreen(workoutState(f, t), mapOf(clip to raw), meta, {}, {}, {}, {})
+        }
+        rule.waitUntil(5_000) {
+            rule.onNodeWithTag("workout-motion-lottie").fetchSemanticsNode()
+                .config[SemanticsProperties.StateDescription].startsWith("动图已载入")
+        }
+        val caption = textLayout("workout-preview-caption")
+        assertEquals("静态保持 · 示意一侧 · 每侧 6 秒", caption.layoutInput.text.text)
+        caption.assertFullText()
+        rule.runOnIdle { raw = """{"layers":"broken"}""" }
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag("workout-next-detail").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("workout-motion-lottie").assertDoesNotExist()
+        rule.onNodeWithText("每侧 6 秒 · 示意图未载入").assertIsDisplayed()
+        textLayout("workout-next-detail").assertFullText()
+    }
+
+    @Test
+    fun narrowRelaxTimerWrapsWithoutSplittingStopLabel() {
+        setOrientation(false)
+        var scale by mutableFloatStateOf(1.5f)
+        var stops = 0
+        safe {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                // 今天页两边各 18dp，放松面板再各留 16dp。
+                Box(Modifier.size(320.dp, 480.dp).padding(horizontal = 34.dp)) {
+                    RelaxTimerCard(RelaxTimerService.Timer(36, "吸气", false, false, 60)) { stops++ }
+                }
+            }
+        }
+        for (fontScale in listOf(1.5f, 2f)) {
+            rule.runOnIdle { scale = fontScale }
+            assertLayout("放松计时", listOf("relax-time", "relax-phase", "relax-stop"))
+            for (tag in listOf("relax-time", "relax-stop-label")) {
+                val text = textLayout(tag)
+                assertEquals("$tag 应整行显示", 1, text.lineCount)
+                text.assertFullText()
+            }
+            rule.onNodeWithTag("relax-stop").performClick()
+        }
+        assertEquals(2, stops)
     }
 
     // ---------- 动作示意动图：载入、在动 ----------

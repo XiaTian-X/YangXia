@@ -3,12 +3,19 @@ package com.yangxia.app.ui.screens
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -18,6 +25,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.ui.theme.TabularNumTextStyle
+import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -86,31 +95,151 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
     }
     AlertDialog(
         onDismissRequest = { open = false },
-        title = { Text(if (stopped) "已停止" else "${index+1} / ${positions.size}  ${position.title}") },
+        containerColor = YangXiaColors.Surface,
+        title = {
+            Text(
+                text = if (stopped) "已停止" else "${index + 1} / ${positions.size}  ${position.title}",
+                fontWeight = FontWeight.Bold,
+                color = YangXiaColors.Ink,
+            )
+        },
         text = {
             val view = LocalView.current
-            DisposableEffect(view,running) {
+            DisposableEffect(view, running) {
                 val old = view.keepScreenOn
                 if (running) view.keepScreenOn = true
                 onDispose { view.keepScreenOn = old }
             }
-            if (stopped) Text("当天状态或档案已变化，请返回重新核对。")
+            if (stopped) Text("当天状态或档案已变化，请返回重新核对。", color = YangXiaColors.Ink)
             else if (!check.ready) {
                 Column(Modifier.verticalScroll(rememberScrollState())) { SeniorFields(check) }
             } else key(index) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("不适就停。回到安全姿势再操作手机。不会自动打卡。")
-                    if (index == 0) sequence.notes.forEach { Text(it) }
-                    Text(step.text, fontWeight = FontWeight.Bold)
-                    step.sideLabel?.let { Text(it) }
-                    Text(step.breathing)
-                    if (duration == null) Text("按原文自行掌握，做完再继续。")
-                    else {
-                        val phase = step.phase((elapsed / 1000).toInt())
-                        if (phase.isNotEmpty()) Text("单声吸气，双声呼气。")
-                        Text(if (finished) "到时间了，慢慢回位" else "${duration - elapsed / 1000} 秒  ${if (running) phase else ""}", fontSize = 24.sp)
+                    Text(
+                        text = "不适就停。回到安全姿势再操作手机。不会自动打卡。",
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = YangXiaColors.WarnInk,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(YangXiaColors.WarnSoft)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    if (index == 0) {
+                        sequence.notes.forEach {
+                            Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+                        }
                     }
-                    Text(sequence.source, style = MaterialTheme.typography.bodySmall)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(YangXiaColors.Ground)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        step.sideLabel?.let {
+                            Text(
+                                text = it,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YangXiaColors.AccentStrong,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(YangXiaColors.AccentSoft)
+                                    .padding(horizontal = 9.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(step.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp, color = YangXiaColors.Ink)
+                        Text(step.breathing, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+                    }
+                    if (duration == null) {
+                        Text(
+                            text = "按原文自行掌握，做完再继续。",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = YangXiaColors.Ink,
+                        )
+                    } else {
+                        val phase = step.phase((elapsed / 1000).toInt())
+                        val leftSec = (duration - elapsed / 1000).coerceAtLeast(0)
+                        val progress = if (duration > 0) (1f - elapsed.toFloat() / (duration * 1000f)).coerceIn(0f, 1f) else 0f
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (finished) YangXiaColors.AccentSoft else YangXiaColors.Surface)
+                                .border(1.dp, if (finished) YangXiaColors.Accent else YangXiaColors.Line, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (finished) {
+                                Text("到时间了，慢慢回位", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.AccentStrong)
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "$leftSec",
+                                            fontSize = 32.sp,
+                                            lineHeight = 34.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = YangXiaColors.Ink,
+                                            style = TabularNumTextStyle,
+                                        )
+                                        Text(
+                                            text = "秒 / 共 $duration 秒",
+                                            fontSize = 13.sp,
+                                            color = YangXiaColors.Ink2,
+                                            style = TabularNumTextStyle,
+                                            modifier = Modifier.padding(bottom = 3.dp),
+                                        )
+                                    }
+                                    if (running && phase.isNotEmpty()) {
+                                        val isIn = phase.contains("吸")
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (isIn) YangXiaColors.InhaleSoft else YangXiaColors.ExhaleSoft)
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (isIn) YangXiaColors.Inhale else YangXiaColors.Exhale))
+                                            Text(
+                                                text = phase,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isIn) YangXiaColors.InhaleInk else YangXiaColors.ExhaleInk,
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(YangXiaColors.Surface2),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(progress)
+                                            .fillMaxHeight()
+                                            .background(YangXiaColors.Accent),
+                                    )
+                                }
+                                if (phase.isNotEmpty()) {
+                                    Text("单声吸气，双声呼气。", fontSize = 12.sp, color = YangXiaColors.Ink2)
+                                }
+                            }
+                        }
+                    }
+                    Text(sequence.source, style = MaterialTheme.typography.bodySmall, color = YangXiaColors.Muted)
                 }
             }
         },

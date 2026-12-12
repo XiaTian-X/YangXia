@@ -1,7 +1,7 @@
 // 跟练页每一刻显示什么（live/view.ts 的纯函数）：按次、计时、休息、准备几种状态，接下来、分段进度。
 import { buildTimeline, validateCourse, type Course } from "@yangxia/course-core";
 import { describe, expect, it } from "vitest";
-import { breathOf, liveFrame, parseStage, segTitle, unitsOf } from "../src/live/view.ts";
+import { breathOf, liveFrame, parseStage, restPreviewLabel, segTitle, unitsOf } from "../src/live/view.ts";
 
 const COURSE = {
   schema: "yangxia.course/1", id: "c_liveview01", name: "跟练页", age: "a18",
@@ -57,9 +57,23 @@ describe("跟练页显示", () => {
     expect(f.small).toBe("秒，共 30 秒");
     expect(f.ring).toBeCloseTo(29.6 / 30);
     expect(f.nextItem).toMatchObject({ name: "徒手深蹲", set: "第 2 / 2 组" });
+    expect(restPreviewLabel(f)).toBe("下一组");
     expect(f.segs.find((s) => s.id === "ex-0-rest-1")?.seconds).toBe(30);
     const j = at((k) => tl.events[k].phaseGroup === "ex-0-rest-1" && tl.events[k].display === "10s");
     expect(liveFrame(course, tl, j, tl.events[j].time + 0.5).big).toBe("10");
+  });
+
+  it("休息预告写明每侧次数和两个停顿，保留半秒并按动作起始相位排序", () => {
+    for (const start of ["up", "down"] as const) {
+      const c = structuredClone(course);
+      const item = c.blocks[0].items[0];
+      item.perSide = true;
+      item.tempo = { start, up: 1.5, top: 1, down: 2.5, bottom: 0.5 };
+      const t = buildTimeline(c);
+      const i = t.events.findIndex(e => e.state === "rest");
+      const detail = liveFrame(c, t, i, t.events[i].time).nextItem?.detail;
+      expect(detail).toBe(start === "up" ? "每侧 5 次 · 起 1.5 秒、停 1 秒、下 2.5 秒、停 0.5 秒" : "每侧 5 次 · 下 2.5 秒、停 0.5 秒、起 1.5 秒、停 1 秒");
+    }
   });
 
   it("休息末尾的 3、2、1：大字是倒数，上面写准备第几组", () => {
@@ -149,6 +163,9 @@ describe("跟练页显示：领呼、每侧、循环、休息末尾、计时做�
   });
 
   it("换项休末尾的准备：标题已经是下一个动作", () => {
+    const preview = frameAt(find((e) => e.phaseGroup === "ex-0-rest-1" && e.state === "rest"));
+    expect(restPreviewLabel(preview)).toBe("下一个动作");
+    expect(preview.nextItem).toMatchObject({ name: "侧撑", detail: "每侧 5 秒" });
     const i = find((e) => e.phaseGroup === "ex-0-rest-1" && e.state === "prep");
     const f = frameAt(i);
     expect(f.title).toBe("侧撑");

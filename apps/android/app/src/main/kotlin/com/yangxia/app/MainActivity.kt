@@ -194,9 +194,10 @@ class MainActivity : ComponentActivity() {
 
                         AppScreen.SUMMARY -> {
                             val c = workoutState.course
-                            if (c != null) {
+                            val draft = vm.summaryFor(workoutState)
+                            if (c != null && draft != null) {
                                 val current = day.view?.takeIf { view ->
-                                    view.profileId == workoutState.profileId && courses.any { row ->
+                                    view.profileId == workoutState.profileId && view.cache.owner == workoutState.originalOwner && courses.any { row ->
                                         row.profileId == workoutState.profileId && row.status == "active" &&
                                             row.courseRecordId == workoutState.courseRecordId &&
                                             row.snapshotHash == workoutState.courseSnapshotHash &&
@@ -204,6 +205,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 SummaryScreen(
+                                    draft = draft,
+                                    error = error,
                                     profileCode = workoutState.profileCode,
                                     course = c,
                                     initialSetsDone = summarySets,
@@ -214,22 +217,21 @@ class MainActivity : ComponentActivity() {
                                     gripPrompt = gripPrompt,
                                     onAdvanceGrip = vm::advanceGrip,
                                     onCloseGrip = vm::closeGrip,
-                                    onSymptom = vm::recordSymptom,
+                                    onSymptom = { vm.recordSymptom(draft, it) },
                                     busy = busy,
                                     elapsedSec = workoutState.plan?.timeline?.let { com.yangxia.app.player.LiveViewMath.playedSeconds(it, workoutState.playedEventIndices) } ?: 0.0,
                                     revertible = revertibleItems,
-                                    onSubmit = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem) },
-                                    onDiscard = {
-                                        WorkoutPlaybackBus.resetToIdle()
-                                        vm.backToToday()
-                                    },
+                                    onSubmit = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, draft = draft) },
+                                    onDiscard = { vm.discardSummary(draft) },
                                     nextPartMinutes = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
                                     endedEarly = workoutState.plan?.timeline?.let { workoutState.early || workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
                                     nextPartAsks = androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
-                                    onSubmitAndContinue = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true) },
+                                    onSubmitAndContinue = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
                                 )
                             } else {
-                                vm.backToToday()
+                                LaunchedEffect(workoutState.startEventId) {
+                                    if (vm.screen.value == AppScreen.SUMMARY && vm.summaryFor(vm.workoutState.value) == null) vm.backToToday()
+                                }
                             }
                         }
 

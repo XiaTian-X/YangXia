@@ -26,7 +26,9 @@ const course = (items: CourseItem[], extra: Partial<Course> = {}): Course => ({
   schema: "yangxia.course/1", id: "c_motiontest", name: "测试", age: "a18",
   source: { product: "18-39岁-居家版", week: 1, plan: "yangxia.plans/1" }, blocks: [{ kind: "sets", items }], ...extra });
 const NO_PREP = { settings: { preCountdown: false } };
-const kinds = (ss: MotionSpan[]) => ss.map((s) => (s.kind === "phase" ? s.phase : s.kind === "pose" ? `${s.pose}:${s.note}` : `timed:${s.note}`));
+const kinds = (ss: MotionSpan[]) => ss.map((s) => (
+  s.kind === "phase" ? s.phase : s.kind === "pose" ? `${s.pose}:${s.note}` : s.kind === "preview" ? `preview:${s.note}` : `timed:${s.note}`
+));
 
 function expectContinuous(spans: MotionSpan[], total: number) {
   expect(spans[0].start).toBe(0);
@@ -38,11 +40,11 @@ function expectContinuous(spans: MotionSpan[], total: number) {
 }
 
 describe("时间轴 motion：每一秒都有归属", () => {
-  it("按次动作：准备、相位、每组最后的等待、组间休息、结尾", () => {
+  it("按次动作：准备、相位、每组最后的等待、组间休息预览与倒数起姿、结尾", () => {
     const tl = buildTimeline(course([reps({ reps: 1 })]));
     expectContinuous(tl.motion, tl.totalDuration);
     expect(kinds(tl.motion)).toEqual([
-      "start:ready", "down", "up", "last:doing", "start:next-set", "down", "up", "last:doing", "last:done",
+      "start:ready", "down", "up", "last:doing", "preview:next-set", "start:next-set", "down", "up", "last:doing", "last:done",
     ]);
   });
   it("同一相位的多拍合并成一段，时长等于节奏", () => {
@@ -70,15 +72,38 @@ describe("时间轴 motion：每一秒都有归属", () => {
     expect(tl.motion[i + 1]).toMatchObject({ kind: "pose", pose: "last", note: "doing" });
     expect(tl.motion[i + 1].end - tl.motion[i + 1].start).toBeCloseTo(1.85, 9);
   });
-  it("换动作的休息归到下一个动作，写\"下一个\"", () => {
+  it("换动作的休息归到下一个动作，前段动画预览、末 3 秒倒数回起始姿势", () => {
     const tl = buildTimeline(course([reps({ sets: 1, reps: 1 }), timed()]), NO_PREP);
-    expect(tl.motion.find((s) => s.note === "next-item")).toMatchObject({ itemIndex: 1, pose: "start" });
+    const nexts = tl.motion.filter((s) => s.note === "next-item");
+    expect(nexts).toHaveLength(2);
+    expect(nexts[0]).toMatchObject({ itemIndex: 1, kind: "preview" });
+    expect(nexts[1]).toMatchObject({ itemIndex: 1, kind: "pose", pose: "start" });
+  });
+  it("培训期讲解：讲解段按节奏循环预览，无呼吸练习时开头补齐 0..0.08 起始姿势", () => {
+    const c = course([reps({ sets: 1, reps: 1, cues: { how: "慢慢下蹲再站起", points: "膝盖朝脚尖", errors: "弓背", force: "大腿前侧", breath: "下吸起呼" } })], {
+      coaching: { training: true, explain: { charsPerSecond: 4 } },
+    });
+    const tl = buildTimeline(c);
+    expectContinuous(tl.motion, tl.totalDuration);
+    expect(tl.motion[0]).toMatchObject({ kind: "pose", pose: "start", start: 0, end: 0.08, note: "ready" });
+    const exSpan = tl.motion.find((s) => s.note === "explain")!;
+    expect(exSpan).toMatchObject({ kind: "preview", itemIndex: 0 });
+    expect(motionAt(tl, c, clips, exSpan.start)!.frame).toBeCloseTo(6, 6);
+    expect(motionAt(tl, c, clips, exSpan.start + 1.0)!.frame).toBeCloseTo(18, 6);
+    expect(motionAt(tl, c, clips, exSpan.start + 2.5)!.frame).toBeCloseTo(41, 6);
+    // 走完一个 3 秒周期（down 2s + up 1s）循环回起点
+    expect(motionAt(tl, c, clips, exSpan.start + 3.0)!.frame).toBeCloseTo(6, 6);
   });
   it("循环：每个动作的 itemIndex 和动作表一致", () => {
     const c = course([], { blocks: [{ kind: "circuit", rounds: 2, restBetweenRounds: 5, items: [reps({ sets: undefined, reps: 1, rest: 0 }), timed({ sets: undefined, rest: 0 })] }] });
     const tl = buildTimeline(c);
     expectContinuous(tl.motion, tl.totalDuration);
     expect(new Set(tl.motion.map((s) => s.itemIndex))).toEqual(new Set([0, 1]));
+  });
+  it("左右交替多组动作：每组收尾拍无空洞，全程连续", () => {
+    const alt = reps({ mode: "alternating", sets: 2, reps: 1, rest: 10, alternate: { first: "rightLeg" } });
+    const tl = buildTimeline(course([alt]));
+    expectContinuous(tl.motion, tl.totalDuration);
   });
   it("样例课程：不管有没有 figure，事件都不变", () => {
     const c = okCourse("ok-a13-bw-w1-a.json");
@@ -127,12 +152,15 @@ describe("motionAt：定到第几帧", () => {
     expect(tl.motion.some(isPhase("bottom"))).toBe(false);
     expect(motionAt(tl, c, clips, span(tl, isPhase("up")).start)!.frame).toBe(35);
   });
-  it("准备、休息显示起始姿势；每组结束停在这一次的终点", () => {
+  it("准备与休息末倒数显示起始姿势，休息前段循环预览，每组结束停在终点", () => {
     const c = course([reps({ reps: 1 })]);
     const tl = buildTimeline(c);
     const at = (s: MotionSpan) => motionAt(tl, c, clips, s.start + 0.01)!;
     expect(at(span(tl, (s) => s.note === "ready"))).toMatchObject({ frame: 6, note: "ready" });
-    expect(at(span(tl, (s) => s.note === "next-set"))).toMatchObject({ frame: 6, note: "next-set" });
+    const restPreview = span(tl, (s) => s.note === "next-set" && s.kind === "preview");
+    expect(motionAt(tl, c, clips, restPreview.start + 1.0)!).toMatchObject({ frame: 18, note: "next-set" });
+    const restCountdown = span(tl, (s) => s.note === "next-set" && s.kind === "pose");
+    expect(at(restCountdown)).toMatchObject({ frame: 6, note: "next-set" });
     expect(at(span(tl, (s) => s.kind === "pose" && s.pose === "last"))).toMatchObject({ frame: 47, note: "doing" });
   });
   it("从发力开始的动作：起始姿势在发力起点，结束在下放终点", () => {
@@ -158,6 +186,29 @@ describe("motionAt：定到第几帧", () => {
     const c = course([reps({ sets: 1, reps: 1, perSide: true })]);
     const tl = buildTimeline(c, NO_PREP);
     expect(motionAt(tl, c, clips, span(tl, isPhase("down")).start)!.perSide).toBe(true);
+  });
+  it("循环时长无效时不能靠撑住帧通过检查，休息预览和正式计时都回退文字", () => {
+    const c = course([reps({ sets: 1 }), timed()]);
+    const tl = buildTimeline(c);
+    const preview = span(tl, (s) => s.kind === "preview");
+    const action = span(tl, (s) => s.kind === "timed");
+    for (const dur of [0, -1, Infinity, NaN]) {
+      const broken = { plank: { ...HOLD, loop: true, dur } };
+      expect(courseClips(c, broken)).toEqual([]);
+      expect(motionAt(tl, c, broken, preview.start + 0.5)).toBeNull();
+      expect(motionAt(tl, c, broken, action.start + 0.5)).toBeNull();
+    }
+  });
+  it("相位缺帧或损坏时不渲染，数字仍按同一条时间轴走", () => {
+    const c = course([reps()]);
+    const tl = buildTimeline(c);
+    const preview = span(tl, (s) => s.kind === "preview");
+    for (const phases of [{ up: [1] }, { down: [] }, { top: [0, NaN] }, { bottom: [1, 2, 3] }]) {
+      const broken = { squat: { ...CLIP, phases: { ...CLIP.phases, ...phases } as MotionClip["phases"] } };
+      expect(motionAt(tl, c, broken, 0)).toBeNull();
+      expect(motionAt(tl, c, broken, preview.start + 0.5)).toBeNull();
+      expect(motionAt(tl, c, clips, preview.start + 0.5)).not.toBeNull();
+    }
   });
   it("不显示的情况", () => {
     const check = (c: Course, cl: Record<string, MotionClip> = clips) => motionAt(buildTimeline(c), c, cl, 0.5);

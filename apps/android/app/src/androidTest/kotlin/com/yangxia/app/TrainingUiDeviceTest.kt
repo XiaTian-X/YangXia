@@ -8,17 +8,22 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.hasAnyAncestor
@@ -32,10 +37,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.day.*
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.service.WorkoutPhaseStatus
@@ -44,6 +53,7 @@ import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.YangXiaDatabase
 import com.yangxia.app.ui.screens.TodayScreen
+import com.yangxia.app.ui.screens.WORKOUT_SAFETY_TEXT
 import com.yangxia.app.ui.screens.WorkoutScreen
 import com.yangxia.app.ui.theme.YangXiaTheme
 import kotlinx.coroutines.runBlocking
@@ -65,7 +75,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 阶段 9（9e、9f）真机核对（K60）：培训期的呼吸练习、讲解两屏（竖屏、横屏）都在屏幕里、互不重叠；
+ * 阶段 9（9e、9f）真机核对：培训期的呼吸练习、讲解两屏（竖屏、横屏、短窗口）都在屏幕里、互不重叠；
  * 讲解照进度一项项走、能点别的项先看再回来；只显示时时间照留；今天页一天拆成几部分按顺序解锁；
  * Room 1 → 2 → 3 → 4 迁移不丢没传上的练习记录；本机的中文语音真能念讲解。位置打到 logcat（标签 TrainingUi）。
  */
@@ -124,7 +134,6 @@ class TrainingUiDeviceTest {
         rule.setContent { YangXiaTheme { Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("safe-area")) { content() } } }
     }
 
-    private fun rootRect(): Rect = rule.onNodeWithTag("safe-area").fetchSemanticsNode().boundsInRoot
     private fun dp(px: Float) = px / appContext.resources.displayMetrics.density
     private fun describe(name: String, r: Rect) = "$name=[${dp(r.left).toInt()},${dp(r.top).toInt()} ${dp(r.width).toInt()}×${dp(r.height).toInt()}dp]"
 
@@ -135,9 +144,17 @@ class TrainingUiDeviceTest {
         java.io.File(dir, "$name.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun assertLayout(screen: String, tags: List<String>) {
+    private fun assertTextFits(text: String) {
+        val node = rule.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        layouts.single().assertFullText()
+    }
+
+    private fun assertLayout(screen: String, tags: List<String>, window: String = "safe-area") {
         shot(screen)
-        val root = rootRect()
+        val root = bounds(window)
+        assertTextFits(WORKOUT_SAFETY_TEXT)
         val rects = tags.associateWith { bounds(it) }
         Log.i("TrainingUi", "$screen ${android.os.Build.MODEL} ${describe("安全区", root)}；" + rects.entries.joinToString("；") { describe(it.key, it.value) })
         for ((tag, r) in rects) {
@@ -205,12 +222,18 @@ class TrainingUiDeviceTest {
         val f = fixture()
         setOrientation(landscape = true)
         val t = eventTime(f, "breathing") + 1.0
-        safe { WorkoutScreen(state(f, t, narration = true), emptyMap(), emptyMap(), {}, {}, {}, {}) }
+        var finishes = 0
+        safe { WorkoutScreen(state(f, t, narration = true), emptyMap(), emptyMap(), {}, {}, {}, { finishes++ }) }
         rule.waitForIdle()
         assertLayout("呼吸练习横屏", listOf("workout-segments", "breath-ring", "breath-count", "breath-text", "workout-next-card") + controls)
         assertTrue("横屏：环在原文左边", bounds("breath-ring").right <= bounds("breath-text").left)
         assertTrue("横屏：暂停在原文右边", bounds("workout-pause").left >= bounds("breath-text").right)
         rule.onNodeWithText("正在念这段话").assertExists()
+        rule.onNodeWithTag("workout-end").performClick()
+        assertEquals(0, finishes)
+        assertTextFits("确认结束")
+        rule.onNodeWithTag("workout-end").performClick()
+        assertEquals(1, finishes)
     }
 
     // ---------- 讲解 ----------
@@ -255,6 +278,77 @@ class TrainingUiDeviceTest {
         assertTrue("横屏：动作示意在要领卡左边", bounds("workout-motion").right <= bounds("explain-content").left)
         assertTrue("横屏：暂停在要领卡右边", bounds("workout-pause").left >= bounds("explain-content").right)
         rule.onNodeWithText("正在念要领").assertExists()
+    }
+
+    @Test
+    fun landscapeAtLargeFontKeepsControlsAndTrainingVisible() {
+        val f = fixture()
+        setOrientation(landscape = true)
+        var t by mutableStateOf(eventTime(f, "breathing") + 0.2)
+        safe {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                Box(Modifier.size(640.dp, 320.dp).testTag("large-window")) {
+                    WorkoutScreen(state(f, t, narration = false), emptyMap(), emptyMap(), {}, {}, {}, {})
+                }
+            }
+        }
+        val buttons = controls + listOf("workout-left", "workout-end")
+        assertLayout("大字横屏呼吸练习", listOf("workout-segments", "breath-ring", "breath-count", "breath-text") + buttons, "large-window")
+        val ring = bounds("breath-ring")
+        assertEquals(ring.width, ring.height, 1f)
+        val b = checkNotNull(f.plan.course.coaching?.breathing)
+        listOf("吸气", "秒", "第 1 / ${b.count} 次", "上一段", "暂停", "下一段", "结束").forEach(::assertTextFits)
+        rule.onNodeWithText(b.text).performScrollTo().assertIsDisplayed()
+        t = eventTime(f, "explain") + 0.2
+        assertLayout("大字横屏讲解", listOf("workout-motion", "explain-tabs", "explain-content", "explain-timer") + buttons, "large-window")
+        assertTextFits("本机没有中文语音：只显示，时间照留")
+        rule.onNodeWithTag("explain-tab-3").performClick()
+        assertEquals("讲解 错误", stateDesc("explain-content"))
+        rule.onNodeWithTag("workout-end").performClick()
+        assertTextFits("确认结束")
+    }
+
+    @Test
+    fun shortWindowKeepsBreathingAndExplanationReadable() {
+        val f = fixture()
+        setOrientation(landscape = false)
+        // 只加长样例的讲解正文，核对切标签与更新倒计时时的滚动位置。
+        val course = f.plan.course.copy(blocks = f.plan.course.blocks.map { block ->
+            block.copy(items = block.items.map { item ->
+                item.copy(cues = item.cues?.let { it.copy(points = it.points.repeat(16), errors = it.errors.repeat(16)) })
+            })
+        })
+        val clips = json.parseToJsonElement(testAssets.open("data/motions.json").bufferedReader().use { it.readText() })
+            .jsonObject.getValue("clips").jsonObject
+        val id = checkNotNull(course.allItems().first().figure)
+        val clip = clips.getValue(id).jsonObject
+        val raw = mapOf(id to clip.getValue("lottie").toString())
+        val meta = mapOf(id to json.decodeFromJsonElement(MotionClipMetaDto.serializer(), clip))
+        var t by mutableStateOf(eventTime(f, "breathing") + 0.2)
+        safe {
+            Box(Modifier.size(320.dp, 420.dp).testTag("short-window")) {
+                WorkoutScreen(state(f, t, narration = false).copy(course = course), raw, meta, {}, {}, {}, {})
+            }
+        }
+        assertLayout("短窗口呼吸练习", breathTags - "workout-next-card" + "breath-posture", "short-window")
+        val ring = bounds("breath-ring")
+        assertEquals(ring.width, ring.height, 1f)
+        rule.onNodeWithText(course.coaching!!.breathing!!.text).performScrollTo().assertIsDisplayed()
+        t = eventTime(f, "explain") + 0.1
+        rule.waitUntil(8_000) { stateDesc("workout-motion-lottie")?.startsWith("动图已载入 $id ") == true }
+        assertLayout("短窗口讲解", explainTags - "workout-next-card", "short-window")
+        rule.onNodeWithText("动作示范 · 循环演示").assertIsDisplayed()
+        rule.onNodeWithText("本机没有中文语音：只显示，时间照留").assertIsDisplayed()
+        fun scrollY() = rule.onNodeWithTag("explain-content", useUnmergedTree = true)
+            .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        rule.onNodeWithTag("explain-tab-3").performClick()
+        rule.onNodeWithTag("explain-back", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val scrolled = scrollY()
+        assertTrue(scrolled > 0f)
+        t += 0.1
+        assertEquals(scrolled, scrollY(), 1f)
+        rule.onNodeWithTag("explain-tab-2").performClick()
+        assertEquals(0f, scrollY(), 1f)
     }
 
     // ---------- 今天页：一天拆成几部分 ----------

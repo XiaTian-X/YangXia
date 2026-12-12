@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.first
 
 /** 散步到点只提醒，不生成练习或打卡。系统可能在息屏后暂停持有唤醒锁的前台服务。 */
 class RelaxTimerService : Service() {
-    data class Timer(val left: Int, val phase: String, val walking: Boolean, val exactEnd: Boolean)
+    data class Timer(val left: Int, val phase: String, val walking: Boolean, val exactEnd: Boolean, val total: Int = left)
     companion object {
         private const val CHANNEL = "relax_timer"
         private const val ID = 481
@@ -177,13 +177,13 @@ class RelaxTimerService : Service() {
                     val phase = if (walking) "" else if (elapsed % (inhale + exhale) < inhale) "吸气" else "呼气"
                     if (phase != lastPhase) tone?.startTone(if (phase == "吸气") ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_BEEP2, 140)
                     lastPhase = phase
-                    active.value = Timer(seconds - elapsed, phase, walking, exact)
+                    active.value = Timer(seconds - elapsed, phase, walking, exact, total = seconds)
                     withTimeoutOrNull(125) { session.tick.receive() }
                 }
                 // 息屏时观察流可能也被暂停。按档案时区和当前身份再读一次。
                 val latest = allowedDay(profile, date, item) ?: return@launch
                 if (current !== session || latest.identity != initial.identity) return@launch
-                active.value = Timer(0, "到时间了", walking, exact)
+                active.value = Timer(0, "到时间了", walking, exact, total = seconds)
                 tone?.startTone(ToneGenerator.TONE_PROP_ACK, 450)
                 @Suppress("DEPRECATION")
                 getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
