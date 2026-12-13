@@ -186,7 +186,7 @@
 
 ## 开始
 
-把独立的 `YangXia-templates` 仓库放在 `templates/`，或用 `YANGXIA_TEMPLATES` 指定位置。只看计划时，直接阅读模板仓库的 README 和 `dist/`，移动成品时带上 `img/`。
+把独立的 [YangXia-templates](https://github.com/XiaTian-X/YangXia-templates) 仓库克隆到 `templates/`，或用 `YANGXIA_TEMPLATES` 指定位置。只看计划时，直接阅读模板仓库的 README 和 `dist/`，移动成品时带上 `img/`。
 
 在主仓根目录准备环境。开发者首次克隆后运行 `npm run setup` 启用两仓提交检查。
 
@@ -266,11 +266,12 @@ npm run profile -- consent profiles/<代号> 健康信息 --by 本人 --age a18 
 
 ### 测试
 
-首次运行浏览器测试前安装 Chromium。要核对缺少模板仓库时的行为，可临时将 `YANGXIA_TEMPLATES` 指向不存在的目录，再跑单测和网页测试。
+在 Git 克隆中运行测试，课程包校验需要 Git 索引。首次运行单测或修改播放器后，先用 `npm run build:player` 生成跨端测试所需的播放器。首次运行浏览器测试前安装 Chromium。要核对缺少模板仓库时的行为，可临时将 `YANGXIA_TEMPLATES` 指向不存在的目录，再跑单测和网页测试。
 
 ```bash
 npx playwright install chromium
 npm run typecheck
+npm run build:player
 npm test
 npm run e2e
 npm run e2e:web

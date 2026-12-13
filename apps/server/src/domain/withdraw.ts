@@ -237,4 +237,3 @@ export function applyWithdrawals(db: DatabaseSync, ledgerPath: string, now = new
   }
   return removed;
 }
-
