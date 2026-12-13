@@ -33,7 +33,7 @@
 | AGENTS.md | f58dbc5d7a7399a847e10588a71e1503d7876bbcab2adef7841fe8d877296727 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | CHANGELOG.md | 911709c79af1b6918f0858cf1feef0334fb72d185ff5af852f504596dd1f4b78 | 所选协议范围 |
 | CLAUDE.md | 336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49 | 所选协议范围 |
-| README.md | d103be3bb19ce24c401f9d4d1473747efe4a81e828c07464d6c5fd813323ac19 | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名 夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
+| README.md | f1874a841d94a2c3f05058b029623935e6bf8ba57e8a04a1bffc3675f4127c8c | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名 夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
 | apps/android/app/build.gradle.kts | 0a1528fa4a958dc970344bf41631fd8f1aca4d7ba5c818afc84c88cea77591dd | 所选协议范围 |
 | apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/2.json | 4b3dcbf34d945e5fc9f9afbd615af63b665bfc0fb7aeb5faec2567e803c2cda4 | 所选协议范围 |
 | apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/3.json | d9a3b6a7956052dc33e3aab69df5370846f59c40f66001bcfc99c549c3200015 | 所选协议范围 |
