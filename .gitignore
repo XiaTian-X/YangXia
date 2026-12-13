@@ -9,6 +9,7 @@ Thumbs.db
 *~
 
 # 临时、缓存
+/.yunxia/
 __pycache__/
 *.pyc
 .pytest_cache/

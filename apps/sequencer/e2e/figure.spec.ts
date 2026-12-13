@@ -182,6 +182,7 @@ test("动作示意：显示、不显示、动起来，不访问外部地址", as
 
   // 第三方授权（含数字字体）能打开
   await openMore(page, "notices");
+  await expect(page.locator("[data-notices] pre")).toHaveText(/Preact [^\n]*2015-present Jason Miller/);
   await expect(page.locator("[data-notices] pre")).toContainText("Mozilla Public License");
   await expect(page.locator("[data-notices] pre")).toContainText("SIL Open Font License");
 

@@ -2,6 +2,9 @@
 
 本页面把下面的组件打包在一起，离线运行，不联网。这些组件都没有修改。
 
+界面
+- Preact 10.29.8：MIT，Copyright (c) 2015-present Jason Miller
+
 动作示意动画引擎
 - dotLottie Web 0.82.1（@lottiefiles/dotlottie-web）：MIT，Copyright (c) 2023 LottieFiles.com
 - dotLottie 运行时（dotlottie-rs，打包在 wasm 里）：MIT，Copyright (c) 2024 LottieFiles.com
