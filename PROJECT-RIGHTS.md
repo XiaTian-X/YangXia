@@ -30,10 +30,10 @@
 | 文件 | 内容 SHA-256 | 范围 |
 |---|---|---|
 | .gitignore | 1a2a0163ef07b78df0a2d8a8a04afb772fc6eb0f25671109cabe9b15611d144d | 所选协议范围 |
-| AGENTS.md | b66430986c845b91ed819c55dcffb1a884680944874fa551b34cf5fad5e65ea3 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
-| CHANGELOG.md | ae96bd0d8d793e3f215c97551b7d9e17108cecaf0a551e0b0fa1d233ed876e36 | 所选协议范围 |
+| AGENTS.md | f58dbc5d7a7399a847e10588a71e1503d7876bbcab2adef7841fe8d877296727 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
+| CHANGELOG.md | 911709c79af1b6918f0858cf1feef0334fb72d185ff5af852f504596dd1f4b78 | 所选协议范围 |
 | CLAUDE.md | 336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49 | 所选协议范围 |
-| README.md | a9d11fdbe9701a8cca8cc2d35eda8302307e6e12dea7775efe1f70c9f4aa4f63 | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
+| README.md | d103be3bb19ce24c401f9d4d1473747efe4a81e828c07464d6c5fd813323ac19 | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名 夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
 | apps/android/app/build.gradle.kts | 0a1528fa4a958dc970344bf41631fd8f1aca4d7ba5c818afc84c88cea77591dd | 所选协议范围 |
 | apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/2.json | 4b3dcbf34d945e5fc9f9afbd615af63b665bfc0fb7aeb5faec2567e803c2cda4 | 所选协议范围 |
 | apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/3.json | d9a3b6a7956052dc33e3aab69df5370846f59c40f66001bcfc99c549c3200015 | 所选协议范围 |
@@ -437,7 +437,7 @@
 | docs/安全与适配 S1 细化方案（有记录的确认、撤回和删除）.md | 61cbb8d79fa63dc6fb38cb5c76450824ee6e0be2539499bd8ea384eb7b9e9c4b | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/安全与适配方案（风险告知、当天状态、库外动作）.md | ae36711e71eae8575b3ec0eb932502bcfe7eaf89aae24c5ce9b6e33e4c7e7a3f | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/数据约定.md | f2c95bd1361b8c36b72dd9b3e0a033f4e055041d05a91ebf6e4b48bedec90cd5 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
-| docs/第三方授权.md | e0b0bdc9e5301c321542a9714b1831cc01affc1fe72631332add56e0cae01023 | 保留原许可 |
+| docs/第三方授权.md | f90f9998651aab990b80ed1486a91b964345f190853f78179e7c59e23b3dc79c | 保留原许可 |
 | docs/编排器功能清单.md | 732c2ebb73c2ed9c934e1e0018ef6bcd281da458f0ea59873f8c7faff7749633 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/自托管版修复方案（第一轮审查）.md | efed9452137f33178787edc0b479307c6b91b40eacc0c156d5cae73d742807f4 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/自托管版架构与分阶段实施方案.md | 60e238fcfbdb94f7cda2707c67720e6febb9f8f31226c8d5ee2f37942c360bad | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
