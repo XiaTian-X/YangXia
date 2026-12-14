@@ -13,7 +13,7 @@
 - 交付范围：养夏 GitHub 仓库中的源码、文档、样例和随仓素材。仅及许可人有权授权的原创部分。官方资料、其他权利人的内容、第三方组件及品牌标识保留原有权利和条件。维护文件的补充范围见 README.md。
 - 接收者：公开仓库的接收者
 
-采用日期：2026-12-13
+采用日期：2026-12-14
 
 - 版本策略：明示跟随后续版本
 - 基准版：`yunxia-license` / `2026.12.12`，正文 SHA-256 `c58c3cd1ae0ab10ee31dc8df7ca03c772d738b65a4d17c69ef84f5e4357be6c7`，[首次正式交付](https://github.com/XiaTian-X/YunXia-Agreements/releases/tag/yunxia-license/v2026.12.12)为北京时间 2026.12.12。
@@ -30,7 +30,7 @@
 | 文件 | 内容 SHA-256 | 范围 |
 |---|---|---|
 | .gitignore | 1a2a0163ef07b78df0a2d8a8a04afb772fc6eb0f25671109cabe9b15611d144d | 所选协议范围 |
-| AGENTS.md | f58dbc5d7a7399a847e10588a71e1503d7876bbcab2adef7841fe8d877296727 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
+| AGENTS.md | 45b28ae77855b6974653a51e1ad063ab38f2df330b17b147eb0d33def37a0cc9 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | CHANGELOG.md | 911709c79af1b6918f0858cf1feef0334fb72d185ff5af852f504596dd1f4b78 | 所选协议范围 |
 | CLAUDE.md | 336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49 | 所选协议范围 |
 | README.md | f1874a841d94a2c3f05058b029623935e6bf8ba57e8a04a1bffc3675f4127c8c | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名 夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
