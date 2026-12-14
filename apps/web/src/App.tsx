@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { finishLogout, pendingLogout, rememberLogout, returnToLogin, takeLoginNotice } from "./lib/logout.ts";
-import { controlsIdentity, relationship, suspendedHint } from "./lib/identity.ts";
+import { useScheduleTask } from "./components/ScheduleTask.tsx";
+import { controlsIdentity, healthPaused, relationship, suspendedHint } from "./lib/identity.ts";
 import { ApiError, abandonPage, apiRequest, bindSession, notifyOtherTabs, onIdentityChange } from "./lib/api.ts";
+import { HistoryPanel } from "./pages/HistoryPanel.tsx";
 import { AdminOpsPage } from "./pages/AdminOpsPage.tsx";
 import { AgentChatPage } from "./pages/AgentChatPage.tsx";
 import { AssessReviewPage } from "./pages/AssessReviewPage.tsx";
 import { DocsMealPage } from "./pages/DocsMealPage.tsx";
 import { FamilyProfilesPage } from "./pages/FamilyProfilesPage.tsx";
 import { SchedulePage } from "./pages/SchedulePage.tsx";
+import { OpenOriginal } from "./pages/OpenOriginal.tsx";
 import { SetupLoginView } from "./pages/SetupLoginView.tsx";
-import { DECLARATION_TEXT, type AuthMe, type ProfileSummary, type SetupStatusResponse, type TabId } from "./types.ts";
+import { DECLARATION_TEXT, type AuthMe, type ProfileSummary, type ScheduleCheckItem, type SetupStatusResponse, type TabId } from "./types.ts";
 
 const NAV_ITEMS: { id: TabId; label: string; adminOnly?: boolean }[] = [
   { id: "schedule", label: "排课中心" },
@@ -20,7 +23,14 @@ const NAV_ITEMS: { id: TabId; label: string; adminOnly?: boolean }[] = [
   { id: "admin", label: "系统管理", adminOnly: true },
 ];
 
+const OPEN_ORIGINAL = "#/open";
+const CHOOSE_ORIGINAL = "#/open/choose";
+const originalRoute = () => [OPEN_ORIGINAL, CHOOSE_ORIGINAL].includes(window.location.hash);
+
 export function App() {
+  const [opening, setOpening] = useState<"account" | "loading" | "choose" | null>(
+    () => originalRoute() ? "account" : null,
+  );
   const [booting, setBooting] = useState(true);
   const [loginNotice, setLoginNotice] = useState("");
   const [initialized, setInitialized] = useState(true);
@@ -29,6 +39,11 @@ export function App() {
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [tab, setTab] = useState<TabId>("schedule");
   const [docHint, setDocHint] = useState<string | null>(null);
+  // 处理入口只存在当前网页内，切换档案或授权后不沿用另一人的待办。
+  const [task, setTask] = useState<{scope:string; item:ScheduleCheckItem}>();
+  const [wizardActive,setWizardActive]=useState(false);
+  const [fromPending, setFromPending] = useState(false);
+  const [resumeId, setResumeId] = useState<string>();
   const [moreOpen, setMoreOpen] = useState(false);
   // 健康信息会发给谁（照服务商设置，和告知一样，不看有没有 Key）：没配置大模型是 null，没读到是 undefined（不写）
   const [sendsTo, setSendsTo] = useState<string | null | undefined>(undefined);
@@ -37,6 +52,7 @@ export function App() {
   const [exiting, setExiting] = useState(false);
   const closed = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
+  const suspended = useRef(false);
   const requests = useRef(0);
   const latest = useRef<ProfileSummary[]>([]);
   const hide = () => { if (shell.current) shell.current.hidden = true; };
@@ -54,7 +70,7 @@ export function App() {
   function showProfiles(list: ProfileSummary[]) {
     latest.current = list;
     setProfiles(list);
-    setSelectedProfileId(prev => list.some(p => p.id === prev) ? prev : list[0]?.id ?? "");
+    if (!opening) setSelectedProfileId(prev => list.some(p => p.id === prev) ? prev : fromPending ? "" : list[0]?.id ?? "");
   }
   const loadProfiles = async () => {
     const ticket = ++requests.current;
@@ -117,7 +133,7 @@ export function App() {
       }
       bindSession(who.session.id);
       void apiRequest("/api/auth/refresh", { method: "POST" }).catch(() => {});
-      await Promise.all([loadProfiles(), loadSendsTo()]);
+      if (!opening) await Promise.all([loadProfiles(), loadSendsTo()]);
       if (!closed.current) setMe(who);
     } catch {
       if (!closed.current) close("无法核实登录和档案权限，请联网后重试。");
@@ -129,30 +145,55 @@ export function App() {
       if (closed.current) setLock("登录状态已变，请重新核实。");
       else changed();
     });
+    // 在同一标签打开通用入口也需清空此前的选择，重新核对网页账号。
+    const reopen = () => {
+      if (originalRoute()) {
+        hide();
+        closed.current = true;
+        abandonPage();
+        window.location.reload();
+      }
+    };
+    window.addEventListener("hashchange", reopen);
     void boot();
-    return stop;
+    return () => {
+      window.removeEventListener("hashchange", reopen);
+      stop();
+    };
   }, []);
 
   useLayoutEffect(() => {
     if (!me) return;
     let round = 0;
-    const suspend = () => { round++; hide(); };
+    const suspend = () => { round++; suspended.current=true; hide(); };
     const verify = async () => {
       suspend();
-      if (document.hidden || closed.current) return;
+      // 浏览器可能先恢复焦点，稍后才派发 hashchange。不要用上次的确认重读档案。
+      const reopening = () => !opening ? originalRoute() : opening !== "account" && window.location.hash === OPEN_ORIGINAL;
+      if (document.hidden || closed.current || reopening()) return;
       const ticket = round;
       // 回到页面先核对权限。没有变化时保留正在填写的内容。
       const rights = (list: ProfileSummary[]) => JSON.stringify(list.map(p =>
         [p.id, p.grantId, p.identityState, p.canManage, p.ownerUserId, p.memberUserId, p.adultPending]).sort());
       try {
         const [who, result] = await Promise.all([
-          apiRequest<AuthMe>("/api/auth/me"), apiRequest<{profiles:ProfileSummary[]}>("/api/profiles"),
+          apiRequest<AuthMe>("/api/auth/me"),
+          opening === "account" || opening === "loading" ? null : apiRequest<{profiles:ProfileSummary[]}>("/api/profiles"),
         ]);
-        if (ticket !== round || closed.current) return;
+        if (ticket !== round || closed.current || reopening()) return;
         if (pendingLogout() || who.session.id !== me.session.id || who.user.id !== me.user.id ||
-            who.user.role !== me.user.role || who.isTeen !== me.isTeen || rights(result.profiles) !== rights(latest.current)) {
+            who.user.role !== me.user.role || who.isTeen !== me.isTeen || (result && rights(result.profiles) !== rights(latest.current))) {
           changed();
-        } else if (shell.current) shell.current.hidden = false;
+        } else if (shell.current) {
+          // 相同权限下仍可能有异地补答、确认或撤回。使用新摘要，保留正在填写的表单。
+          if (result && JSON.stringify(result.profiles)!==JSON.stringify(latest.current)) showProfiles(result.profiles);
+          suspended.current=false;
+          shell.current.hidden = false;
+          // 撤回或缺健康确认时，不再唤醒旧排课页的读取动作。
+          if (!result || !result.profiles.some(p=>p.id===selectedProfileId && healthPaused(p))) {
+            window.dispatchEvent(new Event("yangxia-schedule-refresh"));
+          }
+        }
       } catch {
         if (ticket === round && !closed.current) close("无法核实登录和档案权限，请联网后重试。");
       }
@@ -163,6 +204,8 @@ export function App() {
     window.addEventListener("focus", verify);
     document.addEventListener("visibilitychange", verify);
     if (document.hidden) suspend();
+    // 选档列表与身份核验可能交错完成。旧核验在 effect 清理时失效，新页面须重新核实再解除遮挡。
+    else if (suspended.current) void verify();
     return () => {
       round++;
       window.removeEventListener("pagehide", suspend);
@@ -170,9 +213,13 @@ export function App() {
       window.removeEventListener("focus", verify);
       document.removeEventListener("visibilitychange", verify);
     };
-  }, [me]);
+  }, [me, opening, fromPending, selectedProfileId]);
 
-  if (lock) return <div class="auth-wrap"><div class="card auth-card">
+  const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
+  const scope = selectedProfile && selectedProfile.id + ":" + selectedProfile.grantId;
+  const goal = useScheduleTask(scope && scope === task?.scope ? task.item : undefined);
+
+  if (lock) return <div key="locked" class="auth-wrap"><div class="card auth-card">
     <p role="alert">{lock}</p>
     {!exiting && (pendingLogout()
       ? <button class="btn primary" onClick={() => void logout(pendingLogout())}>重试退出</button>
@@ -188,18 +235,77 @@ export function App() {
   }
 
   if (!me) {
-    return <SetupLoginView notice={loginNotice} initialized={initialized} onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
+    if (opening && !initialized) return <div class="auth-wrap"><main class="card auth-card">
+      <h1 class="h1">请核对原站点</h1>
+      <p>当前站点尚未初始化。请打开原来建档的养夏网页，不要为补办新建管理员。</p>
+      <button type="button" class="btn" onClick={()=>window.location.reload()}>重新检查站点</button>
+    </main></div>;
+    return <SetupLoginView notice={loginNotice || (opening ? "请登录原来的网页账号。补办前请先不要登录手机 App 或扫码绑定。" : "")} initialized={initialized} onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
   }
 
-  const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
-  const scope = selectedProfile && selectedProfile.id + ":" + selectedProfile.grantId;
+  if (opening) return <div class="auth-wrap" ref={shell}>
+    <OpenOriginal me={me} profiles={profiles} opening={opening}
+      onConfirm={async () => {
+        if (opening!=="account" || closed.current) return;
+        // 相同的片段不会触发 hashchange。读取列表前就换成通用标记，刷新或换账号仍从核对开始。
+        window.history.replaceState(null, "", CHOOSE_ORIGINAL);
+        setOpening("loading");
+        await loadProfiles();
+        if (!closed.current && window.location.hash === CHOOSE_ORIGINAL) setOpening("choose");
+      }}
+      onSwitch={()=>void logout()}
+      onPending={()=>{
+        if (opening!=="choose" || me.isTeen || closed.current) return;
+        setSelectedProfileId("");
+        setFromPending(true);
+        setTab("profiles");
+        setTask(undefined);
+        window.history.replaceState(null,"",window.location.pathname+window.location.search);
+        setOpening(null);
+        void loadSendsTo();
+      }}
+      onSelect={p=>{
+        if (opening!=="choose" || closed.current) return;
+        setSelectedProfileId(p.id);
+        setTab("profiles");
+        setTask({scope:p.id+":"+p.grantId,item:{
+          target:p.identityState==="active" && p.canManage && !p.adultPending && ["a18","a40"].includes(p.age??"")
+            ? p.consentBlocked || healthPaused(p) ? "consent" : "entry" : "profile",
+          code:"OPEN_PROFILE",role:"本人",level:"notice",affects:[],message:"核对原档案",
+        }});
+        // 新入口同样不把用户选择写入地址、持久化存储或查询参数。
+        window.history.replaceState(null,"",window.location.pathname+window.location.search);
+        setOpening(null);
+        void loadSendsTo();
+      }}/>
+  </div>;
+
   const visibleNav = NAV_ITEMS.filter((item) => !item.adminOnly || me.user.role === "admin");
 
+  const leaveWizard=()=>!wizardActive || window.confirm("离开会丢失还没保存的填写内容。要留下进度，请先在准备页保存。确定离开？");
   const handleNavigate = (nextTab: TabId, nextDocHint?: string) => {
+    if(tab!==nextTab && tab==="profiles" && !leaveWizard()) return;
+    if(tab!==nextTab) window.scrollTo({top:0});
+    setTask(undefined);
+    setResumeId(undefined);
     setDocHint(nextDocHint ?? null);
+    if(nextTab==="schedule" && profiles.length) void loadProfiles();
     setTab(nextTab);
   };
 
+  const historyTarget = goal?.code === "ENTRY_HISTORY" ? goal.historyTarget : undefined;
+  const viewHistory = (target:NonNullable<ScheduleCheckItem["historyTarget"]>) => {
+    if(!scope || !selectedProfile?.canManage || selectedProfile.identityState!=="active" || healthPaused(selectedProfile)) return;
+    const next = target==="docs" ? "docs" : target==="assessments" || target==="reviews" ? "assess" : "schedule";
+    if (tab!==next) handleNavigate(next);
+    setTask({scope,item:{code:"ENTRY_HISTORY",target:"entry",historyTarget:target,role:"本人",level:"notice",affects:[],message:"查看原记录"}});
+  };
+  const openTask=(tab:"profiles"|"assess",item:ScheduleCheckItem)=>{
+    if(!scope) return;
+    if (item.historyTarget) return viewHistory(item.historyTarget);
+    handleNavigate(tab);
+    setTask({scope,item});
+  };
   const BOTTOM: { id: TabId; label: string; icon: string }[] = [
     { id: "schedule", label: "排课", icon: "M3 5h18v16H3zM3 10h18M8 3v4M16 3v4" },
     { id: "assess", label: "评估复盘", icon: "M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9" },
@@ -207,13 +313,12 @@ export function App() {
   ];
   const moreItems = visibleNav.filter((n) => !BOTTOM.some((b) => b.id === n.id));
   const go = (id: TabId) => {
-    setDocHint(null);
-    setTab(id);
+    if ((id!==tab || historyTarget) && (!goal || goal.canLeave())) handleNavigate(id);
     setMoreOpen(false);
   };
 
   return (
-    <div class="app-shell" ref={shell}>
+    <div class={"app-shell"+(wizardActive?" preparing":"")} ref={shell}>
       <header class="appbar">
         <div class="appbar-in">
           <div class="brand">
@@ -229,16 +334,20 @@ export function App() {
           </nav>
           <div class="appbar-right">
             {profiles.length > 0 ? (
-              <select aria-label="切换当前档案" value={selectedProfileId} onChange={(e) => setSelectedProfileId((e.target as HTMLSelectElement).value)}>
+              <select aria-label="切换当前档案" disabled={wizardActive} title={wizardActive?"结束本次建档后可切换档案":undefined} value={selectedProfileId} onChange={(e) => {
+                if(goal && !goal.canLeave()) { e.currentTarget.value=selectedProfileId; return; }
+                setTask(undefined); setResumeId(undefined); setFromPending(false); setSelectedProfileId(e.currentTarget.value);
+              }}>
+                {fromPending && !selectedProfile && <option value="" disabled>选择正式档案</option>}
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.code} · {relationship(p, me.user.id)} · {p.product ?? "还没选成品"}
-                    {p.hasConflict ? "（有冲突）" : ""}
+                    {p.code} · {relationship(p, me.user.id)}
+                    {!fromPending && !healthPaused(p) && p.identityState==="active" ? " · "+(p.product ?? "还没选成品")+(p.hasConflict ? "（有冲突）" : "") : ""}
                   </option>
                 ))}
               </select>
             ) : (
-              <span class="tag warn">暂无可用档案</span>
+              wizardActive ? null : <span class="tag warn">暂无可用档案</span>
             )}
             <span class="who muted">{me.user.username}{me.user.role === "admin" ? " · 管理员" : me.isTeen ? " · 只能看" : ""}</span>
             <button class="btn small logout" onClick={() => void logout()}>退出</button>
@@ -253,11 +362,30 @@ export function App() {
       </header>
 
         <main class="page">
-          {selectedProfile && selectedProfile.identityState !== "active" && ["schedule","assess"].includes(tab)
+          {selectedProfile && selectedProfile.identityState !== "active" && (["schedule","assess"].includes(tab) || (tab==="docs" && (selectedProfile.identityState!=="history" || healthPaused(selectedProfile))))
             ? <section class="card"><p>{suspendedHint(selectedProfile)}</p><button class="btn" onClick={() => go("profiles")}>去家庭与档案核对</button></section>
+            : selectedProfile && healthPaused(selectedProfile) && tab!=="profiles" && tab!=="admin" &&
+              (!selectedProfile.adultPending || !!selectedProfile.withdrawRequestedAt || tab!=="assess")
+            ? <section class="card stack" role="status">
+                <strong>{selectedProfile.withdrawRequestedAt ? "本人撤回了同意：已经停课、停助手" :
+                  selectedProfile.adultPending ? "请先完成成年交接后的换版" : "还有告知没确认：不出课、不出计划单"}</strong>
+                {selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt
+                  ? <button class="btn" onClick={()=>go("assess")}>去办理成人换版</button>
+                  : <>
+                    <span>暂不读取本档案的健康资料。请到“家庭与档案 → {selectedProfile.code} 的确认”核对健康信息。</span>
+                    <div><button class="btn" onClick={()=>openTask("profiles",{target:"consent",kind:"健康信息",code:"CONSENT_REQUIRED",role:"本人",level:"block",affects:["plan","publish"],message:"核对健康信息"})}>去核对告知</button></div>
+                  </>}
+              </section>
+            : selectedProfile?.canManage && (historyTarget==="reviews" || historyTarget==="assessments")
+            ? <HistoryPanel key={scope+":"+historyTarget} id={selectedProfile.id} only={historyTarget} onBack={()=>go("schedule")} />
             : <>
           {tab === "schedule" && (
             <SchedulePage
+              historyTask={historyTarget ? goal : undefined}
+              canPrepare={!me.isTeen}
+              canChangePlan={!!selectedProfile && controlsIdentity(selectedProfile, me.user.id)}
+              onOpenTask={openTask}
+              onResume={id=>{handleNavigate("profiles");setResumeId(id);}}
               key={scope ?? undefined}
               profile={selectedProfile}
               onNavigate={handleNavigate}
@@ -265,21 +393,35 @@ export function App() {
             />
           )}
           {tab === "assess" && (
-            <AssessReviewPage key={scope ?? undefined} profile={selectedProfile} canChangePlan={!!selectedProfile && controlsIdentity(selectedProfile, me.user.id)} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
+            <AssessReviewPage onEntryTask={item=>openTask("profiles",item)} goal={goal} onReturnSchedule={()=>handleNavigate("schedule")} key={scope ?? undefined} profile={selectedProfile} canChangePlan={!!selectedProfile && controlsIdentity(selectedProfile, me.user.id)} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
               onOpenPlan={() => handleNavigate("schedule")} onNavigate={handleNavigate} />
           )}
           {tab === "profiles" && (
             <FamilyProfilesPage
+              goal={goal}
+              onWizardActive={setWizardActive}
+              fromPending={fromPending}
+              onRecords={(annual,target)=>target ? viewHistory(target) : openTask("assess",{
+                target:"assess",kind:"入门",level:"notice",role:"本人",affects:[],
+                code:annual?"ENTRY_RECEIPT":"ENTRY_HISTORY",message:"查看评估记录",
+              })}
+              resumeId={resumeId}
+              onResumeConsumed={()=>setResumeId(undefined)}
+              onReturnSchedule={()=>{
+                if(goal?.code==="ENTRY_FROM_ASSESS"){
+                  openTask("assess",{target:"assess",code:"CHECK_ENTRY",kind:goal.kind,role:"本人",level:"notice",affects:[],message:"重新核对"});
+                }else handleNavigate("schedule");
+              }}
               me={me}
               profiles={profiles}
               selectedProfile={selectedProfile}
-              onSelectProfile={(id) => setSelectedProfileId(id)}
+              onSelectProfile={(id) => {if(id!==selectedProfileId && goal && !goal.canLeave()) return;setTask(undefined);setFromPending(false);setSelectedProfileId(id);}}
               onRefreshProfiles={loadProfiles}
               onNavigate={handleNavigate}
               sendsTo={sendsTo}
             />
           )}
-          {tab === "docs" && <DocsMealPage key={scope ?? undefined} profile={selectedProfile} initialDocHint={docHint} onNavigate={handleNavigate} />}
+          {tab === "docs" && <DocsMealPage readHistory={historyTarget==="docs"} key={scope+":"+historyTarget} profile={selectedProfile} initialDocHint={docHint} onNavigate={handleNavigate} />}
           {tab === "agent" && (
             <AgentChatPage key={scope ?? undefined}
               me={me}

@@ -1,3 +1,4 @@
+import { siteKey, sitePath } from "./site.ts";
 // 养夏网页端统一 API 客户端：自动携带 HttpOnly Cookie 与 X-YangXia-CSRF: 1，内置 SSE 流式解析与 AbortSignal 取消。
 
 export class ApiError extends Error {
@@ -24,7 +25,7 @@ export function bindSession(id: string) {
 export function abandonPage() {
   lifetime.abort();
 }
-const identityEvent = "yangxia-identity-change";
+const identityEvent = siteKey("yangxia-identity-change");
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(identityEvent) : null;
 export function notifyOtherTabs() {
   channel?.postMessage(null);
@@ -50,7 +51,7 @@ function checkResponse(res: Response, code?: string) {
 }
 function request(path: string, headers: Headers, init: RequestInit, signal?: AbortSignal) {
   if (session) headers.set("X-YangXia-Session", session);
-  return fetch(path, { ...init, headers, credentials: "include", cache: "no-store",
+  return fetch(sitePath(path), { ...init, headers, credentials: "include", cache: "no-store",
     signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal });
 }
 
@@ -79,7 +80,9 @@ export async function apiRequest<T = any>(
     body = JSON.stringify(opts.body);
   }
 
-  const res = await request(path, headers, { method, body }, opts.signal);
+  // 等待准备请求时不可无限卡在“读取中”。写入超时由办理页引导先核对结果。
+  const preparation = /^\/api\/(?:intake\/|profiles\/[^/]+\/entry-preparation)/.test(path);
+  const res = await request(path, headers, { method, body }, opts.signal ?? (preparation ? AbortSignal.timeout(20000) : undefined));
   checkResponse(res);
   if (opts.blob && res.ok) {
     const result = await res.blob();
@@ -175,9 +178,12 @@ export function formatApiError(err: unknown): string {
         .filter((i) => i.level !== "warning")
         .slice(0, 6)
         .map((i) => `• ${i.message ?? ""}`);
-      if (lines.length) return `${err.message}\n${lines.join("\n")}`;
+      if (lines.length) return `${err.message}\n${[...new Set(lines)].join("\n")}`;
     }
     return err.message;
   }
+  if (err instanceof DOMException && err.name==="TimeoutError") return "服务响应超时，请检查网络后重新核对。";
+  if (err instanceof TypeError && /fetch|network|load failed/i.test(err.message))
+    return "未能连接到服务，请检查网络。";
   return err instanceof Error ? err.message : "操作失败，请稍后重试";
 }

@@ -9,7 +9,7 @@ import { createByApi } from "./wizard.ts";
 const CLI = /npm run|档案\.json|course (export|assess|plan)|\{\}/;
 
 async function intakeInput(page: Page, answers: Record<string, any>, extra: Record<string, any>) {
-  const f = await api(page, "/api/intake/form", answers);
+  const f = await api(page, "/api/intake/form", {...answers, conditions:undefined});
   const screening = Object.fromEntries((f.form.screening.items as string[]).map((x) => [x, "否"]));
   return { answers: { ...answers, screening }, startDate: "2026-11-02", timezone: "Asia/Shanghai", wake: "07:00", ...extra };
 }

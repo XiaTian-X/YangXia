@@ -116,6 +116,8 @@ export function recordWithdrawalInTx(db: DatabaseSync, e: WithdrawalEntry): void
 function canReplayAccountDeletion(db: DatabaseSync, userId: string, exceptProfileId: string): boolean {
   const u = db.prepare("SELECT role FROM users WHERE id = ?").get(userId) as { role: string } | undefined;
   if (!u || u.role === "admin") return false;
+  if (db.prepare("SELECT 1 FROM intake_preparations WHERE owner_user_id=? OR member_user_id=?").get(userId, userId))
+    return false;
   const n = db
     .prepare("SELECT COUNT(*) AS n FROM profiles WHERE id <> ? AND (owner_user_id = ? OR member_user_id = ?)")
     .get(exceptProfileId, userId, userId) as { n: number };

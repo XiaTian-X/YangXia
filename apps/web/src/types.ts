@@ -12,6 +12,7 @@ export type {
   ConsentNotice,
   ConsentStatus,
   IntakeFormResponse,
+  EntryReviewResponse,
   NextSegmentResponse,
   OpenNextSegmentResponse,
   ProfileSummary,
@@ -20,6 +21,7 @@ export type {
   ProgressLogResponse,
   ReviewFormResponse,
   ScheduleResponse,
+  ScheduleCheckResponse, ScheduleCheckItem, ScheduleCheckTarget,
   SetupStatusResponse,
 } from "../../server/src/api/contracts.ts";
 

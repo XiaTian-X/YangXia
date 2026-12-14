@@ -40,7 +40,7 @@ a { color: var(--accent); }
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
 
 /* 布局骨架（设计稿"养夏自托管版 · 第一轮修复设计"）：顶部导航；手机宽度时导航收到底部 4 项加"更多" */
-.app-shell[hidden] { display: none; }
+.app-shell[hidden], .auth-wrap[hidden] { display: none; }
 .app-shell { min-height: 100vh; display: flex; flex-direction: column; }
 .appbar { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
 .appbar-in { max-width: 1200px; margin: 0 auto; padding: 10px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
@@ -420,3 +420,79 @@ pre.code-box {
 .consent-text:focus-visible { outline-offset: -3px; }
 .consent-tail { display: block; margin-top: 12px; font-size: 13px; color: var(--ink-3); }
 .page-head h1, .section h2, .tell-list li, .card strong, .cs-row .t, .field2, .banner { overflow-wrap: anywhere; }
+
+/* 成人首次准备。小屏保留逐题定位，答案和题目可自然换行。 */
+.prepare-shell { scroll-margin-top: 72px; }
+.prepare-shell fieldset { min-inline-size: 0; margin: 0; }
+.entry-dependents { border: 0; padding: 0; }
+.entry-dependents:disabled .pill { opacity: .7; cursor: default; }
+.entry-progress { display: flex; gap: 4px; margin: 12px 0 6px; }
+.entry-progress span { flex: 1; height: 6px; background: var(--line-2); border-radius: 4px; }
+.entry-progress .done { background: var(--accent); }
+.entry-progress .waiting { background: #bd7724; }
+.entry-questions > section + section { border-top: 1px solid var(--line-2); }
+.entry-questions .qrow { border: none; }
+.entry-help, .entry-questions .notice { margin-bottom: 12px; }
+.entry-help summary { cursor: pointer; color: var(--accent-strong); }
+.entry-opinion { padding: 14px; border-radius: 16px; background: var(--surface-2); }
+.entry-opinion .field2 { margin-top: 12px; }
+.prepare-shell .wizard-nav, .prepare-shell .pills { flex-wrap: wrap; }
+.prepare-shell .entry-safety { padding: 12px; border: 1px solid var(--line-2); border-radius: 16px; }
+
+/* 待办直达目标，给吸顶导航和手机底栏留出位置。 */
+.task-focus, .schedule-status, .schedule-error, [id^="day-conflict-"], #day-medical {
+  scroll-margin-block: 132px 86px;
+}
+.task-focus { outline: 3px solid var(--accent); outline-offset: 4px; border-radius: 10px; }
+.task-return { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+.schedule-status { padding: 16px 18px; border: 1px solid var(--line-2); background: var(--surface); border-radius: 16px; overflow-wrap:anywhere; }
+.schedule-status.blocked { border-color:#e4bd70; background:#fff9e9; color:#583b0e; }
+.schedule-status.stopped { border-color:#df978b; background:#fff3ef; color:#822c20; }
+.schedule-task { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin:10px 0; }
+.schedule-task > div { flex:1 1 280px; line-height:1.65; }
+.task-who { font-weight:600; margin-right:10px; }
+.schedule-status summary { cursor:pointer; padding:8px 0; }
+.schedule-status small { font-size:14px; }
+.schedule-error { white-space:pre-line; overflow-wrap:anywhere; }
+.task-location { font-size:14px; margin-top:4px; }
+.schedule-page .schedule-status + .schedule-status { margin-top:6px; }
+.publish-card .schedule-status { margin:12px 0; }
+
+/* 逐项读当天要求，原文按成品顺序展示。最后一行是恢复要求。 */
+.entry-safety { line-height:1.65; overflow-wrap:anywhere; }
+.entry-safety p { margin:0; padding:12px 4px; }
+.entry-safety p + p { border-top:1px solid var(--line); }
+.entry-safety p strong, .entry-safety p span { display:block; }
+.entry-safety p span { color:var(--ink-2); }
+.entry-safety p:last-child { background:var(--surface-2); border-radius:10px; padding:12px; }
+.resume-tasks { background:var(--surface-2); padding:16px; border-radius:16px; }
+.resume-tasks .row-between { padding-block:6px; }
+.prepare-shell { scroll-margin-top:130px; }
+.prepare-shell .wizard-card { min-inline-size:0; overflow-wrap:anywhere; }
+.prepare-shell .wizard-nav .row { flex-wrap:wrap; }
+@media (max-width:680px) {
+  .preparing .appbar { position:static; }
+  .prepare-shell { scroll-margin-top:8px; }
+  /* 后五步的进度在标题里已有。小屏避免横向列表停在第 6 步。 */
+  .prepare-shell .stepper { display:none; }
+  .prepare-shell .wizard-card { gap:14px; }
+  .prepare-shell .page-head h1 { font-size:23px; }
+  .who-opts .ns-opt { min-height:0; gap:4px; padding:12px; }
+  .who-opts .ns-opt .s { line-height:1.45; }
+  .prepare-shell .wizard-nav .row, .prepare-shell .wizard-nav .row .btn { width:100%; }
+  .prepare-shell .wizard-nav .row { gap:10px; }
+  .prepare-shell .entry-safety { padding:6px 12px; }
+  .prepare-shell .entry-safety p { font-size:15px; }
+}
+.entry-test-method { background:var(--surface-2); border-radius:14px; padding:12px 16px; }
+.entry-test-method summary { font-weight:700; color:var(--accent); cursor:pointer; }
+.entry-test-method[open] summary { margin-bottom:10px; }
+.entry-test-method p { overflow-wrap:anywhere; line-height:1.65; }
+
+/* 从手机进入网页时，选择原档案之前只显示当前网页账号。 */
+.open-original { margin-block:auto; overflow-wrap:anywhere; }
+.open-original .original-option { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 14px; padding:14px; text-align:left; white-space:normal; }
+.open-original .original-option span { font-weight:400; color:var(--ink-2); }
+.screen-item { min-inline-size:0; margin:0; border:1px solid var(--line); border-radius:12px; padding:8px 14px; }
+.screen-item legend { padding-inline:4px; line-height:1.6; }
+.screen-item label { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:5px 16px 5px 0; }

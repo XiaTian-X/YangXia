@@ -28,6 +28,25 @@ async function family() {
 
 const verified = { samePerson: true, synced: true, understood: true };
 describe("管理、监护和本人分别核对", () => {
+  it("先核办理资格再查代号，不返回冲突记录的归属和内容，原身份请求仍可用", async () => {
+    const { call, owner, user, m } = await family();
+    const member = await user("linked");
+    const check = (who: string, code?: string) => call(member.web, "intake/identity", { who, code });
+    expect((await check("self")).status).toBe(200);
+    for (const code of ["", "中 间", "甲/乙", "甲\\乙", "长".repeat(21)]) {
+      expect((await (await check("self", code)).json()).code).toBe("INVALID_PROFILE_CODE");
+    }
+    expect(await (await check("self", "可用")).json()).toEqual({ ok: true });
+    expect((await call(owner, "profiles", { profile: makeA18HomeProfile(m, "示例") })).status).toBe(201);
+    const occupied = await check("self", "示例");
+    expect(occupied.status).toBe(409);
+    const body = await occupied.json();
+    expect(body.code).toBe("PROFILE_CODE_CONFLICT");
+    expect(JSON.stringify(body)).not.toMatch(/owner|示例|18-39/);
+    expect((await check("managed", "示例")).status).toBe(403);
+    expect((await check("managed", "可用")).status).toBe(403);
+    expect((await (await call(owner, "intake/identity", { who: "self", code: "示例" })).json()).code).toBe("SUBJECT_IN_USE");
+  });
   it("独立成人和代管本人共用一个位置，监护不占。儿童不能关联，青少年不能关联管理员或已有监护档的账号", async () => {
     const { call, owner, user, m } = await family();
     const a = await user("alice"), other = await user("other", "admin");

@@ -11,6 +11,7 @@ import { ALL_BUSINESS_TOOLS } from "../src/agent/tools/registry.ts";
 import { runMigrations } from "../src/db/database.ts";
 import { MIGRATIONS } from "../src/db/schema.ts";
 import {
+  completeA18HomeEntryFixture,
   createTestServer,
   extractSessionCookie,
   makeA13Profile,
@@ -231,7 +232,31 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     const profileId = (await (await post("/api/profiles", { profile: makeA18HomeProfile(manifest, "小夏") })).json()).id as string;
     const threadId = await newThread({ profileId, skill: "general", title: "小夏" });
 
-    // 3. 高危操作：提交入门评估（模型故意伪造 conclusion） -> 必须生成确认卡且此时数据库尚未落库！
+    // 2. 即使管理账号已确认风险，助手也不能查看入门测试或绕开网页的前提核对。
+    const initialAssessment = {
+      schema: ASSESS_FORMAT, kind: "入门", date: "2026-11-02", base: 0,
+      tests: [{ id: "pushup-test", level: 2, value: 8 }],
+    };
+    scriptStep = async function* (req) {
+      const inspect = req.tools.find(t => t.name === "inspect_assessment")!;
+      const submit = req.tools.find(t => t.name === "submit_assessment")!;
+      toolResults.inspectEntry = await inspect.execute({ kind: "入门" });
+      toolResults.submitEntry = await submit.execute({ record: initialAssessment });
+      toolResults.inspectTrigger = await inspect.execute({ kind: "触发" });
+      yield { type: "done", finishReason: "stop", text: "请在网页上核对入门条件。" };
+    };
+    const blocked = await readSseEvents(await post(`/api/agent/threads/${threadId}/messages`, { text: "查看并提交入门评估", skill: "assess" }));
+    expect(blocked.some(e => e.event === "confirmation_required")).toBe(false);
+    for (const blockedEntry of [toolResults.inspectEntry, toolResults.submitEntry])
+      expect(blockedEntry).toMatchObject({ ok: false, code: "ENTRY_PREPARATION_REQUIRED" });
+    expect(toolResults.inspectTrigger.ok).toBe(true);
+    expect(toolResults.inspectTrigger.data.assessRules.assess.tests.some((t: { timing: string[] }) => t.timing.includes("入门"))).toBe(false);
+    expect(srv.ctx.getDb().prepare("SELECT 1 FROM assessments WHERE profile_id=?").get(profileId)).toBeUndefined();
+
+    // 本人在网页按档案实际日期完成入门，之后助手才能基于已建好的档案提交其他评估。
+    await completeA18HomeEntryFixture(srv, cookie, profileId);
+
+    // 3. 高危操作：触发评估须出确认卡。模型伪造的结论不落库。
     scriptStep = async function* (req) {
       const submitAssess = req.tools.find((t) => t.name === "submit_assessment")!;
       const updateScreening = req.tools.find((t) => t.name === "update_screening_and_doctor")!;
@@ -239,10 +264,9 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
       toolResults.assessStage = await submitAssess.execute({
         record: {
           schema: ASSESS_FORMAT,
-          kind: "入门",
+          kind: "触发",
           date: "2026-11-02",
-          base: 0,
-          tests: [{ id: "pushup-test", level: 2, value: 8 }],
+          reasons: ["身体变化"],
           conclusion: { direction: "模型伪造的跳级结论", forged: true },
         },
       });
@@ -251,8 +275,8 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
         cardioClear: [{ date: "2026-11-02" }],
       });
 
-      yield { type: "text_delta", text: "已为您准备好入门评估确认卡，请点击确认。" };
-      yield { type: "done", finishReason: "stop", text: "已为您准备好入门评估确认卡，请点击确认。" };
+      yield { type: "text_delta", text: "已为您准备好触发评估确认卡，请点击确认。" };
+      yield { type: "done", finishReason: "stop", text: "已为您准备好触发评估确认卡，请点击确认。" };
     };
 
     const r2 = await srv.req(`/api/agent/threads/${threadId}/messages`, {
@@ -260,7 +284,7 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
       cookie,
       csrf: true,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "提交入门评估", skill: "assess" }),
+      body: JSON.stringify({ text: "提交触发评估", skill: "assess" }),
     });
     const ev2 = await readSseEvents(r2);
     const confirmEvents = ev2.filter((e) => e.event === "confirmation_required");
@@ -269,11 +293,9 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     const screenConfirmId = toolResults.screenStage.confirmationId as string;
     expect(toolResults.assessStage.pendingConfirmation).toBe(true);
 
-    // 确认前：数据库里 assessments 必须还是 0 条！
-    const beforeAssessCount = (
-      srv.ctx.getDb().prepare("SELECT COUNT(*) AS n FROM assessments WHERE profile_id = ?").get(profileId) as { n: number }
-    ).n;
-    expect(beforeAssessCount).toBe(0);
+    // 确认之前只有本人在网页上提交的入门记录。
+    const assessments = () => srv.ctx.getDb().prepare("SELECT kind, assessment_json FROM assessments WHERE profile_id=? ORDER BY rowid").all(profileId);
+    expect(assessments().map(row => row.kind)).toEqual(["入门"]);
 
     // 用户取消筛查修改卡 -> 档案未改，且再次操作同确认卡返 409
     const cancelRes = await srv.req(`/api/agent/threads/${threadId}/confirm`, {
@@ -293,7 +315,7 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     });
     expect(replayCancel.status).toBe(409);
 
-    // 用户点击确认提交入门评估 -> 正式落库，且模型伪造的 conclusion.forged 被服务端权威重算覆盖
+    // 用户点击确认提交触发评估，服务端重算结论，覆盖模型输入。
     const confirmAssess = await srv.req(`/api/agent/threads/${threadId}/confirm`, {
       method: "POST",
       cookie,
@@ -305,6 +327,8 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     const confirmBody = await confirmAssess.json();
     expect(confirmBody.result.ok).toBe(true);
     expect(confirmBody.result.data.conclusion.forged).toBeUndefined();
+    expect(assessments().map(row => row.kind)).toEqual(["入门", "触发"]);
+    expect(JSON.parse(String(assessments()[1].assessment_json)).conclusion).toEqual(confirmBody.result.data.conclusion);
 
     // 重放已确认卡片 -> 409
     const replayConfirm = await srv.req(`/api/agent/threads/${threadId}/confirm`, {

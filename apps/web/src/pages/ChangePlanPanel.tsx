@@ -1,4 +1,6 @@
-import { useRef, useState, useLayoutEffect } from "preact/hooks";
+import { useEffect, useRef, useState, useLayoutEffect } from "preact/hooks";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
+import { EntryDayNotice } from "../components/EntryDayNotice.tsx";
 import { EquipmentChoices } from "../components/EquipmentChoices.tsx";
 import { missingFields, uncoveredChoiceGroups, type ChoiceGroup, type AssessmentForm } from "@yangxia/course-core";
 import type { ConsentNotice } from "../types.ts";
@@ -11,10 +13,11 @@ type Status = {
   need?: { kind: string; by: string; canConfirm: boolean; inPerson: boolean; why?: string; notice: ConsentNotice };
   questions?: { groups: ChoiceGroup[]; crossing: boolean; annual: boolean; preliminary: boolean; prereqs: { id: string; ask: string; note: string }[]; needsBirth: boolean; items: string[]; conditions: { name: string; ask: string; note: string }[] };
 };
-type Form = { form: AssessmentForm; stage: string; bedtime: string; note?: string };
+type Form = { form: AssessmentForm; stage: string; bedtime: string; note?: string; ticket?: string };
+type DayCheck = { dayNotice: string; ticket: string };
 type Preview = { product: string; start: string; type: string; tell: string[]; training: string; why: string; saved: boolean };
 
-export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved: (preliminary: boolean) => void; onReady?: (ready: boolean) => void }) {
+export function ChangePlanPanel({ id, onSaved, onReady, task }: { id: string; onSaved: (preliminary: boolean) => void; onReady?: (ready: boolean) => void; task?: ScheduleTask }) {
   const base = "/api/profiles/" + id + "/change-plan";
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
@@ -32,6 +35,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
   const [screenDate, setScreenDate] = useState("");
   const [doctorDate, setDoctorDate] = useState("");
   const [form, setForm] = useState<Form | null>(null);
+  const [day, setDay] = useState<DayCheck | null>(null);
   const [values, setValues] = useState<FormValues>({});
   const [preview, setPreview] = useState<Preview | null>(null);
   const [training, setTraining] = useState<boolean | undefined>();
@@ -61,18 +65,27 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
   const reset = () => {
     onReady?.(false); setPrereqs({}); setStatus(null); setChecked(false); setPresent(false); setAnswers({}); setConditions({}); setChoices([]);
     setBirth(""); setWake(""); setWalk(""); setScreenDate(""); setDoctorDate("");
-    setForm(null); setValues({}); setPreview(null); setTraining(undefined); setExam(false);
+    setDay(null); setForm(null); setValues({}); setPreview(null); setTraining(undefined); setExam(false);
   };
   const load = (product = "") => {
     reset();
     void run(() => apiRequest<Status>(base + (product ? "?product=" + encodeURIComponent(product) : "")), s => { setStatus(s); onReady?.(!!s.questions); });
   };
+  useEffect(() => {
+    if (task?.pending()) { setOpen(true); load(); }
+  }, [task]);
   const confirm = () => {
     if (!need || !checked || (need.inPerson && !present)) return;
     void run(() => post("/confirm", { ...target, confirmation: { kind: need.kind, by: need.by, seenVersion: need.notice.version, inPerson: present } }),
       () => load(status?.product));
   };
-  const submit = (commit: boolean) => void run(() => post<Preview>("", { ...draft, values, commit, trainingChoice: training, outsideExamWeek: exam }), r => {
+  const openForm = () => void run(() => post<Form | DayCheck>("/form", {
+    ...draft, ...(day ? { ticket: day.ticket, dayChecked: true } : {})
+  }), r => {
+    if ("dayNotice" in r) setDay(r);
+    else { setDay(null); setForm(r); }
+  });
+  const submit = (commit: boolean) => void run(() => post<Preview>("", { ...draft, values, commit, ticket: form?.ticket, trainingChoice: training, outsideExamWeek: exam }), r => {
     if (r.saved) onSaved(!!q?.preliminary);
     else { setPreview(r); setTraining(undefined); setExam(false); }
   });
@@ -82,8 +95,8 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
       setOpen(!open);
     }}>换场地或年龄段</button>
     {open && <>
-      {error && <div class="banner danger" role="alert">{error}</div>}
-      {status && <label class="field2">准备换到哪份起始期成品
+      {error && <div {...taskFocus(status ? undefined : task, "banner danger")} role="alert">{error}</div>}
+      {status && <label {...taskFocus(task, "field2")}>准备换到哪份起始期成品
         <select disabled={busy} value={status.product ?? ""} onChange={e => load(e.currentTarget.value)}>
           <option value="">请选择</option>
           {status.products.map(p => <option key={p} value={p}>{p}</option>)}
@@ -102,7 +115,7 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
         <p>{need.why}。若需本人确认，请本人用绑定该档案的手机，进入设置里的“换场地或年龄段的告知”。升入初中后可从家庭与档案为本人手机生成绑定码。</p>
         <button class="btn" disabled={busy} onClick={() => load(status?.product)}>重新核对告知</button>
       </>)}
-      {q && !form && <fieldset disabled={busy} class="stack">
+      {q && !form && !day && <fieldset disabled={busy} class="stack">
         <legend>核对新成品条件</legend>
         {q.annual && <p>原筛查已超过一年。本次跨段评估也会记为满一年复评。</p>}
         {q.prereqs.map(x => <label class="field2" key={x.id}>{x.ask}<span class="hint">{x.note}</span>
@@ -138,13 +151,21 @@ export function ChangePlanPanel({ id, onSaved, onReady }: { id: string; onSaved:
             }}><option value="">没确认</option><option value="true">是</option><option value="false">否</option></select>
           </label>)}
         </>}
-        <button class="btn primary" disabled={uncoveredChoiceGroups(q.groups, choices).length > 0} onClick={() => void run(() => post<Form>("/form", draft), setForm)}>核对条件并查看评估项</button>
+        <button class="btn primary" disabled={uncoveredChoiceGroups(q.groups, choices).length > 0} onClick={openForm}>核对条件并查看评估项</button>
+      </fieldset>}
+      {day && <fieldset class="stack" disabled={busy}>
+        <legend>运动测试前由本人核对 · {status?.today}</legend>
+        <p>按新成品核对今天的停止和恢复要求。如有不适或拿不准，请暂不测试，无需填写原因。</p>
+        <EntryDayNotice text={day.dayNotice} />
+        <button class="btn primary" onClick={openForm}>已核对今天的要求，继续</button>
+        <button class="btn" onClick={() => setDay(null)}>暂不测试，返回条件</button>
       </fieldset>}
       {form && <fieldset class="stack" disabled={busy}>
         <legend>{q?.preliminary ? "补开工前提" : form.stage + " · 按公式 " + form.bedtime + " 上床"}</legend>
         {!q?.preliminary && form.note && <p class="hint">{form.note}</p>}
         {!preview ? <>
-          <p>请在 {status?.today} 按新成品完成{q?.crossing ? "跨年龄段" : "换场地"}触发评估。只填真实完成的项目。</p>
+          {q?.preliminary ? <p>本次仅补体检和血压前提，无需做运动测试。轮末换版时再核对新成品要求。</p> :
+            <p>请在 {status?.today} 按新成品完成{q?.crossing ? "跨年龄段" : "换场地"}触发评估。只填真实完成的项目。</p>}
           <FormRenderer sections={form.form.sections} values={values} onChange={(k, v) => setValues({ ...values, [k]: v })} />
           <button class="btn primary" disabled={missingFields(form.form, values).length > 0} onClick={() => submit(false)}>{q?.preliminary ? "预览评估" : "预览换版"}</button>
           <button class="btn" onClick={() => { setForm(null); setValues({}); }}>返回修改条件</button>

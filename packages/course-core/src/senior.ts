@@ -179,7 +179,8 @@ export function addOnIssues(ctx: AssessContext, opts?: { newEntries: Obj[] }): I
       if (hold) err(i, "上一个周期末的结论是习惯没达标：这个周期第 1 轮不加项");
     }
     if (!clearValid(ctx, "addClear", e.date, code, { item: e.item }).valid) {
-      err(i, `「${e.item}」没有有效的医生同意：先问医生"能不能照这份计划一轮加一项……"，同意了在档案 addClear 记那天和同意的项（一年有效；重做筛查、摔倒、生病住院、看完医生回来以后要重问）`);
+      out.push({ level: "error", code: "ADD_CLEAR_REQUIRED", addOnIndex: i, path: `addOnLog[${i}]`,
+        message: `「${e.item}」没有有效的医生同意：先问医生"能不能照这份计划一轮加一项……"，同意了在档案 addClear 记那天和同意的项（一年有效；重做筛查、摔倒、生病住院、看完医生回来以后要重问）` });
     }
     const key = `${s.n}-${Math.floor((s.week - 1) / 4)}`;
     perRound.set(key, (perRound.get(key) ?? 0) + 1);

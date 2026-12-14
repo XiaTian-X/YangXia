@@ -3,6 +3,11 @@
 export const DAY_MS = 86_400_000;
 export const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** 格式匹配仍可能是 2 月 30 日。按相同的日历算术核对。 */
+export function isCalendarDate(value: unknown): value is string {
+  return typeof value === "string" && YMD_RE.test(value) && addDays(value, 0) === value;
+}
+
 /** 校验是否为合法的 IANA 时区名（如 Asia/Shanghai、UTC、America/New_York）。 */
 export function isValidTimeZone(tz: unknown): tz is string {
   if (typeof tz !== "string" || !tz.trim()) return false;

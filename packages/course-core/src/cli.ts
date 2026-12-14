@@ -40,6 +40,7 @@ import {
   buildAssessContext,
   collectProgressIssues,
   collectRecordIssues,
+  entryTestBlock,
   evaluateAssessment,
   exportProfileCourse,
   generateProfileSheet,
@@ -51,6 +52,7 @@ import {
   SYMPTOM_NAMES,
 } from "./engine.ts";
 import { bedtimeFor, bedtimeNote, missingScreening, screeningFor } from "./intake.ts";
+import { requiresTest } from "./entry-gate.ts";
 import { loadTemplates, PACKAGE_FORMAT, packageInfo, packCourse, requirePlans, sequencerPath, sequencerStamp, type Templates, unpackCourse } from "./node.ts";
 import { currentSegment, stableParam } from "./plan.ts";
 import { DECLARATION, PROFILE_FORMAT, SESSION_FORMAT } from "./profile.ts";
@@ -487,12 +489,17 @@ async function assessCmd(dir: string, kind: string, args: string[]): Promise<num
   const { bundle } = loadProfileBundle(dir, profile);
   if (!file) {
     // 列出要问、要测的项：和网页评估表单同一份（assess-form.ts）
-    const form = assessmentForm(bundle, t, kind, { product: productArg });
+    const form = assessmentForm(bundle, t, kind, { product: productArg, entryPrereqsOnly: true });
     if ("error" in form) {
       console.log(form.error);
       return 2;
     }
     for (const line of form.lines) console.log(line);
+    if (["入门", "触发"].includes(kind) && ["a18", "a40"].includes(form.age) && requiresTest(t, form.code)) {
+      const block = entryTestBlock(bundle, t, form.product);
+      if (block) console.log(block);
+      console.log("命令行只列资料和前提。需要入门运动测试时，请本人在网页建档或换版页面核对当天要求后继续。只报情况的触发评估仍可办理。");
+    }
     return 0;
   }
   const ar = assessRules(t.rules);
@@ -521,6 +528,11 @@ async function assessCmd(dir: string, kind: string, args: string[]): Promise<num
   }
   const raw = readJson(file) as Record<string, any>;
   const f: AssessFile = { name: relative(dir, file).split(sep).join("/"), raw };
+  if (["入门", "触发"].includes(kind) && ["a18", "a40"].includes(info.age) && (raw.tests?.length || raw.entryEvidence)) {
+    // 目录中的文件可以由外部写入。只读整档核对会重放历史，不把一个路径或标记当作本次实测凭据。
+    console.log("命令行不能核实新入门测试的当日凭据。请在网页建档或换版页面继续。已存历史用 npm run profile -- check 核对。");
+    return 2;
+  }
   const ev = evaluateAssessment(bundle, t, kind, f, { product });
   if (ev.error) {
     console.log(ev.error);

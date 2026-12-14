@@ -15,6 +15,7 @@ import kotlinx.serialization.json.*
 internal class DayUnavailable(message: String) : IllegalStateException(message)
 
 internal const val REFRESH_DAY = "请先联网刷新，核对新版告知和当天规则"
+internal const val SCREEN_REQUIRED = "请先到网页的家庭与档案补完筛查，再联网刷新"
 internal const val OFFLINE_DAY = "暂时离线，只能按本机已知限制练。今天只用这一台，联网同步后再换设备。"
 
 internal fun AuthCredentials.owner(id: String) = ownerOrNull(id) ?: error(VERIFY_IDENTITY)
@@ -60,7 +61,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
     suspend fun today(id: String, owner: String, r: MobileTodayResponse, canRebase: Boolean): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         if (r.screeningRequired) {
-            val message = "请先到网页的家庭与档案补完筛查，再联网刷新"
+            val message = SCREEN_REQUIRED
             if (old != null) dao.block(id, message)
             else dao.store(DayCache(id, owner, r.profile.timezone, System.currentTimeMillis(), SystemClock.elapsedRealtime(),
                 r.profile.version, "", "", message))
@@ -225,4 +226,9 @@ internal fun Throwable.unreachable() = this is HttpApprovalRequired ||
     this is java.net.NoRouteToHostException || this is java.net.UnknownHostException ||
     this is java.net.SocketException || this is java.io.EOFException || (this is java.io.IOException && cause is java.io.EOFException)
 
-data class DayScreen(val view: DayView? = null, val problem: String = REFRESH_DAY)
+data class DayScreen(
+    val view: DayView? = null,
+    val problem: String = REFRESH_DAY,
+    val entry: EntryGuidance? = null,
+    val pendingDayCount: Int = 0,
+)

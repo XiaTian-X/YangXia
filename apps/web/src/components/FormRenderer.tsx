@@ -1,7 +1,9 @@
 // 照核心库给的表单（评估、复盘）渲染：要问什么、怎么填全来自服务端算好的 FormSection，这里只负责显示和收值。
 // 不认识的取值类型照实说"网页还不支持"，不悄悄丢掉。
 import { fieldVisible, type FormField, type FormSection } from "@yangxia/course-core";
+import { MarkdownView } from "./MarkdownView.tsx";
 import { Pills } from "./Pills.tsx";
+import { taskFocus, type ScheduleTask } from "./ScheduleTask.tsx";
 
 export type FormValues = Record<string, unknown>;
 
@@ -92,7 +94,7 @@ function GaitInput({ field, value, onChange }: { field: FormField; value: GaitVa
 }
 
 /** 一项输入。 */
-export function FieldInput({ field, value, onChange }: { field: FormField; value: unknown; onChange: (v: unknown) => void }) {
+export function FieldInput({ field, value, onChange, task }: { field: FormField; value: unknown; onChange: (v: unknown) => void; task?: ScheduleTask }) {
   const id = `f-${field.key.replace(/[^\w\u4e00-\u9fff]/g, "-")}`;
   const inp = field.input;
   if (field.readonly) {
@@ -149,7 +151,7 @@ export function FieldInput({ field, value, onChange }: { field: FormField; value
             {inp.options.map((o) => {
               const on = cur.includes(o.value);
               return (
-                <button key={o.value} type="button" class="pill" aria-pressed={on}
+                <button key={o.value} type="button" {...taskFocus(task?.reason === o.value ? task : undefined, "pill", true)} aria-pressed={on}
                   onClick={() => onChange(on ? cur.filter((x) => x !== o.value) : [...cur, o.value])}>{o.label}</button>
               );
             })}
@@ -215,9 +217,35 @@ export function FieldInput({ field, value, onChange }: { field: FormField; value
   }
 }
 
+function TestMethod({ title, method }: { title: string; method: NonNullable<FormSection["entryMethod"]> }) {
+  return (
+    <details class="entry-test-method">
+      <summary>{title}怎么做</summary>
+      <div class="stack">
+        <p class="muted">《{method.product}》{method.section && " · " + method.section}</p>
+        {method.excerpt && (
+          <p class="notice warn">这里只能看到节选。测试前请先查阅这份成品的完整说明。</p>
+        )}
+        {method.text && <MarkdownView content={method.text} />}
+        {method.how.length > 0 && (
+          <div class="stack">
+            <h3>动作要领</h3>
+            {method.how.map(({ label, text }) => (
+              <div key={label}><strong>{label}</strong><p>{text}</p></div>
+            ))}
+            {method.points && <p><strong>要点</strong>　{method.points}</p>}
+            {method.errors && <p><strong>常见错误</strong>　{method.errors}</p>}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /** 渲染整张表单：每节一张卡；showIf 不成立的项不显示。 */
-export function FormRenderer({ sections, values, onChange, skip = [] }: {
+export function FormRenderer({ sections, values, onChange, skip = [], task }: {
   sections: FormSection[];
+  task?: ScheduleTask;
   values: FormValues;
   onChange: (key: string, v: unknown) => void;
   /** 由页面自己放的节（如复盘的"这一周"）。 */
@@ -229,11 +257,13 @@ export function FormRenderer({ sections, values, onChange, skip = [] }: {
         const fields = s.fields.filter((f) => fieldVisible(f, values));
         if (!fields.length && !s.notes.length) return null;
         return (
-          <section class="section" key={s.id}>
+          <section {...taskFocus(task?.code === "STEADY_CHECK" && s.id === "cardio" ? task : undefined, "section")} key={s.id}>
             <h2>{s.title}</h2>
             {s.notes.length > 0 && <div class="sub">{s.notes.join("；")}</div>}
+            {s.entryMethod && <TestMethod title={s.title} method={s.entryMethod} />}
             <div class="stack" style={{ gap: "12px" }}>
-              {fields.map((f) => <FieldInput key={f.key} field={f} value={values[f.key]} onChange={(v) => onChange(f.key, v)} />)}
+              {fields.map((f) => <FieldInput key={f.key} field={f} task={f.key === "reasons" ? task : undefined}
+                value={values[f.key]} onChange={(v) => onChange(f.key, v)} />)}
             </div>
           </section>
         );

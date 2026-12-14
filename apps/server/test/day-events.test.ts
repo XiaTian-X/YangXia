@@ -20,7 +20,7 @@ async function fixture(bw = false) {
   });
   const cookie = extractSessionCookie(init);
   async function request(path: string, body?: unknown, status = 200, method = body ? "POST" : "GET") {
-    const r = await s.req(path, { method, headers, cookie, csrf: true, origin: "http://localhost", body: body ? JSON.stringify(body) : undefined });
+    const r = await s.req(path, { prepareAdultFixture:true, method, headers, cookie, csrf: true, origin: "http://localhost", body: body ? JSON.stringify(body) : undefined });
     const result = await r.json();
     expect(r.status, path + " " + JSON.stringify(result).slice(0, 350)).toBe(status);
     return result;
@@ -58,6 +58,12 @@ async function fixture(bw = false) {
     }, 201);
   };
   return { s, id, path, profile, request, get, post, publish, start, save, cookie, db: s.ctx.getDb() };
+}
+
+// 这些用例覆盖培训机制启用前的合成旧档，当时的入门记录也没有准备阶段的日期凭据。
+function restorePreTrainingFixture(f: Awaited<ReturnType<typeof fixture>>) {
+  f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
+  f.db.prepare("UPDATE assessments SET assessment_json=json_remove(assessment_json,'$.entryEvidence') WHERE profile_id=? AND kind='入门'").run(f.id);
 }
 
 describe("当天状态按档案合并，记录与练习分开", () => {
@@ -119,6 +125,10 @@ describe("当天状态按档案合并，记录与练习分开", () => {
       { expectedVersion: o.version, key: o.medical.key, doctorDate, coversAll: true }, status);
     const before = await overview();
     expect(before.medical.count).toBe(1);
+    const blocked = await f.request(f.path + "/schedule/check", { expectedVersion: before.version, day: "A" });
+    expect(blocked).toMatchObject({ plan: "blocked", publish: "blocked" });
+    expect(blocked.items).toContainEqual(expect.objectContaining({ code: "DAY_MEDICAL", target: "day", level: "stop" }));
+    expect(blocked.items).not.toContainEqual(expect.objectContaining({ target: "half" }));
     await record(before, "2026-11-01", 422);
     await record(before, date, 200);
     const after = (await f.get()).dayState;
@@ -126,6 +136,13 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     expect(after.proofIds).not.toContain("stop"); // 这条仍有病后恢复限制
     expect(after.blocked).toBe(true);
     expect(after.recoveries).toHaveLength(1);
+    const check = { expectedVersion: (await overview()).version, day: "A" };
+    const half = await f.request(f.path + "/schedule/check", check);
+    expect(half).toMatchObject({ plan: "checked", publish: "blocked" });
+    expect(half.items).toContainEqual(expect.objectContaining({ code: "HALF_REQUIRED", target: "half" }));
+    const chosen = await f.request(f.path + "/schedule/check", { ...check, half: true });
+    expect(chosen.publish).toBe("checked");
+    expect(chosen.items).toContainEqual(expect.objectContaining({ code: "DAY_STOP", level: "stop", affects: [] }));
     await f.post({ ...activity, symptoms: { ...symptoms, chest: true } }, 201, true);
     await record(before, date, 409);
     f.s.setNow(new Date("2026-11-03T06:00:00Z"));
@@ -180,7 +197,7 @@ describe("当天状态按档案合并，记录与练习分开", () => {
   it("原课按实际支撑单独核对，低杠版不要求有桌子", async () => {
     const f = await fixture(true);
     f.profile.choices = ["table-row"];
-    f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
+    restorePreTrainingFixture(f);
     await f.request(f.path + "/courses/publish", { week: 1, day: "C" }, 201);
     const { activeCourses } = await f.get();
     const support = (variant: string) => activeCourses.find((c: any) => (c.variant || "") === variant)
@@ -191,7 +208,7 @@ describe("当天状态按档案合并，记录与练习分开", () => {
 
   it("没有桌子或门框仍能另选低杠。逐次核对，拒绝缺项和上传场地代号", async () => {
     const f = await fixture(true);
-    f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
+    restorePreTrainingFixture(f);
     const pub = await f.request(f.path + "/courses/publish", { week: 1, day: "C" }, 201);
     expect(pub.variants).toContain("low-bar");
     const r = await f.get();
@@ -272,7 +289,7 @@ describe("当天状态按档案合并，记录与练习分开", () => {
   it("同批发布不同强度，不能混用，作废任一版本会撤下同批全部课程", async () => {
     const f = await fixture();
     // 培训机制启用前的合成旧档，第一周也能检验各版本的身份和重发。
-    f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
+    restorePreTrainingFixture(f);
     const pub = await f.publish();
     expect(pub.variants).toContain("short");
     const r = await f.get();
@@ -343,6 +360,9 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     await f.save(r, "two", date, true, 1);
     const o = await f.request(f.path + "/day-overview");
     expect(o.conflicts[0].options).toHaveLength(2);
+    expect(o.conflicts[0].date).toBe(date);
+    const unresolved = await f.request(f.path + "/schedule/check", { expectedVersion: o.version, day: "A" });
+    expect(unresolved.items).toContainEqual(expect.objectContaining({ code: "DAY_CONFLICT", start: date, target: "day" }));
     const resolve = (keep: string[], status: number) => f.request(f.path + "/day-conflicts/resolve",
       { expectedVersion: o.version, key: o.conflicts[0].key, keep }, status);
     await resolve(["one", "two"], 422);
@@ -415,7 +435,14 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
     fallRisk: checks(date), tests: [{id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true}],
   }}, 201);
   const path = "/api/profiles/"+id;
-  await f.request(path+"/courses/publish",{week:1,day:"A",confirmedNoFall:true},201);
+  const check = { expectedVersion: (await f.request(path + "/schedule")).version, week: 1, day: "A" };
+  const before = await f.request(path + "/schedule/check", check);
+  expect(before).toMatchObject({ publish: "blocked", plan: "checked" });
+  expect(before.items).toContainEqual(expect.objectContaining({ code: "CONFIRM_NO_FALL_REQUIRED", target: "noFall" }));
+  expect((await f.request(path + "/schedule/check", { ...check, confirmedNoFall: true })).publish).toBe("checked");
+  expect(await f.request(path+"/courses/publish",{...check,confirmedNoFall:true,date:"2026-11-01"},409)).toMatchObject({code:"DAY_CHANGED"});
+  expect(await f.request(path+"/courses/publish",{...check,confirmedNoFall:true,date,templateHash:"old"},409)).toMatchObject({code:"VERSION_CONFLICT"});
+  await f.request(path+"/courses/publish",{...check,confirmedNoFall:true,date,templateHash:before.templateHash},201);
   const today = await f.request("/api/mobile/today?profileId="+id);
   expect(today.dayState.familyRequired).toBe(false);
   const row = today.activeCourses[0];
@@ -496,11 +523,21 @@ it.each([false, true])("核对摔倒报告时先保留真实发生日期，再�
   const { f, profile, id } = await seniorReviewFixture();
   const path = "/api/profiles/" + id, actual = "2026-11-03", assessed = "2026-11-04";
   f.s.setNow(new Date(assessed + "T06:00Z"));
+  const check = async () => f.request(path + "/schedule/check", {
+    expectedVersion: (await f.request(path)).version, day: "A",
+  });
+  const report = () => f.request("/api/mobile/day-events", { profileId: id, event: { ...stop, id: "fall", date: assessed, fall: "fall" } }, 201);
   await f.request(path + "/reviews", {
     startDate: date, week: 1, reviewMd: DECLARATION, reviewJson: {
       trainings: 0, symptoms: false, falls: 0, nearFalls: 0, dizzy: 0, moves: [], habits: { 散步: 0, 放松: 0 },
     },
   }, 201);
+  if (!existing) {
+    await report();
+    const first = await check();
+    expect(first.items).toContainEqual(expect.objectContaining({ code: "DAY_FALL", level: "stop", target: "screening", reason: "重筛" }));
+    expect(first.items.some((x: any) => x.target === "assess")).toBe(false);
+  }
   const screening = { ...profile.screening, answers: profile.screening.answers.map(a => ({ item: a.item, answer: String(a.answer) })) };
   screening.date = screening.doctorDate = assessed;
   screening.answers.find(a => a.item.includes("最近一年摔倒过"))!.answer = "是";
@@ -516,11 +553,15 @@ it.each([false, true])("核对摔倒报告时先保留真实发生日期，再�
     fallRiskSeen: true, official: { date: assessed, afterFall: true }, tests: [],
   };
   const saved = existing && await f.request(path + "/assessments", { record }, 201);
-  const event = await f.request("/api/mobile/day-events", { profileId: id, event: { ...stop, id: "fall", date: assessed, fall: "fall" } }, 201);
+  if (existing) await report();
+  const pending = await check();
+  expect(pending.items).toContainEqual(expect.objectContaining({ code: "DAY_FALL", target: "assess", kind: "触发", reason: "摔倒" }));
+  expect(pending.items.some((x: any) => x.target === "screening")).toBe(false);
   const linked = existing
-    ? await f.request(path + "/assessments/link", { expectedVersion: event.profileVersion, assessmentId: saved.id, dayEventIds: ["fall"] })
+    ? await f.request(path + "/assessments/link", { expectedVersion: pending.version, assessmentId: saved.id, dayEventIds: ["fall"] })
     : await f.request(path + "/assessments", { record: { ...record, dayEventIds: ["fall"] } }, 201);
   expect(linked.reviewRequired).toBe(true);
+  expect((await check()).items.some((x: any) => x.code === "DAY_FALL" || x.target === "screening")).toBe(false);
   const old = await f.request(path + "/reviews/form", { focusConflict: true });
   expect(old).toMatchObject({ focus: date, evidence: { falls: 1 }, saved: { record: { falls: 0 } } });
   expect((await f.request(path)).hasConflict).toBe(true);

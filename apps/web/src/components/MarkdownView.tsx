@@ -1,3 +1,4 @@
+import { sitePath } from "../lib/site.ts";
 // 纯 JSX 安全 Markdown 渲染器（零 dangerouslySetInnerHTML，彻底防 XSS），
 // 自动将模板相对图解路径（img/xxx.svg）安全映射至 /api/templates/img/xxx.svg。
 import type { ComponentChildren } from "preact";
@@ -8,7 +9,7 @@ function resolveImgSrc(raw: string): string | null {
   if (/^(https?:|javascript:|data:)/i.test(s)) return null;
   const clean = s.replace(/^\.?\//, "").replace(/^img\//, "");
   if (!clean || clean.includes("..") || clean.includes("/")) return null;
-  return `/api/templates/img/${encodeURIComponent(clean)}`;
+  return sitePath(`/api/templates/img/${encodeURIComponent(clean)}`);
 }
 
 function renderInline(text: string): ComponentChildren[] {

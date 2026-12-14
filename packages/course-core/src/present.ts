@@ -8,6 +8,7 @@ const PLACES = { assess: "「评估与复盘」", schedule: "「排课中心」"
 
 const BY_CODE: Record<string, (msg: string) => string> = {
   ENTRY_ASSESSMENT_MISSING: (m) => {
+    if (m.includes("「继续入门评估」")) return m;
     const d = /第一段（(\d{4}-\d{2}-\d{2}) 起）/.exec(m)?.[1];
     return `第一段${d ? `（${d} 起）` : ""}开始之前要先做入门评估：到${PLACES.assess}填写`;
   },
@@ -146,7 +147,8 @@ function cleanCli(s: string): string {
 export function conclusionLines(c: Record<string, any> | null | undefined): string[] {
   if (!c || typeof c !== "object") return [];
   const out: string[] = [];
-  if (c.needDoctor === true) out.push("开工前提有\"否\"：先去体检、问医生，拿到结果再开始");
+  if (c.entryPrereqsMet === true) out.push("入门时的体检、血压及所需意见已核对。开始前仍须核对当前条件。");
+  else if (c.needDoctor === true) out.push("开工前提有\"否\"：先去体检、问医生，拿到结果再开始");
   else if (c.needDoctor === false) out.push("体检和血压已核对。开始前还要满足筛查及医生同意要求。");
   if (typeof c.bmi === "number") out.push(`BMI ${c.bmi}（${c.bmiClass ?? "未分档"}）`);
   const fr = c.fallRisk;

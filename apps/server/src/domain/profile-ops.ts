@@ -1,5 +1,6 @@
 // 事务级核心业务操作（供 REST API 与阶段 3 Agent 工具共同调用，保证规则 100% 同源）：
 // 全部写入走单档案 BEGIN IMMEDIATE 锁 + 乐观锁 + engine.ts 门禁 + 脱敏审计 + 过重旧课自动作废。
+import { retireIntakeReceipts } from "./prepare-store.ts";
 import type { DatabaseSync } from "node:sqlite";
 import {
   ASSESS_FORMAT,
@@ -162,7 +163,12 @@ export function retainConditionHistory(bundle: Bundle, before: Obj, t: Templates
   delete after.boneKnownSince;
   if (next.骨质疏松 === true) {
     if (old.骨质疏松 === true && before.boneKnownSince) after.boneKnownSince = before.boneKnownSince;
-    else if (after.age === "a40" && old.骨质疏松 !== true) after.boneKnownSince = today;
+    else if (after.age === "a40" && old.骨质疏松 !== true) {
+      after.boneKnownSince = today;
+      // 当天先取得的其他意见也不能自动涵盖刚报告的新事项。
+      if (before.screening?.doctorCleared && before.screening.doctorDate===after.screening?.doctorDate)
+        after.screening={...after.screening,doctorCleared:false};
+    }
     else if (after.age === "a18" && old.骨质疏松 !== true && after.screening?.doctorCleared === true) {
       // 满 40 岁还没换版时，原告知没有这次变更的日期。保留旧医生日期，但不自动沿用旧同意。
       const rules = assessRules(t.rules);
@@ -222,7 +228,7 @@ function updateConditionHistory(db: DatabaseSync, id: string, before: Obj, bundl
 
 function keepWeekHistory(before: Obj, after: Obj) {
   // 后续复盘、练习和评估都按原周归属。已排周只能通过核对证据的专门操作撤回。
-  if (!Array.isArray(after.segments) || before.segments?.some((s: Obj, i: number) => {
+  if (before.startDate!==after.startDate || !Array.isArray(after.segments) || before.segments?.some((s: Obj, i: number) => {
     const next = after.segments[i];
     return !next || ["n", "week", "start", "product", "type", "phase"].some(k => s[k] !== next[k]);
   })) throw new AppError(422, "REVIEW_HISTORY", "请保留原有周次和日期。需要更正时按开始日期进入周复盘核对");
@@ -400,6 +406,15 @@ export function uniqueAssessmentPath(db: DatabaseSync, profileId: string, date: 
   return `${stem}-${newId().slice(0, 6)}.json`;
 }
 
+/** 普通表单、旧建档和工具均不签发当日实测凭据。只报事实的触发评估仍可提交。 */
+export function assertNonEntryRoute(age: unknown, record: Obj) {
+  if (age!=="a18" && age!=="a40") return;
+  if(record.kind==="入门" || record.entryEvidence!==undefined)
+    throw new AppError(422,"ENTRY_PREPARATION_REQUIRED","请在网页“家庭与档案”继续建档或打开本档案的设置，选择“继续入门评估”，先核对前提和实际日期。");
+  if(record.kind==="触发" && Array.isArray(record.tests) && record.tests.length)
+    throw new AppError(422,"ENTRY_PREPARATION_REQUIRED","带运动测试的换版请从“换场地或年龄段”办理。补报事实可在触发评估中单独提交。");
+}
+
 export interface CreateProfileInput {
   profile: Obj;
   timezone?: string;
@@ -409,6 +424,9 @@ export interface CreateProfileInput {
   initialAssessment?: Obj;
   /** 建档时看过告知、确认了的（S1b）：谁、在哪、版本都由服务端按会话推，不信客户端。助手、迁移不带。 */
   consents?: ConfirmInput[];
+  // 仅来自服务端已验收据，不在通用建档或助手参数中开放。
+  preparedEntry?: { times: Record<string,string>; dates:Record<string,string>; noticeVersion: string };
+  preparation?: { id: string; expectedVersion: number };
 }
 
 export function createProfileOp(
@@ -462,6 +480,7 @@ export function createProfileOp(
   let initialAssessPath: string | null = null;
 
   if (input.initialAssessment) {
+    if (!input.preparedEntry) assertNonEntryRoute(profile.age, {kind:"入门"});
     const rawA: Obj = { ...input.initialAssessment, schema: ASSESS_FORMAT };
     delete rawA.conclusion;
     const draftBundle = {
@@ -475,7 +494,7 @@ export function createProfileOp(
     };
     const kind = String(rawA.kind ?? "入门");
     initialAssessPath = `评估/${rawA.date}-${kind}.json`;
-    const ev = evaluateAssessment(draftBundle, templates, kind, { name: initialAssessPath, raw: rawA }, { now });
+    const ev = evaluateAssessment(draftBundle, templates, kind, { name: initialAssessPath, raw: rawA }, { now, allowEntryEvidence: !!input.preparedEntry });
     if (ev.error) {
       throw new AppError(422, "ASSESSMENT_INVALID", ev.error);
     }
@@ -512,7 +531,7 @@ export function createProfileOp(
       throw new AppError(409, "PROFILE_CODE_CONFLICT", "该档案代号不可用，请更换其他代号");
     }
 
-    const id = newId();
+    const id = input.preparation?.id ?? newId();
     const nowIso = now.toISOString();
     db.prepare(
       `INSERT INTO profiles
@@ -547,7 +566,16 @@ export function createProfileOp(
 
     // 先有健康信息的确认，才收筛查这些健康信息（S1b）；不够就整个不建
     const meta = db.prepare("SELECT * FROM profiles WHERE id = ?").get(id) as unknown as ProfileRowMeta;
-    for (const c of input.consents ?? []) insertConsentInTx(db, templates, actor, meta, c, now);
+    for (const c of input.consents ?? []) {
+      const recorded = input.preparedEntry;
+      insertConsentInTx(db, templates, actor, meta, c, now, recorded ? {
+        confirmedAt: recorded.times[c.kind], confirmedOn:recorded.dates[c.kind], preparationVersion: recorded.noticeVersion,
+      } : undefined);
+    }
+    if (input.preparedEntry) {
+      assertConsent(db, templates, meta, "出课");
+      if (!input.preparation) retireIntakeReceipts(db,actor.userId);
+    }
     assertConsent(db, templates, meta, "收筛查");
 
     writeAuditLog(db, {
@@ -569,7 +597,7 @@ export function createProfileOp(
   });
 }
 
-function isPreEntryOnboarding(bundle: {
+export function isPreEntryOnboarding(bundle: {
   profile: Obj;
   assessments: unknown[];
   sessions: unknown[];
@@ -606,6 +634,7 @@ export function auditProfileForMutation(
 }
 
 export interface UpdateProfileInput {
+  screeningReviewed?: boolean;
   expectedVersion?: number;
   patch?: Obj;
   replaceProfile?: Obj;
@@ -658,6 +687,19 @@ export function updateProfileOp(
     }
     if (candidate.age !== before.age) throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请用换版入口核对新角色和告知");
     if (candidate.body !== before.body && ["a18","a40"].includes(before.age)) assertConsent(db,templates,meta,"收记录");
+    // 旧空档不能用昨天打开的重筛表或整档替换抹掉今天刚到期的年度要求。
+    if (["a18","a40"].includes(before.age) && before.screening &&
+        (input.screeningReviewed || candidate.screening?.date!==before.screening.date ||
+          !sameJson(before.screening.answers,candidate.screening?.answers)) &&
+        candidate.screening?.date!==dateInZone(now,nextTz))
+      throw new AppError(409,"DAY_CHANGED","档案所在地日期已变化。请重新打开筛查，按今天的实际情况核对。");
+    if (before.screening?.recheckPending) {
+      const reviewed = actor.sessionKind==="web" && input.screeningReviewed===true &&
+        input.expectedVersion===meta.version && !!patch?.screening && !input.replaceProfile;
+      if (reviewed) candidate.screening={...candidate.screening,recheckPending:undefined};
+      else if (candidate.screening?.recheckPending!==true)
+        throw new AppError(422,"SCREEN_AGAIN","请到家庭与档案打开筛查，逐项重新核对全部答案。");
+    }
     if (!sameJson(before.screening, candidate.screening)) {
       assertConsent(db, templates, meta, "收筛查");
       const wasYes = new Set((before.screening?.answers ?? []).filter((a: Obj) => a.answer === "是").map((a: Obj) => a.item));
@@ -892,11 +934,13 @@ export function submitAssessmentOp(
     const rawRecord: Obj = { ...input.record, schema: ASSESS_FORMAT };
     delete rawRecord.conclusion;
     const kind = String(rawRecord.kind ?? "");
+
     if (rawRecord.dayEventIds !== undefined) checkLinks(db, templates, meta, state.bundle, rawRecord, rawRecord.dayEventIds, now);
     if (meta.adult_pending) assertHandoverReview(db,templates,meta);
     else if (kind === "段末" || kind === "周期末") assertConsent(db, templates, meta, "出课");
     // 本人撤回了、还没删的：不再收新的身体测量；触发评估（摔倒、生病这类）照收
     else if (kind !== "触发") assertNotWithdrawn(meta);
+    assertNonEntryRoute(meta.age,rawRecord);
     if (kind === "触发" && Array.isArray(rawRecord.reasons) && rawRecord.reasons.some((x: string) => x === "跨段" || x === "换场地")) {
       const target = productInfo(templates.manifest, rawRecord.product);
       if (target && target.age !== meta.age) throw new AppError(422, "USE_CHANGE_PLAN", "请从换场地或年龄段入口先核对新角色告知");
@@ -1446,6 +1490,8 @@ export function saveDocumentOp(
 }
 
 export interface PublishCourseInput {
+  date?: string;
+  templateHash?: string;
   expectedVersion?: number;
   week: number;
   day: string;
@@ -1463,6 +1509,11 @@ export function publishCourseOp(
   now = new Date(),
 ) {
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    // 网页预检仅供提示。按档案时区在正式写入锁内再核对日期，旧日确认不能带到新一天。
+    if (input.date !== undefined && input.date !== dateInZone(now,meta.timezone))
+      throw new AppError(409, "DAY_CHANGED", "档案所在地已换日。请重新读取排课，再核对今天的发布条件。");
+    if (input.templateHash !== undefined && input.templateHash !== templates.templateHash)
+      throw new AppError(409, "VERSION_CONFLICT", "计划模板已变化。请重新读取排课并核对训练日。");
     if (meta.has_conflict === 1) {
       const conflict = meta.conflict_json ? JSON.parse(meta.conflict_json) : null;
       throw new AppError(
@@ -1480,7 +1531,7 @@ export function publishCourseOp(
       throw new AppError(
         400,
         "CONFIRM_NO_FALL_REQUIRED",
-        "65 岁以上发布课程前请先确认：上次练完后没有摔倒、差点摔倒或头晕（confirmedNoFall: true）",
+        "65 岁以上请先核对“发布跟练课程到手机”中的“65 岁以上发课前必确认”。上次练完后有摔倒、差点摔倒或头晕时，不能勾选继续。",
       );
     }
 

@@ -2,6 +2,10 @@
 // 零运行时依赖，浏览器、Node、QuickJS 都能用。
 // 注意：package.ts（含嵌入块字面量）和 node.ts（含 node:fs）严禁从这里导出，均仅从 @yangxia/course-core/node 导出。
 export type * from "./types.ts";
+export { isCalendarDate } from "./date.ts";
+export { bmiCuts } from "./assess.ts";
+export { PREPARATION_NOTICE, PREPARATION_NOTICE_VERSION } from "./consent.ts";
+export { entryGate, legacyEntryBlock, screeningValidityDays, type EntryMatter, type EntryEvidence, type EntryGateInput, type EntryGateResult } from "./entry-gate.ts";
 export { addDays, DAY_MS, dateInZone, dayNumber, daysBetween, hhmmInZone, isValidTimeZone, resolveTimeZone, YMD_RE } from "./date.ts";
 export { applyFloor, breathFloor, DEFAULT_SETTINGS, LEGACY_BREATH, lockTraining, mergeSettings, normalizeSettings, SETTING_CHECKS, settingsOf } from "./settings.ts";
 export { ATOMIC_TOKENS, RECORD_WORDS, TOKEN_SYLLABLES, canSpeak, estimateVoiceSeconds, numberTokens, recordUnits, voiceTokens, type RecordUnits } from "./voice.ts";
@@ -15,15 +19,15 @@ export { SOURCE_KEYS, sourceIssues, validateCourse } from "./validate.ts";
 export { blockingGaps, channelName, CONSENT_AGES, CONSENT_BYS, CONSENT_KINDS, CONSENT_PHRASE, CONSENT_VIAS, CONSENTS_FORMAT, consentGaps, consentIssues, gapMessage, HEALTH_TEXT_VERSION, healthNoticeText, healthVersion, isConsentPhrase, MENU_PRODUCT, recordedItems, requiredConsents, RISK_TEXT_VERSION, riskNoticeText, riskVersion, safetySection, validateConsentsFile, type ConsentBy, type ConsentChannel, type ConsentContext, type ConsentGap, type ConsentGate, type ConsentKind, type ConsentNeed, type ConsentRecord, type ConsentRegion, type ConsentScope, type ConsentsFile, type ConsentVia } from "./consent.ts";
 export { checkCourse, numbersBefore, type CheckContext } from "./check.ts";
 export { MANIFEST_FORMAT, productCode, type Manifest, type ManifestExercise, type ManifestProduct } from "./manifest.ts";
-export { checkDeclaration, checkNotes, DECLARATION, PROFILE_FORMAT, SESSION_FORMAT, validateProfile, validateSession, type ValidateProfileOptions } from "./profile.ts";
+export { checkDeclaration, checkNotes, DECLARATION, PROFILE_FORMAT, SESSION_FORMAT, isProfileCode, validateProfile, validateSession, type ValidateProfileOptions } from "./profile.ts";
 export { bedtimeFor, bedtimeNote, checkProfileWithTemplates, missingScreening, notCoveredItems, screeningFor } from "./intake.ts";
 export { checkProgress, checkProgressLog, FEELS, localDate, progressOn, retainProgressConditions, REVIEW_FORMAT, reviewDataName, reviewName, trainingDates, validateProgressShape, validateReview, validateSegments, type SegmentEntry, type SessionFile } from "./progress.ts";
 export { addOnDefs, addOnsFromLog, allowedLevels, baseTempo, checkPlanCourse, conditionValue, courseIdFor, coursePartOf, currentSegment, dayRows, exportCourse, figureFor, habitPassWeeks, hasTraining, isStartCourse, MAX_PARTS, maxWeek, partLessonKey, PLANS_FORMAT, planDays, planType, progressRow, revertibleItems, ROUND_WEEKS, roundOf, roundWeek, RULES_FORMAT, ruleValue, stableParam, startLevel, trainingCount, type AddOnDef, type ExportInput, type ExportResult, type LadderLevel, type PlanRow, type PlanCue, type PlansData, type ProductPlan, type RulesData, type TrainingExport } from "./plan.ts";
 export { playbackText, offlineReceipt, type OfflineReceipt } from "./offline.ts";
 export { buildSession, PlayedSets, setsDoneFromPlayed, type Feeling, type ItemNote, type SessionInput, type Symptoms } from "./session.ts";
-export { ASSESS_FORMAT, annualFrom, ageAt, assessRules, balanceHold, bmiOf, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, lastEndRecord, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";
+export { ASSESS_FORMAT, annualFrom, ageAt, assessRules, balanceHold, bmiOf, cardioDecision, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, lastEndRecord, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";
 export { fallRiskConclusion, fallRiskIssues, fallRiskRules, FRAIL, GENERAL, officialLevel, SELF_ONLY, SEVERITY, SKIPPED, UNTESTED, validateFallRisk, validateOfficial, type FallRiskRules, type Level } from "./fallrisk.ts";
-export { bodySheetLines, bodyStateOn, clearValid, cycleGoals, goalCardioHint, goalIssues, goalParam, goalRules, GOALS, goalSheetLines, lastWeighed, severeObese, validateGoalFields, validateGoalRecord, validateGoalReview, weekGoal, type Goal, type GoalRules } from "./goals.ts";
+export { bodySheetLines, bodyStateOn, clearValid, cardioDoctor, cutCardio, cycleGoals, goalGate, goalCardioHint, goalIssues, goalParam, goalRules, GOALS, goalSheetLines, lastWeighed, severeObese, validateGoalFields, validateGoalRecord, validateGoalReview, weekGoal, type Goal, type GoalRules } from "./goals.ts";
 export { dayContext } from "./day-context.ts";
 export { courseTimeIssues, offlineTiming } from "./assess.ts";
 export { activeAddOns, addOnIssues, addOnSheetLines, validateAddFields } from "./senior.ts";
@@ -52,6 +56,7 @@ export {
   inspectEndSummary,
   normalizeSession,
   preExportErrors,
+  entryTestBlock,
   reviewNamesOf,
   prepareSessionImport,
   sameJson,

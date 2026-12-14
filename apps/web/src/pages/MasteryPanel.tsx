@@ -4,14 +4,16 @@
 import type { MasteryView } from "@yangxia/course-core";
 import { useEffect } from "preact/hooks";
 import type { FormValues } from "../components/FormRenderer.tsx";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 
 /** 四项的短名（界面用，不是模板原文；原文在每项的正文）。 */
 function itemTitle(id: string, senior: boolean): string {
   return id === "covered" ? (senior ? "练够了" : "练过、听过") : id === "breath" ? "呼吸" : id === "form" ? "要领" : id === "force" ? (senior ? "用力" : "发力") : id;
 }
 
-export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, busy, onSubmit, result, onGoReview }: {
+export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, busy, onSubmit, result, onGoReview, task }: {
   m: MasteryView;
+  task?: ScheduleTask;
   segment: number | null;
   age: string;
   values: FormValues;
@@ -50,7 +52,7 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
     <div class="two-col">
       <div class="main">
         <section class="section">
-          <div class="row-between" style={{ alignItems: "flex-end" }}>
+          <div {...taskFocus(task, "row-between")} style={{ alignItems: "flex-end" }}>
             <div class="field2">
               被评的那一周
               <span class="ms-week">

@@ -17,7 +17,7 @@ import { openServerDatabase } from "../src/db/open.ts";
 import { MIGRATIONS } from "../src/db/schema.ts";
 import { backupSettings, consentChannel } from "../src/db/settings.ts";
 import { appendLedger, applyWithdrawals, readLedger, withdrawalsPath } from "../src/domain/withdraw.ts";
-import { createTestServer, extractSessionCookie, makeA06Profile, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
+import { completeA18HomeEntryFixture, createTestServer, extractSessionCookie, makeA06Profile, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
 const open: TestServerHandle[] = [];
 afterEach(() => {
@@ -68,10 +68,7 @@ async function setup(opts: Parameters<typeof createTestServer>[0] = {}) {
   };
   const mconfirm = async (who: Record<string, unknown>, id: string, body: Record<string, any>) =>
     call(who, "/api/mobile/consents", "POST", { seenVersion: await seen(who, "/api/mobile/consents?includeMenu=1&profileId=" + id, body), ...body });
-  const entry = async (id: string) => {
-    const r = await call(admin, `/api/profiles/${id}/assessments`, "POST", { record: { schema: ASSESS_FORMAT, kind: "入门", date: "2026-11-02", base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] } });
-    expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
-  };
+  const entry = (id: string) => completeA18HomeEntryFixture(srv, admin.cookie, id);
   const publish = (id: string) => call(admin, `/api/profiles/${id}/courses/publish`, "POST", { week: 1, day: "A" });
   return { srv, admin, call, user, login, pair, manifest, create, rows, confirm, mconfirm, entry, publish };
 }
@@ -282,7 +279,14 @@ describe("谁能确认、记成谁（S1 细化方案 3.4）", () => {
     expect((await call(admin, `/api/profiles/${p}`, "PATCH", { patch: { consents: fake } })).status).toBe(200);
     const rp = await call(admin, `/api/profiles/${p}`, "PATCH", { replaceProfile: { ...(await (await call(admin, `/api/profiles/${p}`)).json()).profile, consents: fake } });
     expect(rp.status, JSON.stringify(await rp.clone().json())).toBe(200);
-    await s.entry(p);
+    // 旧版允许缺风险告知的档案记入门。直接装入合成历史，当前入口仍须拒绝新评估。
+    expect(await code(await call(admin, `/api/profiles/${p}/entry-preparation`))).toBe("CONSENT_REQUIRED");
+    const history = { schema: ASSESS_FORMAT, kind: "入门", date: "2026-11-02", base: 0,
+      tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {} };
+    srv.ctx.getDb().prepare(`INSERT INTO assessments
+      (id,profile_id,kind,assess_date,logical_path,assessment_json,created_at)
+      VALUES (?,?, '入门',?,'评估/2026-11-02-入门.json',?,?)`)
+      .run("legacy-entry", p, history.date, JSON.stringify(history), srv.getNow().toISOString());
     s.srv.setNow(new Date("2026-11-09T03:00:00.000Z"));
     const again = { cookie: extractSessionCookie(await s.srv.req("/api/auth/login", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ username: "admin", password: PW, kind: "web" }) })), csrf: true, origin: "http://localhost" };
     const rev = await call(again, `/api/profiles/${p}/reviews`, "POST", {

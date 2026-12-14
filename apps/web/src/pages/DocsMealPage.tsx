@@ -28,7 +28,8 @@ interface Library {
   householdNeedsReview?: boolean;
 }
 
-export function DocsMealPage({profile, initialDocHint, onNavigate}: {
+export function DocsMealPage({profile, initialDocHint, onNavigate, readHistory}: {
+  readHistory?:boolean;
   profile: ProfileSummary | null;
   initialDocHint?: string | null;
   onNavigate: Navigate;
@@ -37,9 +38,9 @@ export function DocsMealPage({profile, initialDocHint, onNavigate}: {
     <h1 class="h1">档案资料、饮食与模板</h1>
     {initialDocHint && <Templates hint={initialDocHint} />}
     {profile
-      ? <ProfileDocs key={profile.id} profile={profile} onNavigate={onNavigate} />
+      ? <ProfileDocs readHistory={readHistory} key={profile.id} profile={profile} onNavigate={onNavigate} />
       : <p>选定档案后，这里会显示个人资料。</p>}
-    {!initialDocHint && <Templates />}
+    {!readHistory && !initialDocHint && <Templates />}
   </div>;
 }
 
@@ -92,8 +93,8 @@ function description(d: SavedDoc) {
   return [d.title,week,d.weekStart,new Date(d.updatedAt).toLocaleString()].filter(Boolean).join(" · ");
 }
 
-function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:Navigate}) {
-  const active = profile.identityState === "active";
+function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; readHistory?:boolean; onNavigate:Navigate}) {
+  const active = !readHistory && profile.identityState === "active";
   const path = `/api/profiles/${profile.id}/documents`;
   const [library,setLibrary] = useState<Library | null>(null);
   const [kind,setKind] = useState<Kind>("plan");
@@ -116,7 +117,15 @@ function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:N
   async function load() {
     setBusy(true);
     setError("");
-    try { setLibrary(await apiRequest<Library>(path)); }
+    try {
+      const saved=await apiRequest<Library>(path);
+      setLibrary(saved);
+      const recent=saved.documents[0];
+      if (readHistory && recent && recent.docType in names) {
+        setKind(recent.docType as Kind);
+        setSelected(recent.id);
+      }
+    }
     catch (e) { setLibrary(null); setError(formatApiError(e)); }
     finally { setBusy(false); }
   }
@@ -145,8 +154,8 @@ function ProfileDocs({profile,onNavigate}: {profile:ProfileSummary; onNavigate:N
   return <>
     <div class="row-between">
       <h2 class="h2">{profile.code} 的资料</h2>
-      <button class="btn small" disabled={busy} onClick={() => void load()}>刷新资料，保留草稿</button>
-      {active
+      <button class="btn small" disabled={busy} onClick={() => void load()}>{readHistory ? "刷新资料" : "刷新资料，保留草稿"}</button>
+      {readHistory ? <button class="btn small" onClick={() => onNavigate("schedule")}>返回排课中心</button> : active
         ? <button class="btn small" onClick={() => onNavigate("assess")}>去评估与周复盘</button>
         : <button class="btn small" onClick={() => onNavigate("profiles")}>返回家庭与档案查阅记录</button>}
     </div>

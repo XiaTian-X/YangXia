@@ -7,13 +7,15 @@ import { dateInZone, advanceBlockedBy, buildReviewRecord, reviewValues, partialM
 import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { Pills } from "../components/Pills.tsx";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import { DECLARATION_TEXT, type ProfileSummary, type ProgressFormResponse, type ReviewFormResponse } from "../types.ts";
 
 const FIELD_NAME: Record<string, string> = { level: "难度级", reps: "次数", weight: "重量（公斤）" };
 
-export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
+export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }: {
   profile: ProfileSummary;
+  task?: ScheduleTask;
   onChanged: () => void;
   onGoAssess: (kind: "段末" | "周期末" | "培训") => void;
   onOpenPlan?: () => void;
@@ -95,7 +97,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
   };
 
   useEffect(() => {
-    void loadForm(undefined, "", true);
+    void loadForm(undefined, task?.pending() ? task.start ?? "" : "", true);
     void loadProgress();
     return () => { ++request.current; };
   }, [profile.id]);
@@ -193,8 +195,10 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
     }
   };
 
-  if (formError && !form) return <div class="notice plain">{formError}</div>;
+  if (formError && !form) return <div {...taskFocus(task, "notice plain")}>{formError}</div>;
   if (!form) return <div class="muted">正在按规则算这一周要填什么…</div>;
+  const target = !task?.start || task.start === form.start ? task : undefined;
+  const cardio = target?.code === "STEADY_CHECK" && form.sections.some(s => s.id === "cardio");
   const hurt = form.sessions.filter((s) => s.symptoms.length);
   // 阶段 9：培训期那一周（第几遍、掌握评估、放行），和用完次数以后保留提示的周
   const tr = form.training && !("afterMax" in form.training) ? form.training : null;
@@ -203,7 +207,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
 
   return (
     <div class="stack" style={{ gap: "18px" }}>
-      {data && <ReviewHistory data={data} busy={busy} select={start => { setNotice(null); void loadForm(undefined, start, true); }} />}
+      {data && <ReviewHistory task={cardio ? undefined : target} data={data} busy={busy} select={start => { setNotice(null); void loadForm(undefined, start, true); }} />}
       {(formError || stale) && <div class="notice warn">{formError || "档案有新记录。请重新读取后核对本周内容。"}
         <button class="btn" onClick={() => void loadForm(undefined, "", true)}>重新读取并放弃本地草稿</button>
       </div>}
@@ -282,7 +286,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan }: {
             </div>
           </section>
 
-          <FormRenderer sections={form.sections.map(s => s.id === "week" ? {
+          <FormRenderer task={cardio ? target : undefined} sections={form.sections.map(s => s.id === "week" ? {
             ...s, title: "最低可行训练", fields: s.fields.filter(f => f.key === "minimumTrainings"),
           } : s).filter(s => s.fields.length)} values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
 

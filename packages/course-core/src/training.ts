@@ -121,7 +121,9 @@ function week1HasCourse(ctx: AssessContext, seg: Seg): boolean {
 function entryBase(ctx: AssessContext): number | null {
   const first = (ctx.profile.segments as SegmentEntry[])[0];
   const a = ctx.assessments.filter((x) => x.raw?.kind === "入门" && typeof x.raw.date === "string" && x.raw.date <= first.start).pop();
-  return typeof a?.raw?.base === "number" ? a.raw.base : null;
+  const original = typeof a?.raw?.base === "number" ? a.raw.base : null;
+  // 等待开练期间频率改变时两次都达线才可选择，不能自动获得免培训资格。
+  return original === 2 ? a?.raw?.entryEvidence?.activationBase ?? original : original;
 }
 
 export type TrainingOutcome = "mastered" | "maxed" | "unfinished" | "ongoing";

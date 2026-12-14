@@ -1,0 +1,56 @@
+.annual-repair {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.annual-repair h2,
+.annual-repair h3,
+.annual-repair p {
+  margin: 0;
+}
+.annual-repair h3 {
+  font-size: 17px;
+}
+.annual-repair p + p,
+.annual-repair h3 + p,
+.annual-repair h2 + p {
+  margin-top: 6px;
+}
+.annual-repair summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+  padding-block: 10px;
+}
+.annual-repair .annual-screen {
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.annual-repair .annual-screen button {
+  margin-top: 8px;
+}
+.annual-repair .btn {
+  white-space: normal;
+}
+.annual-repair .check {
+  align-items: flex-start;
+}
+.annual-repair .check input {
+  flex-shrink: 0;
+}
+.annual-repair .pills {
+  flex-wrap: wrap;
+}
+@media (max-width: 680px) {
+  .annual-repair .btn,
+  .annual-repair .pills {
+    width: 100%;
+  }
+  .annual-repair .pills > button {
+    flex: 1;
+    padding-inline: 8px;
+    white-space: normal;
+  }
+  .annual-repair .annual-screen {
+    padding: 12px;
+  }
+}

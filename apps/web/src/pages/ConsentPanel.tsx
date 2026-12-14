@@ -1,13 +1,15 @@
 // 这份档案的确认（S1c 设计稿"家庭与档案"）：每一条齐不齐、谁在哪确认；能确认的在这里看完、确认，不能的写清楚请谁在哪确认。
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { bindingCaution } from "./PreparationList.tsx";
 import { ConsentReader } from "../components/ConsentReader.tsx";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import type { ConsentItem, ConsentNotice, ConsentStatus, ProfileSummary } from "../types.ts";
 
 const key = (i: Pick<ConsentItem, "kind" | "by" | "scope">) => `${i.kind}-${i.by}-${i.scope}`;
 const kindName = (i: ConsentItem) => (i.kind === "健康信息" ? "健康信息" : i.scope === "菜单" ? "菜单的安全须知" : "安全须知");
 
-export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; onChanged: () => void }) {
+export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awaitingEntry?:boolean; profile: ProfileSummary; onChanged: () => void; task?: ScheduleTask }) {
   const [status, setStatus] = useState<ConsentStatus | null>(null);
   const [open, setOpen] = useState<ConsentItem | null>(null);
   // 勾的是哪一版（告知在看过以后变了，旧的勾不算）
@@ -77,8 +79,11 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
     }
   };
 
-  if (!status) return error ? <div class="banner danger" role="alert">{error}</div> : null;
-  const lead = profile.age === "a13" ? "监护人和孩子本人各看一遍" : minor ? "监护人看" : profile.isManaged ? "要本人看：本人在场、亲自确认，或者本人在自己手机上" : "本人自己看、自己确认";
+  if (!status) return error ? <div {...taskFocus(task, "banner danger")} role="alert">{error}</div> : null;
+  const target = task && status.items.find(i => i.scope === "训练" && (task.kind || i.status!=="齐") &&
+    (!task.kind || i.kind === task.kind) && (!task.by || i.by === task.by) &&
+    (profile.canManage || i.canConfirm));
+  const lead = profile.age === "a13" ? "监护人和孩子本人各看一遍" : minor ? "监护人看" : awaitingEntry ? "请本人在网页阅读并亲自确认。代管时需要本人在场。" : profile.isManaged ? "要本人看：本人在场、亲自确认，或者本人在自己手机上" : "本人自己看、自己确认";
   const line = (i: ConsentItem) =>
     i.status === "齐" ? (i.have ? `${i.have.date} 在${i.have.via === "网页·当面" ? "网页当面" : i.have.via}确认` : "")
       : status.withdrawRequestedAt ? (i.kind === "健康信息" ? `已撤回；${profile.age === "a13" ? "监护人和本人两份都重新确认，就恢复" : "重新看完、确认，就恢复"}` : `已撤回；${i.scope === "菜单" ? "存菜单" : "出课"}之前要重新确认`)
@@ -94,10 +99,11 @@ export function ConsentPanel({ profile, onChanged }: { profile: ProfileSummary; 
         <h2 style={{ margin: 0, fontSize: "19px" }}>{profile.code} 的确认</h2>
         <span class="muted">{lead}</span>
       </div>
+      {awaitingEntry && <p class="muted">{bindingCaution}</p>}
       {error && !open && <div class="banner danger" role="alert">{error}</div>}
       <div class="cs-list">
         {status.items.map((i) => (
-          <div class="cs-row" key={key(i)} data-consent={key(i)}>
+          <div {...taskFocus(i === target ? task : undefined, "cs-row")} key={key(i)} data-consent={key(i)}>
             <span class={`cs-dot ${i.status === "齐" ? "ok" : i.status === "过期" ? "old" : ""}`} aria-hidden="true" />
             <span class="what"><span class="t">{kindName(i)} · {byName(i)}</span><span class="muted">{line(i)}</span></span>
             <span class={`tag ${tagOf(i)[0]}`}>{tagOf(i)[1]}</span>

@@ -12,6 +12,7 @@ import type { ServerContext } from "../context.ts";
 import { encryptSecret } from "../crypto/master-key.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { AppError, withTransaction } from "../db/lock.ts";
+import { purgeExpiredPreparations } from "../domain/prepare-store.ts";
 import { importV1Directory, importV1Zip } from "../migrate/v1-importer.ts";
 
 const IMPORT_PATH = "/api/profiles/import-v1";
@@ -142,6 +143,7 @@ export function registerOpsRoutes(
     requireAdmin(actor);
     const body = BackupExportSchema.parse(await c.req.json());
     const now = ctx.now();
+    purgeExpiredPreparations(ctx.getDb(), ctx.config.dataDir, now);
     const { buffer, strippedSecretCount } = await exportEncryptedBackup(ctx.getDb(), body.passphrase, {
       scrypt: ctx.scrypt,
       now,
@@ -181,6 +183,7 @@ export function registerOpsRoutes(
       | { value_enc: string }
       | undefined;
     const keepCount = keepRow ? Math.max(1, Number(keepRow.value_enc) || 7) : 7;
+    purgeExpiredPreparations(db, ctx.config.dataDir, ctx.now());
     const res = await runAutoBackup(db, ctx.config.backupDir, pass, keepCount, {
       scrypt: ctx.scrypt,
       now: ctx.now(),

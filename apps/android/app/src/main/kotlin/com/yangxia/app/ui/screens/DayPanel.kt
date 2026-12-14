@@ -110,10 +110,21 @@ private fun Pick(label: String, selected: Boolean, enabled: Boolean = true, tag:
 @Composable
 internal fun DayPanel(
     actions: DayActions, profile: CachedProfileEntity, courses: List<CachedCourseEntity>, focusId: String?, busy: Boolean,
+    entryAction: EntryAction? = null,
 ) {
     val v = actions.screen.view?.takeIf { it.profileId == profile.profileId && it.spec.age == profile.age }
     if (v == null) {
-        Panel("暂时不能开练", true) { Text(actions.screen.problem.ifBlank { REFRESH_DAY }) }
+        val problem = actions.screen.problem.ifBlank { REFRESH_DAY }
+        Panel("暂时不能开练", true) {
+            Text(when {
+                entryAction == null -> problem
+                problem == SCREEN_REQUIRED -> "安全筛查尚未完成。请在网页核对原档，仍需遵守原有限制。"
+                problem == REFRESH_DAY -> "当前没有可用的当天安排，请先核对原档。"
+                else -> problem
+            })
+        }
+        SyncDays(actions.screen.pendingDayCount, busy, actions.sync)
+        if (entryAction != null) EntryPanel(profile.profileId, entryAction)
         return
     }
     val s = v.state
@@ -124,7 +135,7 @@ internal fun DayPanel(
         else Text("按档案日期，从 ${s.recheckOn} 起须重新联网复核。")
         if (!s.needsSync && s.halfReminder) Text("中断后回来第一次只做一半的量。请核对半量课，缺课时到网页重新发布。", color = C.WarnInk)
         Text("断网时看不到其他设备的新限制。今天只用这一台，联网同步后再换设备。", color = C.WarnInk)
-        if (v.queued > 0) OutlinedButton(actions.sync, enabled = !busy) { Text("还有 ${v.queued} 条当天记录待传，点此同步") }
+        SyncDays(v.queued, busy, actions.sync)
     }
     val rows = courses.filter { it.profileId == profile.profileId && it.status == "active" }
     val batches = rows.groupBy { it.batchId }
@@ -146,7 +157,7 @@ internal fun DayPanel(
     val next = s.completedStartIds.size + 1
     // 安全信号会让服务端主动撤课。保留当前界面已选的提醒，让本人继续补齐其它情况。
     key(v.identity, chosen, next) {
-        Questions(v, group, profile, actions, busy, next)
+        Questions(v, group, profile, actions, busy, next, entryAction.takeUnless { it == EntryAction.REVIEW_ON_WEB && rows.isNotEmpty() })
         var other by remember { mutableStateOf(false) }
         OutlinedButton({ other = !other }, Modifier.fillMaxWidth().testTag("day-other")) { Text(if (other) "收起其他运动" else "记其他运动") }
         if (other) OtherSport(v, actions, busy)
@@ -155,7 +166,41 @@ internal fun DayPanel(
 }
 
 @Composable
-private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfileEntity, a: DayActions, busy: Boolean, next: Int) {
+private fun SyncDays(count: Int, busy: Boolean, sync: () -> Unit) {
+    if (count > 0) OutlinedButton(sync, enabled = !busy) { Text("还有 ${count} 条当天记录待传，点此同步") }
+}
+
+@Composable
+private fun EntryPanel(id: String, action: EntryAction) {
+    if (action == EntryAction.REVIEW_ON_WEB) {
+        var expanded by remember(id) { mutableStateOf(false) }
+        OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (expanded) "收起网页核对方法" else "在哪里核对原档案？")
+        }
+        if (expanded) {
+            Text("自己管理的档案，请用原账号登录养夏网页。家人代管的档案，请有管理权限的家人登录，与你当面核对。")
+            Text("打开“家庭与档案”，选择原档代号，在这份档案的设置里查看下一步。如有旧设备授权限制，重新登录或绑定也不能解除限制。")
+        }
+        return
+    }
+    var details by remember(id) { mutableStateOf(false) }
+    Panel("本次不能自行调整首次开始日", true) {
+        Text("手机曾获准访问这份档案，无法排除离线记录。请保留原档和原设备。")
+        OutlinedButton(onClick = { details = !details }, modifier = Modifier.fillMaxWidth().testTag("entry-details")) {
+            Text(if (details) "收起说明" else "查看原档限制")
+        }
+        if (details) {
+            Text("登录养夏网页，打开“家庭与档案”，选择原档代号，在该档案的设置里查看原因。已有安全问题仍须补答，无需为补办新增当天记录。")
+            Text("如有待传记录，请在原设备的“今天”页同步。同步只能补齐记录，解绑、退出或反复同步都不能清除旧授权历史。不要卸载或清空数据。")
+        }
+    }
+}
+
+@Composable
+private fun Questions(
+    v: DayView, rows: List<CachedCourseEntity>, p: CachedProfileEntity, a: DayActions, busy: Boolean,
+    next: Int, entryAction: EntryAction?,
+) {
     val s = v.state
     val spec = v.spec
     val day = rows.firstOrNull()?.day.orEmpty()
@@ -191,8 +236,10 @@ private fun Questions(v: DayView, rows: List<CachedCourseEntity>, p: CachedProfi
     if (s.pendingIds.isNotEmpty()) {
         result?.notices?.distinct()?.forEach { Text(it, color = C.WarnInk) }
         key(s.pendingIds) { PriorSafety(v,a,busy) }
-        return
     }
+    // 先显示已有的停练、补答和同步提示。办理方向不改变练前结论。
+    if (entryAction != null) EntryPanel(p.profileId, entryAction)
+    if (s.pendingIds.isNotEmpty()) return
     Panel(if (continuation) "再核对一次安全情况" else "今天适合练吗？") {
         Text("选出所有符合的情况。逐题答案只在本机临时使用。停止信号会立即锁定，今天不能改回。")
         fun mark(id: String) {

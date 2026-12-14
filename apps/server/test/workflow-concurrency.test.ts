@@ -35,7 +35,7 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
 
     const pRes = await (
       await srv.req("/api/profiles", {
-        method: "POST",
+        prepareAdultFixture:true, method: "POST",
         cookie,
         csrf: true,
         origin: "http://localhost",
@@ -130,7 +130,7 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     // 65+ 档案发布前未确认未摔倒必拦下，确认后放行
     const p65 = await (
       await srv.req("/api/profiles", {
-        method: "POST",
+        prepareAdultFixture:true, method: "POST",
         cookie,
         csrf: true,
         origin: "http://localhost",
@@ -186,7 +186,7 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     // 6–12 岁家长版在移动端明确返回 supported: false
     const p06 = await (
       await srv.req("/api/profiles", {
-        method: "POST",
+        prepareAdultFixture:true, method: "POST",
         cookie,
         csrf: true,
         origin: "http://localhost",
@@ -219,7 +219,7 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
 
     const pRes = await (
       await srv.req("/api/profiles", {
-        method: "POST",
+        prepareAdultFixture:true, method: "POST",
         cookie,
         csrf: true,
         origin: "http://localhost",
@@ -451,17 +451,20 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     // 5. 原子模板重载使不兼容活跃课自动作废（先另建一个无冲突档案测试重载作废）
     const p2 = await (
       await srv.req("/api/profiles", {
-        method: "POST",
+        prepareAdultFixture:true, method: "POST",
         cookie,
         csrf: true,
         origin: "http://localhost",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           isManaged: true,
-          profile: makeA18HomeProfile(manifest, "重载甲"),
+          profile: makeA18HomeProfile(manifest, "重载甲", {
+            startDate:"2026-11-09", screening:{...makeA18HomeProfile(manifest).screening,date:"2026-11-09"},
+            segments:[{...makeA18HomeProfile(manifest).segments[0],start:"2026-11-09"}],
+          }),
           initialAssessment: {
             schema: ASSESS_FORMAT,
-            date: "2026-11-02",
+            date: "2026-11-09",
             kind: "入门",
             base: 0,
             tests: [{ id: "pushup-test", level: 2, value: 8 }],
@@ -507,7 +510,7 @@ describe("家庭人数、声明和资料版本", () => {
   it("核对同龄人数后才能写菜单，标题同样受限，同名保留原件，切换人数后转历史", async () => {
     const s = srv = await createTestServer({ now: new Date("2026-11-02T03:00:00Z") });
     const cookie = await setupAdmin(s);
-    const request = (path: string, method = "GET", body?: unknown) => s.req("/api/profiles" + path, {
+    const request = (path: string, method = "GET", body?: unknown) => s.req("/api/profiles" + path, {prepareAdultFixture:true,
       method, cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });

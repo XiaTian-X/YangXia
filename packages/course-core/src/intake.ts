@@ -35,6 +35,7 @@ export function bedtimeNote(m: Manifest, stage: string): string {
 
 /** 旧题按原文匹配，不能用题数或位置推断新题的答案。 */
 export function missingScreening(m: Manifest, profile: Obj): string[] {
+  if (profile.screening?.recheckPending===true) return screeningFor(m,profile.age)?.items ?? [];
   const old = Array.isArray(profile.screening?.answers) ? profile.screening.answers : [];
   return (screeningFor(m, profile.age)?.items ?? []).filter(item =>
     !old.some((a: Obj) => a?.item === item && (a.answer === "是" || a.answer === "否")));
@@ -90,6 +91,7 @@ export function checkProfileWithTemplates(raw: unknown, m: Manifest): Issue[] {
   const sc = screeningFor(m, p.age);
   const answers: Obj[] = Array.isArray(p.screening?.answers) ? p.screening.answers : [];
   if (sc) {
+    if (p.screening?.recheckPending===true) err("screening.answers","已报告安全情况有变化，请先重新核对全部筛查项。","screening_missing");
     const given = answers.map((a) => (typeof a?.item === "string" ? a.item : ""));
     const missing = sc.items.filter((x) => !given.includes(x));
     const unknown = given.filter((x) => !sc.items.includes(x));
@@ -99,7 +101,7 @@ export function checkProfileWithTemplates(raw: unknown, m: Manifest): Issue[] {
     if (dup.length) err("screening.answers", `筛查项重复：${[...new Set(dup)].join("；")}`);
     for (const nc of notCoveredItems(m, p.age)) {
       if (answers.some((a) => a?.item === nc.item && a?.answer === "是")) {
-        err("screening.answers", `「${nc.item}」答了"是"：${nc.group}——${nc.advice}，不出计划（医生同意也一样）`);
+        err("screening.answers", `「${nc.item}」答了"是"：${nc.group}——${nc.advice}，不出计划（医生同意也一样）`, "NOT_COVERED");
       }
     }
   }

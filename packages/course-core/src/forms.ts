@@ -6,6 +6,8 @@ import { goalParam, goalRules } from "./goals.ts";
 import { trainingRule, trainingRules, trainingText } from "./training.ts";
 import { mayOmitRow, stableParam, type PlansData, type RulesData } from "./plan.ts";
 import { PROFILE_FORMAT } from "./profile.ts";
+import { assessRules, bmiCuts } from "./assess.ts";
+import { isCalendarDate } from "./date.ts";
 
 /** "按器材选一个"里的一个选项。 */
 export interface ChoiceOption {
@@ -139,7 +141,9 @@ export interface IntakeForm {
   products: IntakeProduct[];
   /** 选的成品能不能"有基础、直接进稳定期"，门槛是多少；不能的为 null。 */
   direct: DirectEntry | null;
-  screening: { heading: string; rule: string; kind: "any" | "all"; items: string[] } | null;
+  screening: { heading: string; rule: string; kind: "any" | "all"; items: string[]; blockedItem?: string; bmi?: { item: string; line: number } } | null;
+  /** 先列前提，不能用整张测试表来问是否可以测试。 */
+  entryPrereqs?: { id: string; ask: string; note: string }[];
   /** 筛查结论：都答完才有；needDoctor 时医生同意（记日期）之前不出计划和课程。 */
   screeningOutcome: { needDoctor: boolean; message: string } | null;
   /** 这份成品现在要问的训练条件。 */
@@ -226,6 +230,7 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
   }));
 
   const picked = starts.find((p) => p.name === answers.product);
+  const sc = screeningFor(m, age);
   if (picked) {
     const code = productCode(picked);
     const stable = all.find((p) => p.age === age && p.venue === picked.venue && p.phase === "稳定");
@@ -241,7 +246,11 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
       out.direct = { product: stable.name, days, level, reps, quotes };
     }
     const effective = answers.direct && out.direct ? out.direct.product : picked.name;
-    out.conditions = intakeConditions(t.rules, code, answers);
+    // 只按发布物中的现行题目派生条件，旧版或多余 BMI 题不能改变后续分支。
+    const screening = Object.fromEntries(Object.entries(answers.screening ?? {}).filter(([k]) => sc?.items.includes(k)));
+    out.conditions = intakeConditions(t.rules, code, { ...answers, screening });
+    if (age === "a40") out.entryPrereqs = assessRules(t.rules)?.assess.prereqs
+      .filter(p => p.products.includes(code)).map(({ id, ask, note }) => ({ id, ask, note }));
     out.choiceGroups = choiceGroups(t.plans, t.manifest, effective);
     out.basics.focus = !!(answers.direct && out.direct);
     // 阶段 9：起始期第一段（直接进稳定期的没有培训期）
@@ -256,13 +265,19 @@ export function intakeForm(t: IntakeTemplates, answers: IntakeAnswers): IntakeFo
   }
 
   // 安全筛查（逐字原话）；不覆盖的项答"是"就不建档
-  const sc = screeningFor(m, age);
   if (sc) {
     out.screening = { heading: sc.heading, rule: sc.rule, kind: sc.kind, items: sc.items };
+    const cuts = adult && bmiCuts(m);
+    if (cuts) {
+      const item = sc.items.find(x => x === "BMI ≥ " + cuts.obese);
+      if (item) out.screening.bmi = { item, line: cuts.obese };
+    }
     const ans = answers.screening ?? {};
     const nc = notCoveredItems(m, age).find((x) => ans[x.item] === "是");
-    if (nc) out.blocked = `${nc.group}：${nc.advice}`;
-    else if (sc.items.every((x) => ans[x] === "是" || ans[x] === "否")) {
+    if (nc) {
+      out.screening.blockedItem = nc.item;
+      out.blocked = `${nc.group}：${nc.advice}`;
+    } else if (sc.items.every((x) => ans[x] === "是" || ans[x] === "否")) {
       const yes = sc.items.some((x) => ans[x] === "是");
       const bone = age === "a40" && answers.conditions?.["骨质疏松"] === true;
       const needDoctor = age === "a65" || sc.kind === "all" || yes || bone;
@@ -294,6 +309,9 @@ export interface IntakeProfileInput {
   answers: IntakeAnswers;
   code: string;
   startDate: string;
+  /** 由服务端留存的实际筛查日期。旧版一次建档时与首日相同。 */
+  screeningDate?: string;
+  activationBase?: 0 | 1 | 2;
   timezone: string;
   wake?: string;
   /** 18 岁以上：出生年月 YYYY-MM。 */
@@ -322,6 +340,8 @@ export interface IntakeProfileInput {
  * 上床时间按公式算；直接进稳定期的第一段写稳定期成品。组装好的档案照旧由服务端整档核对。
  */
 export function profileFromIntake(t: IntakeTemplates, input: IntakeProfileInput): { profile: Record<string, unknown> } | { error: string } {
+  if (!isCalendarDate(input.startDate) || (input.screeningDate !== undefined &&
+    (!isCalendarDate(input.screeningDate) || input.screeningDate > input.startDate))) return { error: "请核对筛查日期和开始日期，不能在开始后才筛查" };
   const form = intakeForm(t, input.answers);
   if (form.blocked) return { error: form.blocked };
   if (!form.age) return { error: "还没选阶段" };
@@ -348,7 +368,7 @@ export function profileFromIntake(t: IntakeTemplates, input: IntakeProfileInput)
     screening: {
       answers,
       doctorCleared: input.doctorCleared === true,
-      date: input.startDate,
+      date: input.screeningDate ?? input.startDate,
       ...(input.doctorCleared && input.doctorDate ? { doctorDate: input.doctorDate } : {}),
     },
     ...(Object.keys(conditions).length ? { conditions } : {}),
@@ -371,7 +391,8 @@ export function profileFromIntake(t: IntakeTemplates, input: IntakeProfileInput)
   // 阶段 9：新建档写培训期截止点，第一段照规则判定（本人选的照答的）
   if (trainingRules(t.rules, t.plans)) {
     profile.trainingSince = input.startDate;
-    (profile.segments as Record<string, unknown>[])[0].training = firstSegmentTraining(t, profile, input.entryBase, input.training);
+    const base = input.entryBase === 2 && input.activationBase !== undefined ? input.activationBase : input.entryBase;
+    (profile.segments as Record<string, unknown>[])[0].training = firstSegmentTraining(t, profile, base, input.training);
   }
   return { profile };
 }

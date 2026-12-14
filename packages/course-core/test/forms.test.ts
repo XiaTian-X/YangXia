@@ -171,6 +171,7 @@ describe("intakeForm：建档向导要问什么、能选什么由规则推出", 
     const preg = items.find((x) => /怀孕/.test(x))!;
     const blocked = intakeForm(t, { ...base, screening: { ...allNo(items), [preg]: "是" } });
     expect(blocked.blocked).toMatch(/不覆盖/);
+    expect(blocked.screening?.blockedItem).toBe(preg);
     expect(blocked.screeningOutcome).toBeNull();
   });
 });
@@ -186,7 +187,9 @@ describe("assessmentForm：评估要问、要测什么（和 course assess 同�
     const profile = {
       code: "t", stage: STAGE[prod.age], age: prod.age, venue: prod.venue, product,
       ...(BIRTH[prod.age] ? { birth: BIRTH[prod.age] } : { school: { stage: STAGE[prod.age], entry: 2025 } }),
-      screening: { answers: [], doctorCleared: true, date: "2026-11-02", doctorDate: "2026-11-02" },
+      startDate: "2026-11-02",
+      screening: { answers: (t.manifest.intake.screening.find(s => s.age === prod.age)?.items ?? []).map(item => ({ item, answer: "否" })),
+        doctorCleared: true, date: "2026-11-02", doctorDate: "2026-11-02" },
       segments: [{ n: 1, type: stable ? "稳定" : "标准", phase: stable ? "稳定" : "起始", week: 1, start: "2026-11-02", product }],
       progress: {}, progressLog: [], ...extra,
     };
@@ -292,7 +295,8 @@ describe("assessmentForm：评估要问、要测什么（和 course assess 同�
     expect(missingFields(f, values)).toEqual([]);
     const raw = buildAssessmentRecord(f, values, "2026-11-02");
     expect(raw).toEqual({ schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 3, value: 10 }] });
-    const ev = evaluateAssessment(s.bundle, s.t, "入门", { name: "评估/2026-11-02-入门.json", raw });
+    const ev = evaluateAssessment(s.bundle, s.t, "入门", { name: "评估/2026-11-02-入门.json", raw }, { now: new Date("2026-11-02T04:00:00Z") });
+    expect(ev.error).toBeUndefined();
     expect(ev.issues.filter((i) => i.level === "error")).toEqual([]);
   });
 

@@ -17,3 +17,7 @@ export const suspendedHint = (p: ProfileSummary) => ({
   history: "这是保留的历史档案，只供查阅和撤回。请在已核对的当前档案中继续。",
   relink: "原账号关系需要核对，已暂停。请由有权的管理者核对并重新关联或解除。未成年人须由登记监护人办理。",
 })[p.identityState];
+
+// 只改模型渠道时原范围内的训练仍可使用。旧服务没有细分字段时按可用的告知状态保守处理。
+export const healthPaused = (p: ProfileSummary | null) =>
+  !!p && (!!p.withdrawRequestedAt || (p.healthBlocked ?? p.consentBlocked));

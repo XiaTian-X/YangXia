@@ -226,6 +226,17 @@ export function registerMobileRoutes(
 
     // 缺确认（或者本人撤回了）：不给课，手机先显示确认页；换了服务商的不停课，只提示可以重新确认
     const consent = mobileConsent(db, ctx.templates.current(), actor, meta);
+    // 只给通用指路。绑定、只读账号没有档案管理权限，不返回具体欠项、评估或回执。
+    let entryAction: "review_on_web" | "history_locked" | undefined;
+    if (!consent.blocked && ["a18", "a40"].includes(meta.age ?? "")) {
+      if (actor.sessionKind === "mobile_bound" || (actor.sessionKind === "mobile_account" && !manages(actor, meta))) {
+        // 只读客户端始终使用相同的帮助入口，不通过字段是否存在泄露评估状态。
+        entryAction = "review_on_web";
+      } else if (actor.sessionKind === "mobile_account" &&
+        !db.prepare("SELECT 1 FROM assessments WHERE profile_id=? AND kind='入门'").get(profileId)) {
+        entryAction = "history_locked";
+      }
+    }
     const daily = daySnapshot(ctx, actor, profileId);
     requireReadable(c, daily.readiness);
     const activeRows = consent.blocked || !daily.readiness
@@ -262,6 +273,7 @@ export function registerMobileRoutes(
         })(),
       },
       supported: true,
+      entryAction,
       declaration: DECLARATION,
       consentRequired: consent.blocked ? consent.status : null,
       consentSuggested: !consent.blocked && consent.status.items.some((i) => i.status !== "齐") ? consent.status : null,

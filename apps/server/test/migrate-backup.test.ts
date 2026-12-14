@@ -490,8 +490,8 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
     });
     expect(escRes.status).toBe(403);
 
-    // 合法白名单子目录 → 201
-    const dirRes = await srv.req("/api/profiles/import-v1", {
+    // 只有入门实测的孤立首段无法证明已按旧流程开始。补回旧练习后仍能迁入。
+    const fromDir = () => srv.req("/api/profiles/import-v1", {
       method: "POST",
       cookie,
       csrf: true,
@@ -499,7 +499,14 @@ describe("SVG 沙箱安全头、v1.0.0 全目录迁移（含 历史/第N段/）�
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ directoryPath: "old-profile", isManaged: true }),
     });
-    expect(dirRes.status).toBe(201);
+    const bare = await fromDir();
+    expect(bare.status).toBe(422);
+    expect((await bare.json()).code).toBe("MIGRATE_ENTRY_HISTORY");
+    mkdirSync(join(subDir, "打卡"));
+    writeFileSync(join(subDir, "打卡", "练习记录.json"), JSON.stringify({...s1,
+      startedAt:"2026-11-30T02:00:00.000Z",endedAt:"2026-11-30T02:20:00.000Z"}));
+    const dirRes=await fromDir();
+    expect(dirRes.status,await dirRes.clone().text()).toBe(201);
   });
 
   it("换机可用加密备份：剥离原机 master.key 加密 API Key，在全新 master.key 宿主机 100% 恢复并验证自动轮转", async () => {

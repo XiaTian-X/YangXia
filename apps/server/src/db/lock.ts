@@ -39,6 +39,12 @@ export interface ProfileRowMeta {
   created_at: string;
 }
 
+function rethrowLockError(err: unknown): never {
+  if (err instanceof Error && err.message === "intake_reservation_conflict")
+    throw new AppError(409, "PREPARATION_CONFLICT", "代号或本人位置已被使用。请先在“家庭与档案”核对已保存的准备进度。");
+  throw err;
+}
+
 /**
  * 在 SQLite BEGIN IMMEDIATE 事务内对单个档案执行原子读写：
  * - 验证档案存在
@@ -72,7 +78,7 @@ export function withProfileLock<T>(
     } catch {
       /* ignore rollback error */
     }
-    throw err;
+    rethrowLockError(err);
   }
 }
 
@@ -89,6 +95,6 @@ export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
     } catch {
       /* ignore rollback error */
     }
-    throw err;
+    rethrowLockError(err);
   }
 }

@@ -5,7 +5,7 @@
 // - 进度只能照成品的规则改（找级、升级、加次数、加重各有允许的周和依据），一次只改一样，重放日志要等于档案的 progress。
 import { adverseDays, isVariantSession, weekDaySummary } from "./day-profile.ts";
 import { DAY_FORMAT, hasSymptoms, type DayEvent } from "./day.ts";
-import { addDays, dateInZone, daysBetween, resolveTimeZone } from "./date.ts";
+import { addDays, dateInZone, daysBetween, isCalendarDate, resolveTimeZone } from "./date.ts";
 import { hasTraining, addOnsFromLog, allowedLevels, currentSegment, dayRows, partLessonKey, planType, type PlansData, type ProductPlan, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
 import { validateGoalReview } from "./goals.ts";
 import type { Manifest } from "./manifest.ts";
@@ -44,7 +44,7 @@ export const reviewDataName = (e: { start: string; week: number }) => `${e.start
 const localDate = (t: Date, timeZone?: string) => dateInZone(t, timeZone);
 
 /**
- * segments 的结构：至少一段；第一段是第 1 段第 1 周、从 startDate 开始；每一周至少 7 天、开始日期最晚是明天；
+ * segments 的结构：至少一段；首段从 startDate 开始、不晚于今天；每一周至少 7 天，后续周最晚明天；
  * 同一段里每次最多推进一周、成品和段型不变；新开一段（n 加 1）从第 1 周开始，只能在上一段第 4 周之后或者换成品时；
  * 最后一段的成品就是档案的 product。旧的 week、round、weeks 不再用。
  */
@@ -67,7 +67,7 @@ export function validateSegments(p: Obj, now = new Date(), timeZone?: string): I
     const s = e as Obj;
     const stable = s?.phase === "稳定";
     if (typeof e !== "object" || e === null || !Number.isInteger(s.n) || s.n < 1 || !TYPES.includes(s.type)
-      || !Number.isInteger(s.week) || s.week < 1 || s.week > (stable ? 12 : 4) || typeof s.start !== "string" || !DATE.test(s.start)
+      || !Number.isInteger(s.week) || s.week < 1 || s.week > (stable ? 12 : 4) || !isCalendarDate(s.start)
       || typeof s.product !== "string" || !s.product) {
       err(`segments[${i}]`, "每一项要有 n（第几段）、type（标准 / 减量）、week（起始期 1–4，稳定期 1–12）、start（YYYY-MM-DD）、product（成品名）");
       bad = true;
@@ -77,6 +77,7 @@ export function validateSegments(p: Obj, now = new Date(), timeZone?: string): I
   });
   if (bad) return out;
   const first = ss[0] as SegmentEntry;
+  if (first.start > today) err("segments[0].start", "第 1 周尚未开始。请在档案当地开始当天核对后再启用。");
   // 第一段没有可供继承的段末结论。换龄后的首轮可能减量，但那已是另一段。
   if (first.type === "减量") {
     const message = "建档第一段应为标准段，减量段须有前一段的依据";
@@ -167,10 +168,10 @@ export function seniorReviewIssues(week: SegmentEntry, rv: Obj, summary: ReturnT
   const issues: Issue[] = [];
   const path = "复盘/" + reviewDataName(week);
   if ((rv.falls ?? 0) < summary.falls) {
-    issues.push({ level: "error", code: "REVIEW_FALL_COUNT", path, message: "摔倒按触发评估中的实际日期计入本周，请更正次数并核对后续安排" });
+    issues.push({ level: "error", code: "REVIEW_FALL_COUNT", reviewStart: week.start, path, message: "摔倒按触发评估中的实际日期计入本周，请更正次数并核对后续安排" });
   }
   if ((rv.nearFalls ?? 0) < summary.nearFalls || (rv.dizzy ?? 0) < summary.dizzy)
-    issues.push({ level: "error", path, message: "复盘不得少记已记录的摔倒、差点摔倒和头晕" });
+    issues.push({ level: "error", path, reviewStart: week.start, message: "复盘不得少记已记录的摔倒、差点摔倒和头晕" });
   return issues;
 }
 
@@ -219,9 +220,9 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       const minimum = rv.minimumTrainings ?? 0;
       const n = count.get(i) ?? 0;
       const path = "复盘/" + reviewDataName(e);
-      const bad = (message: string) => out.push({ level: "error", path, message });
+      const bad = (message: string) => out.push({ level: "error", path, reviewStart: e.start, message });
       if (Number.isInteger(rv.trainings) && rv.trainings < n)
-        out.push({ level: "error", code: "REVIEW_COUNT", path, message: `复盘写练了 ${rv.trainings} 次，这一周的练习记录就有 ${n} 份：训练次数不能少于练习记录数` });
+        out.push({ level: "error", code: "REVIEW_COUNT", reviewStart: e.start, path, message: `复盘写练了 ${rv.trainings} 次，这一周的练习记录就有 ${n} 份：训练次数不能少于练习记录数` });
       if (halfWeeks.has(i) && rv.half !== true) bad("这一周练过半量课（练习记录的课程是 half），复盘数据要写 half: true：这一周不当加量依据");
       if (minimum < summary.minimumTrainings || minimum + n - summary.minimumTrainings > rv.trainings && minimum > 0) bad("最低可行和其他训练次数要分别覆盖已记录的次数");
       if (hasSymptoms(summary.symptoms) && rv.symptoms !== true) bad("当天状态、练习或其他运动中已有不适，请核对复盘");
@@ -231,23 +232,23 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
     const md = reviewName(e);
     const js = reviewDataName(e);
     if (!reviews.includes(md)) {
-      out.push({ level: "error", path: `复盘/${md}`, message: `第 ${e.n} 段第 ${e.week} 周（${e.start} 起）没有周复盘：先复盘，再按成品规则决定下一周`, code: "REVIEW_MISSING" });
+      out.push({ level: "error", path: `复盘/${md}`, message: `第 ${e.n} 段第 ${e.week} 周（${e.start} 起）没有周复盘：先复盘，再按成品规则决定下一周`, code: "REVIEW_MISSING", reviewStart: e.start });
     }
     const data = reviewData[js];
     if (!data) {
-      out.push({ level: "error", path: `复盘/${js}`, message: `第 ${e.n} 段第 ${e.week} 周没有复盘数据（和 ${md} 成对的 .json）：训练次数、不适、逐个动作的表现要写进去` });
+      out.push({ level: "error", path: `复盘/${js}`, message: `第 ${e.n} 段第 ${e.week} 周没有复盘数据（和 ${md} 成对的 .json）：训练次数、不适、逐个动作的表现要写进去`, code: "REVIEW_MISSING", reviewStart: e.start });
     } else {
-      if (data.start !== e.start || data.week !== e.week) out.push({ level: "error", path: `复盘/${js}`, message: `复盘数据写的是 ${data.start} 第 ${data.week} 周，文件名是 ${e.start} 第 ${e.week} 周` });
+      if (data.start !== e.start || data.week !== e.week) out.push({ level: "error", reviewStart: e.start, path: `复盘/${js}`, message: `复盘数据写的是 ${data.start} 第 ${data.week} 周，文件名是 ${e.start} 第 ${e.week} 周` });
       if (sick.has(i) && data.symptoms === false) {
-        out.push({ level: "error", path: `复盘/${js}`, message: "这一周的练习记录里有疼痛、头晕或胸闷，复盘数据不能写没有不适" });
+        out.push({ level: "error", reviewStart: e.start, path: `复盘/${js}`, message: "这一周的练习记录里有疼痛、头晕或胸闷，复盘数据不能写没有不适" });
       }
       if (data.symptoms === true) sick.add(i);
     }
     const next = ss[i + 1];
     if (data && ["falls", "nearFalls", "dizzy"].some(k => Number(data[k]) > 0) && next.n === e.n && next.week > e.week)
-      out.push({ level: "error", path: `segments[${i + 1}]`, message: `${e.start} 起这一周有摔倒、差点摔倒或头晕，不能推到第 ${next.week} 周，先按成品核对` });
+      out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: `${e.start} 起这一周有摔倒、差点摔倒或头晕，不能推到第 ${next.week} 周，先按成品核对` });
     if (sick.has(i) && next.n === e.n && next.week > e.week) {
-      out.push({ level: "error", path: `segments[${i + 1}]`, message: `第 ${e.week} 周（${e.start} 起）有疼痛、头晕或胸闷的记录，下一周不能加到第 ${next.week} 周：按成品"疼了怎么办"处理，这一周重来或者先就医` });
+      out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: `第 ${e.week} 周（${e.start} 起）有疼痛、头晕或胸闷的记录，下一周不能加到第 ${next.week} 周：按成品"疼了怎么办"处理，这一周重来或者先就医` });
     }
   });
   return out;

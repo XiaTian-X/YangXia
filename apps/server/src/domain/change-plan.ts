@@ -3,10 +3,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   addDays, ageAt, annualFrom, assessRules, assessmentForm, bedtimeFor, bedtimeNote, buildAssessmentRecord, buildAssessContext, checkProfileWithTemplates, doctorNeed, profileDayState,
-  dateInZone, evaluateAssessment, missingFields, nextSegmentOptions, openNextSegment, productInfo,
+  dateInZone, entryDayNotice, entryTestBlock, evaluateAssessment, missingFields, nextSegmentOptions, openNextSegment, productInfo,
   choiceGroups, screeningFor, type AssessmentForm, type ProfileBundle,
 } from "@yangxia/course-core";
 import { assertGuardianIfMinor, minorAge, type AuthActor } from "../auth/permissions.ts";
+import type { ServerContext } from "../context.ts";
+import { issueProof, readProof } from "./entry-receipts.ts";
 import { assertExistingMember, assertSubjectAvailable } from "./membership.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
@@ -90,6 +92,7 @@ export const ChangeDraft = z.object({
   answers: z.record(z.string(), z.enum(["是", "否"])), screenDate: z.iso.date().optional(), doctorDate: z.iso.date().optional(),
   choices: z.array(z.string().max(60)).max(20).optional(),
   conditions: z.record(z.string(), z.boolean()), prereqs: z.record(z.string(), z.boolean()).optional(),
+  ticket: z.string().max(200).optional(), dayChecked: z.boolean().optional(),
 }).strict();
 export const ChangeSubmit = ChangeDraft.extend({
   values: z.record(z.string(), z.unknown()), commit: z.boolean(), trainingChoice: z.boolean().optional(), outsideExamWeek: z.boolean().optional(),
@@ -114,6 +117,7 @@ export function changeQuestions(db: DatabaseSync, t: TemplatesSnapshot, meta: Pr
 
 function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, now: Date, d: z.infer<typeof ChangeDraft>) {
   const { before, ar } = target(t, meta, now, d.product);
+  if (before.screening?.recheckPending) return invalid("已报告安全情况有变化，请先在家庭与档案的设置中重新核对原筛查，再返回换版。");
   const q = changeQuestions(db, t, meta, now, d.product);
   if (d.asOf !== q.today) return invalid("已跨日，请重新核对今天的筛查、告知和开段条件");
   let p: Obj = { ...before, age: q.age, wake: d.wake, venue: t.manifest.products.find(x => x.name === d.product)!.venue };
@@ -163,6 +167,13 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
   if (issues.length) return invalid(issues[0].message);
   const bundle = loadProfileState(db, meta.id, { profile: p }).bundle;
   if (q.crossing) for (const doc of bundle.docs) if (doc.kind === "menu") doc.legacyReadonly = true;
+  if (q.age === "a40" && p.conditions?.骨质疏松 && !before.conditions?.骨质疏松) {
+    // 新增骨量条件会使之前的无关意见失效。先按正式写入的规则在副本上核对，再决定能否展示测试。
+    const candidate = { ...bundle, profile: structuredClone(p), assessments: structuredClone(bundle.assessments) };
+    retainConditionHistory(candidate, before, t, now);
+    if (!doctorNeed(buildAssessContext(candidate, t, { now })).ok)
+      return invalid("新增的骨量情况要单独核对。请在家庭与档案的设置中更新训练条件并核实本次意见，再返回换版。");
+  }
   const state = profileDayState(bundle, t, q.today);
   if (state.blocked || state.medicalIds.length || state.fallIds.length || state.pendingIds.length || state.conflict)
     return invalid("先核对当天停练、补传和医生要求，再做换版评估");
@@ -170,10 +181,10 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
   const proof = doctorNeed({ ...ctx, profile: { ...p, product: q.preliminary ? p.product : d.product } });
   if (!proof.ok || (Object.values(prereqs).includes(false) && (!p.screening.doctorCleared || p.screening.doctorDate !== q.today)))
     return invalid("先请医生核对能否继续。开工前提有未确认项时，请在本次问医生后同日记录和评估");
-  const form = assessmentForm(bundle, t, "触发", { product: d.product, now });
+  const form = assessmentForm(bundle, t, "触发", { product: d.product, now, entryPrereqsOnly: q.preliminary });
   if ("error" in form) return invalid(form.error);
   // 原因由目标和当前成品推算。只返回这次需要本人填的字段，不带出历史测量或旧进度。
-  const sections = form.sections.map(s => ({
+  const sections = q.preliminary ? [] : form.sections.map(s => ({
     ...s, fields: s.fields.filter(f =>
       !f.key.startsWith("prereqs.") && !["reasons", "eventDates", "eventDate", "doctorRestart", "fallAssessDone", "doctorCleared", "doctorDate"].includes(f.key) && !f.readonly
     )
@@ -183,30 +194,54 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
     if (!annualField) return invalid("缺少满一年复评项，请核对模板");
     sections.unshift({ id: "annual", title: "满一年复评", notes: [], fields: [{ ...annualField, showIf: undefined }] });
   }
-  return { bundle, p, before, q, form: { ...form, sections, summary: [], lines: [], switchProducts: [] } satisfies AssessmentForm };
+  const test = ["a18", "a40"].includes(q.age) && sections.some(s => s.id === "tests");
+  let dayNotice = "";
+  if (test) {
+    const block = entryTestBlock(bundle, t, d.product, now);
+    if (block) return invalid(block);
+    dayNotice = entryDayNotice(t, d.product);
+    if (!dayNotice) return invalid("缺少新成品的当天停止和恢复要求，请核对模板");
+  }
+  return { bundle, p, before, q, dayNotice, form: { ...form, sections, summary: [], lines: [], switchProducts: [] } satisfies AssessmentForm };
 }
 
-export function changeForm(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date, d: z.infer<typeof ChangeDraft>) {
+// 限定本次换版的对象、版本和已经核实的条件。运动测试结果只在随后办理预览或保存时提供。
+function changeBinding(meta: ProfileRowMeta, t: TemplatesSnapshot, d: z.infer<typeof ChangeDraft>) {
+  const facts = ChangeDraft.omit({ ticket: true, dayChecked: true }).strip().parse(d);
+  return [meta.id, meta.owner_user_id, meta.member_user_id, meta.timezone, t.templateHash, facts];
+}
+
+export function changeForm(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date, d: z.infer<typeof ChangeDraft>, ctx: ServerContext, actor: AuthActor) {
   return withProfileLock(db, id, d.expectedVersion, meta => {
-    const { form, p } = prepare(db, t, meta, now, d);
-    return { form, stage: p.stage, bedtime: p.bedtime, note: bedtimeNote(t.manifest, p.stage) };
+    const { form, p, dayNotice } = prepare(db, t, meta, now, d);
+    const bound = changeBinding(meta, t, d);
+    if (dayNotice) {
+      if (!d.dayChecked) return { dayNotice, ticket: issueProof(ctx, actor, "change-check", bound) };
+      if (!readProof(ctx, actor, d.ticket, "change-check", bound)) return invalid("当天核对或换版条件已变化，请返回重新核对");
+    }
+    return { form, stage: p.stage, bedtime: p.bedtime, note: bedtimeNote(t.manifest, p.stage),
+      ...(dayNotice ? { ticket: issueProof(ctx, actor, "change-test", bound) } : {}) };
   });
 }
 
-export function changePlan(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, now: Date, d: z.infer<typeof ChangeSubmit>) {
+export function changePlan(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, now: Date, d: z.infer<typeof ChangeSubmit>, ctx: ServerContext) {
   return withProfileLock(db, id, d.expectedVersion, meta => {
     assertGuardianIfMinor(actor, meta);
-    const { bundle, p, before, q, form } = prepare(db, t, meta, now, d);
+    const { bundle, p, before, q, form, dayNotice } = prepare(db, t, meta, now, d);
+    if (dayNotice && !readProof(ctx, actor, d.ticket, "change-test", changeBinding(meta, t, d)))
+      return invalid("缺少本次换版测试的有效核对，请返回修改条件并重新核对");
+    if (q.preliminary && Object.keys(d.values).length) return invalid("本次只补开工前提，不进行运动测试或记录测量");
     if (meta.member_user_id) assertExistingMember(db, q.age, meta.member_user_id, id);
     if (!meta.is_managed && !minorAge(q.age)) assertSubjectAvailable(db, meta.owner_user_id, id);
     const missing = missingFields(form, d.values);
     if (missing.length) return invalid("请补上“" + missing[0].label + "”");
     const raw: Obj = buildAssessmentRecord(form, d.values, q.today, { switched: true });
+    if (q.preliminary) raw.prereqsOnly = true;
     if (q.prereqs.length) raw.prereqs = d.prereqs;
     raw.reasons = [q.crossing ? "跨段" : "换场地", ...(q.annual ? ["满一年"] : [])];
     if (q.age === "a65") Object.assign(raw, { doctorCleared: true, doctorDate: d.doctorDate });
     const name = uniqueAssessmentPath(db, id, q.today, "触发");
-    const ev = evaluateAssessment(bundle, t, "触发", { name, raw }, { now, product: d.product });
+    const ev = evaluateAssessment(bundle, t, "触发", { name, raw }, { now, product: d.product, allowPrereqsOnly: q.preliminary });
     if (ev.error || ev.issues.some(i => i.level === "error")) return invalid(ev.error ?? ev.issues.find(i => i.level === "error")!.message);
     raw.conclusion = ev.conclusion ?? {};
     retainConditionHistory(bundle, before, t, now, d.commit ? (path, old) => {

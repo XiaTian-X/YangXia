@@ -171,6 +171,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     private val ledger = DayLedger(db, dayRules)
     private val days get() = db.dayDao()
 
+    private val entryHints = MutableStateFlow<Map<String, EntryGuidance>>(emptyMap())
     private val _consents = MutableStateFlow<Map<String, ProfileConsent>>(emptyMap())
     val consents: StateFlow<Map<String, ProfileConsent>> = _consents.asStateFlow()
 
@@ -245,6 +246,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         if (all) prefsStore.forgetAll() else prefsStore.forget(courses, removed)
         if (prefsStore.prefsFlow.first().activeProfileId !in keep) prefsStore.setActiveProfileId("")
         _consents.update { m -> m.filterKeys { it in keep } }
+        entryHints.update { m -> m.filterKeys { it in keep } }
         _offline.update { it.intersect(keep.toSet()) }
         db.withTransaction {
             ledger.holdBeforeSwitch(keep)
@@ -332,6 +334,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         catch (e: Exception) {
             stateLock.withLock {
                 if (attempt == loginGeneration && tokenStore.loadCredentials() == current) {
+                    entryHints.value = emptyMap()
                     for (p in db.profileDao().listAll()) {
                         if (e.unreachable()) offline(p.profileId, true)
                         else days.block(p.profileId, VERIFY_IDENTITY)
@@ -539,8 +542,10 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         true
     }
 
-    private fun setConsent(profileId: String, transform: (ProfileConsent) -> ProfileConsent) =
+    private fun setConsent(profileId: String, transform: (ProfileConsent) -> ProfileConsent) {
         _consents.update { it + (profileId to transform(it[profileId] ?: ProfileConsent())) }
+        if (_consents.value[profileId]?.required != null) entryHints.update { it - profileId }
+    }
 
     /** 在 stateLock 内调用。先持久锁课，再清这一份的可练课。其他设备撤回不丢本机待传。 */
     private suspend fun stopForWithdrawal(id: String, status: ConsentStatusDto? = null, request: ProfileResponseOrder.Request? = null) {
@@ -565,6 +570,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     private suspend fun begin(id: String, today: Boolean = false) = stateLock.withLock {
         restoreLock(id)
+        if (today) entryHints.update { it - id }
         order(id).begin(today)
     }
 
@@ -696,11 +702,26 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             }
         }
         return combine(days.observe(id), days.observePending(id), db.pendingSessionDao().observeByProfile(id),
-            combine(prefsStore.lookOkFlow, prefsStore.withdrawnFlow) { a,b -> a to b }, tick) { _,_,_,_,_ ->
+            combine(prefsStore.lookOkFlow, prefsStore.withdrawnFlow) { a,b -> a to b },
+            combine(tick, entryHints) { _, hints -> hints[id] }) { _,pending,_,_,hint ->
+            var entry: EntryGuidance? = null
+            var queued = 0
             try {
-                stateLock.withLock { DayScreen(checkedDay(id, tokenStore.loadCredentials() ?: error(REFRESH_DAY)), "") }
+                stateLock.withLock {
+                    val login = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
+                    if (hint != null && entryHints.value[id] === hint && !tokenStore.needsVerification() &&
+                        hint.forProfile(login, id, android.os.SystemClock.elapsedRealtime()) != null) {
+                        // 没有可练的当天缓存时仍能补传，只显示本次身份及授权下的已发生记录。
+                        val owner = login.owner(id)
+                        queued = pending.count { it.offline && it.owner == owner }
+                        entry = hint
+                    }
+                    DayScreen(checkedDay(id, login), "", entry)
+                }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { DayScreen(problem = (e as? DayUnavailable)?.message ?: REFRESH_DAY) }
+            catch (e: Exception) {
+                DayScreen(problem = (e as? DayUnavailable)?.message ?: REFRESH_DAY, entry = entry, pendingDayCount = queued)
+            }
         }.distinctUntilChanged()
     }
 
@@ -899,6 +920,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val creds = expected ?: return
         check(currentAccess(creds, profileId) != null) { VERIFY_IDENTITY }
         val request = begin(profileId, today = true)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val today = try {
             profileCall(creds, profileId, readsProfile = true) { api.fetchToday(creds.serverUrl, creds.token, profileId) }.also { if (currentAccess(creds, profileId) != null) offline(profileId, false) }
         } catch (e: Exception) {
@@ -936,6 +958,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (!request.acceptToday()) return
             if (ledger.today(profileId, creds.owner(profileId), today, request.canRebase())) request.rebase()
             val keep = request.acceptCourses(prof.version, today.activeCourses.map { it.id }.toSet()) ?: return
+            val hint = EntryGuidance.from(today, creds, profileId, startedAt)
+            entryHints.update { if (hint == null) it - profileId else it + (profileId to hint) }
             // 先把已知作废的行转成历史，保留本机原来的课名和内容。
             if (today.invalidatedCourses.isNotEmpty()) {
                 db.courseDao().markInvalidated(today.invalidatedCourses.map { it.id }, "课程已作废", nowIso)

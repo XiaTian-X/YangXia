@@ -1,5 +1,6 @@
+import { siteKey, sitePath } from "./site.ts";
 // 退出请求和普通请求分开。即使断网、刷新，也只尝试注销原会话。
-const key = "yangxia-pending-logout";
+const key = siteKey("yangxia-pending-logout");
 export function pendingLogout(): string {
   try {
     const shared = localStorage.getItem(key);
@@ -12,7 +13,7 @@ export function rememberLogout(id: string) {
   catch { sessionStorage.setItem(key, id); }
 }
 export async function finishLogout(id: string) {
-  const response = await fetch("/api/auth/logout", {
+  const response = await fetch(sitePath("/api/auth/logout"), {
     method: "POST", credentials: "include", cache: "no-store",
     headers: { "X-YangXia-CSRF": "1", "X-YangXia-Session": id },
   });
@@ -30,7 +31,7 @@ export async function finishLogout(id: string) {
 }
 
 // 已结束的页面不自动进入后来写入 Cookie 的账号。仅存固定提示，重新载入后只显示登录。
-const loginNotice = "yangxia-login-notice";
+const loginNotice = siteKey("yangxia-login-notice");
 export function returnToLogin(message: string) {
   sessionStorage.setItem(loginNotice, message);
   window.location.reload();

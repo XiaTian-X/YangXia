@@ -185,10 +185,15 @@ describe("认证、安全加固与四类角色严格白名单", () => {
     ).json();
     const aliceToken = aliceLogin.token as string;
 
-    // alice 创建自己的独立档案
+    // 只在网页进行首次准备。另保留手机账号，验证隔离及旧凭据撤销。
+    const aliceWeb=extractSessionCookie(await srv.req("/api/auth/login",{
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({username:"alice",password:"AlicePassword123",kind:"web"}),
+    }));
+    expect((await srv.req("/api/intake/prepare",{token:aliceToken})).status).toBe(403);
     const pRes = await srv.req("/api/profiles", {
       method: "POST",
-      token: aliceToken,
+      cookie: aliceWeb, prepareAdultFixture:true, csrf:true, origin:"http://localhost",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         profile: makeA18HomeProfile(manifest, "爱丽丝"),
@@ -324,6 +329,21 @@ describe("认证、安全加固与四类角色严格白名单", () => {
     expect(me.isTeen).toBe(true);
     const detail = await (await srv.req(`/api/profiles/${teenProfileId}`, { token: teenToken })).json();
     expect(detail.canManage).toBe(false);
+    const teenWeb = extractSessionCookie(await srv.req("/api/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "xiaoming", password: "TeenPassword123", kind: "web" }),
+    }));
+    const schedule = `/api/profiles/${teenProfileId}/schedule`;
+    const basic = await (await srv.req(schedule, { cookie: teenWeb })).json();
+    expect(basic).toMatchObject({ days: [], pickGroupsByDay: {}, dayPreview: {}, invalidatedCourses: [], recentSessions: [], conflict: null });
+    expect(basic.activeCourses.length).toBeGreaterThan(0);
+    expect(basic).not.toHaveProperty("templateHash");
+    const blocked = await srv.req(schedule + "/check", {
+      method: "POST", cookie: teenWeb, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedVersion: basic.version, day: "A" }),
+    });
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).not.toHaveProperty("items");
     expect((await srv.req(`/api/profiles/${teenProfileId}/documents`, { token: teenToken })).status).toBe(200);
     expect((await srv.req("/api/templates/meta", { token: teenToken })).status).toBe(200);
     expect((await srv.req(`/api/mobile/today?profileId=${teenProfileId}`, { token: teenToken })).status).toBe(200);

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 
 type State = {
@@ -8,7 +9,7 @@ type State = {
   items: { id: string; label: string; reminder?: string; active: boolean; reason: string }[];
 };
 
-export function ManagementPanel({ id, senior, onSaved }: { id: string; senior: boolean; onSaved: () => void }) {
+export function ManagementPanel({ id, senior, onSaved, task }: { id: string; senior: boolean; onSaved: () => void; task?: ScheduleTask }) {
   const url = "/api/profiles/" + id + "/management";
   const [show, setShow] = useState(false);
   const [data, setData] = useState<State | null>(null);
@@ -30,17 +31,23 @@ export function ManagementPanel({ id, senior, onSaved }: { id: string; senior: b
     } catch (e) { setError(formatApiError(e)); }
     finally { setBusy(false); }
   };
-  const dateField = <label class="field2">实际日期<input type="date" value={date} max={data?.today}
+  useEffect(() => {
+    if (task?.pending()) { setShow(true); void submit(); }
+  }, [task]);
+  const dateField = <label {...taskFocus(senior ? task : undefined, "field2")}>实际日期<input type="date" value={date}
+    min={senior ? data?.latest.addClear?.date : undefined} max={data?.today}
     onChange={e => setDate(e.currentTarget.value)} /></label>;
   return <section class="section stack">
     <button class="btn" aria-expanded={show} disabled={busy} onClick={() => {
       if (!show) { setData(null); setDate(""); setItems([]); setKind(""); void submit(); }
       setShow(!show);
     }}>{senior ? "稳定期加减项和医生同意" : "减重同意和专业饮食方案"}</button>
-    {show && error && <div class="banner danger" role="alert">{error}</div>}
+    {show && error && <div {...taskFocus(data ? undefined : task, "banner danger")} role="alert">{error}</div>}
     {show && data && (senior ? <>
       <h3>医生说可以照本计划加哪些项</h3>
+      {task?.code === "ADD_CLEAR" && <p class="banner warn">{task.message}</p>}
       <p>只记录实际同意的日期和项目。记录同意不会自动加项。一次只加一项，上下台阶每次都要家人在旁。</p>
+      <p>日期需按先后顺序追加。若实际同意早于上次登记，或拿不准当时是否获准，请保留原记录，不要改填日期。</p>
       {data.latest.addClear && <small>上次登记于 {data.latest.addClear.date}，范围为{data.items.filter(i => data.latest.addClear!.items.includes(i.id)).map(i => i.label).join("、")}。是否仍有效按今天核对。</small>}
       {dateField}
       {data.items.map(i => <label class="row" key={i.id}><input type="checkbox" checked={items.includes(i.id)}
@@ -62,7 +69,7 @@ export function ManagementPanel({ id, senior, onSaved }: { id: string; senior: b
       {data.latest.cardioClear && <small>上次记录的有氧加量同意日期为 {data.latest.cardioClear.date}。使用时重新核对有效期。</small>}
       {data.latest.weightClear && <small>上次记录的减重同意日期为 {data.latest.weightClear.date}。开段时重新核对有效期。</small>}
       {data.latest.dietByPro && <small>{data.latest.dietByPro.date} 起{data.latest.dietByPro.pro ? "有" : "不再使用"}另给的方案。</small>}
-      <label class="field2">要登记哪一项<select value={kind} onChange={e => setKind(e.currentTarget.value)}>
+      <label {...taskFocus(task, "field2")}>要登记哪一项<select value={kind} onChange={e => setKind(e.currentTarget.value)}>
         <option value="">请选择</option><option value="weightClear">医生同意按本计划减重</option>
         <option value="cardioClear">医生同意有氧加量</option>
         <option value="pro">医生或营养师另给了方案</option><option value="ended">不再照另给的方案执行</option>

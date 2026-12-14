@@ -113,6 +113,15 @@ export function healthVersion(c: ConsentChannel): string {
   return `H${HEALTH_TEXT_VERSION}-${c.provider}${c.label ? `.${hash(c.label)}` : ""}-${c.region ?? "未声明"}`;
 }
 
+/** 成人自托管准备页单独核对本次收集范围。旧 H3 记录本身不含这部分。 */
+export const PREPARATION_NOTICE = [
+  "建档准备会记录实际筛查日、入门评估日、开始日、本人核对的训练频率及日期、各项需核实的事实和本次医生意见覆盖的事项及日期。有运动测试时只留本人已核对当天要求的标记，不保留逐题回答。",
+  "40–64 岁另记是否从未体检、是否已拿到结果和是否量过血压，只记是、否和核对日期，不存血压数值、报告或意见内容。",
+  "可以一次完成，也可以在筛查答齐后选择保存进度。准备记录由家里的自托管服务保管，不发给模型。由原办理账号继续，代管时需要本人在场。已关联的本人账号可以删除准备记录。未提交的内容关闭页面后会丢失。",
+  "在网页“家庭与档案”中可以删除准备记录。开始第 1 周后必要依据随档案保留，未开始的进度最晚保留到筛查过期。备份及删除范围同上。",
+].join("\n");
+export const PREPARATION_NOTICE_VERSION = "P1-" + hash(PREPARATION_NOTICE);
+
 // ---------- 谁要确认 ----------
 
 export interface ConsentNeed {

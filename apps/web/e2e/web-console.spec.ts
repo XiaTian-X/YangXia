@@ -68,10 +68,10 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     // 4. 排课中心：生成本周计划单 + 发布第 1 周 A 日课程
     await page.getByRole("button", { name: "排课中心" }).click();
     await page.getByRole("button", { name: "生成 / 更新本周计划单" }).click();
-    await expect(page.getByText(/已确定性生成本周个人计划单/)).toBeVisible();
+    await expect(page.getByText(/已生成本周个人计划单/)).toBeVisible();
     await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
     await expect(page.getByText(/已发布跟练课程/)).toBeVisible();
-    await expect(page.getByText("当前可跟练课程（1）")).toBeVisible();
+    await expect(page.getByText("已发布课程（1）")).toBeVisible();
 
     // 5. 从排课查看历史。家庭人数须含本人，保留同龄多人。
     await page.getByRole("button",{name:"查看历史计划和资料"}).click();
