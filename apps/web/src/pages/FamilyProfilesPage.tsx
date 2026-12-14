@@ -1,18 +1,23 @@
+import { siteRoot } from "../lib/site.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { dateInZone, uncoveredChoiceGroups, type ChoiceGroup } from "@yangxia/course-core";
 import { EquipmentChoices, equipmentOptions } from "../components/EquipmentChoices.tsx";
 import { BmiCheck } from "../components/BmiCheck.tsx";
 import { Pills } from "../components/Pills.tsx";
+import { ScheduleReturn, useScheduleTask, taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
-import { controlsIdentity, minor, relationship, suspendedHint } from "../lib/identity.ts";
+import { controlsIdentity, healthPaused, minor, relationship, suspendedHint } from "../lib/identity.ts";
 import { HistoryPanel } from "./HistoryPanel.tsx";
 import { MemberPanel } from "./MemberPanel.tsx";
 import { qrSvgPath } from "../lib/qr.ts";
-import type { AuthMe, NextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
+import type { AuthMe, NextSegmentResponse, ProfileSummary, ScheduleCheckItem, TabId } from "../types.ts";
 import { ScreeningUpdate } from "./ScreeningUpdate.tsx";
 import { HandoverPanel } from "./HandoverPanel.tsx";
 import { ManagementPanel } from "./ManagementPanel.tsx";
 import { ConsentPanel } from "./ConsentPanel.tsx";
+import { FirstEntry, PreparationList, usePreparations, useEntryRepair, bindingCaution } from "./PreparationList.tsx";
+import { PreparationWizard } from "./PreparationWizard.tsx";
+import { isAdult, readPreparation, type ResumeSource, type PreparationCallbacks } from "../lib/preparation.ts";
 import { OnboardWizard } from "./OnboardWizard.tsx";
 import { WithdrawView } from "./WithdrawView.tsx";
 
@@ -26,6 +31,7 @@ const ACTIONS: Record<string, string> = {
   create_profile: "建档（助手）",
   "profile.update": "改档案设置",
   "profile.playback_update": "改播放偏好",
+  "profile.entry_start": "首次入门并开始第 1 周",
   "assessment.submit": "交评估",
   submit_assessment: "交评估（助手）",
   "review.submit": "交周复盘",
@@ -60,6 +66,13 @@ export function FamilyProfilesPage({
   onSelectProfile,
   onRefreshProfiles,
   onNavigate,
+  goal,
+  onReturnSchedule,
+  resumeId,
+  onResumeConsumed,
+  onWizardActive,
+  onRecords,
+  fromPending,
   sendsTo,
 }: {
   me: AuthMe;
@@ -69,32 +82,108 @@ export function FamilyProfilesPage({
   onRefreshProfiles: () => Promise<void>;
   /** 一段练完、能开下一段时，去"评估与复盘"开。 */
   onNavigate?: (tab: TabId) => void;
+  goal?: ScheduleTask;
+  onReturnSchedule?: () => void;
+  resumeId?: string;
+  onResumeConsumed?: () => void;
+  onWizardActive?: (active: boolean) => void;
+  onRecords?: (annual:boolean, target?: ScheduleCheckItem["historyTarget"]) => void;
+  fromPending?:boolean;
   /** 健康信息会发给谁（没配置大模型是 null，没读到是 undefined）。 */
   sendsTo: string | null | undefined;
 }) {
   // 阶段 9-0b：最后一段练完、做了段末 / 周期末评估，这里提示去开下一段（开在"评估与复盘"那张卡上）
   const active = selectedProfile?.identityState === "active";
+  const blockedHealth=healthPaused(selectedProfile);
+  const mayRead=!!selectedProfile && !blockedHealth && !selectedProfile.adultPending && (active || selectedProfile.identityState==="history");
+  const [consentRefresh,refreshConsent] = useState(0);
   const controls = selectedProfile && controlsIdentity(selectedProfile, me.user.id);
+  const [localTarget,setLocalTarget] = useState<ScheduleCheckItem>();
+  const localTask = useScheduleTask(localTarget);
+  const locate=(target:"entry"|"consent"|"screening")=>setLocalTarget({
+    target,code:"REPAIR_STEP",role:"本人",level:"notice",affects:[],message:"核对原档案",
+  });
+  const [editingScreen,setEditingScreen]=useState(false);
+  const entry=useEntryRepair(selectedProfile,mayRead);
+  const repair=entry.repair;
+  const possibleEntry = !!selectedProfile && active && !selectedProfile.withdrawRequestedAt && !selectedProfile.adultPending && isAdult(selectedProfile.age) && !repair?.complete &&
+    (!repair || repair.eligible || !!repair.needsScreening || !!repair.missingScreening || repair.blockedReason==="consent");
+  const task = localTask ?? (active && (!selectedProfile?.withdrawRequestedAt || goal?.target==="consent") && !selectedProfile?.adultPending &&
+    (selectedProfile?.canManage || goal?.target === "consent" || goal?.target === "profile") ? goal : undefined);
+  const destination = (target: ScheduleCheckItem["target"]) => task?.target === target ? task : undefined;
   const [nextSeg, setNextSeg] = useState<NextSegmentResponse | null>(null);
   useEffect(() => {
     setNextSeg(null);
-    if (!active || !selectedProfile?.canManage) return;
+    if (!active || !mayRead || !selectedProfile?.canManage) return;
     let live = true;
     apiRequest<NextSegmentResponse>(`/api/profiles/${selectedProfile.id}/next-segment`).then((r) => { if (live) setNextSeg(r); }).catch(() => {});
     return () => { live = false; };
-  }, [selectedProfile?.id, active, selectedProfile?.currentSegment?.n]);
+  }, [selectedProfile?.id, active, mayRead, selectedProfile?.currentSegment?.n]);
   const [devices, setDevices] = useState<any[]>([]);
   const [auditData, setAuditData] = useState<{ issues: any[]; auditLogs: any[] } | null>(null);
   const [profileDetail, setProfileDetail] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
 
-  const [showCreate, setShowCreate] = useState(profiles.length === 0 && !me.isTeen);
+  const list = usePreparations(!me.isTeen);
+  const [creating, setShowCreate] = useState<boolean | undefined>(fromPending ? false : undefined);
+  const [source, setSource] = useState<ResumeSource>();
+  const showCreate = !!source || (creating ?? (!resumeId && !profiles.length && !me.isTeen && list.items?.length === 0));
+  useLayoutEffect(() => {
+    setSource(undefined);
+    setLocalTarget(undefined);
+    setEditingScreen(false);
+  }, [selectedProfile?.id, selectedProfile?.grantId, mayRead]);
+  useLayoutEffect(() => {
+    if (!source || source.saved?.agedOut) return;
+    onWizardActive?.(true);
+    return () => onWizardActive?.(false);
+  }, [source, onWizardActive]);
   const [withdrawing, setWithdrawing] = useState<ProfileSummary | null>(null);
   useLayoutEffect(() => setWithdrawing(null), [selectedProfile?.id]);
-  const [pairModal, setPairModal] = useState<{ code: string; profileCode: string; expiresAt: string; payload: string } | null>(null);
+  const [pairModal, setPairModal] = useState<{ caution:boolean; code: string; profileCode: string; expiresAt: string; payload: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<{ id: string; message: string; annual?: boolean; savedOnly?: boolean }>();
+  const hasReceipt = receipt && notice === receipt.message;
+  const completed = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!hasReceipt || receipt.id !== selectedProfile?.id) return;
+    completed.current?.focus({ preventScroll: true });
+    completed.current?.scrollIntoView({ block: "center" });
+  }, [hasReceipt, selectedProfile?.id]);
+  // 启用后待开始列表可能变空，删除结果须独立保留。
+  const [lateDelete, setLateDelete] = useState<{ id: string; code: string; message: string }>();
+  const [resumeError, setResumeError] = useState("");
+  // 排课页只传记录编号。到这里重新核对当前账号可继续的列表，再取最新内容。
+  useEffect(() => {
+    if (!resumeId || (!me.isTeen && !list.items && !list.error)) return;
+    let live = true;
+    const resume = async () => {
+      try {
+        const available = list.items?.filter(p => !p.deleteOnly);
+        if (list.error) throw new Error(list.error);
+        if (me.isTeen || available?.length !== 1 || available[0].id !== resumeId)
+          throw new Error("待开始记录已变化，请在本页重新核对。");
+        const saved = await readPreparation(resumeId);
+        if (saved.deleteOnly || saved.id !== resumeId) throw new Error("当前账号无法继续这份准备记录。");
+        if (live) setSource({ saved });
+      } catch (e) {
+        if (live) {
+          setResumeError("未能打开准备记录。" + formatApiError(e));
+          list.refresh();
+          void onRefreshProfiles();
+        }
+      } finally {
+        if (live) {
+          setShowCreate(false);
+          onResumeConsumed?.();
+        }
+      }
+    };
+    void resume();
+    return () => { live = false; };
+  }, [resumeId, list.items, list.error, me.isTeen]);
 
   // 当前档案能改的设置
   const [counts, setCounts] = useState<Record<string, string> | null>(null);
@@ -107,6 +196,7 @@ export function FamilyProfilesPage({
   const [editBody, setEditBody] = useState<"记" | "不记" | "停记">("不记");
   // 训练条件：这份成品要问的（规则层原话）；"没确认"不写进档案，按保守版本导出
   const [conds, setConds] = useState<{ name: string; ask: string; note: string; perSession: boolean; recorded: boolean | null; bmiAtLeast?: number }[]>([]);
+  const cardioItem = task?.code === "CARDIO_CONDITION" && conds.find(c => c.name === "有氧问过医生");
   const [groups, setGroups] = useState<ChoiceGroup[]>([]);
   // null 表示未编辑，保留旧档中其他成品的器材记录。
   const [editedChoices, setEditedChoices] = useState<string[] | null>(null);
@@ -141,11 +231,12 @@ export function FamilyProfilesPage({
     if (currentId.current !== selectedProfile?.id) return;
     const ticket = ++request.current;
     setProfileDetail(null);
+    setEditingScreen(false);
     setAuditData(null);
     setEditWake("");
     setEditBedtime("");
     setError(null);
-    if (!selectedProfile || !selectedProfile.canManage) {
+    if (!selectedProfile || !selectedProfile.canManage || !mayRead) {
       return;
     }
     try {
@@ -189,22 +280,22 @@ export function FamilyProfilesPage({
     setPairModal(null);
     void loadSelected();
     return () => { pairing.current++; request.current++; currentId.current = undefined; };
-  }, [selectedProfile?.id, selectedProfile?.grantId, selectedProfile?.canManage, active]);
+  }, [selectedProfile?.id, selectedProfile?.grantId, selectedProfile?.canManage, active, mayRead, consentRefresh]);
 
   // 改了起床时间就按公式重算上床时间
   useEffect(() => {
     setBedtimeHint("");
-    if (!selectedProfile?.stage || !/^\d{2}:\d{2}$/.test(editWake)) return;
+    if (!mayRead || !selectedProfile?.stage || !/^\d{2}:\d{2}$/.test(editWake)) return;
     let live = true;
     apiRequest<{ bedtime: string; note: string }>("/api/bedtime", { method: "POST", body: { stage: selectedProfile.stage, wake: editWake } })
       .then((r) => { if (live) { setEditBedtime(r.bedtime); setBedtimeHint(r.note); } })
       .catch(() => {});
     return () => { live = false; };
-  }, [editWake, selectedProfile?.stage, selectedProfile?.id]);
+  }, [editWake, selectedProfile?.stage, selectedProfile?.id, mayRead]);
 
   const handleSaveEdit = async (e: Event) => {
     e.preventDefault();
-    if (incomplete || missingChoices || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
+    if (!mayRead || incomplete || missingChoices || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
     const ticket = request.current;
     setBusy(true);
     setError(null);
@@ -242,6 +333,7 @@ export function FamilyProfilesPage({
         body: { expectedVersion: profileDetail.version, patch },
       });
       if (ticket !== request.current) return;
+      task?.saved();
       setNotice(editedChoices === null ? "档案设置已保存" : "器材已更新。请到排课页核对作废课程，重新发课并同步手机。");
       onRefreshProfiles();
       await loadSelected();
@@ -264,11 +356,14 @@ export function FamilyProfilesPage({
       // 安卓扫码端认这个格式（apps/android 的配对解析），不要改字段名
       const payload = JSON.stringify({
         type: "yangxia_pair",
-        serverUrl: window.location.origin,
+        serverUrl: siteRoot,
         code: res.code,
         profileCode: res.profileCode,
       });
-      if (ticket === pairing.current) setPairModal({ code: res.code, profileCode: res.profileCode, expiresAt: res.expiresAt, payload });
+      const target=profiles.find(p=>p.id===pid);
+      const caution=!!target && isAdult(target.age) && (healthPaused(target) || (target.currentSegment?.n===1 && target.currentSegment.week===1)) &&
+        (pid!==selectedProfile?.id || possibleEntry);
+      if (ticket === pairing.current) setPairModal({ caution,code: res.code, profileCode: res.profileCode, expiresAt: res.expiresAt, payload });
     } catch (err) {
       if (ticket === pairing.current) setError(formatApiError(err));
     } finally {
@@ -290,12 +385,116 @@ export function FamilyProfilesPage({
     }
   };
 
+  const closeWizard = () => {
+    setShowCreate(false); setSource(undefined); list.refresh();
+  };
+  const callbacks: PreparationCallbacks = {
+    onCancel() {
+      closeWizard();
+      if (source?.repair) {
+        entry.reload();
+        void onRefreshProfiles();
+        void loadSelected();
+        locate("entry");
+      }
+    },
+    onRecheck(id) {
+      if (currentId.current!==id) return;
+      task?.saved();
+      goal?.saved();
+      closeWizard();
+      entry.reload();
+      locate("screening");
+      void onRefreshProfiles();
+      void loadSelected();
+    },
+    onReconcile(id) {
+      closeWizard();
+      void onRefreshProfiles();
+      if (id) onSelectProfile(id);
+      setNotice(id ? "请先暂停训练，到本页的“请补齐安全筛查”点“打开筛查”，核对全部答案并保存。" :
+        "刚才的操作没有收到确认，请先核对待开始列表和正式档案。安全情况变化时请暂停训练并重新核对筛查。");
+    },
+    onSaved(code, newZone) {
+      closeWizard();
+      setNotice(newZone
+        ? "「" + code + "」的时区已改为 " + newZone.timezone + "，当地今天是 " + newZone.today + "。" +
+          (newZone.agedOut ? "已满 65 岁，请在待开始中按长者要求重新办理。" : "已保存的日期不变，请在待开始中重新打开并核对。")
+        : "已保存「" + code + "」的准备进度。可以在待开始中继续或删除，第 1 周还没开始。");
+    },
+    onRepairSaved(id) {
+      if (currentId.current !== id) return;
+      task?.saved();
+      goal?.saved();
+      closeWizard();
+      entry.reload();
+      // 真机浏览器可能沿用长表单的滚动位置。保存成功后定位回执，避免停在无关的告知区。
+      const annual = source?.repair?.annual;
+      const code = source?.repair?.input.code ?? selectedProfile?.code;
+      const place = code ? "家庭与档案 → " + code + " 的设置" : "家庭与档案 → 本档案的设置";
+      const message = annual
+        ? "已保存核实过的事项，第 1 周还没开始。下次在“" + place + "”点“继续补办”。"
+        : "已保存本次入门前提和日期，原开始日不变。下次从“" + place + "”继续办理。";
+      setReceipt({ id, message, annual, savedOnly: true });
+      setNotice(message);
+      void onRefreshProfiles();
+      void loadSelected();
+    },
+    onCreated(id, code, todo) {
+      task?.saved();
+      goal?.saved();
+      closeWizard();
+      const annual=source?.repair?.annual;
+      const message = (annual ? "已为「"+code+"」补办年度复评和入门评估。" : source?.repair ? "已完成「" + code + "」的首次入门。" : "已建档「" + code + "」。") +
+        (todo ?? "") + "尚未发布课程。请到排课中心核对下一步。";
+      setReceipt({ id, message, annual });
+      setNotice(message);
+      void onRefreshProfiles();
+      onSelectProfile(id);
+      if (source?.repair) { entry.reload(); void loadSelected(); }
+    },
+  };
+  const resume = (s:ResumeSource) => { setSource(s); setNotice(null); setResumeError(""); };
+
+  // 只有明确点击某一份档案的联办按钮才直接继续。返回、重读和授权变化不得自动再次打开。
+  const handled = useRef<ScheduleTask>();
+  useEffect(()=>{
+    if(!goal || handled.current===goal || goal.target!=="entry" ||
+        (goal.reason!=="补办入门和年度复评" && goal.reason!=="继续补办")) return;
+    if(entry.loading) return;
+    handled.current=goal;
+    if(entry.id && repair?.annual && repair.eligible && !showCreate && !withdrawing) {
+      resume({repair,profileId:entry.id});
+    }
+  },[goal, entry.id, entry.loading, repair]);
+
+  const afterScreening=()=>{
+    setEditingScreen(false);
+    task?.saved();
+    goal?.saved();
+    const annual=repair?.annual;
+    entry.reload();
+    void onRefreshProfiles();
+    void loadSelected();
+    if(annual){
+      setNotice("已保存本次筛查，请在本档案的设置继续补办。");
+      locate("entry");
+    }
+  };
+  if (resumeId && !source) return <p class="muted" role="status">正在核对待开始记录…</p>;
+  if (!profiles.length && !me.isTeen && !list.items && !list.error && !showCreate)
+    return <p class="muted" role="status">正在读取待开始记录…</p>;
+  // 子步骤只替换定位目标。普通导航及专用返回按钮共用同一份未保存状态。
+  const leaveTask = goal ?? task;
   return (
-    <div class="stack" style={{ gap: "18px" }}>
+    <div class="stack" style={{ gap: "18px" }} {...(!showCreate && !withdrawing ? leaveTask?.capture : undefined)}>
+      {!showCreate && !withdrawing && <ScheduleReturn task={leaveTask?.code==="OPEN_PROFILE" ? undefined : leaveTask} fromAssessment={goal?.code==="ENTRY_FROM_ASSESS"} onReturn={onReturnSchedule} />}
+      {resumeError && !showCreate && !withdrawing && <p class="banner danger" role="alert">{resumeError}</p>}
       {withdrawing && withdrawing.id === selectedProfile?.id && (
         <WithdrawView key={withdrawing.id} profile={withdrawing} onCancel={() => { setWithdrawing(null); void onRefreshProfiles(); }} onDone={async (msg) => {
           // 列表刷新完再收起：不让删掉的那份还露着
           await onRefreshProfiles();
+          if (lateDelete?.id === withdrawing.id) setLateDelete(undefined);
           setWithdrawing(null);
           setNotice(msg);
           void loadCommon();
@@ -308,24 +507,67 @@ export function FamilyProfilesPage({
             <h1>家庭与档案</h1>
           </div>
           {!me.isTeen && (
-            <button class="btn primary" onClick={() => setShowCreate(true)}>新建档案</button>
+            <button class="btn primary" onClick={() => { setNotice(null); setShowCreate(true); }}>新建档案</button>
           )}
         </div>
       )}
 
-      {!profiles.length && <p class="banner info" role="status">
+      {!showCreate && !withdrawing && lateDelete && (
+        <div class="banner danger" role="alert">
+          <strong>「{lateDelete.code}」{lateDelete.message}</strong>
+          <span>请先暂停训练。如需继续使用，请由管理者重新核对安全筛查。</span>
+          <div class="row">
+            {selectedProfile?.id !== lateDelete.id && profiles.some(p => p.id === lateDelete.id) && (
+              <button type="button" class="btn small" onClick={() => onSelectProfile(lateDelete.id)}>查看这份正式档案</button>
+            )}
+            <button type="button" class="btn small" onClick={() => setLateDelete(undefined)}>知道了</button>
+          </div>
+        </div>
+      )}
+      {hasReceipt && active && selectedProfile?.id === receipt.id && !selectedProfile.withdrawRequestedAt && (mayRead || (!receipt.annual && !receipt.savedOnly)) && !showCreate && !withdrawing && (
+        <div class="banner ok" role="status" tabIndex={-1} ref={completed}>
+          <strong>{notice}</strong>
+          {receipt.savedOnly && <div class="row">
+            <button class="btn" type="button" onClick={() => locate("entry")}>查看续办入口</button>
+          </div>}
+          {!receipt.savedOnly && receipt.annual && repair?.complete && repair.receipt?.annual && <span>第 1 周从 {repair.receipt.date} 开始。</span>}
+          {!receipt.savedOnly && receipt.annual && entry.error && <div role="alert">未能读取办理回执。{entry.error}
+            <button type="button" class="btn small" onClick={entry.reload}>核对办理结果</button>
+          </div>}
+          {!receipt.savedOnly && mayRead && onNavigate && <div class="row"><button class="btn primary" type="button" onClick={() => {
+            onSelectProfile(receipt.id);
+            onNavigate("schedule");
+          }}>去排课</button>
+            {receipt.annual && onRecords && <button class="btn" type="button" onClick={()=>onRecords(true)}>查看两份记录</button>}
+          </div>}
+        </div>
+      )}
+      {!showCreate && !withdrawing && !me.isTeen && (
+        <PreparationList list={list} onContinue={resume}
+          onDeleteStart={() => { setNotice(null); setShowCreate(false); }}
+          onActivated={({ id, code }, message) => {
+            setLateDelete({ id, code, message });
+            void onRefreshProfiles();
+            if (currentId.current === id) void loadSelected();
+          }} />
+      )}
+      {fromPending && !selectedProfile && !showCreate && !withdrawing && !list.error && !list.items?.length && <p class="banner info" role="status">
+        {!list.items ? "正在读取待开始记录…" : "这个账号没有待开始记录。请核对原来的站点和账号。"}
+        {profiles.length>0 && "要查看正式档案，请在页面上方选择对应代号。"}
+      </p>}
+      {!fromPending && !profiles.length && !list.items?.length && !showCreate && !lateDelete && !resumeError && <p class="banner info" role="status">
         当前账号暂无可用档案。若已有档案，请联系持有人核对本人关联和档案状态。仍可在本页查看登录设备并让其他设备下线。
         {me.isTeen && "青少年账号在解除关联或删档后仍受限。成年后优先由双方办理档案交接。原档已删除且无法交接时，请本人和原监护人联系部署者当面核实。"}
       </p>}
-      {(!showCreate || !profiles.length) && !withdrawing && <HandoverPanel key={me.user.id+":"+selectedProfile?.id+":"+selectedProfile?.version}
+      {!showCreate && !withdrawing && <HandoverPanel key={me.user.id+":"+selectedProfile?.id+":"+selectedProfile?.version}
         profile={active && selectedProfile?.ownerUserId===me.user.id ? selectedProfile : null} username={me.user.username}/>}
       {error && (
         <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>
           {error}
         </div>
       )}
-      {notice && !withdrawing && <div class="banner ok">{notice}</div>}
-      {!showCreate && !withdrawing && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
+      {notice && !hasReceipt && !withdrawing && <div class="banner ok">{notice}</div>}
+      {!showCreate && !withdrawing && mayRead && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
         <div class={`banner ${nextSeg.status === "ready" ? "ok" : nextSeg.status === "doctor" ? "danger" : "info"}`} role="status">
           <strong>第 {nextSeg.segment} 段练完了{nextSeg.basis ? `（${nextSeg.basis.kind}评估：${nextSeg.basis.result}）` : ""}</strong>
           <span>{nextSeg.status === "ready" ? `可以开第 ${nextSeg.segment + 1} 段了：到"评估与复盘"选开法。` : nextSeg.message}</span>
@@ -333,28 +575,25 @@ export function FamilyProfilesPage({
         </div>
       )}
 
-      {showCreate && !me.isTeen && (
-        <OnboardWizard
+      {showCreate && !me.isTeen && (source && !source.saved?.agedOut
+        ? <PreparationWizard source={source} {...callbacks} />
+        : <OnboardWizard
+          seniorSource={source?.saved}
+          onWizardActive={onWizardActive}
           username={me.user.username}
           isAdmin={me.user.role === "admin"}
           members={users.filter(u => u.id !== me.user.id && !u.disabled_at)}
-          onCancel={() => setShowCreate(false)}
           sendsTo={sendsTo}
-          onCreated={(id, code, todo) => {
-            setShowCreate(false);
-            setNotice(`已建档「${code}」。${todo ?? "下一步：到\"排课中心\"生成这一周的计划单、发布课程。"}`);
-            onRefreshProfiles();
-            onSelectProfile(id);
-          }}
+          {...callbacks}
         />
       )}
 
       {!showCreate && !withdrawing && (
         <>
-          <div class="grid-3">
+          {!fromPending && <div class="grid-3">
             {profiles.map((p) => (
               <div
-                class="card"
+                {...taskFocus(p.id === selectedProfile?.id ? destination("profile") : undefined, "card")}
                 key={p.id}
                 style={{
                   borderColor: selectedProfile?.id === p.id ? "var(--accent)" : undefined,
@@ -365,7 +604,7 @@ export function FamilyProfilesPage({
                   <strong style={{ fontSize: "17px" }}>{p.code}</strong>
                   <div class="row">
                     <span class="tag info">{relationship(p, me.user.id)}</span>
-                    {p.hasConflict && <span class="tag danger">有冲突</span>}
+                    {!healthPaused(p) && p.identityState==="active" && p.hasConflict && <span class="tag danger">有冲突</span>}
                   </div>
                 </div>
                 {p.canManage && <>
@@ -373,16 +612,23 @@ export function FamilyProfilesPage({
                   <div>本人账号 {minor(p) || p.isManaged ? p.memberUsername ?? "未关联" : p.ownerUsername}</div>
                   <div class="muted">{minor(p) ? p.age === "a06" ? "登记监护人确认" : "登记监护人和孩子各自确认" : "使用者本人确认"}</div>
                 </>}
+                {!healthPaused(p) && (p.identityState==="active" || p.identityState==="history") && <>
                 <div class="muted">{p.product ?? "还没选成品"}</div>
                 <div class="muted">{p.currentSegment ? `第 ${p.currentSegment.n} 段 · 第 ${p.currentSegment.week} 周` : "还没开始"}</div>
+                </>}
                 {p.withdrawRequestedAt ? <span class="tag danger">本人撤回了，等删除</span>
                   : p.consentBlocked ? <span class="tag warn">缺确认，不出课</span>
                   : p.consentMissing > 0 ? <span class="tag info">有 {p.consentMissing} 条确认要重新看</span> : null}
+                {p.id===selectedProfile?.id && p.identityState==="active" && !p.canManage && isAdult(p.age) &&
+                   <p class="notice plain">这个账号不能修改原档。请管理这份档案的家人打开“家庭与档案”，与你当面办理。</p>}
+                {!healthPaused(p) && p.identityState==="active" && isAdult(p.age) && p.canManage && p.currentSegment?.n===1 && p.currentSegment.week===1 &&
+                 (p.id!==selectedProfile?.id || possibleEntry) &&
+                  <p class="muted">{p.id!==selectedProfile?.id ? "若尚未完成入门，请先切到这份档案办理，暂不要绑定手机。" : bindingCaution}</p>}
                 <div class="row">
                   <button class="btn small primary" onClick={() => onSelectProfile(p.id)} disabled={selectedProfile?.id === p.id}>
                     {selectedProfile?.id === p.id ? "正在看这份" : "切到这份"}
                   </button>
-                  {p.identityState === "active" && controlsIdentity(p, me.user.id) && !p.adultPending && (p.age !== "a06" || p.canPairForChange) && (
+                  {p.identityState === "active" && !p.withdrawRequestedAt && controlsIdentity(p, me.user.id) && !p.adultPending && (p.age !== "a06" || p.canPairForChange) && (
                     <button class="btn small" onClick={() => void openPairModal(p.id, p.grantId)} disabled={busy}>
                       {p.canPairForChange ? "换版告知 · 本人手机扫码绑定" : "手机扫码绑定"}
                     </button>
@@ -390,16 +636,18 @@ export function FamilyProfilesPage({
                 </div>
               </div>
             ))}
-          </div>
+          </div>}
 
           {selectedProfile && !active && <section class="card">
             <p role="status">{suspendedHint(selectedProfile)}</p>
-            <button class="btn" onClick={() => onNavigate?.("docs")}>查阅已保存资料</button>
-            <HistoryPanel key={selectedProfile.id} id={selectedProfile.id} />
-            {profileDetail?.id === selectedProfile.id && <details><summary>查看原档案数据</summary>
+            {mayRead && <>
+              <button class="btn" onClick={() => onNavigate?.("docs")}>查阅已保存资料</button>
+              <HistoryPanel key={selectedProfile.id} id={selectedProfile.id} />
+            </>}
+            {mayRead && profileDetail?.id === selectedProfile.id && <details><summary>查看原档案数据</summary>
               <pre style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{JSON.stringify(profileDetail.profile, null, 2)}</pre>
             </details>}
-            {error && <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button>}
+            {mayRead && error && <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button>}
           </section>}
           {selectedProfile?.canChangeMember && <MemberPanel key={selectedProfile.id + ":" + selectedProfile.version}
             profile={selectedProfile} onSaved={async () => {
@@ -419,26 +667,47 @@ export function FamilyProfilesPage({
 
           {active && selectedProfile?.adultPending && <div class="banner info">本人已接收。请在评估与复盘完成成人换版后再绑定手机。若不再使用，可在本页下方撤回并删除。
             <button class="btn" onClick={()=>onNavigate?.("assess")}>去换版</button></div>}
-          {active && selectedProfile && !selectedProfile.adultPending && <ConsentPanel key={selectedProfile.id + ":" + selectedProfile.grantId} profile={selectedProfile} onChanged={() => { setNotice(null); void onRefreshProfiles(); void loadSelected(); }} />}
+          {active && selectedProfile && blockedHealth && !selectedProfile.adultPending &&
+            <p class="notice plain">健康信息尚未确认或已撤回，暂不读取本档案的健康资料。请先核对下方告知。</p>}
+          {active && selectedProfile && !selectedProfile.adultPending && <ConsentPanel key={selectedProfile.id + ":" + selectedProfile.grantId}
+            task={destination("consent")} profile={selectedProfile} awaitingEntry={possibleEntry} onChanged={async () => {
+              task?.saved(); goal?.saved(); setNotice(null);
+              // 确认和撤回都可能来自另一台设备。先取最新摘要，不能按旧权限并行读取设置。
+              const id=selectedProfile.id;
+              await onRefreshProfiles();
+              if(currentId.current!==id) return;
+              refreshConsent(n=>n+1);
+              if (possibleEntry && (repair?.annual || entry.needsConsent || blockedHealth)) locate("entry");
+            }} />}
 
-          {active && selectedProfile?.canManage && !selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt && profileDetail?.id === selectedProfile.id &&
+          {mayRead && active && selectedProfile?.canManage && !selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt && profileDetail?.id === selectedProfile.id &&
             <ScreeningUpdate missing={profileDetail.missingScreening>0} key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
-              version={profileDetail.version} screening={profileDetail.profile.screening}
-              onSaved={() => { void onRefreshProfiles(); void loadSelected(); }} />}
-          {active && selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
+              version={profileDetail.version} screening={profileDetail.profile.screening} task={destination("screening")}
+              repair={repair} repairLoading={entry.loading} repairError={!!entry.error && !entry.needsConsent} onSaved={afterScreening}
+              onPaused={()=>setEditingScreen(true)}
+              onReload={()=>{
+                entry.reload();
+                setEditingScreen(false); locate("screening");
+                void onRefreshProfiles();void loadSelected();
+              }} />}
+          {mayRead && active && selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
             ["a18", "a40", "a65"].includes(selectedProfile.age ?? "") &&
             <ManagementPanel key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
-              senior={selectedProfile.age === "a65"} onSaved={() => {
+              senior={selectedProfile.age === "a65"} task={destination("clearance")} onSaved={() => {
+                task?.saved();
                 setNotice("已保存。请核对作废的课程，重新发布并同步手机。");
                 void onRefreshProfiles(); void loadSelected();
               }} />}
-          {active && selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
+          {mayRead && active && selectedProfile?.canManage && profileDetail?.id !== selectedProfile.id && (
             error ? <button class="btn" onClick={() => void loadSelected()}>重新加载档案</button> : <p>正在加载档案设置…</p>
           )}
-          {active && selectedProfile && !selectedProfile.adultPending && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
+          {mayRead && active && selectedProfile && !selectedProfile.adultPending && selectedProfile.canManage && profileDetail?.id === selectedProfile.id && (
             <div class="two-col">
               <form class="section main" onSubmit={handleSaveEdit}>
                 <h2>{selectedProfile.code} 的设置</h2>
+                {isAdult(selectedProfile.age) && !selectedProfile.withdrawRequestedAt && !editingScreen &&
+                  <FirstEntry key={selectedProfile.id + ":" + selectedProfile.version} task={destination("entry")} status={entry}
+                    onContinue={resume} onScreen={()=>locate("screening")} onSchedule={()=>onNavigate?.("schedule")} onRecords={onRecords} onConsent={()=>locate("consent")} />}
                 <div class="grid-2">
                   <label class="field2" for="ed-wake">
                     平时几点起床
@@ -459,7 +728,7 @@ export function FamilyProfilesPage({
                   </div>
                 )}
 
-                <div class="field2">
+                <div {...taskFocus(destination("doctor"), "field2")}>
                   医生同意按这份计划练了吗
                   <Pills label="医生同意了吗" value={editDoctor} options={[{ value: "是", label: "同意了" }, { value: "否", label: "还没有" }]} onChange={(v) => setEditDoctor(v as "是" | "否")} />
                 </div>
@@ -470,14 +739,14 @@ export function FamilyProfilesPage({
                   </label>
                 )}
 
-                <EquipmentChoices groups={groups} choices={choices} onChange={setEditedChoices} />
+                <EquipmentChoices groups={groups} choices={choices} onChange={setEditedChoices} task={destination("choices")} />
                 {conds.length > 0 && (
-                  <div class="stack" style={{ gap: "12px" }}>
+                  <div {...taskFocus(cardioItem ? undefined : destination("conditions"), "stack")} style={{ gap: "12px" }}>
                     <div class="field2">
                       训练条件<span class="hint">只记是 / 否；没确认的按保守的版本排课。改了以后到「排课」重新发课</span>
                     </div>
                     {conds.map((x) => (
-                      <div key={x.name} class="field2">
+                      <div key={x.name} {...taskFocus(x === cardioItem ? destination("conditions") : undefined, "field2")}>
                         {x.ask}{x.perSession ? "（每次练之前手机上还会再问）" : ""}
                         <Pills label={x.ask} value={editConds[x.name] ?? "没确认"}
                           options={[{ value: "是", label: "是" }, { value: "否", label: "否" }, { value: "没确认", label: "没确认" }]}
@@ -566,7 +835,7 @@ export function FamilyProfilesPage({
         </>
       )}
 
-      {!withdrawing && (!showCreate || !profiles.length) && (
+      {!withdrawing && !showCreate && (
         <div class="section">
           <div class="row-between">
             <h2>登录和绑定的设备（{devices.length}）</h2>
@@ -604,6 +873,9 @@ export function FamilyProfilesPage({
               <h2 class="h2">扫码绑定手机 · {pairModal.profileCode}</h2>
               <button class="btn small" onClick={() => setPairModal(null)}>关闭</button>
             </div>
+            {pairModal.caution && <p role="alert" class="notice warn">
+              若尚未完成入门，请先关闭这里，在“家庭与档案”选择原档办理。现在扫码绑定可能使原档无法自行补办。
+            </p>}
             <p class="muted" style={{ margin: 0 }}>
               绑定码只能用一次，5 分钟内有效。请交给「{pairModal.profileCode}」本人当面扫码。绑定后只能访问这份档案，可按权限确认、跟练和提交记录。
             </p>

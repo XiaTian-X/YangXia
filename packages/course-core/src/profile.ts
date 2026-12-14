@@ -2,7 +2,7 @@
 // 以及 agent 写进档案目录的文字（周复盘、菜单）的红线检查。
 import { PLAYBACK_HASH } from "./offline.ts";
 import { validateAssessFields } from "./assess.ts";
-import { isValidTimeZone, resolveTimeZone } from "./date.ts";
+import { isCalendarDate, isValidTimeZone, resolveTimeZone } from "./date.ts";
 import { FEELS, validateProgressShape, validateSegments } from "./progress.ts";
 import type { RedlineRules } from "./redlines.ts";
 import { redlineHits } from "./redlines.ts";
@@ -23,19 +23,23 @@ export interface ValidateProfileOptions {
   timeZone?: string;
 }
 
+export function isProfileCode(code: unknown): code is string {
+  return typeof code === "string" && /^[^/\\\s]{1,20}$/.test(code);
+}
+
 export function validateProfile(raw: unknown, opts?: ValidateProfileOptions): Issue[] {
   const out: Issue[] = [];
   const err = (path: string, message: string) => out.push({ level: "error", path, message });
   if (!isObj(raw)) return [{ level: "error", path: "", message: "档案要是 JSON 对象" }];
   if (raw.schema !== PROFILE_FORMAT) err("schema", `格式标识要写 "${PROFILE_FORMAT}"`);
-  if (typeof raw.code !== "string" || !/^[^/\\\s]{1,20}$/.test(raw.code)) err("code", "代号要 1–20 个字，不能有空格和斜杠（不要用真名）");
+  if (!isProfileCode(raw.code)) err("code", "代号要 1–20 个字，不能有空格和斜杠（不要用真名）");
   if (!STAGES.includes(raw.stage)) err("stage", `stage 只能是 ${STAGES.join("、")}`);
   if (!AGES.includes(raw.age)) err("age", `age 只能是 ${AGES.join("、")}`);
   if (raw.venue !== undefined && !VENUES.includes(raw.venue)) err("venue", `venue 只能是 ${VENUES.join("、")}`);
   if (typeof raw.product !== "string" || !raw.product) err("product", "缺少选用的成品名");
   for (const k of ["wake", "bedtime"]) if (raw[k] !== undefined && !HHMM.test(raw[k])) err(k, `${k} 要写成 HH:MM`);
   if (raw.timezone !== undefined && !isValidTimeZone(raw.timezone)) err("timezone", "timezone 要是合法的 IANA 时区名（如 Asia/Shanghai）");
-  if (typeof raw.startDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.startDate)) err("startDate", "startDate 要写成 YYYY-MM-DD");
+  if (!isCalendarDate(raw.startDate)) err("startDate", "startDate 要写成有效日期 YYYY-MM-DD");
   if (raw.household !== undefined && !(Array.isArray(raw.household) && raw.household.every((a: unknown) => AGES.includes(a as string)))) {
     err("household", `household 是家庭成员的年龄段列表，只能写 ${AGES.join("、")}`);
   }

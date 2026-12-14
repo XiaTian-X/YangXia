@@ -530,4 +530,111 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 14,
+    name: "014_intake_preparations",
+    sql: `
+-- 终止、转正时同步轮换短期凭据。计数不保存可反查的健康信息或代号。
+ALTER TABLE auth_sessions ADD COLUMN intake_epoch INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE consents ADD COLUMN preparation_version TEXT;
+ALTER TABLE consents ADD COLUMN confirmed_at TEXT;
+-- 原档案只允许首次核对时修正开始日，删除正式档案时随同清除。
+CREATE TABLE entry_start_changes (
+  profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+  original_start TEXT NOT NULL,
+  new_start TEXT NOT NULL,
+  notice_version TEXT NOT NULL,
+  confirmed_at TEXT NOT NULL
+);
+-- 待开始记录没有训练周。正式个人档案、课程、配对等接口不会把它当作已开始。
+CREATE TABLE intake_preparations (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id),
+  is_managed INTEGER NOT NULL CHECK (is_managed IN (0,1)),
+  member_user_id TEXT REFERENCES users(id),
+  subject TEXT GENERATED ALWAYS AS (CASE WHEN is_managed=1 THEN member_user_id ELSE owner_user_id END) VIRTUAL,
+  age TEXT NOT NULL CHECK (age IN ('a18','a40','a65')),
+  timezone TEXT NOT NULL,
+  senior_month TEXT NOT NULL,
+  expires_on TEXT NOT NULL,
+  payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (member_user_id IS NULL OR (is_managed=1 AND member_user_id<>owner_user_id))
+);
+CREATE UNIQUE INDEX idx_preparation_subject ON intake_preparations(subject) WHERE subject IS NOT NULL;
+CREATE INDEX idx_preparation_owner ON intake_preparations(owner_user_id);
+-- 完成操作的同一账号可查询原请求结果。不保留代号、账号、问卷或评估内容。
+CREATE TABLE preparation_receipts (
+  digest TEXT PRIMARY KEY,
+  result TEXT NOT NULL CHECK(result IN ('activated','deleted','expired','handled'))
+);
+-- 正常写入在事务内先核对、提供具体错误。触发器兼顾迁入、交接、整档改名等入口。
+CREATE TRIGGER check_preparation_reservation BEFORE INSERT ON intake_preparations
+WHEN EXISTS (SELECT 1 FROM profiles WHERE id=NEW.id OR code=NEW.code)
+  OR EXISTS (SELECT 1 FROM profile_subjects WHERE identity_state<>'history' AND subject=NEW.subject)
+BEGIN SELECT RAISE(ABORT, 'intake_reservation_conflict'); END;
+CREATE TRIGGER keep_preparation_identity BEFORE UPDATE OF id,code,owner_user_id,is_managed,member_user_id ON intake_preparations
+BEGIN SELECT RAISE(ABORT, 'intake_reservation_conflict'); END;
+CREATE TRIGGER check_profile_reservation_insert BEFORE INSERT ON profiles
+WHEN EXISTS (SELECT 1 FROM intake_preparations WHERE id=NEW.id OR code=NEW.code
+  OR (NEW.identity_state<>'history' AND subject=CASE WHEN NEW.is_managed=1 THEN NEW.member_user_id
+      WHEN NEW.adult_pending=1 OR json_extract(NEW.profile_json,'$.age') NOT IN ('a06','a13') THEN NEW.owner_user_id END))
+BEGIN SELECT RAISE(ABORT, 'intake_reservation_conflict'); END;
+CREATE TRIGGER check_profile_reservation_update
+BEFORE UPDATE OF id,code,owner_user_id,member_user_id,is_managed,identity_state,adult_pending,profile_json ON profiles
+WHEN EXISTS (SELECT 1 FROM intake_preparations WHERE id=NEW.id OR code=NEW.code
+  OR (NEW.identity_state<>'history' AND subject=CASE WHEN NEW.is_managed=1 THEN NEW.member_user_id
+      WHEN NEW.adult_pending=1 OR json_extract(NEW.profile_json,'$.age') NOT IN ('a06','a13') THEN NEW.owner_user_id END))
+BEGIN SELECT RAISE(ABORT, 'intake_reservation_conflict'); END;
+`,
+  },
+  {
+    version: 15,
+    name: "015_entry_repair_progress",
+    sql: `
+-- 已有档案不再占用第二个本人位置。这里只保存补办所需的前提和日期，首周仍以原档案为准。
+CREATE TABLE entry_repair_progress (
+  profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+  profile_version INTEGER NOT NULL,
+  context_hash TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  expires_on TEXT NOT NULL,
+  senior_month TEXT NOT NULL,
+  gate_json TEXT NOT NULL CHECK (json_valid(gate_json)),
+  facts_json TEXT NOT NULL CHECK (json_valid(facts_json))
+);
+-- 手机撤回、重放撤回和换绑都立即销毁准备内容，重新确认不能恢复这份进度。
+CREATE TRIGGER revoke_entry_repair AFTER UPDATE OF withdraw_requested_at,owner_user_id,is_managed,member_user_id,grant_id ON profiles
+WHEN NEW.withdraw_requested_at IS NOT NULL OR NEW.owner_user_id IS NOT OLD.owner_user_id
+  OR NEW.is_managed IS NOT OLD.is_managed OR NEW.member_user_id IS NOT OLD.member_user_id
+  OR NEW.grant_id IS NOT OLD.grant_id
+BEGIN DELETE FROM entry_repair_progress WHERE profile_id=NEW.id; END;
+`,
+  },
+  {
+    version: 16,
+    name: "016_annual_entry",
+    sql: `
+-- 原档首次补办只有一个提交结果。旧版变更记录不推定为已办年度复评。
+ALTER TABLE entry_start_changes ADD COLUMN annual_id TEXT;
+ALTER TABLE entry_start_changes ADD COLUMN entry_id TEXT;
+ALTER TABLE entry_start_changes ADD COLUMN request_digest TEXT;
+ALTER TABLE entry_start_changes ADD COLUMN review_digest TEXT;
+ALTER TABLE entry_repair_progress ADD COLUMN operator_id TEXT;
+ALTER TABLE entry_repair_progress ADD COLUMN annual_condition INTEGER NOT NULL DEFAULT 0;
+-- 到期删除暂存答案和意见。仅保留尚须核对的事项，不留原日期、数值或意见。
+ALTER TABLE profiles ADD COLUMN entry_bp_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN entry_checkup_pending INTEGER NOT NULL DEFAULT 0;
+UPDATE profiles SET entry_bp_pending=1 WHERE id IN
+  (SELECT profile_id FROM entry_repair_progress WHERE json_extract(facts_json,'$.bp') IS NOT NULL);
+UPDATE profiles SET entry_checkup_pending=1 WHERE id IN
+  (SELECT profile_id FROM entry_repair_progress WHERE json_extract(facts_json,'$.neverChecked') IS NOT NULL);
+CREATE TRIGGER revoke_entry_requirements AFTER UPDATE OF withdraw_requested_at ON profiles
+WHEN NEW.withdraw_requested_at IS NOT NULL
+BEGIN UPDATE profiles SET entry_bp_pending=0,entry_checkup_pending=0 WHERE id=NEW.id; END;
+`,
+  },
 ];

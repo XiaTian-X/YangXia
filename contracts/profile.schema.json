@@ -113,6 +113,10 @@
         "date"
       ],
       "properties": {
+        "recheckPending": {
+          "const": true,
+          "description": "启用同时收到需要重新核对的报告。本人完成复筛前禁止训练。"
+        },
         "answers": {
           "type": "array",
           "items": {

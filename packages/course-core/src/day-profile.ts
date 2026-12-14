@@ -1,6 +1,6 @@
 // 归入周复盘和评估的只是实际训练及不适证据。当天状态和其他运动始终分开保存。
 import { linkedFallDates, linkedTrigger } from "./trigger-links.ts";
-import { ageAt, assessRules } from "./assess.ts";
+import { ageAt, assessRules, fallScreeningNeedsReview } from "./assess.ts";
 import type { ProfileBundle, TemplateBundle } from "./engine.ts";
 import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
 import { hasTraining, requiresFamily, trainingCount } from "./plan.ts";
@@ -13,6 +13,14 @@ export function readinessFor(templates: TemplateBundle, product: string): Readin
   const spec = rules?.byProduct?.[product];
   const p = templates.manifest.products.find(x => x.name === product);
   return rules?.version === 1 && p && spec && p.age === spec.age && p.venue === spec.venue && spec.questions?.length ? spec : null;
+}
+
+/** 入门和换版的当日核对使用同一份成品原文。原文缺失时不开放实测。 */
+export function entryDayNotice(templates: TemplateBundle, product: string): string {
+  const spec = readinessFor(templates, product);
+  const stops = spec?.questions.filter(q => ["今天不练", "生病停练", "按非训练日过"].includes(q.outcome));
+  if (!spec?.recovery || !stops?.length || stops.some(q => !q.text || !q.notice)) return "";
+  return [...stops.map(q => q.text + " " + q.notice), spec.recovery].join("\n");
 }
 
 export function queryExternalMoves(templates: TemplateBundle, product: string, query: string) {
@@ -110,13 +118,18 @@ export function dayRecordIssues(bundle: ProfileBundle, date: string): Issue[] {
 
 export function daySafetyIssues(bundle: ProfileBundle, templates: TemplateBundle, date: string): Issue[] {
   const issues = dayRecordIssues(bundle, date);
-  const err = (message: string) => issues.push({ level: "error", path: "当天状态", message });
+  const err = (code: string, message: string) => issues.push({ code, level: "error", path: "当天状态", message });
   const state = profileDayState(bundle, templates, date);
-  if (state.conflict) err("当天开练有冲突，请在复盘中核对");
-  if (state.pendingIds.length) err("先补完安全问题");
-  if (state.medicalIds.length) err("先问医生。需在自托管版核对针对本次限制的同意，旧离线记录不能解除。");
-  if (state.fallIds.length) err("摔倒后先问医生，做摔倒触发评估");
-  if (state.recoveries.some(r => r.kind === "senior")) err("生病后先问医生，做生病住院触发评估并回起始期第一周");
+  if (state.conflict) err("DAY_CONFLICT", "当天开练有冲突，请在复盘中核对");
+  if (state.pendingIds.length) err("DAY_PENDING", "先补完安全问题");
+  if (state.medicalIds.length) err("DAY_MEDICAL", "先问医生。需在自托管版核对针对本次限制的同意，旧离线记录不能解除。");
+  if (state.fallIds.length) {
+    const rescreen = fallScreeningNeedsReview(bundle.profile);
+    err(rescreen ? "DAY_FALL_RESCREEN" : "DAY_FALL", rescreen
+      ? "摔倒后先问医生，重新核对安全筛查，再核对摔倒触发评估"
+      : "摔倒后先问医生，做摔倒触发评估");
+  }
+  if (state.recoveries.some(r => r.kind === "senior")) err("DAY_SENIOR_RECOVERY", "生病后先问医生，做生病住院触发评估并回起始期第一周");
   return issues;
 }
 

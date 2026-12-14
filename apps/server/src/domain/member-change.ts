@@ -10,6 +10,7 @@ import { AppError, type ProfileRowMeta } from "../db/lock.ts";
 import { rotateGrant } from "./identity.ts";
 import { assertLinkableMember, canChangeMember, revokeAccountLogins } from "./membership.ts";
 import { withRevocationReceipt } from "./ownership-ledger.ts";
+import { purgeExpiredPreparations } from "./prepare-store.ts";
 
 export const ChangeMember = z.object({
   expectedVersion: z.number().int().positive(), code: z.string().min(1).max(40),
@@ -32,6 +33,7 @@ export function resetSubjectAccess(db: DatabaseSync, id: string, now: Date) {
 
 export function changeMember(ctx: ServerContext, actor: AuthActor, id: string, input: z.infer<typeof ChangeMember>) {
   const db = ctx.getDb();
+  purgeExpiredPreparations(db, ctx.config.dataDir, ctx.now());
   return withRevocationReceipt(db, ctx.config.dataDir, () => {
     const now = ctx.now(), at = now.toISOString();
     const p: ProfileRowMeta = assertProfileAccess(db, actor, id, "read_detail");

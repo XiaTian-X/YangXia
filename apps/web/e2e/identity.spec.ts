@@ -199,7 +199,8 @@ test("建档换关联人须重答，切档后丢弃迟到配对码、助手草�
     await page.getByRole("button", { name: /^65 岁以上/ }).click();
     await button(page, "下一步").click();
     await expect(page.locator(".consent-check input")).not.toBeChecked();
-    await button(page, "收起").click();
+    page.once("dialog", d => d.accept());
+    await button(page, "退出建档").click();
     await page.route("**/pairing-code", async route => {
       const response = await route.fetch();
       await wait;
@@ -267,16 +268,16 @@ test("退出回执迟到不进入新账号，登录回执与 Cookie 不符时拒
   } finally { await srv.close(); }
 });
 
-test("暂无档案时仍能收起向导、查看登录设备并让旧设备下线", async ({ page }) => {
+test("暂无档案时退出空白向导后，可查看登录设备并让旧设备下线", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
     await init(page, srv);
     await api(page, "/api/auth/login", { username: "admin", password, kind: "web" });
     await page.reload();
     await button(page, "家庭与档案").click();
+    await button(page, "退出建档").click();
     await expect(page.getByText(/请联系持有人核对本人关联/)).toBeVisible();
     await expect(button(page, "下线")).toBeVisible();
-    await button(page, "收起").click();
     await expect(button(page, "新建档案")).toBeVisible();
     page.once("dialog", d => d.accept());
     await button(page, "下线").click();
@@ -294,17 +295,16 @@ test("第一步的下一步和步骤条都先核对本人资格，不提交问�
     await button(page, "家庭与档案").click();
     await button(page, "新建档案").click();
     await page.getByRole("button", { name: /^我自己/ }).click();
+    const check = page.waitForResponse(r => r.url().endsWith("/api/intake/identity"));
     await page.getByLabel(/档案代号/).fill("另建");
+    const result = await check;
+    expect(result.request().postDataJSON()).toEqual({ who: "self", code: "另建" });
+    expect(result.status()).toBe(409);
     const step = page.getByRole("navigation", { name: "建档步骤" });
-    for (const next of [button(page, "下一步"), step.getByRole("button", { name: /学段和场地/ })]) {
-      const check = page.waitForResponse(r => r.url().endsWith("/api/intake/identity"));
-      await next.click();
-      const result = await check;
-      expect(result.request().postDataJSON()).toEqual({who:"self"});
-      expect(result.status()).toBe(409);
-      await expect(page.getByRole("alert")).toContainText("已有本人档案");
-      await expect(step.locator('[aria-current="step"]')).toContainText("建档之前");
-    }
+    await expect(page.getByRole("alert")).toContainText("已有本人档案");
+    await expect(button(page, "下一步")).toBeDisabled();
+    await expect(step.getByRole("button", { name: /学段和场地/ })).toBeDisabled();
+    await expect(step.locator('[aria-current="step"]')).toContainText("建档之前");
     await page.getByRole("button", { name: /家里的老人、成年人/ }).click();
     await button(page, "下一步").click();
     await expect(step.locator('[aria-current="step"]')).toContainText("学段和场地");

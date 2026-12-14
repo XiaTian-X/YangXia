@@ -152,6 +152,8 @@ internal fun ConnectScreen(
                     )
                 }
 
+                EntryBrowser(serverUrl, enabled)
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = modePair, enabled = enabled, onClick = { form.selectMode(true) }, label = { Text("扫码 / 绑定码") })
                     FilterChip(selected = !modePair, enabled = enabled, onClick = { form.selectMode(false) }, label = { Text("账号密码") })

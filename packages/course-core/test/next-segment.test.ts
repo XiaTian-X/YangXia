@@ -219,7 +219,9 @@ describe("开下一段：前提、被拒、日期", () => {
     const three = { ...bundle, profile: { ...bundle.profile, segments: bundle.profile.segments.slice(0, 3) } };
     expect(nextSegmentOptions(three, t, { now }).status).toBe("notFinished");
     expect(nextSegmentOptions({ ...bundle, docs: bundle.docs.slice(0, 3) }, t, { now }).status).toBe("needReview");
-    expect(nextSegmentOptions({ ...bundle, assessments: bundle.assessments.slice(0, 1) }, t, { now }).status).toBe("needAssessment");
+    expect(nextSegmentOptions({ ...bundle, assessments: bundle.assessments.slice(0, 1) }, t, { now })).toMatchObject({
+      status: "needAssessment", pendingAssessment: { kind: "段末" },
+    });
   });
 
   it("真实模板：第 4 周没满 7 天返回哪天再来；开始日期超出范围被拒；choose 的不答不写", async () => {
@@ -325,6 +327,7 @@ describe("开下一段：触发换版和病后重来", () => {
     const st = flow(t, "home", { stable: true });
     const gone = nextSegmentOptions(st.bundle, t, { now: noon(day(84 + 70)) });
     expect(gone.status).toBe("needAssessment");
+    expect(gone.pendingAssessment).toEqual({ kind: "触发", reason: "中断" });
     expect(gone.message).toMatch(/断了/);
     const comeback = day(84 + 70);
     st.bundle.assessments.push({name:`评估/${comeback}-触发.json`,raw:{schema:ASSESS_FORMAT,date:comeback,kind:"触发",reasons:["中断"],conclusion:{}}});
@@ -348,6 +351,7 @@ describe("开下一段：触发换版和病后重来", () => {
     const r2 = nextSegmentOptions(sick.bundle, t, { now: sick.now });
     expect(r2.basis?.result).toBe("不评重来");
     expect(r2.status).toBe("needAssessment");
+    expect(r2.pendingAssessment).toEqual({ kind: "触发", reason: "生病" });
     sick.bundle.assessments.push({name:`评估/${sick.endDate}-触发.json`,raw:{schema:ASSESS_FORMAT,date:sick.endDate,kind:"触发",reasons:["生病"],conclusion:{}}});
     const opened = openNextSegment(sick.bundle,t,{now:sick.now,start:day(28),optionId:"child-restart"});
     if ("error" in opened) throw new Error(opened.error);
@@ -465,7 +469,9 @@ describe("当天状态影响开段", () => {
     bundle.docs = bundle.docs.slice(0, 2);
     const now = noon(day(13));
     bundle.dayEvents = [{ schema: DAY_FORMAT, id: "ill", date: day(13), decision: "生病停练", recovery: "senior", symptoms: { pain: false, dizzy: false, chest: false } }];
-    expect(nextSegmentOptions(bundle, t, { now }).status).toBe("doctor");
+    expect(nextSegmentOptions(bundle, t, { now })).toMatchObject({
+      status: "doctor", pendingAssessment: { kind: "触发", reason: "生病住院" },
+    });
     const first = bundle.assessments[0].raw;
     const fallRisk = JSON.parse(JSON.stringify(first.fallRisk).replaceAll(day(0), day(12)));
     bundle.profile.screening.doctorDate = day(12);

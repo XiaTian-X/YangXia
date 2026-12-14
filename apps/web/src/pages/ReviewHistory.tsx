@@ -1,4 +1,5 @@
 import type { ReviewFormResponse } from "../types.ts";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 
 type Saved = Pick<NonNullable<ReviewFormResponse["saved"]>, "record" | "md">;
 
@@ -22,7 +23,8 @@ function Original({ item }: { item: Saved }) {
   </>;
 }
 
-export function ReviewHistory({ data, select, busy }: {
+export function ReviewHistory({ data, select, busy, task }: {
+  task?: ScheduleTask;
   data: ReviewFormResponse; select: (start: string) => void; busy: boolean;
 }) {
   const { form, saved, weeks, history, issues, evidence } = data;
@@ -30,7 +32,7 @@ export function ReviewHistory({ data, select, busy }: {
     evidence.falls && `摔倒至少 ${evidence.falls} 次`, evidence.nearFalls && `差点摔倒至少 ${evidence.nearFalls} 次`,
     evidence.dizzy && `头晕至少 ${evidence.dizzy} 次`, evidence.minimumTrainings && `最低可行至少 ${evidence.minimumTrainings} 次`].filter(Boolean);
   return <section class="section">
-    <label class="field2">核对哪一周
+    <label {...taskFocus(task, "field2")}>核对哪一周
       <select disabled={busy} value={form.start} onChange={e => select(e.currentTarget.value)}>
         {[...weeks].reverse().map(s => <option key={s.start} value={s.start}>
           {s.start} · 第 {s.n} 段第 {s.week} 周 · {s.saved ? "已保存" : "未保存"}{s.start === data.focus ? " · 待核对" : ""}

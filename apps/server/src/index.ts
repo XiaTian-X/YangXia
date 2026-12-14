@@ -8,6 +8,7 @@ import { createServerContext } from "./context.ts";
 import { fileSetupCode } from "./auth/setup-code.ts";
 import { loadOrCreateMasterKey } from "./crypto/master-key.ts";
 import { openServerDatabase } from "./db/open.ts";
+import { purgeExpiredPreparations } from "./domain/prepare-store.ts";
 import { TemplatesManager } from "./templates/manager.ts";
 
 async function main() {
@@ -25,6 +26,7 @@ async function main() {
   // 定期自动加密备份：每 15 分钟看一次到没到间隔，再按时间清过期的（网页上能开关；关掉了也清）
   const backupTimer = setInterval(async () => {
     try {
+      purgeExpiredPreparations(ctx.getDb(), config.dataDir, ctx.now());
       const res = await autoBackupTick({ getDb: () => ctx.getDb(), backupDir: config.backupDir, passphrase: config.backupPassphrase });
       if (res.filePath) console.log(`[yangxia-server] 自动加密备份完成：${res.filePath}`);
     } catch (err) {

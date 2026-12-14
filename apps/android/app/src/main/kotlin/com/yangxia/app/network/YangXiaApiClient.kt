@@ -185,6 +185,8 @@ data class MobileTodayResponse(
     val readiness: JsonObject? = null,
     val screeningRequired: Boolean = false,
     val dayState: JsonObject? = null,
+    /** 服务端只给办理方向，不下发评估和具体缺项。 */
+    val entryAction: String? = null,
 )
 
 @Serializable

@@ -6,6 +6,7 @@ import { atomicStageRestoreSqliteFile } from "./backup/backup.ts";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "./crypto/password.ts";
 import { openServerDatabase } from "./db/open.ts";
 import { revokeRestoredSessions } from "./domain/identity.ts";
+import { purgeExpiredPreparations } from "./domain/prepare-store.ts";
 import { verifyOwnership } from "./domain/ownership-ledger.ts";
 import { applyWithdrawals, withdrawalsPath } from "./domain/withdraw.ts";
 import { AppError } from "./db/lock.ts";
@@ -49,6 +50,7 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
   let currentDb = opts.db;
   let restoring = false;
   const now = opts.now ?? (() => new Date());
+  purgeExpiredPreparations(currentDb, opts.config.dataDir, now());
   opts.templates.recheckAll(currentDb, now());
 
   return {
@@ -78,6 +80,7 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
           revokeRestoredSessions(candidate, now());
           opts.templates.recheckAll(candidate, now());
           verifyOwnership(candidate, opts.config.dataDir);
+          purgeExpiredPreparations(candidate, opts.config.dataDir, now());
           currentDb = candidate;
           return;
         }
@@ -95,6 +98,7 @@ export function createServerContext(opts: CreateServerContextOptions): ServerCon
           revokeRestoredSessions(candidate, now());
           opts.templates.recheckAll(candidate, now());
           verifyOwnership(candidate, opts.config.dataDir);
+          purgeExpiredPreparations(candidate, opts.config.dataDir, now());
           staged.commit();
           currentDb = candidate;
         } catch (err) {

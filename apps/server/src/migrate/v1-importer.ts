@@ -278,6 +278,8 @@ export function importV1Entries(
       } else if (raw?.schema === "yangxia.course/1") {
         courses.push({ name: norm, raw, archived, archivedSegment });
       } else if (raw?.schema === ASSESS_FORMAT) {
+        if (raw.entryEvidence !== undefined || raw.prereqsOnly !== undefined)
+          throw new AppError(422,"MIGRATE_ENTRY_EVIDENCE","旧版迁入无法核验网页签发的入门依据，请通过原服务端的备份恢复。");
         assessments.push({ name: norm, raw, archived, archivedSegment });
       } else if (raw?.schema === REVIEW_FORMAT) {
         const key = rv ? rv[1] : norm;
@@ -342,6 +344,10 @@ export function importV1Entries(
   const oldSet = new Set(old);
   const oldQuestions = matchesV1Questions(profile);
   const oldBedtime = matchesV1Bedtime(profile, templates);
+  // 仅有一份实测、无旧题或已使用记录时，文件名和自填日期不能证明曾完成旧版流程。
+  if (["a18","a40"].includes(profile.age) && !oldQuestions && !old.length && !sessions.length && !pairs.length &&
+      assessments.some(a=>["入门","触发"].includes(a.raw.kind) && a.raw.tests?.length))
+    throw new AppError(422,"MIGRATE_ENTRY_HISTORY","无法核实这份成人入门测试的历史依据。请保留原件，核对旧版原题、旧课、练习或周复盘后完整迁入。新建档请从网页“家庭与档案”办理。");
   // 仅迁入这一步容许旧题缺项。数据库保留原回答，之后任何检查仍按现行题阻止出课。
   const auditIssues: Issue[] = auditProfileBundle({ ...bundle, courses: courses.filter(c => !oldSet.has(c)) }, templates, { now })
     .map(i => {

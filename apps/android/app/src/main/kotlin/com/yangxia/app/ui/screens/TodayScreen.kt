@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import com.yangxia.app.day.EntryAction
 import com.yangxia.app.day.sameGroup
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.BorderStroke
@@ -98,6 +99,7 @@ fun TodayScreen(
     onSuggestLater: () -> Unit = {},
     onOpenSuggested: () -> Unit = {},
     dayActions: DayActions? = null,
+    entryAction: EntryAction? = null,
 ) {
     val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
     val invalidatedCourses = courses.filter { it.profileId == activeProfile?.profileId && it.status != "active" }
@@ -165,7 +167,14 @@ fun TodayScreen(
                 gate != com.yangxia.app.consent.TodayGate.OPEN && consentRequired != null -> ConsentGateCard(
                     gate = gate, status = consentRequired, profileCode = activeProfile?.code.orEmpty(), busy = busy, onOpen = onOpenConsent, onRefresh = onRefresh,
                 )
-                dayActions != null && activeProfile != null -> DayPanel(dayActions, activeProfile, courses, focusCourseId, busy)
+                dayActions != null && activeProfile != null -> DayPanel(
+                    dayActions, activeProfile, courses, focusCourseId, busy,
+                    when {
+                        dayActions.offline || entryAction == null -> null
+                        isMobileBound -> EntryAction.REVIEW_ON_WEB
+                        else -> entryAction
+                    },
+                )
                 else -> InfoCard("还不能开练", "请先选择档案并联网刷新")
             }
 

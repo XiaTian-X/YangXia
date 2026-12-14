@@ -45,6 +45,29 @@ const lowRisk = { askedOn: today, general: { fell: false, unsteady: false, fear:
   walk4m: { seconds: 3.6, cane: false, siteOk: true, testedOn: today }, tug: { seconds: 9.8, cane: false, siteOk: true, chairOk: true, testedOn: today } };
 const lowRiskConclusion = { level: "低", worst: null, effective: "低", gaitOfficial: false, gaitMargin: false, gaitIncomplete: false, doctorFirst: false, officialNeeded: false, reassessBy: null };
 
+it.skipIf(!hasTemplates)("命令行成人只列前提，不引导未核实的运动测试。触发可以单报事实", () => {
+  const d = join(root, "adult-entry");
+  mkdirSync(d);
+  const product = "40-64岁-纯徒手版";
+  const profile = { product, age: "a40", stage: "40–64 岁", startDate: today, birth: "1980-11", body: "不记",
+    segments: [{ n: 1, type: "标准", week: 1, start: today, product }], screening: { date: today, answers: [] } };
+  writeFileSync(join(d, "档案.json"), JSON.stringify(profile));
+  for (const kind of ["入门", "触发"]) {
+    const shown = run("assess", d, kind);
+    expect(shown.stdout).toContain("开工前提");
+    expect(shown.stdout).toContain("本人在网页");
+    expect(shown.stdout).not.toMatch(/pushup-test|wallsit-test/);
+  }
+  const file = join(root, "事实.json");
+  const facts = { schema: ASSESS_FORMAT, date: today, kind: "触发", reasons: ["身体变化"] };
+  writeFileSync(file, JSON.stringify(facts));
+  expect(run("assess", d, "触发", file).status).toBe(0);
+  writeFileSync(file, JSON.stringify({ ...facts, tests: [{ id: "pushup-test", level: 2, value: 8 }] }));
+  const blocked = run("assess", d, "触发", file);
+  expect(blocked.status).toBe(2);
+  expect(blocked.stdout).toContain("当日凭据");
+});
+
 it.skipIf(!hasTemplates)("动作索引区分低杠现场核对、手动换侧和交替报数", () => {
   const result = run("moves", "18-39岁-纯徒手版");
   expect(result.status).toBe(0);

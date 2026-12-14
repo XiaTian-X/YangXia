@@ -55,6 +55,10 @@ const REQUIRED_TABLES = [
   "instance_identity",
   "teen_accounts",
   "review_versions",
+  "entry_start_changes",
+  "entry_repair_progress",
+  "intake_preparations",
+  "preparation_receipts",
 ] as const;
 
 function checkTables(db: DatabaseSync) {

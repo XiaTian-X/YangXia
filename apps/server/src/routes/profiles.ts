@@ -1,6 +1,10 @@
 // 档案管理、评估、复盘、计划单、饮食文档、段归档、扫码绑定码生成与排课发布端点。
+import { intakeClock } from "../domain/entry-receipts.ts";
 import { Hono } from "hono";
 import { z } from "zod";
+import { ConsentInputSchema, IntakeAnswersSchema, IntakeProfileSchema, CreateFromIntakeSchema } from "./intake-schema.ts";
+import { registerPreparationRoutes, preparationNotice, checkPreviewHealth } from "./preparations.ts";
+import { assertPreparationCodeAvailable, loadPreparation, purgeExpiredPreparations } from "../domain/prepare-store.ts";
 import {
   assessmentForm, ageAt,
   presentAssessmentForm,
@@ -16,10 +20,11 @@ import {
   generateProfileSheet,
   intakeConditions,
   intakeForm,
+  isProfileCode,
   productCode,
   profileFromIntake,
   progressForm,
-  screeningFor,
+  screeningFor,notCoveredItems,
 } from "@yangxia/course-core";
 import {
   assertProfileAccess, assertGuardianIfMinor, manages, isTeenMemberAccount,
@@ -51,6 +56,7 @@ import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
 import { ChangeDraft, ChangeSubmit, ChangeTarget, changeQuestions, changeNotice, confirmChange, changeForm, changePlan } from "../domain/change-plan.ts";
 import { reviewWorkspace } from "../domain/review-history.ts";
+import { checkSchedule } from "../domain/schedule-check.ts";
 import { management, managementPatch, ManagementChange } from "../domain/management.ts";
 import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
 import { assertHandoverReview, assertConsent, assertNotWithdrawn, confirmConsentOp, consentNotice, consentStatus, mobileConsent } from "../domain/consent-ops.ts";
@@ -69,21 +75,10 @@ import {
   publishCourseOp,
   saveDocumentOp,
   schedulePreview,
-  submitAssessmentOp,
+  assertNonEntryRoute, submitAssessmentOp,
   submitReviewOp,
   updateProfileOp,
 } from "../domain/profile-ops.ts";
-
-/** 建档时看过告知、确认了的；版本、在哪确认由服务端推，不收客户端的。 */
-const ConsentInputSchema = z.object({
-  kind: z.enum(["风险告知", "健康信息"]),
-  by: z.enum(["本人", "监护人"]),
-  scope: z.enum(["训练", "菜单"]).optional(),
-  /** 代管的人：本人在场、自己看完了告知。 */
-  inPerson: z.boolean().optional(),
-  /** 看的是哪一版告知（告知接口给的）：看过以后变了的不收。 */
-  seenVersion: z.string().min(1).max(80),
-});
 
 const WithdrawSchema = z.object({ code: z.string().min(1).max(40), scopeHash: z.string().optional() });
 
@@ -125,6 +120,7 @@ const CreateProfileSchema = z.object({
 });
 
 const UpdateProfileSchema = z.object({
+  screeningReviewed:z.boolean().optional(),
   expectedVersion: z.number().int().positive().optional(),
   patch: z.record(z.string(), z.unknown()).optional(),
   replaceProfile: z.record(z.string(), z.unknown()).optional(),
@@ -152,46 +148,7 @@ const SubmitReviewSchema = z.object({
   profilePatch: z.record(z.string(), z.unknown()).optional(),
 });
 
-const IntakeAnswersSchema = z.object({
-  stage: z.string().max(40).optional(),
-  venue: z.string().max(10).optional(),
-  product: z.string().max(60).optional(),
-  direct: z.boolean().optional(),
-  screening: z.record(z.string().max(300), z.enum(["是", "否"])).optional(),
-  conditions: z.record(z.string().max(40), z.boolean()).optional(),
-});
-
 const ReviewFormSchema = z.object({ symptoms: z.boolean().optional(), startDate: z.iso.date().optional(), focusConflict: z.boolean().optional() });
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const IntakeProfileSchema = z.object({
-  answers: IntakeAnswersSchema,
-  code: z.string().trim().min(1).max(20),
-  startDate: z.string().regex(DATE_RE),
-  timezone: z.string().min(1).max(64),
-  wake: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  birth: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-  school: z.object({ stage: z.string().max(10), entry: z.number().int(), system: z.enum(["63", "54"]).optional() }).optional(),
-  body: z.enum(["记", "不记"]).optional(),
-  walkBase: z.number().int().min(1).max(300).optional(),
-  choices: z.array(z.string().max(60)).max(20).optional(),
-  focus: z.array(z.enum(["作息", "饮食", "训练"])).max(3).optional(),
-  doctorCleared: z.boolean().optional(),
-  doctorDate: z.string().regex(DATE_RE).optional(),
-  household: z.array(z.string().max(40)).max(20).optional(),
-  /** 阶段 9：入门评估 base 是 2、规则是"本人选"时，本人选不选培训期。 */
-  training: z.boolean().optional(),
-});
-
-const CreateFromIntakeSchema = z.object({
-  weightDate: z.iso.date().optional(),
-  input: IntakeProfileSchema,
-  initialAssessment: z.record(z.string(), z.unknown()).optional(),
-  isManaged: z.boolean().optional(),
-  memberVerified: z.boolean().optional(),
-  memberUserId: z.string().uuid().nullable().optional(),
-  consents: z.array(ConsentInputSchema).max(8).optional(),
-});
 
 const ProgressLogSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
@@ -218,6 +175,8 @@ const SaveDocSchema = z.object({
 });
 
 const PublishCourseSchema = z.object({
+  templateHash: z.string().min(1).optional(),
+  date: z.iso.date().optional(),
   expectedVersion: z.number().int().positive().optional(),
   week: z.number().int().min(1).max(12),
   day: z.string().min(1).max(20),
@@ -225,6 +184,9 @@ const PublishCourseSchema = z.object({
   half: z.boolean().optional(),
   confirmedNoFall: z.boolean().optional(),
 });
+
+const ScheduleCheckSchema = PublishCourseSchema.partial({ week: true, day: true })
+  .required({ expectedVersion: true }).strict();
 
 const InvalidateCourseSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
@@ -258,21 +220,36 @@ export function registerProfileRoutes(
   app: Hono<{ Variables: { actor: AuthActor } }>,
   ctx: ServerContext,
 ): void {
-  // 在询问健康信息前只查所选关系。最终建档仍在事务内重新校验。
+  registerPreparationRoutes(app, ctx);
+  const seniorTransfer = { supersedeId: z.uuid().optional(), supersedeVersion:z.number().int().positive().optional() };
+  // 在询问健康信息前只查所属关系和代号，不返回冲突记录的类型、归属或内容。最终写入仍在事务内复核。
   app.post("/api/intake/identity", async c => {
     const input = z.object({
       who: z.enum(["self", "managed", "minor"]), memberUserId: z.string().uuid().optional(),
+      code: z.string().optional(), ...seniorTransfer,
     }).strict().parse(await c.req.json());
     const actor = c.get("actor"), db = ctx.getDb();
     if (actor.sessionKind !== "web" || isTeenMemberAccount(db, actor) ||
         (actor.role !== "admin" && (input.who === "managed" || input.memberUserId)))
       throw new AppError(403, "FORBIDDEN", "当前账号不能建立这项关联");
+    purgeExpiredPreparations(db,ctx.config.dataDir,ctx.now());
+    if(input.supersedeId) {
+      const prior = loadPreparation(db,ctx.config.dataDir,actor,input.supersedeId,ctx.now());
+      if(!prior.payload.agedOut || prior.version!==input.supersedeVersion || input.who==="minor" ||
+          (input.code!==undefined && prior.code!==input.code) ||
+          prior.isManaged!==(input.who==="managed") || prior.memberUserId!==(input.memberUserId??null))
+        throw new AppError(409,"PREPARATION_CHANGED","请重新打开待开始入口核对归属");
+    }
     if (input.who === "self") {
       if (input.memberUserId) throw new AppError(400, "INVALID_INPUT", "本人档案不能另选关联账号");
-      assertSubjectAvailable(db, actor.userId);
+      assertSubjectAvailable(db, actor.userId, input.supersedeId);
     } else if (input.memberUserId) {
       // 这里只区分青少年专属账号和成人账号。确定学段后另查儿童不得关联。
-      assertLinkableMember(db, actor, actor.userId, input.who === "minor" ? "a13" : "a18", input.memberUserId);
+      assertLinkableMember(db, actor, actor.userId, input.who === "minor" ? "a13" : "a18", input.memberUserId, input.supersedeId);
+    }
+    if (input.code !== undefined) {
+      if (!isProfileCode(input.code)) throw new AppError(400, "INVALID_PROFILE_CODE", "代号限 1–20 个字，不能有空格、斜杠或反斜杠。");
+      assertPreparationCodeAvailable(db, input.code, input.supersedeId);
     }
     return c.json({ ok: true });
   });
@@ -330,10 +307,12 @@ export function registerProfileRoutes(
 
   // 建档向导：带上已答的，照入口问卷、规则层、训练单算下一步要问什么（筛查答案走请求体，不进网址）
   app.post("/api/intake/form", async (c) => {
-    const answers = IntakeAnswersSchema.parse(await c.req.json());
+    const raw = await c.req.json();
+    const answers = IntakeAnswersSchema.parse(raw);
+    const clock = checkPreviewHealth(ctx, c.get("actor"), answers, raw);
     const snap = ctx.templates.current();
     if (!snap.plans || !snap.rules) throw new AppError(500, "TEMPLATE_INVALID", "模板缺训练单或规则层");
-    return c.json({ declaration: DECLARATION, form: intakeForm({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, answers) } satisfies IntakeFormResponse);
+    return c.json({ declaration: DECLARATION, ...clock, form: intakeForm({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, answers) } satisfies IntakeFormResponse);
   });
 
   // 建档向导最后一步的入门评估：按草稿档案（还没建）算要问、要测什么
@@ -343,6 +322,7 @@ export function registerProfileRoutes(
     if (!snap.plans || !snap.rules) throw new AppError(500, "TEMPLATE_INVALID", "模板缺训练单或规则层");
     const draft = profileFromIntake({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, input);
     if ("error" in draft) throw new AppError(422, "INTAKE_INCOMPLETE", draft.error);
+    assertNonEntryRoute(String(draft.profile.age), {kind: "入门"});
     const bundle = { profile: draft.profile, timeZone: input.timezone, sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] };
     const form = assessmentForm(bundle, snap, "入门", { now: ctx.now(), onboarding: true });
     if ("error" in form) throw new AppError(422, "ASSESSMENT_FORM_UNAVAILABLE", form.error);
@@ -368,6 +348,9 @@ export function registerProfileRoutes(
         const parsed = JSON.parse(r.profile_json) as Record<string, any>;
         const canManage = manages(actor, r);
         const consent = mobileConsent(db, ctx.templates.current(), actor, r);
+        const healthBlocked = !!r.withdraw_requested_at || consent.status.items.some(
+          i => i.kind === "健康信息" && i.scope === "训练" && (i.status === "缺" || i.needsHealthUpdate)
+        );
         const ar=assessRules(ctx.templates.current().rules);
         const graduate=canManage && !r.adult_pending && !r.withdraw_requested_at && r.age==="a13" && !parsed.birth && ar &&
           ageAt(parsed,dateInZone(ctx.now(),r.timezone),ar.assess).graduated && !consent.status.items.some(i=>i.kind==="健康信息" && i.needsHealthUpdate);
@@ -384,14 +367,15 @@ export function registerProfileRoutes(
           product: r.product,
           version: r.version,
           hasConflict: r.has_conflict === 1,
-          conflict: canManage && r.conflict_json ? JSON.parse(r.conflict_json) : null,
+          conflict: !healthBlocked && canManage && r.conflict_json ? JSON.parse(r.conflict_json) : null,
           canManage,
           ...(graduate ? {graduateWithoutBirth:true} : {}),
           ...(r.adult_pending ? { adultPending:true } : {}),
           ...(r.age === "a06" && canManage ? {canPairForChange:canPairForChange(ctx,parsed,r.timezone)} : {}),
-          currentSegment: currentSegment(parsed),
+          currentSegment: healthBlocked ? null : currentSegment(parsed),
           consentMissing: consent.status.items.filter((i) => i.status !== "齐").length,
           consentBlocked: consent.blocked,
+          healthBlocked,
           withdrawRequestedAt: r.withdraw_requested_at,
           updatedAt: r.updated_at,
           createdAt: r.created_at,
@@ -410,13 +394,15 @@ export function registerProfileRoutes(
   // 照建档向导的回答建档：档案由服务端按规则组装（网页不拼档案），入门评估可以一起交
   app.post("/api/profiles/from-intake", async (c) => {
     const actor = c.get("actor");
-    const body = CreateFromIntakeSchema.parse(await c.req.json());
+    const body = CreateFromIntakeSchema.extend(seniorTransfer).parse(await c.req.json());
     const snap = ctx.templates.current();
     if (!snap.plans || !snap.rules) throw new AppError(500, "TEMPLATE_INVALID", "模板缺训练单或规则层");
     // 培训期按一起交的入门评估的 base 判（不信客户端自报的）
     const entryBase = typeof body.initialAssessment?.base === "number" ? (body.initialAssessment.base as number) : undefined;
     const draft = profileFromIntake({ manifest: snap.manifest, plans: snap.plans, rules: snap.rules }, { ...body.input, entryBase });
     if ("error" in draft) throw new AppError(422, "INTAKE_INCOMPLETE", draft.error);
+    if ((body.supersedeId || body.supersedeVersion) && (!body.supersedeId || !body.supersedeVersion || draft.profile.age!=="a65"))
+      throw new AppError(422,"PREPARATION_IDENTITY","移交只适用于到龄后的长者流程，请重新核对");
     const first = (draft.profile.segments as { phase?: string; goal?: string }[])[0];
     const goal = body.initialAssessment?.goal;
     if (goal === "减脂" || goal === "增肌") {
@@ -437,6 +423,7 @@ export function registerProfileRoutes(
       actor,
       {
         profile: draft.profile,
+        ...(body.supersedeId ? {preparation:{id:body.supersedeId,expectedVersion:body.supersedeVersion!}} : {}),
         timezone: body.input.timezone,
         isManaged: body.isManaged,
         memberUserId: body.memberUserId,
@@ -508,7 +495,8 @@ export function registerProfileRoutes(
     const q = z
       .object({ kind: z.enum(["风险告知", "健康信息"]), audience: z.enum(["本人", "监护人"]), age: z.enum(["a06", "a13", "a18", "a40", "a65"]), product: z.string().max(60).optional(), scope: z.enum(["训练", "菜单"]).optional() })
       .parse({ kind: c.req.query("kind"), audience: c.req.query("audience"), age: c.req.query("age"), product: c.req.query("product"), scope: c.req.query("scope") });
-    return c.json({ declaration: DECLARATION, notice: consentNotice(ctx.getDb(), ctx.templates.current(), q) });
+    const notice = consentNotice(ctx.getDb(), ctx.templates.current(), q);
+    return c.json({ declaration: DECLARATION, notice: c.req.query("preparation")==="1" ? preparationNotice(notice,q.age) : notice });
   });
 
   app.get("/api/profiles/:id/consents", (c) => {
@@ -566,7 +554,8 @@ export function registerProfileRoutes(
     const profile = JSON.parse(meta.profile_json);
     return c.json({
       version: meta.version, date: dateInZone(ctx.now(), meta.timezone),
-      items: screeningFor(t.manifest, profile.age)?.items ?? [], missing: missingScreening(t.manifest, profile)
+      items: screeningFor(t.manifest, profile.age)?.items ?? [], missing: missingScreening(t.manifest, profile),
+      notCovered: notCoveredItems(t.manifest, profile.age)
     });
   });
 
@@ -582,7 +571,7 @@ export function registerProfileRoutes(
     return c.json({
       version: meta.version, moveDay: spec?.moveDay, school: spec?.school, medical: { count, key },
       weeks: weeks.map(start => ({ start, ...weekDaySummary(bundle, start) })),
-      conflicts: dayConflicts(db, id, meta.version, meta.timezone).map(({ key, options }) => ({ key, options }))
+      conflicts: dayConflicts(db, id, meta.version, meta.timezone)
     });
   });
 
@@ -703,12 +692,13 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const state = loadProfileState(db, id);
+    assertNonEntryRoute(state.meta.age,{kind:c.req.query("kind")});
     const requested = c.req.query("product");
     if (requested && ctx.templates.current().manifest.products.find(p=>p.name===requested)?.age !== state.meta.age)
       throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请从换场地或年龄段入口核对新角色告知");
     const form = assessmentForm(state.bundle, ctx.templates.current(), c.req.query("kind") ?? "", {
       product: c.req.query("product") || undefined,
-      now: ctx.now(),
+      entryPrereqsOnly: true, now: ctx.now(),
     });
     if ("error" in form) throw new AppError(422, "ASSESSMENT_FORM_UNAVAILABLE", form.error);
     // 汇总、说明换成界面说法（测试编号、年龄段代号、英文字段名、原始 JSON）；命令行打印的 lines 不给网页
@@ -945,14 +935,14 @@ export function registerProfileRoutes(
     const data = ChangeDraft.parse(await c.req.json());
     const db = ctx.getDb(), id = c.req.param("id");
     assertGuardianIfMinor(c.get("actor"), assertProfileAccess(db,c.get("actor"),id,"manage",true));
-    return c.json(changeForm(db,ctx.templates.current(),id,ctx.now(),data));
+    return c.json(changeForm(db,ctx.templates.current(),id,ctx.now(),data,ctx,c.get("actor")));
   });
 
   app.post("/api/profiles/:id/change-plan", async c => {
     const data = ChangeSubmit.parse(await c.req.json());
     const actor = c.get("actor"), db = ctx.getDb(), id = c.req.param("id");
     assertGuardianIfMinor(actor, assertProfileAccess(db,actor,id,"manage",true));
-    return c.json(changePlan(db,ctx.templates.current(),actor,id,ctx.now(),data));
+    return c.json(changePlan(db,ctx.templates.current(),actor,id,ctx.now(),data,ctx));
   });
 
   app.post("/api/profiles/:id/graduate",async c=>{
@@ -1036,7 +1026,8 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const before = assertProfileAccess(db, actor, id, "read_basic");
     if (before.identity_state !== "active") throw new AppError(409, "IDENTITY_PAUSED", "档案已暂停，请先核对本人关系。");
-    ctx.templates.recheckProfile(db, id, ctx.now());
+    const now = ctx.now();
+    ctx.templates.recheckProfile(db, id, now);
     const meta = assertProfileAccess(db, actor, id, "read_basic");
     const profile = JSON.parse(meta.profile_json) as Record<string, any>;
     const seg = currentSegment(profile);
@@ -1063,7 +1054,10 @@ export function registerProfileRoutes(
     const courseRows = db
       .prepare("SELECT * FROM courses WHERE profile_id = ? AND (status = 'active' OR id IN (SELECT id FROM courses WHERE profile_id = ? AND status='invalidated' ORDER BY updated_at DESC LIMIT 40)) ORDER BY updated_at DESC, variant, part")
       .all(id, id) as unknown as CourseDbRow[];
-    const showCourses = (actor.sessionKind === "web" && canPerformOnProfile(actor, meta, "manage")) || !mobileConsent(db, snap, actor, meta).blocked;
+    const manager = actor.sessionKind === "web" && canPerformOnProfile(actor, meta, "manage")
+      && !meta.withdraw_requested_at && !meta.adult_pending;
+    const showCourses = manager || !mobileConsent(db, snap, actor, meta).blocked;
+    const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
     const recentSessions = db
       .prepare(
         "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
@@ -1076,16 +1070,18 @@ export function registerProfileRoutes(
       code: meta.code,
       age: meta.age,
       version: meta.version,
-      hasConflict: meta.has_conflict === 1,
-      conflict: manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+      ...(clock ? { date:clock.today, millisecondsUntilDayChange:clock.millisecondsUntilDayChange, templateHash: snap.templateHash } : {}),
+      coursesHidden: !showCourses,
+      hasConflict: manager && meta.has_conflict === 1,
+      conflict: manager && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
       currentSegment: seg,
       supportedForWorkout: meta.age !== "a06",
-      days,
-      pickGroupsByDay,
-      dayPreview: !showCourses || meta.withdraw_requested_at || meta.age === "a06" ? {} : schedulePreview(db, snap, id, ctx.now()),
+      days: manager ? days : [],
+      pickGroupsByDay: manager ? pickGroupsByDay : {},
+      dayPreview: !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now),
       // 排课页给管的人看，课照列；别的人、手机上，缺确认的和取课一样不给
       activeCourses: showCourses ? courseRows.filter((r) => r.status === "active").map(courseRowToEnvelope) : [],
-      invalidatedCourses: courseRows
+      invalidatedCourses: manager ? courseRows
         .filter((r) => r.status === "invalidated")
         .map((r) => ({
           id: r.id,
@@ -1098,9 +1094,14 @@ export function registerProfileRoutes(
           parts: r.parts ?? 1,
           invalidatedReason: r.invalidated_reason,
           updatedAt: r.updated_at,
-        })),
-      recentSessions: manages(actor, meta) ? recentSessions : [],
+        })) : [],
+      recentSessions: manager ? recentSessions : [],
     } satisfies ScheduleResponse);
+  });
+
+  app.post("/api/profiles/:id/schedule/check", async (c) => {
+    const input = ScheduleCheckSchema.parse(await c.req.json());
+    return c.json(checkSchedule(ctx.getDb(), ctx.templates.current(), c.get("actor"), c.req.param("id"), input, ctx.now()));
   });
 
   app.post("/api/profiles/:id/schedule/preview", async (c) => {

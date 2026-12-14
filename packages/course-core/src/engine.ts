@@ -27,7 +27,7 @@ import {
   validateAssessment,
 } from "./assess.ts";
 import { checkCourse } from "./check.ts";
-import { addDays, dateInZone, hhmmInZone, resolveTimeZone } from "./date.ts";
+import { addDays, dateInZone, daysBetween, hhmmInZone, isCalendarDate, resolveTimeZone } from "./date.ts";
 import { courseClips, type MotionsData } from "./figure-motion.ts";
 import { cycleGoals, goalCardioHint, goalIssues } from "./goals.ts";
 import { checkProfileWithTemplates } from "./intake.ts";
@@ -41,6 +41,7 @@ import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
 import { cardsOfPart, positionedFollow } from "./split.ts";
 import type { Course, Issue } from "./types.ts";
 import { SOURCE_KEYS, validateCourse } from "./validate.ts";
+import { entryRecordProblem, legacyEntryBlock, screeningValidityDays } from "./entry-gate.ts";
 
 type Obj = Record<string, any>;
 
@@ -801,13 +802,42 @@ export function generateProfileSheet(
   return { text: r.text, file, issues: [], preGateFailed: false };
 }
 
+/** 成人初次或换版实测前按目标成品核对已知限制。权限、本人当天操作和原题前提另由入口验证。 */
+export function entryTestBlock(bundle: ProfileBundle, templates: TemplateBundle, product: string, now = new Date()): string | null {
+  const p = bundle.profile;
+  const today = dateInZone(now, resolveTimeZone(bundle.timeZone, p));
+  const info = productInfo(templates.manifest, product);
+  const ar = assessRules(templates.rules);
+  const validity = screeningValidityDays(templates, product);
+  const sc = p.screening;
+  if (!ar || !info || !["a18", "a40"].includes(info.age) || info.age !== p.age || ageAt(p, today, ar.assess).age !== info.age)
+    return "当前年龄不适用这份入门测试，请先核对年龄段和成品";
+  if (!isCalendarDate(p.startDate) || p.startDate > today || !isCalendarDate(p.segments?.[0]?.start) || p.segments[0].start > today)
+    return "第 1 周尚未开始，请先核对开始日期";
+  if (!isCalendarDate(sc?.date) || sc.date > today || validity === null || daysBetween(today, sc.date) > validity ||
+    ageAt(p, sc.date, ar.assess).age !== info.age) return "请先按当前年龄段完成有效的安全筛查";
+  const target = { ...p, product, venue: info.venue };
+  const issue = checkProfileWithTemplates(target, templates.manifest).find(x => x.level === "error" && x.path.startsWith("screening"));
+  if (issue) return issue.message;
+  const legacy = legacyEntryBlock({ ...target, startDate: today });
+  if (legacy) return legacy;
+  const doctor = doctorNeed(buildAssessContext(bundle, templates, { now }));
+  if (!doctor.ok || (doctor.needed && (!isCalendarDate(sc.doctorDate) || sc.doctorDate > today))) return "当前仍需核对医生意见，暂不测试";
+  const unsafe = daySafetyIssues(bundle, templates, today).find(x => x.level === "error");
+  if (unsafe) return unsafe.message;
+  const state = profileDayState(bundle, templates, today);
+  if (state.blocked || state.decision !== "照常" || state.starts.length || state.recoveries.length)
+    return "今天有停练、已开练或恢复限制，请先核对当天状态，暂不测试";
+  return null;
+}
+
 /** 评估结论重算与核对（服务端与 CLI 共用）。 */
 export function evaluateAssessment(
   bundle: ProfileBundle,
   templates: TemplateBundle,
   kind: string,
   file: AssessFile,
-  opts?: { product?: string; now?: Date },
+  opts?: { product?: string; now?: Date; allowEntryEvidence?: boolean; allowPrereqsOnly?: boolean },
 ): { conclusion: Record<string, unknown> | null; issues: Issue[]; error?: string } {
   if (kind === "段末" || kind === "周期末") {
     const pending = pendingSeniorReview(bundle, templates);
@@ -824,7 +854,30 @@ export function evaluateAssessment(
   const product = opts?.product ?? file.raw?.product ?? seg?.product ?? bundle.profile.product;
   const info = productInfo(templates.manifest, product);
   if (!info) return { conclusion: null, issues: [], error: `模板里没有成品「${product}」` };
-  const today = dateInZone(opts?.now ?? new Date(), bundle.timeZone);
+  const today = dateInZone(opts?.now ?? new Date(), resolveTimeZone(bundle.timeZone, bundle.profile));
+  if (file.raw.kind !== kind) return { conclusion: null, issues: [], error: "评估种类和记录不一致" };
+  if (file.raw.prereqsOnly !== undefined && !opts?.allowPrereqsOnly)
+    return { conclusion: null, issues: [], error: "补开工前提请在换场地或年龄段页面办理" };
+  if ((kind === "入门" || kind === "触发") && Array.isArray(file.raw.tests) && file.raw.tests.length && ["a18", "a40"].includes(info.age)) {
+    const error = entryTestBlock(bundle, templates, product, opts?.now);
+    if (error) return { conclusion: null, issues: [], error };
+    if (!file.raw.entryEvidence && file.raw.date !== today)
+      return { conclusion: null, issues: [], error: "没有当时的核对依据，不能用今天的表单补录以前的入门测试" };
+    if (kind === "触发" && info.age === "a40" && Object.values(file.raw.prereqs ?? {}).includes(false) &&
+      !(bundle.profile.screening?.doctorCleared === true && bundle.profile.screening.doctorDate === today))
+      return { conclusion: null, issues: [], error: "换版前提未确认，请按换版要求先核对本次意见并在同日评估" };
+  }
+  if (file.raw.entryEvidence !== undefined && (kind !== "入门" || !opts?.allowEntryEvidence ||
+    file.raw.entryEvidence?.activatedOn !== today || bundle.assessments.some(a => a.raw?.kind === "入门")))
+    return { conclusion: null, issues: [], error: "入门依据只能由当前已核实的建档流程提供" };
+  if (kind === "入门" && ["a18", "a40"].includes(info.age)) {
+    if (bundle.profile.startDate > today || bundle.profile.segments?.[0]?.start > today)
+      return { conclusion: null, issues: [], error: "第 1 周尚未开始，请先核对开始日期" };
+    const error = file.raw.entryEvidence
+      ? entryRecordProblem(bundle.profile, templates, file.raw, product, true)
+      : legacyEntryBlock(bundle.profile, file.raw);
+    if (error) return { conclusion: null, issues: [], error };
+  }
   const senior = ageAt(bundle.profile, today, ar.assess).age === "a65";
   if (file.raw.body && (senior || bundle.profile.body !== "记"))
     return { conclusion: null, issues: [], error: "已停止收集身体数字，只保留原来的记录" };

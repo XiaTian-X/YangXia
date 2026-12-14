@@ -61,7 +61,7 @@ export function reviewChanges(before: Obj, after: Obj) {
   return changes;
 }
 
-function conflictStart(db: DatabaseSync, state: LoadedProfileState): string | undefined {
+export function conflictStart(db: DatabaseSync, state: LoadedProfileState): string | undefined {
   const { meta, bundle } = state;
   const ss: SegmentEntry[] = bundle.profile.segments;
   if (!meta.has_conflict) return;

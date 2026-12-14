@@ -4,6 +4,7 @@
 import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
 import { addDays, dateInZone } from "./date.ts";
 import { dayContext } from "./day-context.ts";
+import { entryMethod, type EntryMethod } from "./entry-method.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { fallRiskRules, FRAIL, SEVERITY, SKIPPED, UNTESTED } from "./fallrisk.ts";
 import { cycleGoals } from "./goals.ts";
@@ -51,6 +52,8 @@ export interface FormSection {
   title: string;
   notes: string[];
   fields: FormField[];
+  /** 仅成人入门通过本次测试门禁、实际开表后提供。 */
+  entryMethod?: EntryMethod;
 }
 
 export interface AssessmentForm {
@@ -143,7 +146,7 @@ function goalSection(options: readonly string[], first: boolean, note: string): 
  * 某个档案、某种评估要问什么、测什么。product 不写时取现在这一段的成品（触发评估跨段、换场地写新成品）。
  * 出错（种类不对、周期末不在稳定期、模板没有评估规则、没有这份成品）时返回 { error }。
  */
-export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: string, opts: { product?: string; now?: Date; onboarding?: boolean } = {}): AssessmentForm | { error: string } {
+export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: string, opts: { product?: string; now?: Date; onboarding?: boolean; entryPrereqsOnly?: boolean; entryTestMethods?: boolean } = {}): AssessmentForm | { error: string } {
   const profile = bundle.profile as Obj;
   const ar = assessRules(t.rules);
   if (!ar) return { error: "模板还没有评估规则（rules.json 的 assess）：先把模板仓库更新到 v4 阶段 2 之后" };
@@ -233,6 +236,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   const cap = param(ar.assess, "高血压静蹲上限", info.code)?.number;
   const hyper = profile.conditions?.["高血压"] !== false;
   for (const x of ar.assess.tests.filter((x) => !oldAdult && x.products.includes(info.code) && x.timing.includes(timing))) {
+    if (opts.entryPrereqsOnly && timing === "入门" && ["a18", "a40"].includes(info.age) && x.id !== "body") continue;
     if (x.id === "body" && (profile.body !== "记" || nowSenior)) continue;
     lines.push(`测试 ${x.id}：记 ${x.fields.join("、")}；${x.judge}（${x.note}）`);
     if (x.id === "wallsit-test" && cap !== undefined && hyper) lines.push(`  这个人有高血压或没确认：静蹲最多 ${cap} 秒`);
@@ -259,8 +263,18 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       continue;
     }
     const ladder = x.id === "pushup-test" ? t.plans?.products[product]?.ladders?.pushup : undefined;
-    for (const f of x.fields) tests.fields.push(testField(x.id, f, { ladder, cap: x.id === "wallsit-test" && hyper ? cap : undefined }));
-    tests.notes.push(`${x.id}：${x.judge}（${x.note}）`);
+    const fields = x.fields.map((f) => testField(x.id, f, { ladder, cap: x.id === "wallsit-test" && hyper ? cap : undefined }));
+    const method = kind === "入门" && opts.onboarding && opts.entryTestMethods && ["a18", "a40"].includes(info.age)
+      ? entryMethod(t, product, x) : undefined;
+    if (method) {
+      sections.push({
+        id: x.id, title: x.id === "pushup-test" ? "俯卧撑测试" : "靠墙静蹲测试",
+        notes: [`复测：${x.judge}（${x.note}）`], fields, entryMethod: method,
+      });
+    } else {
+      tests.fields.push(...fields);
+      tests.notes.push(`${x.id}：${x.judge}（${x.note}）`);
+    }
   }
   if (tests.fields.length || tests.notes.length) sections.push(tests);
   if (body.fields.length) sections.push(body);

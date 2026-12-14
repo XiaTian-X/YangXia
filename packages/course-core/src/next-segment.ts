@@ -63,7 +63,7 @@ export type NextSegmentStatus =
   | "ready" // 有选项（可能都被拒，见 rejected）
   | "notFinished" // 最后一段还没练完
   | "needReview" // 最后一周的复盘还没写
-  | "needAssessment" // 还没做段末 / 周期末评估
+  | "needAssessment" // 还缺触发、段末或周期末评估
   | "doctor" // 结论是先看医生
   | "unsupported" // 第一版不做的开法：请用助手或命令行
   | "blocked" // 现在的档案本身有错
@@ -71,6 +71,9 @@ export type NextSegmentStatus =
 
 export interface NextSegmentOptions {
   status: NextSegmentStatus;
+  /** 当前缺的评估。先问医生的情形仅表示后续还要核对哪一项。 */
+  pendingAssessment?: { kind: "段末" | "周期末" }
+    | { kind: "触发"; reason: "中断" | "生病" | "摔倒" | "生病住院" | "看完医生回来" };
   /** 给人看的一句话（ready 时为空）。 */
   message: string;
   /** 刚练完的那一段。 */
@@ -153,7 +156,9 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   const state = profileDayState(bundle, templates, day);
   if (state.conflict || state.pendingIds.length) return empty("blocked", "先核对重复开练或补完安全问题", { segment });
   if (state.medicalIds.length) return empty("doctor", "先问医生并完成本次限制的核对", { segment });
-  if (state.fallIds.length) return empty("doctor", "先问医生并做摔倒触发评估", { segment });
+  if (state.fallIds.length) return empty("doctor", "先问医生并做摔倒触发评估", {
+    segment, pendingAssessment: { kind: "触发", reason: "摔倒" },
+  });
   const ctx = buildAssessContext(bundle, templates, { now });
   const first = ss.find(s => s.n === segment)!;
   const earliest = later(addDays(last.start, 7), day);
@@ -161,7 +166,10 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   const start = opts.start ?? earliest;
   const triggers = bundle.assessments.filter(a => a.raw?.kind === "触发" && a.raw.date >= first.start && a.raw.date <= start)
     .sort((a,b) => String(a.raw.date).localeCompare(String(b.raw.date)));
-  const swap = triggers.filter(a=>!(stable && (last.week%4!==0 || a.raw.date<addDays(last.start,7)) && productInfo(templates.manifest,a.raw.product ?? "")?.age==="a40" && info.age==="a18")).filter(a => SWITCH_REASONS.some(r => hasReason(a,r)) && a.raw.product && a.raw.product !== last.product).at(-1);
+  const swap = triggers.filter(a => !a.raw.prereqsOnly &&
+    !(stable && (last.week % 4 !== 0 || a.raw.date < addDays(last.start, 7)) &&
+      productInfo(templates.manifest, a.raw.product ?? "")?.age === "a40" && info.age === "a18"))
+    .filter(a => SWITCH_REASONS.some(r => hasReason(a, r)) && a.raw.product && a.raw.product !== last.product).at(-1);
   const interruption = stable ? gap(ctx, info.code, start) : null;
   const limit = stableParam(templates.rules, info.code, "回起始期的中断天数")?.number;
   const long = interruption && limit !== undefined && interruption.days > limit;
@@ -181,13 +189,19 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
       !((first as Obj).restart === "评估/" + a.name.split("/").pop() || (segment > 1 && a.raw.date === first.start && !sick.length))).at(-1);
     if (sick.length) {
       const linked = sick.map(e => triggers.filter(a => linkedTrigger(a.raw, bundle.dayEvents ?? [], e.id, "生病住院", day)).at(-1));
-      if (linked.some(a => !a)) return empty("doctor", "生病后先问医生，完成生病住院触发评估、医生同意和跌倒自查。逐条核对并关联报告。", { segment });
+      if (linked.some(a => !a)) return empty("doctor", "生病后先问医生，完成生病住院触发评估、医生同意和跌倒自查。逐条核对并关联报告。", {
+        segment, pendingAssessment: { kind: "触发", reason: "生病住院" },
+      });
       senior = linked.at(-1);
     }
   }
   if (long && !longTrigger)
-    return empty("needAssessment",`断了 ${interruption.days} 天，先做中断触发评估，再回起始期。`,{segment});
-  if (childSick && !child && !swap && last.week !== lastWeek) return empty("needAssessment", "这一段生病超过七天，先做生病触发评估", { segment });
+    return empty("needAssessment",`断了 ${interruption.days} 天，先做中断触发评估，再回起始期。`, {
+      segment, pendingAssessment: { kind: "触发", reason: "中断" },
+    });
+  if (childSick && !child && !swap && last.week !== lastWeek) return empty("needAssessment", "这一段生病超过七天，先做生病触发评估", {
+    segment, pendingAssessment: { kind: "触发", reason: "生病" },
+  });
   const trigger = swap ?? senior ?? back ?? child;
   const hasReview = reviewNamesOf(bundle).includes(reviewName(last)) && bundle.reviewData[reviewDataName(last)];
   if (ageAt(p, day, ar.assess).age === "a65" && info.age !== "a65" &&
@@ -235,7 +249,7 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
     return result;
   }
   const rec = lastEndRecord(bundle.assessments, kind, segment);
-  if (!rec) return empty("needAssessment", `先做第 ${segment} 段的${kind}评估，照结论开下一段`, { segment });
+  if (!rec) return empty("needAssessment", `先做第 ${segment} 段的${kind}评估，照结论开下一段`, { segment, pendingAssessment: { kind } });
 
   const after = triggers.filter(a => hasReason(a, "看完医生回来") && a.raw.date >= rec.raw.date &&
     a.raw.doctorCleared === true && typeof a.raw.doctorDate === "string" && a.raw.doctorDate >= rec.raw.date && a.raw.doctorDate <= a.raw.date).at(-1);
@@ -257,7 +271,9 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   } else {
     let c = cycleEnd(ctx, segment);
     if (!("error" in c) && c.next.phase === "不开" && after) {
-      if (typeof after.raw.doctorRestart !== "boolean") return empty("doctor", "请在看完医生回来的评估中写清能接着练还是从头来", {segment});
+      if (typeof after.raw.doctorRestart !== "boolean") return empty("doctor", "请在看完医生回来的评估中写清能接着练还是从头来", {
+        segment, pendingAssessment: { kind: "触发", reason: "看完医生回来" },
+      });
       c = after.raw.doctorRestart ? { ...c, next: { phase:"起始", type:"标准" } } : cycleEnd(ctx, segment, {afterDoctor:true});
     }
     if ("error" in c) return empty("blocked", c.error, { segment });
@@ -273,11 +289,15 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   // 先看医生
   const notOpen = typeof endNext === "string" ? endNext === "不开" : endNext.phase === "不开";
   if (notOpen) {
-    return empty("doctor", `${kind}的结论是"${result}"：先看医生、做跌倒风险评估；医生同意以后做触发评估"看完医生回来"，再回来开下一段`, base);
+    return empty("doctor", `${kind}的结论是"${result}"：先看医生、做跌倒风险评估；医生同意以后做触发评估"看完医生回来"，再回来开下一段`, {
+      ...base, pendingAssessment: { kind: "触发", reason: "看完医生回来" },
+    });
   }
 
   if (!range) return { ...empty("wait", `这一周练完（${earliest}）再来开下一段`, base), waitUntil: earliest };
-  if (childSick && !child && !swap) return {...empty("needAssessment","请先做生病触发评估，再从第一周重新开始",base)};
+  if (childSick && !child && !swap) return empty("needAssessment","请先做生病触发评估，再从第一周重新开始", {
+    ...base, pendingAssessment: { kind: "触发", reason: "生病" },
+  });
   if (trigger) return triggered(typeof endNext === "string" ? (endNext === "减量" ? "减量" : "标准") : endNext.type ?? "标准", habitTargets);
   // 现在的档案本身有错：先处理
   const currentIssues = audit(bundle);

@@ -41,6 +41,8 @@ export interface ProfileSummary {
   consentMissing: number;
   /** 缺确认（或者本人撤回了），不出课。 */
   consentBlocked: boolean;
+  /** 未补健康确认或已撤回时，只展示账号、代号和可用的确认操作。 */
+  healthBlocked?: boolean;
   withdrawRequestedAt: string | null;
   updatedAt: string;
   createdAt: string;
@@ -117,8 +119,17 @@ export interface ProfilesResponse {
 }
 
 export interface IntakeFormResponse {
+  today: string;
+  /** 按填写的 IANA 时区，从服务端本次取时起到当地日期改变还剩多久。 */
+  millisecondsUntilDayChange: number;
   declaration: string;
   form: IntakeForm;
+}
+
+export interface EntryReviewResponse {
+  reviewTicket?: string;
+  ok: true;
+  conclusionText: string[];
 }
 
 export interface AssessmentFormResponse {
@@ -219,9 +230,43 @@ export interface DayPreview {
   follow: string[];
 }
 
+export type ScheduleCheckTarget = "consent" | "screening" | "doctor" | "entry" | "conditions" | "choices"
+  | "review" | "assess" | "changePlan" | "day" | "half" | "noFall" | "profile" | "phone"
+  | "clearance" | "nextSegment" | null;
+export type EntryHistoryTarget = "courses" | "invalidated" | "sessions" | "day" | "docs" | "reviews" | "assessments";
+export interface ScheduleCheckItem {
+  historyTarget?: EntryHistoryTarget;
+  code: string;
+  /** 仅开练或下一周的提醒可为空。 */
+  affects: ("plan" | "publish")[];
+  level: "stop" | "block" | "notice";
+  role: string;
+  target: ScheduleCheckTarget;
+  message: string;
+  /** 复盘周起始日或开练冲突发生日。 */
+  start?: string;
+  kind?: "健康信息" | "风险告知" | "入门" | "培训" | "段末" | "周期末" | "触发";
+  by?: "本人" | "监护人";
+  reason?: string;
+}
+export interface ScheduleCheckResponse {
+  profileId: string;
+  version: number;
+  templateHash: string;
+  date: string;
+  /** checked 仅代表本次核对未发现阻碍，正式操作仍重新核对。 */
+  plan: "blocked" | "unchecked" | "checked";
+  publish: "blocked" | "unchecked" | "checked";
+  items: ScheduleCheckItem[];
+}
+
 export interface ScheduleResponse {
+  coursesHidden?: boolean;
+  millisecondsUntilDayChange?: number;
   declaration: string;
   profileId: string;
+  templateHash?: string;
+  date?: string;
   code: string;
   age: string | null;
   version: number;

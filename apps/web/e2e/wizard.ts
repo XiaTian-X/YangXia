@@ -33,7 +33,11 @@ export interface Persona {
   wake?: string;
   startDate: string;
   /** 入门评估：在第 7 步里填；"later" 是以后再做。 */
-  entry: "later" | ((page: Page) => Promise<void>);
+  entry: "later" | ((page: Page) => Promise<"exit" | void>);
+  afterScreen?: () => Promise<"exit" | void>;
+  atDayCheck?: () => Promise<"exit" | void>;
+  atReview?: () => Promise<"exit" | void>;
+  saveComplete?: boolean;
   /** 点"创建档案"之前做的事（比如服务端换了服务商：看过以后告知变了，要重新看）。 */
   beforeCreate?: () => Promise<void>;
 }
@@ -54,6 +58,7 @@ export async function readNotice(page: Page, region: RegExp): Promise<void> {
 const next = (page: Page) => page.getByRole("button", { name: "下一步", exact: true }).click();
 
 export async function createProfileByWizard(page: Page, p: Persona): Promise<void> {
+  const adult = p.stage === "18–39 岁" || p.stage === "40–64 岁";
   // 第 1 步：使用范围、给谁、代号
   await expect(page.getByRole("heading", { name: "建档之前" })).toBeVisible();
   await expect(page.getByText("只给家里人自用")).toBeVisible();
@@ -67,8 +72,10 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   if (p.member) await page.getByLabel(/关联账号由这位使用者本人独用/).check();
   await next(page);
 
-  // 第 2 步：学段（学龄前不能选）、场地
-  await expect(page.getByRole("button", { name: /学龄前/ })).toBeDisabled();
+  // 第 2 步：按对象只展示适用的学段或年龄段，学龄前无计划。
+  const stages = page.getByRole("group", { name: "使用者处于哪个阶段" });
+  await expect(stages.getByRole("button", { name: /学龄前/ })).toHaveCount(0);
+  await expect(stages.getByRole("button", { name: who === "minor" ? /18–39|40–64|65 岁以上/ : /小学|初中|高中/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: p.stage, exact: false }).first()).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: new RegExp(`^${p.stage}`) }).click();
   if (p.venue) await page.getByRole("button", { name: p.venue }).click();
@@ -84,13 +91,18 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   await expect(page.getByRole("button", { name: /附册/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /稳定期/ })).toHaveCount(0);
   await page.getByRole("button", { name: new RegExp(p.product) }).click();
+  if (adult) {
+    await expect(page.getByLabel(/出生年月/)).toHaveValue("");
+    await page.getByLabel(/出生年月/).fill(p.birth!);
+    await page.getByLabel(/所在时区/).fill("Asia/Shanghai");
+  }
   if (p.direct) await page.getByLabel("有训练基础，直接从稳定期开始").check();
   await next(page);
 
   // 第 5 步：安全须知（这份成品的原文）
   await expect(page.getByRole("heading", { name: "安全须知", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "下一步", exact: true })).toBeDisabled();
-  if (who === "managed" && p.riskLater) await page.getByRole("button", { name: /以后本人在手机上看/ }).click();
+  if (who === "managed" && p.riskLater) await page.getByRole("button", { name: adult ? /稍后由本人当面看/ : /以后本人在手机上看/ }).click();
   else {
     if (who === "managed") await page.getByRole("button", { name: /现在一起看/ }).click();
     await readNotice(page, /安全须知全文/);
@@ -99,6 +111,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
 
   // 第 6 步：安全筛查逐项答（不预选）
   const groups = page.locator('.qbox [role="group"]');
+  if (adult) await expect(groups).toHaveCount(12);
   const n = await groups.count();
   for (let i = 0; i < n; i++) {
     const g = groups.nth(i);
@@ -107,6 +120,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
     const yes = (p.screeningYes ?? []).some((x) => label.includes(x));
     await g.getByRole("button", { name: yes ? "是" : "否", exact: true }).click();
   }
+  if (await p.afterScreen?.() === "exit") return;
   if (p.stage === "40–64 岁") {
     const bone = page.getByRole("group", { name: "骨量低或骨质疏松" });
     await expect(bone.getByRole("button", { name: "没确认" })).toHaveAttribute("aria-pressed", "true");
@@ -114,15 +128,17 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
     if (answer === "否" && !p.screeningYes?.length) {
       // 其余全否时，仅这一项为是也必须询问医生同意。
       await bone.getByRole("button", { name: "是", exact: true }).click();
-      await expect(page.getByRole("button", { name: "同意了", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "已明确同意按这份计划练习", exact: true })).toBeVisible();
     }
     if (answer) await bone.getByRole("button", { name: answer, exact: true }).click();
     if (answer === "否" && !p.screeningYes?.length) {
-      await expect(page.getByRole("button", { name: "同意了", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "已明确同意按这份计划练习", exact: true })).toHaveCount(0);
     }
+    await page.getByRole("group", { name: /近一年内做过体检吗/ }).getByRole("button", { name: "是，已拿到结果" }).click();
+    await page.getByRole("group", { name: /量过血压/ }).getByRole("button", { name: "是", exact:true }).click();
   }
   if (p.doctorDate) {
-    await page.getByRole("button", { name: "同意了" }).click();
+    await page.getByRole("button", { name: adult ? "已明确同意按这份计划练习" : "同意了" }).click();
     await page.getByLabel("医生同意的日期").fill(p.doctorDate);
   } else if (await page.getByRole("button", { name: "还没问" }).count()) {
     await page.getByRole("button", { name: "还没问" }).click();
@@ -145,7 +161,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   await next(page);
 
   // 第 8 步：基本信息（不预填）
-  if (p.birth) {
+  if (p.birth && !adult) {
     await expect(page.getByLabel(/出生年月/)).toHaveValue("");
     await page.getByLabel(/出生年月/).fill(p.birth);
   }
@@ -157,17 +173,35 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   if (p.body) await page.getByRole("group", { name: "体重、腰围记不记" }).getByRole("button", { name: p.body, exact: true }).click();
   if (p.walkBase) await page.getByLabel(/现在每天散步大约几分钟/).fill(p.walkBase);
   for (const f of p.focus ?? []) await page.getByRole("group", { name: "想先从哪方面入手" }).getByRole("button", { name: f }).click();
-  await page.getByLabel("开始日期").fill(p.startDate);
+  if (!adult) await page.getByLabel("开始日期").fill(p.startDate);
+  else await expect(page.getByLabel("开始日期")).toHaveCount(0);
   if (p.wake) await page.getByLabel("平时几点起床").fill(p.wake);
   await next(page);
 
   // 第 9 步：入门评估
+  if (adult && !p.product.includes("健身房")) {
+    await expect(page.getByLabel("做的是第几级")).toHaveCount(0);
+    if (await p.atDayCheck?.()==="exit") return;
+    await page.getByRole("button", {name:"已核对今天的要求，继续"}).click();
+  }
   if (p.entry === "later") await page.getByLabel(/以后再做/).check();
-  else await p.entry(page);
+  else if (await p.entry(page)==="exit") return;
   await next(page);
 
   // 核对、创建
   await expect(page.getByRole("heading", { name: "核对一遍" })).toBeVisible();
+  if (adult) {
+    await expect(page.getByText("第 1 周开始日　" + p.startDate)).toBeVisible();
+    if (await p.atReview?.()==="exit") return;
+    if (p.saveComplete) {
+      await page.getByRole("button",{name:"以后再开始"}).click();
+      await expect(page.getByText("已保存「" + p.code + "」的准备进度")).toBeVisible();
+      return;
+    }
+    await page.getByRole("button", {name:"今天开始第 1 周"}).click();
+    await expect(page.getByText(new RegExp(`已建档「${p.code}」`))).toBeVisible();
+    return;
+  }
   await p.beforeCreate?.();
   await page.getByRole("button", { name: "创建档案", exact: true }).click();
   if (p.beforeCreate) {
@@ -193,16 +227,43 @@ export async function createByApi(page: Page, api: Api, path: "/api/profiles" | 
     age = body.profile.age;
     product = body.profile.segments?.at(-1)?.product ?? body.profile.product;
   } else {
-    const form = (await api(page, "/api/intake/form", body.input.answers)).form;
+    const {stage,venue,product:name,direct} = body.input.answers;
+    const form = (await api(page, "/api/intake/form", {stage,venue,product:name,direct})).form;
     age = form.age;
     product = body.input.answers.direct && form.direct ? form.direct.product : body.input.answers.product;
   }
   const by = age === "a06" || age === "a13" ? "监护人" : "本人";
   const consents = [];
+  const adult = (age==="a18" || age==="a40") && !!body.initialAssessment;
   for (const kind of ["健康信息", "风险告知"]) {
     const q = new URLSearchParams({ kind, audience: by, age, product });
+    if (adult && kind==="健康信息") q.set("preparation","1");
     const { notice } = await api(page, `/api/consents/notice?${q}`);
     consents.push({ kind, by, seenVersion: notice.version, ...(body.isManaged && by === "本人" ? { inPerson: true } : {}) });
   }
-  return api(page, path, { ...body, consents });
+  if (!adult) return api(page, path, { ...body, consents });
+  const p = body.profile;
+  const input = body.input ?? {
+    code:p.code,birth:p.birth,timezone:p.timezone,startDate:p.startDate,body:p.body,focus:p.focus?.areas,choices:p.choices,
+    answers:{ stage:p.stage,venue:p.venue,product:p.product.replace("（稳定期）",""),direct:p.segments[0].phase==="稳定",
+      screening:Object.fromEntries(p.screening.answers.map((a:any)=>[a.item,a.answer])), conditions:p.conditions },
+  };
+  const identity = {code:input.code,age,timezone:input.timezone,isManaged:!!body.isManaged,memberUserId:body.memberUserId};
+  const health = await api(page,"/api/intake/receipt",{...identity,consent:consents[0]});
+  const risk = await api(page,"/api/intake/receipt",{...identity,product,health:health.receipt,consent:consents[1]});
+  const route = "/api/intake/prepare";
+  const payload = { input, consents,isManaged:body.isManaged, memberUserId:body.memberUserId,memberVerified:body.memberVerified,
+    gate:{}, asOf:risk.today, receipts:{health:health.receipt,risk:risk.receipt} };
+  const checked = await api(page,route,{...payload,action:"check"});
+  const gate = {dayChecked:checked.gate.needsTest};
+  const opened = await api(page,route,{...payload,action:"open",ticket:checked.ticket,gate});
+  return api(page,route,{...payload,action:"start",ticket:opened.ticket,gate,initialAssessment:body.initialAssessment});
+}
+
+
+export async function fillStarterTests(page: Page) {
+  await page.getByRole("group", { name: "最近 3 个月平均每周几天力量练习" }).getByRole("button", { name: "0 天" }).click();
+  await page.getByLabel("做的是第几级").selectOption({label:"第 3 级 · 跪姿俯卧撑"});
+  await page.getByLabel("做了几次").fill("8");
+  await page.getByLabel("坚持了几秒").fill("30");
 }

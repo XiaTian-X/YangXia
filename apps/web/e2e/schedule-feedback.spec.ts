@@ -1,0 +1,175 @@
+// 所有日期均由一次性服务端提供。仅操作合成资料，确认、保存、启用和取消均从各自的界面办理。
+import { expect, test, type Page } from "@playwright/test";
+import { api } from "./api.ts";
+import { startLiveTestServer } from "./server.ts";
+import { createProfileByWizard, fillStarterTests, type Persona } from "./wizard.ts";
+
+type Server = Awaited<ReturnType<typeof startLiveTestServer>>;
+const password = "AdminPass123!";
+const btn = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+async function init(page: Page, srv: Server) {
+  await page.goto(srv.baseUrl);
+  await page.locator('input[name="setupCode"]').fill(srv.setupCode);
+  await page.locator('input[name="password"]').fill(password);
+  await page.locator('input[name="confirmPassword"]').fill(password);
+  await btn(page, "创建管理员并进入").click();
+  await btn(page, "去建档").click();
+}
+
+const younger: Persona = {
+  stage: "18–39 岁",
+  birth: "1995-07",
+  code: "起始丁",
+  venue: "什么器械都没有",
+  product: "18-39岁-纯徒手版",
+  gear: ["门框划船"],
+  body: "不记",
+  entry: fillStarterTests,
+  startDate: "2026-11-02",
+};
+
+test("手机窄屏下读失败可恢复，发布响应丢失先核对，计划单失败保留已发布课程", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  let published = 0;
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await init(page, srv);
+    await page.route("**/api/intake/prepare", (route) => route.abort());
+    await page.reload();
+    await expect(page.getByText("未能读取待开始记录")).toBeVisible();
+    await expect(btn(page, "去建档")).toHaveCount(0);
+    await page.unroute("**/api/intake/prepare");
+    await btn(page, "重新读取待开始记录").click();
+    await btn(page, "去建档").click();
+    await createProfileByWizard(page, younger);
+    await page.route("**/schedule/check", (route) => route.abort(), { times: 1 });
+    await page.reload();
+    const publish = page.getByRole("button", { name: /发布第 1 周 .* 日课程/ });
+    await expect(page.getByText("部分排课条件还未核实")).toBeVisible();
+    await expect(publish).toBeDisabled();
+    await btn(page, "重试检查").click();
+    await expect(publish).toBeEnabled();
+    await page.route("**/schedule/preview", (route) => route.abort(), { times: 1 });
+    await page.getByRole("checkbox", { name: /半量课/ }).check();
+    await expect(btn(page, "重新读取预览")).toBeVisible();
+    await expect(page.getByText("等待预览")).toHaveCount(0);
+    await expect(publish).toBeDisabled();
+    await btn(page, "重新读取预览").click();
+    await expect(publish).toBeEnabled();
+    await page.getByRole("checkbox", { name: /半量课/ }).uncheck();
+    await page.route("**/courses/publish", async (route) => {
+      published++;
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await publish.click();
+    await expect(page.getByText("尚未确认操作结果")).toBeInViewport();
+    await expect(publish).toBeDisabled();
+    await page.route("**/documents", (route) => route.abort(), { times: 1 });
+    await btn(page, "重新读取并检查").click();
+    await expect(page.getByText("已发布课程（1）")).toBeVisible();
+    await expect(btn(page, "重新读取计划单")).toBeVisible();
+    await btn(page, "重新读取计划单").click();
+    await expect(page.getByText(/暂无适用的本周计划单/)).toBeVisible();
+    expect(published).toBe(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("同一档案恢复前台保留待核记录，换日不带入上次发课确认", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    srv.setNow(new Date("2026-11-02T15:59:00Z"));
+    await init(page, srv);
+    await createProfileByWizard(page, younger);
+    // 用两份固定的界面响应隔离同日与跨日状态，正式日期拒绝另由 day-events 服务测试覆盖。
+    await page.route("**/schedule", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...(await res.json()), age: "a65" } });
+    });
+    await page.route("**/day-overview", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: {
+          ...(await res.json()),
+          medical: { count: 1, key: "m" },
+          conflicts: [{ date: "2026-11-01", key: "r", options: [{ id: "x", name: "合成", part: 1, group: "g" }] }],
+        },
+      });
+    });
+    await page.reload();
+    const fall = page.locator("#option-noFall");
+    const keep = page.getByRole("checkbox", { name: /记录 1 · 合成/ });
+    const entered = page.getByLabel("医生同意恢复的实际日期");
+    await keep.check();
+    await entered.fill("2026-11-02");
+    await fall.check();
+    const resume = async () => {
+      const loaded = page.waitForResponse("**/day-overview");
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await loaded;
+      await expect(keep).toBeEnabled();
+    };
+    await resume();
+    await expect(entered).toHaveValue("2026-11-02");
+    await expect(keep).toBeChecked();
+    await expect(fall).toBeChecked();
+    srv.setNow(new Date("2026-11-02T16:01:00Z"));
+    await resume();
+    await expect(fall).not.toBeChecked();
+    await expect(page.getByText(/已到 2026-11-03/)).toBeVisible();
+  } finally {
+    await srv.close();
+  }
+});
+
+test("手机的排课阻断同时在首屏和发布按钮旁显示，能直达真实设置且不代选", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await init(page, srv);
+    await createProfileByWizard(page, {
+      stage: "40–64 岁",
+      code: "定向核对",
+      birth: "1979-08",
+      venue: "健身房",
+      product: "40-64岁-健身房版",
+      body: "不记",
+      startDate: "2026-11-02",
+      entry: async (pg) =>
+        pg
+          .getByRole("group", { name: /最近 3 个月平均每周几天力量练习/ })
+          .getByRole("button", { name: "1 天" })
+          .click(),
+    });
+    const [p] = (await api(page, "/api/profiles")).profiles;
+    const path = "/api/profiles/" + p.id;
+    const { profile } = await api(page, path);
+    await api(
+      page,
+      path,
+      { expectedVersion: p.version, patch: { conditions: { ...profile.conditions, 骨质疏松: true } } },
+      "PATCH",
+    );
+    await btn(page, "去排课").click();
+    await expect(btn(page, "去核对本次意见")).toBeInViewport();
+    await expect(page.getByText(/定向核对 的设置 → 医生同意按这份计划练了吗/)).toBeVisible();
+    const publish = page.getByRole("button", { name: /发布第 1 周 .* 日课程/ });
+    await expect(publish).toBeDisabled();
+    await publish.scrollIntoViewIfNeeded();
+    const local = page.locator(".publish-card").getByRole("button", { name: /去核对本次意见/ });
+    await local.click();
+    await expect(page.locator(".task-focus")).toBeFocused();
+    await expect(page.locator(".task-focus")).toContainText("医生同意按这份计划练了吗");
+    await expect(btn(page, "同意了")).toHaveAttribute("aria-pressed", "false");
+    await btn(page, "返回排课重新检查").click();
+    await expect(btn(page, "去核对本次意见")).toBeVisible();
+    await expect(publish).toBeDisabled();
+    expect((await api(page, path + "/schedule")).activeCourses).toHaveLength(0);
+  } finally {
+    await srv.close();
+  }
+});

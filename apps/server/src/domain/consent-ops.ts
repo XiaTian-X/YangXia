@@ -150,7 +150,7 @@ function displayedVersion(version: string, withdrawal: string | undefined): stri
 }
 
 /** 在已有事务里写一条确认（建档、确认接口共用）。 */
-export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, input: ConfirmInput, now: Date): { version: string; by: ConsentBy; via: ConsentVia } {
+export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor, meta: ProfileRowMeta, input: ConfirmInput, now: Date, recorded?: {confirmedAt: string; confirmedOn:string; preparationVersion?: string}): { version: string; by: ConsentBy; via: ConsentVia } {
   if (meta.adult_pending && meta.age !== "a18") throw new AppError(409,"ADULT_CHANGE_REQUIRED","已交接，请由本人从换版入口确认成人告知");
   const scope: ConsentScope = input.kind === "健康信息" ? "训练" : (input.scope ?? "训练");
   if (!requiredConsents(String(meta.age), { managed: meta.is_managed === 1 }).some((n) => n.kind === input.kind && n.by === input.by)) {
@@ -162,16 +162,19 @@ export function insertConsentInTx(db: DatabaseSync, templates: TemplatesSnapshot
   const version = input.kind === "健康信息" ? ctx.healthVersion : ctx.riskVersion;
   if (!version) throw new AppError(422, "CONSENT_NO_SECTION", "成品里找不到《安全须知》一节，没法确认风险告知：先把模板更新好");
   const withdrawal = lastWithdrawalRequest(db, meta.id);
-  if (input.seenVersion !== displayedVersion(version, withdrawal)) {
+  // 准备期间仅发送渠道变化时，保留旧渠道的原始确认，不能当作已同意新渠道。
+  const originalHealth = recorded && input.kind === "健康信息" && !withdrawal &&
+    input.seenVersion.split("-")[0] === version.split("-")[0];
+  if (!originalHealth && input.seenVersion !== displayedVersion(version, withdrawal)) {
     if (withdrawal) throw new AppError(409, "CONSENT_CHANGED", "这份档案有过撤回，原页面的确认已失效。请先核对当前状态，需要继续时重新阅读并确认。", { reviewWithdrawal: true });
     throw new AppError(409, "CONSENT_CHANGED", `「${noticeName(input.kind, scope)}」的告知在看过以后变了：请重新看一遍再确认`, { kind: input.kind, seen: input.seenVersion, version });
   }
   db.prepare(
-    `INSERT INTO consents (id, profile_id, kind, scope, version, by_whom, via, actor_user_id, session_kind, product, template_version, consent_date, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(newId(), meta.id, input.kind, scope, version, who.by, who.via, actor.userId, actor.sessionKind, productFor(meta, scope), templates.version, dateInZone(now, meta.timezone), now.toISOString());
+    `INSERT INTO consents (id, profile_id, kind, scope, version, by_whom, via, actor_user_id, session_kind, product, template_version, consent_date, created_at, confirmed_at, preparation_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(newId(), meta.id, input.kind, scope, originalHealth ? input.seenVersion : version, who.by, who.via, actor.userId, actor.sessionKind, productFor(meta, scope), templates.version, recorded?.confirmedOn ?? dateInZone(now, meta.timezone), now.toISOString(), recorded?.confirmedAt ?? now.toISOString(), recorded?.preparationVersion ?? null);
   // 版本写在字段一栏：说明一栏会把像体重、血压的数字换掉，哈希里可能碰巧有
-  writeAuditLog(db, { actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: meta.id, action: "consent.confirm", fields: [input.kind, scope, version, who.by, actor.sessionKind], ruleOrReason: who.via === "网页·当面" ? "consent_in_person" : who.by === "监护人" ? "consent_guardian" : "consent_self", now });
+  writeAuditLog(db, { actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: meta.id, action: "consent.confirm", fields: [input.kind, scope, originalHealth ? input.seenVersion : version, who.by, actor.sessionKind], ruleOrReason: who.via === "网页·当面" ? "consent_in_person" : who.by === "监护人" ? "consent_guardian" : "consent_self", now });
   return { version, by: who.by, via: who.via };
 }
 

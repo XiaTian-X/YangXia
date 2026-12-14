@@ -77,6 +77,40 @@
       },
       "description": "40–64 岁开工前提 {checkup, bpOk}，只记是 / 否"
     },
+    "prereqsOnly": { "const": true, "description": "稳定期跨入40岁当月，轮末换版前仅补开工前提。不能作为实际换版依据。" },
+    "entryEvidence": {
+      "description": "自托管成人初次入门时核实的历史依据，绑定首段。不能由普通录入、助手或导入替代核实。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templateVersion", "product", "screeningDate", "screeningYes", "bone", "activatedOn", "dayChecked", "matters"],
+      "properties": {
+        "templateVersion": { "type": "string", "pattern": "^[-.\\w+]{1,64}$" },
+        "product": { "type": "string", "minLength": 1 },
+        "screeningDate": { "type": "string", "format": "date" },
+        "screeningYes": { "type": "boolean" },
+        "bone": { "type": "boolean" },
+        "activatedOn": { "type": "string", "format": "date" },
+        "dayChecked": { "type": "boolean" },
+        "activationBase": { "enum": [0, 1, 2] },
+        "bpMeasured": { "const": true },
+        "checkupReady": { "const": true },
+        "matters": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "required": ["id", "since", "date"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "enum": ["screening", "bone", "neverChecked", "bp"] },
+              "since": { "type": "string", "format": "date" },
+              "date": { "type": "string", "format": "date" }
+            }
+          }
+        }
+      }
+    },
     "body": {
       "type": "object",
       "additionalProperties": false,
@@ -578,6 +612,50 @@
   },
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": { "required": ["prereqsOnly"] },
+      "then": {
+        "required": ["kind", "product", "prereqs", "reasons"],
+        "additionalProperties": false,
+        "properties": {
+          "schema": {}, "kind": { "const": "触发" }, "product": {}, "date": {}, "conclusion": {},
+          "prereqsOnly": {}, "reasons": { "const": ["跨段"] },
+          "prereqs": { "required": ["checkup", "bpOk"], "maxProperties": 2 }
+        }
+      }
+    },
+    {
+      "if": { "required": ["entryEvidence"] },
+      "then": {
+        "required": ["base"],
+        "properties": {
+          "kind": { "const": "入门" },
+          "note": false,
+          "tests": {
+            "type": "array", "maxItems": 2,
+            "items": {
+              "required": ["id", "value"],
+              "properties": { "value": { "type": "integer" } },
+              "oneOf": [
+                { "required": ["level"], "properties": { "id": { "const": "pushup-test" }, "level": {}, "value": {} }, "additionalProperties": false },
+                { "properties": { "id": { "const": "wallsit-test" }, "depth": {}, "value": {} }, "additionalProperties": false }
+              ]
+            }
+          }
+        },
+        "if": { "required": ["prereqs"] },
+        "then": {
+          "properties": {
+            "prereqs": {
+              "required": ["checkup", "bpOk"],
+              "additionalProperties": false,
+              "properties": { "checkup": { "const": true }, "bpOk": { "type": "boolean" } }
+            },
+            "entryEvidence": { "required": ["checkupReady", "bpMeasured"] }
+          }
+        }
+      }
+    },
     {
       "if": { "required": ["dayEventIds"] },
       "then": {

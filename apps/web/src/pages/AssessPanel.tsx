@@ -3,23 +3,36 @@
 import { dateInZone, buildAssessmentRecord, conclusionLines, missingFields, type AssessmentForm } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
-import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary } from "../types.ts";
+import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary, ScheduleCheckItem } from "../types.ts";
+import { isAdult } from "../lib/preparation.ts";
+import { useEntryRepair } from "./PreparationList.tsx";
+import { EntryAssessment } from "./EntryAssessment.tsx";
 import { MasteryPanel } from "./MasteryPanel.tsx";
 
 type Kind = "入门" | "段末" | "周期末" | "触发" | "培训";
 /** 阶段 9："培训"是掌握评估（培训期那一周的周末做）。 */
 const KINDS: Kind[] = ["入门", "段末", "周期末", "触发", "培训"];
 
-export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview }: {
+export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview, onGoProfiles, onEntryTask, task }: {
   profile: ProfileSummary;
+  task?: ScheduleTask;
   isAdmin: boolean;
   initialKind?: Kind;
   onChanged: () => void;
   /** 掌握评估存好以后回复盘页定下一周。 */
+  onGoProfiles?: () => void;
+  onEntryTask?:(item:ScheduleCheckItem)=>void;
   onGoReview?: () => void;
 }) {
   const [kind, setKind] = useState<Kind>(initialKind ?? "入门");
+  const adultEntry = kind === "入门" && isAdult(profile.age);
+  const inspectEntry=isAdult(profile.age) && !profile.adultPending && !profile.withdrawRequestedAt && (kind==="入门" || kind==="触发");
+  const entry=useEntryRepair(profile,inspectEntry);
+  // 未完成入门时，满一年不能从普通触发页单交。其他触发和手机报告仍按原有流程。
+  const joint=kind==="触发" && inspectEntry && !entry.repair?.complete &&
+    (entry.repair?.annual || entry.loading || entry.error || entry.needsConsent);
   const [form, setForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [values, setValues] = useState<FormValues>({});
@@ -44,10 +57,11 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     setSelected([]); setExisting(""); setReports([]);
     setFormError(null);
     setForm(null);
+    setVersion(undefined);
     try {
       const q = `kind=${encodeURIComponent(kind)}`;
       const [f, l, d] = await Promise.all([
-        apiRequest<AssessmentFormResponse>(`/api/profiles/${profile.id}/assessments/form?${q}`).catch((e) => { setFormError(formatApiError(e)); return null; }),
+        adultEntry ? null : apiRequest<AssessmentFormResponse>(`/api/profiles/${profile.id}/assessments/form?${q}`).catch((e) => { if (request === pending.current) setFormError(formatApiError(e)); return null; }),
         apiRequest<{ assessments: AssessmentListItem[] }>(`/api/profiles/${profile.id}/assessments`),
         apiRequest<{ version: number }>(`/api/profiles/${profile.id}`),
       ]);
@@ -59,7 +73,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
       setList(l.assessments ?? []);
       setVersion(f?.version ?? d.version);
     } catch (e) {
-      setError(formatApiError(e));
+      if (request === pending.current) setError(formatApiError(e));
     }
   };
 
@@ -73,6 +87,9 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   }, [profile.id, kind]);
 
   const missing = form ? missingFields({ ...form, lines: [] }, values) : [];
+  const target = task?.kind === kind ? task : undefined;
+  const reason = kind === "触发" && target?.reason && form?.sections.some(s => s.fields.some(f =>
+    f.key === "reasons" && f.input.type === "multi" && f.input.options.some(o => o.value === target.reason))) ? target : undefined;
   const switching = kind === "触发" && Array.isArray(values.reasons) && (values.reasons as string[]).some((r) => r === "跨段" || r === "换场地");
 
   const submit = async () => {
@@ -117,15 +134,21 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
         </div>
       </div>
 
-      {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
-      {formError && <div class="notice plain">{formError}</div>}
+      {error && <div {...taskFocus(!form ? target : undefined, "banner danger")} role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
+      {formError && !joint && <div {...taskFocus(target, "notice plain")}>{formError}</div>}
 
+      {(joint || (adultEntry && inspectEntry)) && <EntryAssessment profile={profile} task={target} state={entry}
+        list={list} listReady={version!==undefined} onOpen={onEntryTask && (item=>onEntryTask({...item,code:"ENTRY_FROM_ASSESS",kind}))}
+        onRetry={()=>{setError(null); entry.reload(); void load();}} />}
+      {error && !form && <div><button type="button" class="btn small" onClick={()=>{setError(null);entry.reload();void load();}}>重新读取评估记录</button></div>}
+      {adultEntry && !inspectEntry && onGoProfiles &&
+        <button type="button" class="btn" onClick={onGoProfiles}>去家庭与档案核对身份</button>}
       {form && kind === "培训" && form.mastery && (
-        <MasteryPanel m={form.mastery} segment={form.segment} age={form.age} values={values}
+        <MasteryPanel task={target} m={form.mastery} segment={form.segment} age={form.age} values={values}
           onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} date={date} onDate={setDate}
           busy={busy} onSubmit={() => void submit()} result={result} onGoReview={onGoReview} />
       )}
-      {form && !(kind === "培训" && form.mastery) && (
+      {!adultEntry && !joint && form && !(kind === "培训" && form.mastery) && (
         <div class="two-col">
           <div class="main">
             {form.summary.length > 0 && (
@@ -153,7 +176,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
               </label>
               {existing && <p>只关联已有评估，不重复登记。下方新评估表单不会提交。</p>}
             </section>}
-            <section class="section" hidden={!!existing}>
+            <section {...taskFocus(reason ? undefined : target, "section")} hidden={!!existing}>
               <h2>评估日期</h2>
               <label class="field2" for="as-date" style={{ maxWidth: "240px" }}>
                 哪天做的
@@ -162,7 +185,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
               {switching && <p class="notice plain">跨年龄段或换场地请用本页上方的“换场地或年龄段”，先核对新成品告知。其他触发原因仍可在这里单独登记。</p>}
             </section>
             {!advanced && (
-              <FormRenderer sections={form.sections} values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
+              <FormRenderer task={reason} sections={form.sections} values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
             )}
             {isAdmin && (
               <details class="section" style={{ gap: "10px" }} onToggle={(e) => setAdvanced((e.target as HTMLDetailsElement).open)}>

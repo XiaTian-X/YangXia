@@ -3,6 +3,7 @@
 // 本人要答的"这一段第 1 周要不要培训期"必答；提交时服务端在档案锁里再算一遍，不信这里拼的。
 import type { NextSegmentOption } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { NextSegmentResponse, OpenNextSegmentResponse, ProfileSummary, TabId } from "../types.ts";
 
@@ -43,9 +44,9 @@ const icon = {
   stop: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8 8l8 8",
 };
 
-function StateCard({ tone, label, path, children }: { tone: "plain" | "warn" | "danger" | "info"; label: string; path: string; children: preact.ComponentChildren }) {
+function StateCard({ tone, label, path, children, task }: { tone: "plain" | "warn" | "danger" | "info"; label: string; path: string; children: preact.ComponentChildren; task?: ScheduleTask }) {
   return (
-    <section class={`section ns-state ${tone}`} aria-live="polite">
+    <section {...taskFocus(task, `section ns-state ${tone}`)} aria-live="polite">
       <div class="ns-state-head">
         <span class="ns-state-icon" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={path}></path></svg>
@@ -57,8 +58,9 @@ function StateCard({ tone, label, path, children }: { tone: "plain" | "warn" | "
   );
 }
 
-export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onNavigate, onStatus }: {
+export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onNavigate, onStatus, task }: {
   profile: ProfileSummary;
+  task?: ScheduleTask;
   /** 复盘、评估存好以后加一，重新算。 */
   refreshKey: number;
   onOpened: () => void;
@@ -151,7 +153,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
     }
   };
 
-  if (loadError) return <div class="notice plain">开下一段：{loadError}</div>;
+  if (loadError) return <div {...taskFocus(task, "notice plain")}>开下一段：{loadError}</div>;
   if (!data) return null;
   const seg = data.segment;
   const next = seg !== null ? seg + 1 : null;
@@ -196,7 +198,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
   }
 
   if (data.options.some(o => o.id === "switch-product")) {
-    return <div class="notice plain">要换成品，请展开“换场地或年龄段”，按新成品核对告知、评估和开段条件。</div>;
+    return <div {...taskFocus(task, "notice plain")}>要换成品，请展开“换场地或年龄段”，按新成品核对告知、评估和开段条件。</div>;
   }
   switch (data.status) {
     case "notFinished":
@@ -204,21 +206,21 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
       return null;
     case "needAssessment":
       return (
-        <StateCard tone="warn" label="先做评估" path={icon.check}>
+        <StateCard task={task} tone="warn" label="先做评估" path={icon.check}>
           <div class="ns-state-msg">{data.message}</div>
           <div><button type="button" class="btn primary" onClick={() => onGoAssess(data.message.includes("触发") ? "触发" : data.message.includes("周期末") ? "周期末" : "段末")}>去做{data.message.includes("触发") ? "触发" : data.message.includes("周期末") ? "周期末" : "段末"}评估</button></div>
         </StateCard>
       );
     case "wait":
       return (
-        <StateCard tone="plain" label="等几天" path={icon.clock}>
+        <StateCard task={task} tone="plain" label="等几天" path={icon.clock}>
           <div class="ns-state-msg">{data.message}</div>
           <div class="muted">这一周的复盘、{endKind}评估可以提前做；开段要等这一周满 7 天</div>
         </StateCard>
       );
     case "doctor":
       return (
-        <StateCard tone="danger" label="先看医生" path={icon.warn}>
+        <StateCard task={task} tone="danger" label="先看医生" path={icon.warn}>
           {data.basis && (
             <div class="row" style={{ gap: "10px" }}>
               <span class="verdict danger">{data.basis.result}</span>
@@ -230,14 +232,14 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
       );
     case "unsupported":
       return (
-        <StateCard tone="info" label="网页上开不了 · 请用助手或命令行" path={icon.term}>
+        <StateCard task={task} tone="info" label="网页上开不了 · 请用助手或命令行" path={icon.term}>
           <div class="ns-state-msg">{data.message}</div>
           {onNavigate && <div><button type="button" class="btn" onClick={() => onNavigate("agent")}>打开助手</button></div>}
         </StateCard>
       );
     case "blocked":
       return (
-        <StateCard tone="danger" label="档案现在有错" path={icon.stop}>
+        <StateCard task={task} tone="danger" label="档案现在有错" path={icon.stop}>
           <div class="ns-state-msg">{data.message}</div>
           {data.blocked && (
             <ul class="ns-issues">
@@ -273,7 +275,7 @@ export function NextSegmentCard({ profile, refreshKey, onOpened, onGoAssess, onN
 
       <div class="stack" style={{ gap: "10px" }}>
         <h3 class="h3">开法 <span class="muted" style={{ fontWeight: 400 }}>选一种；每一种都已经拼进档案照规则核对过</span></h3>
-        <div class="ns-opts" role="group" aria-label="开法">
+        <div {...taskFocus(task, "ns-opts")} role="group" aria-label="开法">
           {data.options.map((o) => (
             <button key={o.id} type="button" class="ns-opt" aria-pressed={optionId === o.id} disabled={!!o.rejected}
               onClick={() => { setOptionId(o.id); setTraining(null); }}>

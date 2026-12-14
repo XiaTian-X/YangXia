@@ -20,6 +20,7 @@ import { hashPassword, validatePassword } from "./crypto/password.ts";
 import { writeAuditLog } from "./db/audit.ts";
 import { openServerDatabase } from "./db/open.ts";
 import { verifyOwnership, withRevocationReceipt } from "./domain/ownership-ledger.ts";
+import { purgeExpiredPreparations } from "./domain/prepare-store.ts";
 import { resetCredentials, revokeRestoredSessions } from "./domain/identity.ts";
 
 async function main() {
@@ -159,6 +160,7 @@ async function main() {
     }
     const db = openServerDatabase(config);
     try {
+      purgeExpiredPreparations(db, config.dataDir, new Date());
       const { buffer, strippedSecretCount } = await exportEncryptedBackup(db, passphrase);
       writeFileSync(outFile, buffer, { mode: 0o600 });
       console.log(`已导出加密备份：${outFile}（${buffer.length} 字节；已剥离 ${strippedSecretCount} 条本机加密密钥项）`);
@@ -184,6 +186,7 @@ async function main() {
       try {
         revokeRestoredSessions(db, new Date());
         verifyOwnership(db, config.dataDir);
+        purgeExpiredPreparations(db, config.dataDir, new Date());
       } finally { db.close(); }
       staged.commit();
     } catch (error) {

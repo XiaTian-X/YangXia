@@ -2,7 +2,7 @@
 // 参数来自模板 rules.json 的 goals（content/rules/目标.md）；这里管：谁能选、减脂这一周的有氧台阶、中途退回、周期末下一周期能选什么、
 // 计划单上的基础代谢两栏。目标只改有氧、吃和周期末，力量课程不变；有氧不导出，只写在计划单和导出提示里。
 import { type AssessContext, type AssessFile, ageAt, assessRules, bmiOf, cardioMode, doctorEvents, entryHeight, lastEndRecord, productInfo } from "./assess.ts";
-import { addDays, daysBetween } from "./date.ts";
+import { addDays, daysBetween, isCalendarDate } from "./date.ts";
 import { type RulesData, stableParam } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
 import type { Issue } from "./types.ts";
@@ -49,7 +49,7 @@ export function validateGoalFields(p: Obj): Issue[] {
   });
   if (p.bodyLog !== undefined) {
     const log = p.bodyLog;
-    if (!Array.isArray(log) || !log.length || log.some((e: Obj) => !isObj(e) || typeof e.date !== "string" || !DATE.test(e.date) || !BODY_STATES.includes(e.body)
+    if (!Array.isArray(log) || !log.length || log.some((e: Obj) => !isObj(e) || !isCalendarDate(e.date) || !BODY_STATES.includes(e.body)
       || Object.keys(e).some((k) => k !== "date" && k !== "body"))) {
       err("bodyLog", "bodyLog 是 [{ date, body: 记 / 不记 / 停记 }]：每次改记不记体重腰围的日期，只记这两样");
     } else {
@@ -61,7 +61,7 @@ export function validateGoalFields(p: Obj): Issue[] {
   }
   for (const key of ["weightClear"]) {
     const v = p[key];
-    if (v !== undefined && !(Array.isArray(v) && v.length && v.every((e: Obj) => isObj(e) && typeof e.date === "string" && DATE.test(e.date) && Object.keys(e).length === 1)
+    if (v !== undefined && !(Array.isArray(v) && v.length && v.every((e: Obj) => isObj(e) && isCalendarDate(e.date) && Object.keys(e).length === 1)
       && v.every((e: Obj, i: number) => i === 0 || e.date >= v[i - 1].date))) {
       err(key, "weightClear 是 [{ date }]：医生每次说可以按这份计划减重（每天少吃约 300 kcal、有氧逐步加到每周 250 分钟）的那天，按日期从早到晚，续了就加一项");
     }
@@ -72,7 +72,7 @@ export function validateGoalFields(p: Obj): Issue[] {
     err("dietByPro", "dietByPro 是 [{ date, pro }]：医生或营养师给了自己的减重方案（pro: true，吃照他们的）、不再照它（pro: false）的那天，按日期从早到晚，每次变了加一项");
   }
   if (p.cardioClear !== undefined && !(Array.isArray(p.cardioClear) && p.cardioClear.length
-    && p.cardioClear.every((e: Obj) => isObj(e) && typeof e.date === "string" && DATE.test(e.date) && Object.keys(e).length === 1)
+    && p.cardioClear.every((e: Obj) => isObj(e) && isCalendarDate(e.date) && Object.keys(e).length === 1)
     && p.cardioClear.every((e: Obj, i: number) => i === 0 || e.date >= p.cardioClear[i - 1].date))) {
     err("cardioClear", "cardioClear 是 [{ date }]：医生每次说可以把有氧逐步加到每周 250 分钟中等强度的那天，按日期从早到晚，续了就加一项");
   }
@@ -280,7 +280,7 @@ export function clearValid(ctx: AssessContext, key: "cardioClear" | "weightClear
   const p = ctx.profile;
   const keep = clearValidityDays(ctx, key, code);
   const sd = typeof p.screening?.date === "string" ? p.screening.date : "";
-  const docEv = doctorEvents(ctx).map((x) => x.date);
+  const docEv = doctorEvents(ctx, "goals").map((x) => x.date);
   let events: string[];
   if (opts.waitDoctor) {
     const visits = [p.screening?.doctorCleared === true ? p.screening?.doctorDate : undefined,
@@ -288,6 +288,9 @@ export function clearValid(ctx: AssessContext, key: "cardioClear" | "weightClear
       .filter((d): d is string => typeof d === "string" && DATE.test(d) && d <= date).sort();
     const seen = visits.pop() ?? "";
     events = [...(sd && !docEv.includes(sd) ? [sd] : []), ...docEv.filter((d) => seen && d <= seen)];
+    // 首次血压核对可以先取得意见，实测日仍是旧规则的专项失效日。此时入门已完成，不能因
+    // 登记的就诊日期早于评估日，把它误当成“尚在等医生”的在练周。
+    for (const a of ctx.assessments) if (a.raw?.entryEvidence && a.raw.prereqs?.bpOk === false) events.push(a.raw.date);
   } else {
     events = [sd, ...docEv];
     // 加项的同意（65 岁以上稳定期）：看完医生回来（摔倒、头晕轮末那一次）以后，旧的同意也不算（A65_ADD_CLEAR）
@@ -299,7 +302,7 @@ export function clearValid(ctx: AssessContext, key: "cardioClear" | "weightClear
   // 每一周用当时有效的那一次同意（续过的不影响以前几周）
   const list = (Array.isArray(p[key]) ? p[key] : []).filter((e: Obj) => !opts.item || (Array.isArray(e?.items) && e.items.includes(opts.item)));
   const d = list.map((e: Obj) => e?.date).filter((x: unknown) => typeof x === "string" && x <= date).sort().pop();
-  return { valid: typeof d === "string" && d >= after && days(d, date) <= keep, after };
+  return { valid: isCalendarDate(d) && d >= after && days(d, date) <= keep, after };
 }
 
 /** 减脂这一周有氧要不要先问医生：有高血压（或没确认），或者筛查有"是"。valid：带日期的同意还有效（减重的同意也算）。 */

@@ -24,7 +24,7 @@ import { reviewWorkspace } from "../../domain/review-history.ts";
 import { loadProfileState } from "../../db/bundle.ts";
 import { AppError } from "../../db/lock.ts";
 import {
-  appendProgressLogOp,
+  appendProgressLogOp, assertNonEntryRoute,
   archiveSegmentOp,
   auditProfileForMutation,
   retainConditionHistory,
@@ -279,7 +279,12 @@ const inspectAssessmentTool: BusinessToolDef<{ kind: "入门" | "段末" | "周�
       assertProfileAccess(db, tctx.actor, pid, "manage");
       const state = loadProfileState(db, pid);
       const snap = tctx.ctx.templates.current();
+      assertNonEntryRoute(state.meta.age,args);
       const ar = snap.rules ? assessRules(snap.rules) : null;
+      // 此工具没有面向本人的实测确认，不能借其他种类把整套入门测试项目发给模型。
+      const rules = ar && ["a18","a40"].includes(String(state.meta.age)) ? {
+        ...ar,assess:{...ar.assess,tests:ar.assess.tests.filter(t=>!t.timing.includes("入门"))}
+      } : ar;
       const summary =
         args.kind === "段末" || args.kind === "周期末"
           ? inspectEndSummary(state.bundle, snap, args.kind, { now: tctx.ctx.now() })
@@ -289,7 +294,7 @@ const inspectAssessmentTool: BusinessToolDef<{ kind: "入门" | "段末" | "周�
         data: {
           kind: args.kind,
           product: state.bundle.profile.product,
-          assessRules: ar,
+          assessRules: rules,
           endSummary: summary,
         },
       };
@@ -846,6 +851,7 @@ const submitAssessmentTool: BusinessToolDef<{ record: Record<string, unknown>; l
           const state = loadProfileState(db, pid);
           const snap = tctx.ctx.templates.current();
           const now = tctx.ctx.now();
+          assertNonEntryRoute(meta.age,rawRecord);
           const previewPath = uniqueAssessmentPath(db, pid, date, kind, args.logicalPath);
           const ev = evaluateAssessment(state.bundle, snap, kind, { name: previewPath, raw: rawRecord }, { now });
           if (ev.error) throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", ev.error);

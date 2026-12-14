@@ -41,7 +41,7 @@ export interface TestResponse extends Response {
   json(): Promise<any>;
 }
 
-type ReqInit = RequestInit & { rawIdentity?: boolean; token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string };
+type ReqInit = RequestInit & { prepareAdultFixture?: boolean; rawIdentity?: boolean; token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string };
 
 /** 测试用：照现在的版本把这份档案要的确认直接补进库里（训练、菜单都补）。只给测试用，正经的确认只能走确认接口。 */
 export function confirmAll(srv: Pick<TestServerHandle, "ctx">, profileId: string): void {
@@ -154,11 +154,28 @@ export async function createTestServer(opts: {
     if (!headers.has("X-YangXia-Course")) headers.set("X-YangXia-Course", "4");
     const creating = init.method === "POST" && /^\/api\/profiles(\/from-intake|\/import-v1)?$/.test(path) && !init.rawConsent;
     const body = creating && typeof init.body === "string" && !path.endsWith("import-v1") ? withConsents(init.body, healthVersion(consentChannel(ctx.getDb()))) : init.body;
-    const res = (await app.request(url, { ...init, body, headers }, env)) as TestResponse;
+    // 需要完整成人样例的回归测试也必须逐步取得真实接口凭据。rawConsent 保留原样请求，专测旧入口/伪造输入。
+    const fixture = init.prepareAdultFixture && creating && typeof body==="string" && path==="/api/profiles" ? JSON.parse(body) : null;
+    const res = fixture?.initialAssessment && ["a18","a40"].includes(fixture.profile?.age) && init.cookie
+      ? await createAdultFixture(req,init,fixture)
+      : (await app.request(url, { ...init, body, headers }, env)) as TestResponse;
     if (creating && res.status === 201) {
       const made = (await res.clone().json()) as { id?: string; report?: { profileId?: string } };
       const id = made.id ?? made.report?.profileId;
-      if (id) confirmAll({ ctx }, id);
+      if (id) {
+        confirmAll({ ctx }, id);
+        // 部分回归专测旧档原有的长周期筛查、既有医生日期或建档时的难度记录。
+        // 当前向导不会凭空生成这些旧历史，只在合成库中还原这几个指定字段。
+        const p=fixture?.profile;
+        if (p && fixture.initialAssessment && ["a18","a40"].includes(p.age) &&
+            (p.screening.date!==p.startDate || p.screening.doctorCleared || p.progressLog?.length)) {
+          const db=ctx.getDb();
+          const old=JSON.parse(String(db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(id)!.profile_json));
+          db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(
+            JSON.stringify({...old,screening:p.screening,progress:p.progress,progressLog:p.progressLog}),id);
+          if (p.screening.date!==p.startDate) db.prepare("UPDATE assessments SET assessment_json=json_set(assessment_json,'$.entryEvidence.screeningDate',?) WHERE profile_id=? AND kind='入门'").run(p.screening.date,id);
+        }
+      }
     }
     return res;
   }
@@ -303,4 +320,72 @@ export async function passTrainingWeek(srv: TestServerHandle, cookie: string, pr
   });
   if (res.status !== 201) throw new Error(`掌握评估没交上：${res.status} ${await res.text()}`);
   return res.json();
+}
+
+/** 已有两项确认的 18–39 岁居家合成空档，按网页流程在原开始日完成入门。 */
+export async function completeA18HomeEntryFixture(srv: TestServerHandle, cookie: string, id: string) {
+  const info = await srv.req(`/api/profiles/${id}/entry-preparation`, { cookie });
+  const old = await info.json();
+  if (!info.ok || !old.eligible || old.repair) throw new Error("合成档案不符合当日入门条件 " + JSON.stringify(old));
+  const gate = { ...old.gate, noticeAccepted: true };
+  const prepare = async (action: string, extra: Record<string, unknown> = {}) => {
+    const res = await srv.req("/api/intake/prepare", {
+      method: "POST", cookie, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action, repairId: id, repairVersion: old.version, isManaged: old.isManaged, memberUserId: old.memberUserId,
+        asOf: old.today, input: old.input, gate, ...extra,
+      }),
+    });
+    if (res.status !== 200) throw new Error(`合成档案入门 ${action} 失败 ${res.status} ${await res.text()}`);
+    return res.json();
+  };
+  const checked = await prepare("check");
+  if (!checked.gate.needsTest) throw new Error("居家样例未要求入门测试");
+  gate.dayChecked = true;
+  const opened = await prepare("open", { ticket: checked.ticket });
+  const initialAssessment = { kind: "入门", date: old.today, base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }] };
+  const started = await prepare("start", { ticket: opened.ticket, initialAssessment });
+  if (started.id !== id) throw new Error("未在原合成档案完成入门");
+}
+
+/** 合成测试数据专用，不在旧接口伪造评估。走与向导相同的确认、前提、实测和开始流程。 */
+export async function openAdultFixture(call: (path:string,method:string,body?:unknown)=>Promise<TestResponse>,
+  input:Record<string,any>, options:Record<string,any>={}) {
+  const age=input.answers.stage==="40–64 岁"?"a40":"a18";
+  const product=input.answers.product+(input.answers.direct?"（稳定期）":"");
+  const {isManaged=false,memberUserId,memberVerified}=options;
+  const identity={age,code:input.code,timezone:input.timezone,isManaged,memberUserId};
+  const receipts:Record<string,string>={},consents=[];
+  for (const kind of ["健康信息","风险告知"]) {
+    const q=new URLSearchParams({kind,age,product,audience:"本人",preparation:"1"});
+    const {notice}=await (await call("/api/consents/notice?"+q,"GET")).json();
+    const consent={kind,by:"本人",inPerson:isManaged,seenVersion:notice.version};
+    const r=await call("/api/intake/receipt","POST",{...identity,consent,product,health:receipts.health});
+    if(!r.ok) throw new Error(JSON.stringify(await r.json()));
+    receipts[kind==="健康信息"?"health":"risk"]=(await r.json()).receipt;
+    consents.push(consent);
+  }
+  const root="/api/intake/prepare";
+  const payload={input,consents,receipts,isManaged,memberUserId,memberVerified,asOf:input.startDate,
+    gate:{...(age==="a40"?{prereqs:{checkup:true,bpOk:true},checkupReady:true}:{}),
+      ...(Object.values(input.answers.screening).includes("是")?{opinions:{screening:input.doctorDate}}:{})}};
+  const check=await (await call(root,"POST",{...payload,action:"check"})).json();
+  if(!check.gate) throw new Error("合成建档核对失败 "+JSON.stringify(check));
+  const gate={...payload.gate,dayChecked:check.gate.needsTest};
+  const opened=await (await call(root,"POST",{...payload,gate,ticket:check.ticket,action:"open"})).json();
+  if(!opened.form) throw new Error("合成评估未开放 "+JSON.stringify(opened));
+  return {form:opened.form,create:(initialAssessment:unknown,weightDate?:string)=>
+    call(root,"POST",{...payload,gate,initialAssessment,weightDate,ticket:opened.ticket,action:"start"})};
+}
+
+async function createAdultFixture(req: TestServerHandle["req"],init: ReqInit,fixture:Record<string,any>) {
+  const p=fixture.profile,first=p.segments[0],{conclusion:_,...record}=fixture.initialAssessment;
+  const call=(path:string,method:string,body?:unknown)=>req(path,{...init,method,body:body?JSON.stringify(body):undefined});
+  const {create}=await openAdultFixture(call,{
+    code:p.code,timezone:p.timezone,birth:p.birth,body:p.body,startDate:p.startDate,
+    choices:p.venue==="gym"?[]:p.choices,focus:p.focus?.areas,training:first.training,
+    answers:{stage:p.stage,product:p.product.replace("（稳定期）",""),direct:first.phase==="稳定",venue:p.venue,
+      conditions:p.conditions,screening:Object.fromEntries(p.screening.answers.map((a:any)=>[a.item,a.answer]))}
+  },fixture);
+  return create(record);
 }

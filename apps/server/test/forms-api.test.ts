@@ -1,7 +1,7 @@
 // 第一轮审查修复（F2）：表单接口、复盘这一周的核对、不适不能推周、网页写个人进度、返回的报错不露命令行字样。
 import { afterEach, describe, expect, it } from "vitest";
 import { DAY_FORMAT, reviewValues, ASSESS_FORMAT, buildAssessmentRecord, buildReviewRecord, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT, type AssessmentForm, type ReviewForm } from "@yangxia/course-core";
-import { createTestServer, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
+import { createTestServer, openAdultFixture, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
 let srv: TestServerHandle | null = null;
 afterEach(() => {
@@ -30,7 +30,7 @@ async function setup() {
     cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
   };
   const call = async (path: string, method = "GET", body?: unknown) =>
-    s.req(path, {
+    s.req(path, { prepareAdultFixture:true,
       method,
       cookie,
       csrf: method !== "GET",
@@ -62,13 +62,20 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
     const pid = created.id as string;
 
     const fr = await call(`/api/profiles/${pid}/assessments/form?kind=入门`);
-    expect(fr.status).toBe(200);
-    const form = (await fr.json()).form as AssessmentForm;
+    expect(fr.status).toBe(422);
+    const original=await (await call(`/api/profiles/${pid}/entry-preparation`)).json();
+    const payload={input:original.input,repairId:pid,repairVersion:original.version,gate:{noticeAccepted:true},asOf:original.today};
+    const gate=await (await call("/api/intake/prepare","POST",{...payload,action:"check"})).json();
+    const opening={...payload,gate:{noticeAccepted:true,dayChecked:true},ticket:gate.ticket,action:"open"};
+    const opened=await (await call("/api/intake/prepare","POST",opening)).json();
+    const form=opened.form as AssessmentForm;
     expect(form.sections.flatMap((x) => x.fields.map((f) => f.key))).toEqual(expect.arrayContaining(["base", "tests.pushup-test.level"]));
     const record = buildAssessmentRecord({ ...form, lines: [] }, { base: 0, "tests.pushup-test.level": 2, "tests.pushup-test.value": 8 }, "2026-11-02");
     expect(record.schema).toBe(ASSESS_FORMAT);
     const ar = await call(`/api/profiles/${pid}/assessments`, "POST", { record });
-    expect(ar.status).toBe(201);
+    expect(ar.status).toBe(422);
+    const saved=await call("/api/intake/prepare","POST",{...opening,action:"start",ticket:opened.ticket,initialAssessment:record});
+    expect(saved.status, await saved.clone().text()).toBe(200);
     const list = await (await call(`/api/profiles/${pid}/assessments`)).json();
     expect(list.assessments[0].conclusionText.length).toBeGreaterThan(0);
     expect(JSON.stringify(list.assessments[0].conclusionText)).not.toMatch(/[{}]/);
@@ -270,13 +277,13 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
         screening: Object.fromEntries(p.screening.answers.map(a => [a.item, /BMI/.test(a.item) ? "是" : a.answer])) },
       doctorCleared: true, doctorDate: date
     };
-    const { form } = await (await call("/api/intake/entry-form", "POST", { input })).json();
+    const {form,create:activate}=await openAdultFixture(call,input);
     expect(form.sections.map((x: { id: string }) => x.id)).toContain("goal");
     const values = { base: 2, goal: "减脂", eatingCheck: "问过", "body.height": 175, "body.weight": 88, "body.waist": 95,
       "tests.pushup-test.level": 3, "tests.pushup-test.value": 10 };
     const record = buildAssessmentRecord(form, values, date);
     expect(buildAssessmentRecord(form, { ...values, eatingCheck: "只能保持" }, date)).toMatchObject({ goal: "保持", eatingCheck: "只能保持" });
-    const create = (weightDate?: string) => call("/api/profiles/from-intake", "POST", { input, initialAssessment: record, weightDate });
+    const create = (weightDate?: string) => activate(record,weightDate);
     expect((await create()).status).toBe(422);
     expect((await create("2026-11-02")).status).toBe(422);
     const created = await create(date);
@@ -386,14 +393,14 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
       code: "直进甲", startDate: "2026-11-02", timezone: "Asia/Shanghai", wake: "07:00", birth: "1996-05", body: "不记", choices: ["table-row"], focus: ["训练"],
     };
     const ef = await call("/api/intake/entry-form", "POST", { input });
-    expect(ef.status).toBe(200);
-    const form = (await ef.json()).form as AssessmentForm;
+    expect(ef.status).toBe(422);
+    const {form,create}=await openAdultFixture(call,input);
     const rec = (base: number, level: number, value: number) => buildAssessmentRecord({ ...form, lines: [] },
       { base, "tests.pushup-test.level": level, "tests.pushup-test.value": value, "tests.wallsit-test.value": 30 }, "2026-11-02");
-    const weak = await call("/api/profiles/from-intake", "POST", { input, initialAssessment: rec(1, 2, 8) });
+    const weak = await create(rec(1,2,8));
     expect(weak.status).toBe(422);
     expect(JSON.stringify(await weak.json())).toMatch(/有基础/);
-    const ok = await call("/api/profiles/from-intake", "POST", { input, initialAssessment: rec(2, 3, 10) });
+    const ok = await create(rec(2,3,10));
     expect(ok.status).toBe(201);
     const created = await ok.json();
     const detail = await (await call(`/api/profiles/${created.id}`)).json();
@@ -408,7 +415,7 @@ describe("表单接口：建档、评估、复盘、个人进度都由服务端�
     const created = await (await call("/api/profiles", "POST", { profile: makeA18HomeProfile(manifest, "检查甲") })).json();
     const audit = await (await call(`/api/profiles/${created.id}/audit`)).json();
     const entry = audit.issues.find((i: { code?: string }) => i.code === "ENTRY_ASSESSMENT_MISSING");
-    expect(entry.message).toMatch(/到「评估与复盘」填写/);
+    expect(entry.message).toMatch(/家庭与档案.*继续入门评估/);
     for (const i of audit.issues) expect(`${i.path} ${i.message}`).not.toMatch(CLI);
   });
 });

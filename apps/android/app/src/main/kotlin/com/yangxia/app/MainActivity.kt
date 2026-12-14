@@ -126,6 +126,10 @@ class MainActivity : ComponentActivity() {
                     it.profileId == devicePrefs.activeProfileId.ifBlank { creds?.boundProfileId.orEmpty() }
                 } ?: profiles.firstOrNull()
 
+                // 补传失败不隐藏已核实归属的队列。切档、过期、失权或待确认时不显示原档数量。
+                val entryForActive = activeProfile?.takeIf { activeConsent.first.firstLook == null }?.let {
+                    day.entry?.forProfile(creds, it.profileId, android.os.SystemClock.elapsedRealtime())
+                }
                 val prefs = vm.repo.prefsStore
                 val reminder by prefs.reminderSetup.collectAsState(initial = null)
                 var openReminders by rememberSaveable { mutableStateOf(false) }
@@ -182,8 +186,10 @@ class MainActivity : ComponentActivity() {
                             onSyncPending = { vm.syncPendingNow() },
                             onOpenSettings = { vm.openSettings() },
                             focusCourseId = focusCourseId,
+                            entryAction = entryForActive.takeUnless { busy || error != null },
                             dayActions = com.yangxia.app.ui.screens.DayActions(
-                                day, vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
+                                if (entryForActive != null) day else day.copy(pendingDayCount = 0),
+                                vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
                                 activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true,
                                 vm::appendSafety, vm.repo::requireDay,
                             ),

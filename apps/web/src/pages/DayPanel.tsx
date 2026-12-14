@@ -9,7 +9,7 @@ type Overview = {
   medical: { count: number; key: string };
   school?: ReadinessSpec["school"];
   weeks: (ReturnType<typeof weekDaySummary> & { start: string })[];
-  conflicts: { key: string; options: Choice[] }[];
+  conflicts: { date:string; key: string; options: Choice[] }[];
 };
 const relaxNames: Record<string, string> = { walk: "散步", stretch: "拉伸", breathe: "呼吸放松", ride: "慢骑", warmup: "热身" };
 
@@ -30,8 +30,8 @@ function Resolve({ id, issue, version, saved }: {
     } catch (e) { setError(formatApiError(e)); }
     finally { setBusy(false); }
   }
-  return <section class="banner warn">
-    <strong>同一天有多份开练记录，请和本人核对</strong>
+  return <section class="banner warn" id={"day-conflict-"+issue.date} tabIndex={-1}>
+    <strong>{issue.date} 有多份开练记录，请和本人核对</strong>
     <p>先同步所有设备。只选同一练实际完成的部分。原记录和不适会保留，今天不能再开练。</p>
     {issue.options.map((o, i) => <label class="row" key={o.id}>
       <input type="checkbox" checked={keep.includes(o.id)}
@@ -62,7 +62,7 @@ function MedicalDate({ id, version, medical, saved }: {
     } catch (e) { setError(formatApiError(e)); }
     finally { setBusy(false); }
   }
-  return <section class="banner warn">
+  return <section class="banner warn" id="day-medical" tabIndex={-1}>
     <strong>有 {medical.count} 条记录需要先问医生</strong>
     <p>先同步所有设备，与本人核对。只在医生明确同意这位使用者恢复训练，且涵盖本次所有待核对情况时填写。不能确定就继续停练。无需填写身体情况。</p>
     <label>医生同意恢复的实际日期 <input type="date" value={date} onInput={e => { setDate(e.currentTarget.value); setCovers(false); }} /></label>
@@ -73,23 +73,35 @@ function MedicalDate({ id, version, medical, saved }: {
   </section>;
 }
 
-export function DayPanel({ id, onChanged, readOnly }: { id: string; readOnly?: boolean; onChanged?: () => void }) {
+export function DayPanel({ id, onChanged, readOnly, revisionKey, reloading }: { id: string; revisionKey?: number; reloading?:boolean; readOnly?: boolean; onChanged?: () => void }) {
   const [revision, refresh] = useState(0);
   const [data, setData] = useState<Overview | null>(null);
+  const [loading,setLoading]=useState(false);
+  const [updated,setUpdated]=useState(false);
+  const last=useRef("");
   const [week, setWeek] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
-    setData(null); setError("");
-    apiRequest<Overview>("/api/profiles/" + id + "/day-overview")
-      .then(x => { if (live) setData(x); }).catch(e => { if (live) setError(formatApiError(e)); });
+    setLoading(true); setError("");
+    apiRequest<Overview>("/api/profiles/" + id + "/day-overview",{signal:AbortSignal.timeout(15000)})
+      .then(x => {
+        if (!live) return;
+        const pending=JSON.stringify([x.version,x.medical.key,x.conflicts.map(i=>i.key)]);
+        if(last.current && pending!==last.current) setUpdated(true);
+        last.current=pending;
+        setData(x);
+      }).catch(e => { if (live) setError(formatApiError(e)); })
+        .finally(()=>{if(live) setLoading(false);});
     return () => { live = false; };
-  }, [id, revision]);
-  if (!data) return error ? <p role="alert">{error}</p> : null;
+  }, [id, revision, revisionKey]);
+  if (!data) return <div id="day-overview" tabIndex={-1} role="status">{error ? <>
+    当天记录未能读取。{error} <button class="btn small" onClick={()=>refresh(n=>n+1)}>重新读取当天记录</button>
+  </> : "正在读取当天记录…"}</div>;
   const w = data.weeks.find(x => x.start === week) ?? data.weeks[0];
   const symptoms = w ? [w.symptoms.pain ? "疼痛" : "", w.symptoms.dizzy ? "头晕" : "", w.symptoms.chest ? "胸闷" : "",
   w.falls ? "摔倒" : "", w.nearFalls ? "差点摔倒" : ""].filter(Boolean) : [];
-  return <section class="section stack">
+  return <section class="section stack" id="day-overview" tabIndex={-1}>
     <div class="row-between"><h2>每周状态与其他运动</h2>
       {w && <label>从哪天起的一周 <select value={w.start} onChange={e => setWeek(e.currentTarget.value)}>
         {data.weeks.map(x => <option key={x.start}>{x.start}</option>)}
@@ -109,10 +121,15 @@ export function DayPanel({ id, onChanged, readOnly }: { id: string; readOnly?: b
       {[data.school.exam, data.school.highSchool, data.school.beforeTest, data.school.movePE].map(t => <p key={t}>{t}</p>)}
     </details>}
     {readOnly && (data.medical.count > 0 || data.conflicts.length > 0) && <p>仍有就医或冲突记录要核对，请保持暂停。</p>}
+    {error && <p role="alert">当天记录更新失败，先暂停提交。{error} <button class="btn" onClick={()=>refresh(n=>n+1)}>重新读取当天记录</button></p>}
+    {updated && <p role="status">记录有变化，请重新核对待办日期和对应选项。</p>}
+    <fieldset class="entry-dependents stack" style={{minInlineSize:0,margin:0}} disabled={loading || reloading || !!error}>
     {!readOnly && data.medical.count > 0 && <MedicalDate key={data.medical.key + data.version} id={id} version={data.version}
       medical={data.medical} saved={() => { refresh(n => n + 1); onChanged?.(); }} />}
-    {!readOnly && data.conflicts.map(issue => <Resolve key={issue.key} id={id} issue={issue} version={data.version}
+    {!readOnly && data.conflicts.length>0 && <h3>所有待核对日期（不受上方周次选择影响）</h3>}
+    {!readOnly && data.conflicts.map(issue => <Resolve key={issue.key+":"+data.version} id={id} issue={issue} version={data.version}
       saved={() => { refresh(n => n + 1); onChanged?.(); }} />)}
+    </fieldset>
   </section>;
 }
 

@@ -16,6 +16,8 @@ import {
   healthVersion,
   isConsentPhrase,
   MENU_PRODUCT,
+  PREPARATION_NOTICE,
+  PREPARATION_NOTICE_VERSION,
   recordedItems,
   requiredConsents,
   riskNoticeText,
@@ -235,6 +237,7 @@ describe("告知文字", () => {
       symptoms: [ALL, "疼痛、头晕、胸闷"], tired: [ADULT, "没力气"], trainings: [TRAIN, "训练次数"], minimumTrainings: [TRAIN, "最低可行次数"], weight: [ADULT, "每周体重"], weightDrop: ["a65", "体重有没有明显下降"],
     },
     assessment: {
+      entryEvidence: [ADULT, "本次医生意见覆盖的事项及日期"],
       bodyBeforeStop: [ADULT, "体重、腰围"],
       wallSitWithoutHypertension: [ADULT, "保留原来明确没有高血压的记录"],
       base: ["a13 a18 a40", "每周几天力量练习"], body: [ADULT, "身高"], companion: ["a65", "家人在不在场"], doctorCleared: [ALL, "医生同意"], doctorDate: [ALL, "医生同意的日期"],
@@ -247,7 +250,7 @@ describe("告知文字", () => {
     profile: ["age", "choices", "code", "household", "householdNeedsReview", "playback", "product", "progress", "progressLog", "schema", "segments", "stage", "startDate", "timezone", "trainingSince", "venue"],
     session: ["course", "edited", "endedAt", "schema", "startedAt"],
     review: ["half", "moves", "schema", "start", "week"],
-    assessment: ["conclusion", "date", "kind", "product", "schema", "segment", "start"],
+    assessment: ["conclusion", "date", "kind", "prereqsOnly", "product", "schema", "segment", "start"],
   };
   it.skipIf(!t)("测量、条件、习惯照规则层真有的写：没有测试项的年龄段不写测量，有条件、有习惯的都写", () => {
     const r = t!.rules as unknown as { assess: { tests: { products: string[] }[] }; habits: { products: string[] }[]; conditions: Record<string, { products: string[] }> };
@@ -266,9 +269,17 @@ describe("告知文字", () => {
     it(`${name} 格式里的每一项都归了类，和健康有关的都写进了告知`, () => {
       const props = Object.keys((readJson(`${CONTRACTS}${name}.schema.json`) as { properties: Record<string, unknown> }).properties).sort();
       expect([...Object.keys(HEALTH[name]), ...OTHER[name]].sort()).toEqual(props);
-      for (const [field, [ages, words]] of Object.entries(HEALTH[name])) for (const age of ages.split(" ")) expect(recordedItems(age).join("\n"), `${name}.${field}（${age}）`).toContain(words);
+      for (const [field, [ages, words]] of Object.entries(HEALTH[name])) for (const age of ages.split(" ")) {
+        const text = name === "assessment" && field === "entryEvidence" ? PREPARATION_NOTICE : recordedItems(age).join("\n");
+        expect(text, `${name}.${field}（${age}）`).toContain(words);
+      }
     });
   }
+  it("成人建档的新增留存范围使用独立的准备告知和版本", () => {
+    expect(PREPARATION_NOTICE_VERSION).toMatch(/^P1-/);
+    for (const item of ["从未体检", "是否已拿到结果", "是否量过血压", "不存血压数值", "已核对当天要求", "选择保存进度", "不发给模型", "删除准备记录", "筛查过期"])
+      expect(PREPARATION_NOTICE).toContain(item);
+  });
 });
 
 describe("确认文件", () => {

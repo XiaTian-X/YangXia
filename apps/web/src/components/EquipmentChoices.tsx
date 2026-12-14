@@ -1,17 +1,19 @@
 import { uncoveredChoiceGroups, type ChoiceGroup } from "@yangxia/course-core";
+import { taskFocus, type ScheduleTask } from "./ScheduleTask.tsx";
 
 export function equipmentOptions(groups: ChoiceGroup[]) {
   return [...new Map(groups.flatMap(g => g.options).map(o => [o.value, o])).values()];
 }
 
 /** 建档、换版和修改同一份成品都按点击顺序选器材。现场条件仍由本人逐次核对。 */
-export function EquipmentChoices({ groups, choices, onChange }: {
+export function EquipmentChoices({ groups, choices, onChange, task }: {
   groups: ChoiceGroup[];
+  task?: ScheduleTask;
   choices: string[];
   onChange: (next: string[]) => void;
 }) {
   if (!groups.length) return null;
-  return <div class="stack" role="group" aria-label="能用的器材">
+  return <div {...taskFocus(task, "stack")} role="group" aria-label="能用的器材">
     <div class="h2">能用的器材 <span class="muted">先选的优先。要调整顺序，取消后再选。</span></div>
     <div class="row" style={{ gap: "10px" }}>
       {equipmentOptions(groups).map(o => {

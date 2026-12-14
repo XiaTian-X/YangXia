@@ -31,7 +31,7 @@ async function setup() {
     cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
   };
   const call = async (path: string, method = "GET", body?: unknown) =>
-    s.req(path, {
+    s.req(path, { prepareAdultFixture:true,
       method,
       cookie,
       csrf: method !== "GET",

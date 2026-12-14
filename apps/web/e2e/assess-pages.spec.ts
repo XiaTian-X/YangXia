@@ -85,7 +85,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
         screening: { answers: await screeningNo(page, gymAnswers), doctorCleared: false, date: "2026-11-02" }, conditions: { 高血压: false }, progress: {}, progressLog: [],
       },
       // 有基础（base 2）：培训期由本人选，没选按不要（阶段 9），这里看的是段末页
-      initialAssessment: { schema: ASSESS, date: "2026-11-02", kind: "入门", base: 2, conclusion: {} },
+      initialAssessment: { schema: ASSESS, date: "2026-11-02", kind: "入门", base: 2 },
     });
     const pf = await api(page, `/api/profiles/${gym.id}/progress/form`);
     const weighted = pf.form.moves.find((m: any) => m.fields.includes("weight"));
@@ -102,7 +102,7 @@ test("评估页：健身房段末、直接进稳定期的周期末、65 岁以�
         screening: { answers: await screeningNo(page, bwAnswers), doctorCleared: false, date: "2026-11-02" }, conditions: { 高血压: false, 没地方跳: false },
         choices: ["table-row"], progress: {}, progressLog: [],
       },
-      initialAssessment: { schema: ASSESS, date: "2026-11-02", kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 3, value: 10 }, { id: "wallsit-test", value: 40 }], conclusion: {} },
+      initialAssessment: { schema: ASSESS, date: "2026-11-02", kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 3, value: 10 }, { id: "wallsit-test", value: 40 }] },
     });
 
     // 一周一周往前走：健身房 4 周到段末，纯徒手 12 周到周期末

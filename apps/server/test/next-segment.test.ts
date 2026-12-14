@@ -33,7 +33,7 @@ async function setup(agent?: () => AgentRuntime, fileBackedDb = false) {
     cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
   };
   const call = async (path: string, method = "GET", body?: unknown) =>
-    s.req(path, {
+    s.req(path, { prepareAdultFixture:true,
       method,
       cookie,
       csrf: method !== "GET",
@@ -51,6 +51,18 @@ function fill(form: { sections: { fields: any[] }[] }, values: Record<string, un
     out[f.key] = f.key.startsWith("habits.") ? 5 : inp.type === "yesno" ? false : inp.type === "enum" ? inp.options![0].value : inp.min ?? 0;
   }
   return out;
+}
+
+async function adultTestForm(call: Awaited<ReturnType<typeof setup>>["call"], url: string, draft: object) {
+  const checked = await call(url + "/form", "POST", draft);
+  expect(checked.status, await checked.clone().text()).toBe(200);
+  const { ticket, dayNotice, form } = await checked.json();
+  expect(form).toBeUndefined();
+  expect(dayNotice).toBeTruthy();
+  const request = { ...draft, dayChecked: true, ticket };
+  const opened = await call(url + "/form", "POST", request);
+  expect(opened.status, await opened.clone().text()).toBe(200);
+  return opened.json();
 }
 
 /** 建档（入门 base 2：再开一段时培训期是本人选）→ 四周复盘 → 第 4 周发过一节课 → 段末评估。 */
@@ -93,6 +105,57 @@ async function toSegmentEnd(env: Awaited<ReturnType<typeof setup>>, patch: Recor
 }
 
 describe("开下一段：接口", () => {
+  it("稳定期末周中断，触发评估办完后按缺项指向末周复盘、周期末评估和下一段", async () => {
+    const { s, call, relogin } = await setup();
+    srv = s;
+    const product = "18-39岁-居家版（稳定期）";
+    const profile = makeA18HomeProfile(s.ctx.templates.current().manifest, "中断甲", {
+      product, focus: { areas: ["训练"] },
+      segments: [{ n: 1, type: "标准", phase: "稳定", week: 1, start: day(0), product }],
+    });
+    const created = await call("/api/profiles", "POST", {
+      profile, initialAssessment: { kind: "入门", date: day(0), base: 2, tests: [{ id: "pushup-test", level: 3, value: 10 }] },
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const base = "/api/profiles/" + (await created.json()).id;
+    const review = async (week: number) => {
+      const form = (await (await call(base + "/reviews/form", "POST", { symptoms: false })).json()).form;
+      const response = await call(base + "/reviews", "POST", {
+        startDate: day((week - 1) * 7), week, reviewMd: DECLARATION,
+        reviewJson: buildReviewRecord(form, fill(form, { trainings: 3, symptoms: false })),
+        ...(week < 12 ? { next: "advance" } : {}),
+      });
+      expect(response.status, await response.clone().text()).toBe(201);
+    };
+    for (let w = 1; w < 12; w++) {
+      s.setNow(new Date(day(7 * w) + "T03:00Z")); await relogin();
+      await review(w);
+    }
+    const date = day(84 + 70);
+    s.setNow(new Date(date + "T03:00Z")); await relogin();
+    const task = async () => {
+      const next = await (await call(base + "/next-segment")).json();
+      const result = await (await call(base + "/schedule/check", "POST", { day: "A", expectedVersion: next.version })).json();
+      expect(result.publish).toBe("blocked");
+      return result.items.find((i: { code: string }) => i.code === "INTERRUPTION");
+    };
+    expect(await task()).toMatchObject({ target: "assess", kind: "触发", reason: "中断" });
+    const submit = async (record: object) => {
+      const response = await call(base + "/assessments", "POST", { record });
+      expect(response.status, await response.clone().text()).toBe(201);
+    };
+    await submit({ kind: "触发", date, reasons: ["中断"] });
+    expect(await task()).toMatchObject({ target: "review", start: day(77) });
+    await review(12);
+    const end = await task();
+    expect(end).toMatchObject({ target: "assess", kind: "周期末" });
+    expect(end).not.toHaveProperty("reason");
+    expect(end.message).not.toContain("中断触发");
+    const { form } = await (await call(base + "/assessments/form?kind=周期末")).json();
+    await submit(buildAssessmentRecord(form, fill(form, {}), date));
+    expect(await task()).toMatchObject({ target: "nextSegment" });
+  });
+
   it("列选项 → 409 → 本人没答培训期 422 → 开第 2 段（审计、旧课作废）→ 重复提交 422；返回的报错不露命令行字样", async () => {
     const env = await setup();
     srv = env.s;
@@ -242,10 +305,12 @@ describe("网页补充开段", () => {
     for (const choices of [[], ["a13-bar-row"], ["door-row", "door-row"]]) {
       expect((await call(url + "/form", "POST", { ...draft, choices })).status).toBe(422);
     }
-    const f = await call(url + "/form", "POST", draft);
-    expect(f.status, await f.clone().text()).toBe(200);
-    const values = fill((await f.json()).form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
-    const data = { ...draft, values, commit: false };
+    expect((await call(url + "/form", "POST", { ...draft, dayChecked: true })).status).toBe(422);
+    const { form, ticket } = await adultTestForm(call, url, draft);
+    const values = fill(form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
+    const data = { ...draft, values, ticket, commit: false };
+    expect((await call(url, "POST", { ...data, ticket: undefined })).status).toBe(422);
+    expect((await call(url, "POST", { ...data, commit: true, conditions: { 高血压: true } })).status).toBe(422);
     const preview = await call(url, "POST", data);
     expect(preview.status, await preview.clone().text()).toBe(200);
     expect((await (await call(base + "/assessments")).json()).assessments).toHaveLength(before);
@@ -378,7 +443,7 @@ it.each([false,true])("成年交接核对双方，撤销原访问，保留限制
     const r = await s.req("/api/auth/login", { method: "POST", origin: "http://localhost", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) });
     expect(r.status).toBe(200);
     const cookie = r.headers.get("set-cookie")!.split(";")[0];
-    return (path: string, method = "GET", body?: unknown) => s.req(path, { method, cookie, csrf: method !== "GET", origin: "http://localhost", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return (path: string, method = "GET", body?: unknown) => s.req(path, { prepareAdultFixture:true, method, cookie, csrf: method !== "GET", origin: "http://localhost", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   };
   for (const username of ["guardian", "adult"]) expect((await call("/api/admin/users", "POST", { username, password: "DemoPassword123", role: linked && username==="guardian" ? "admin" : "member" })).status).toBe(201);
   s.setNow(new Date(when(0) + "T03:00Z"));
@@ -482,10 +547,9 @@ it.each([false,true])("成年交接核对双方，撤销原访问，保留限制
     product, expectedVersion: state.version, asOf: state.today, wake: "07:00", birth: "2008-01", screenDate: state.today, choices: ["no-row-support"],
     answers: Object.fromEntries(state.questions.items.map((item: string) => [item, "否"])), conditions: {}
   };
-  const form = await adult(url + "/form", "POST", draft);
-  expect(form.status, await form.clone().text()).toBe(200);
-  const values = fill((await form.json()).form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
-  const done = await adult(url, "POST", { ...draft, values, commit: true });
+  const { form, ticket } = await adultTestForm(adult, url, draft);
+  const values = fill(form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
+  const done = await adult(url, "POST", { ...draft, values, ticket, commit: true });
   expect(done.status, await done.clone().text()).toBe(200);
   const after = (await (await adult(base)).json()).profile;
   expect(after).toMatchObject({ age: "a18", product });
@@ -545,8 +609,9 @@ it.each([1, 4])("稳定期第 %i 周满四十，先补开工前提，不改版�
   expect(no.status).toBe(422);
   const form = await call(url + "/form", "POST", draft);
   expect(form.status, await form.clone().text()).toBe(200);
-  const values = fill((await form.json()).form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
-  const done = await call(url, "POST", { ...draft, values, commit: true });
+  expect((await form.json()).form.sections).toEqual([]);
+  expect((await call(url, "POST", { ...draft, values: { "tests.pushup-test.value": 8 }, commit: true })).status).toBe(422);
+  const done = await call(url, "POST", { ...draft, values: {}, commit: true });
   expect(done.status, await done.clone().text()).toBe(200);
   const p = (await (await call(base)).json()).profile;
   expect(p.age).toBe("a18");
@@ -654,6 +719,20 @@ it.each([[1, false], [4, false], [4, true], [12, false]] as const)("满六十五
   await post({ ...add, item: items[1] }, 422);
   await post({ ...add, action: "减" });
   await post({ ...add, item: items[1] }, 422);
+  // 合成旧档缺历史意见。之后的日期不能追认过去，也不能引导倒填到已有记录之前。
+  const check = async () => (await call(base + "/schedule/check", "POST", {
+    expectedVersion: (await current()).version, day: "A", confirmedNoFall: true,
+  })).json();
+  const db = s.ctx.getDb();
+  expect((await check()).items).not.toContainEqual(expect.objectContaining({ code: "ADD_CLEAR" }));
+  s.setNow(new Date(day(58) + "T03:00Z"));
+  db.prepare("UPDATE profiles SET profile_json=json_set(profile_json,'$.addClear[0].date',?) WHERE id=?").run(day(58), id);
+  expect((await check()).items).toContainEqual(expect.objectContaining({ code: "ADD_CLEAR", target: null }));
+  await post({ kind: "addClear", items }, 422);
+  db.prepare("UPDATE profiles SET profile_json=json_remove(profile_json,'$.addClear') WHERE id=?").run(id);
+  expect((await check()).items).toContainEqual(expect.objectContaining({ code: "ADD_CLEAR", target: "clearance" }));
+  await post({ kind: "addClear", items });
+  expect((await check()).items).not.toContainEqual(expect.objectContaining({ code: "ADD_CLEAR" }));
 });
 
 it("换版预览后补传当天停止记录，旧提交和重新预览都不能跨过限制", async () => {
@@ -667,15 +746,15 @@ it("换版预览后补传当天停止记录，旧提交和重新预览都不能�
     state = await read();
   }
   const draft = { product, expectedVersion: state.version, asOf: state.today, wake: "07:00", answers: {}, conditions: {}, choices: ["table-row"] };
-  const f = (await (await call(url + "/form", "POST", draft)).json()).form;
-  const values = fill(f, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
-  const preview = await call(url, "POST", { ...draft, values, commit: false });
+  const { form, ticket } = await adultTestForm(call, url, draft);
+  const values = fill(form, { "tests.pushup-test.level": 2, "tests.pushup-test.value": 8, "tests.wallsit-test.value": 20 });
+  const preview = await call(url, "POST", { ...draft, values, ticket, commit: false });
   expect(preview.status, await preview.clone().text()).toBe(200);
   const before = await (await call(base + "/assessments")).json();
   const upload = await call("/api/mobile/day-events", "POST", { profileId: id, offline: true, event: { schema: DAY_FORMAT, id: "late-stop", date: state.today, decision: "今天不练", symptoms: { pain: false, dizzy: false, chest: false } } });
   expect(upload.status, await upload.clone().text()).toBe(201);
-  expect((await call(url, "POST", { ...draft, values, commit: true })).status).toBe(409);
-  expect((await call(url, "POST", { ...draft, expectedVersion: (await read()).version, values, commit: false })).status).toBe(422);
+  expect((await call(url, "POST", { ...draft, values, ticket, commit: true })).status).toBe(409);
+  expect((await call(url, "POST", { ...draft, expectedVersion: (await read()).version, values, ticket, commit: false })).status).toBe(422);
   expect((await (await call(base + "/assessments")).json()).assessments).toEqual(before.assessments);
   expect((await (await call(base)).json()).profile.product).toBe("18-39岁-居家版");
 });

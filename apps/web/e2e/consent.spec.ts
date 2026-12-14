@@ -3,7 +3,7 @@ import { api as fixtureApi } from "./api.ts";
 // 四种档案走向导建；代管的人以后在手机上看；13–17 岁监护人和本人各看一遍；换服务商只停助手；手机撤回以后在网页上删。
 import { expect, test, type Page } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
-import { createProfileByWizard, readNotice } from "./wizard.ts";
+import { createProfileByWizard, readNotice, fillStarterTests } from "./wizard.ts";
 
 const PW = "AdminPass123!";
 const CLIENT = { "X-YangXia-Identity": "1", "Content-Type": "application/json", "X-YangXia-Client": "android/3", "X-YangXia-Course": "3" };
@@ -46,7 +46,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await shot("wizard-1");
     await createProfileByWizard(page, {
       code: "小夏", stage: "18–39 岁", venue: "什么器械都没有", product: "18-39岁-纯徒手版", conditions: [["有没有高血压", "否"]], gear: ["门框划船"],
-      birth: "1996-05", body: "不记", startDate: "2026-11-02", entry: "later",
+      birth: "1996-05", body: "不记", startDate: "2026-11-02", entry: fillStarterTests,
     });
     await expect(row(page, "健康信息-本人-训练")).toContainText("2026-11-02 在网页确认");
     await expect(row(page, "风险告知-本人-训练")).toContainText("齐了");
@@ -69,7 +69,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await expect(page.locator(".grid-3 .card", { hasText: "夏老" })).toContainText("缺确认，不出课");
     await tab(page, "排课中心");
     await expect(page.getByText("还有告知没确认：不出课、不出计划单")).toBeVisible();
-    await page.getByRole("button", { name: '去"家庭与档案"看' }).click();
+    await page.getByRole("button", {name:"去核对告知",exact:true}).click();
     await page.locator(".grid-3 .card", { hasText: "夏老" }).getByRole("button", { name: "手机扫码绑定" }).click();
     const pairCode = await page.getByLabel("或者手动输入绑定码").inputValue();
     await page.getByRole("button", { name: "关闭" }).click();
@@ -188,6 +188,13 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await row(page, "健康信息-本人-训练").getByRole("button", { name: "本人在场，一起看" }).click();
     await readNotice(page, /健康信息告知全文/);
     expect((await phone("/api/mobile/withdraw", { method: "POST", body: "{}" }, token)).status).toBe(200);
+    const withdrawn = "/api/profiles/" + await page.getByLabel("切换当前档案").inputValue();
+    const privateReads: string[] = [];
+    page.on("request", r => {
+      const path = new URL(r.url()).pathname;
+      if (path === withdrawn || (path.startsWith(withdrawn + "/") &&
+          !path.startsWith(withdrawn + "/withdraw") && path !== withdrawn + "/consents")) privateReads.push(path);
+    });
     await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("alert").filter({ hasText: "原页面的确认已失效" })).toBeVisible();
@@ -196,17 +203,33 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await row(page, "健康信息-本人-训练").getByRole("button", { name: "本人在场，一起看" }).click();
     await expect(page.getByRole("dialog").getByRole("button", { name: "确认", exact: true })).toBeDisabled();
     await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
-    // 详情失败时不能把刚刚选中的另一份档案表单保存给夏老。
-    await pick(page, "小夏");
-    await expect(page.getByRole("heading", { name: "小夏 的设置" })).toBeVisible();
+    // 撤回后仍能核对告知和删除，网页不再读取设置、筛查、评估与课程。
+    const checkWithdrawn = async () => {
+      await expect(page.getByRole("button", { name: "删除这份档案" })).toBeVisible();
+      await expect(row(page, "健康信息-本人-训练")).toContainText("已撤回");
+      await expect(page.getByRole("heading", { name: /的设置$/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "保存设置" })).toHaveCount(0);
+      expect(privateReads).toEqual([]);
+    };
+    await checkWithdrawn();
+    for (const name of ["排课中心", "评估与复盘", "饮食与模板", "养夏助手"]) {
+      await tab(page, name);
+      await expect(page.getByText("本人撤回了同意：已经停课、停助手")).toBeVisible();
+    }
+    await page.getByRole("button", { name: "去核对告知", exact:true }).click();
+    await checkWithdrawn();
+
+    // 仍可读取的档案，详情失败时先重试，不能提交旧表单。
     const detail = /\/api\/profiles\/[^/?]+$/;
     await page.route(detail, (r) => r.fulfill({ status: 503, json: { message: "测试切换加载失败" } }), { times: 1 });
-    await pick(page, "夏老");
+    await pick(page, "小夏");
     await expect(page.getByRole("button", { name: "重新加载档案" })).toBeVisible();
     await expect(page.getByRole("button", { name: "保存设置" })).toHaveCount(0);
     await page.getByRole("button", { name: "重新加载档案" }).click();
-    await expect(page.getByRole("heading", { name: "夏老 的设置" })).toBeVisible();
-    // 慢响应乱序。让小夏的详情在切回夏老并加载完成后才到。
+    await expect(page.getByRole("heading", { name: "小夏 的设置" })).toBeVisible();
+    await pick(page, "夏老");
+    await checkWithdrawn();
+    // 慢响应乱序。小夏的详情在切回夏老后才到，不得恢复旧设置。
     let release!: () => void;
     const delayed = new Promise<void>((resolve) => { release = resolve; });
     let received!: () => void;
@@ -219,11 +242,11 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await pick(page, "小夏");
     await waiting;
     await pick(page, "夏老");
-    await expect(page.getByRole("heading", { name: "夏老 的设置" })).toBeVisible();
+    await checkWithdrawn();
     const delivered = page.waitForResponse((r) => detail.test(r.url()));
     release();
     await delivered;
-    await expect(page.getByRole("heading", { name: "夏老 的设置" })).toBeVisible();
+    await checkWithdrawn();
     await page.route("**/withdraw/preview", (r) => r.fulfill({ status: 503, json: { message: "预览失败" } }), { times: 1 });
     await page.getByRole("button", { name: "删除这份档案" }).click();
     await expect(page.locator("#wd-code")).toBeDisabled();
@@ -372,7 +395,8 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     await page.unroute("**/api/intake/form");
     await page.getByRole("button", { name: "再试一次" }).click();
     await expect(nextBtn).toBeEnabled();
-    await page.getByRole("button", { name: "收起" }).click();
+    page.once("dialog", d => d.accept());
+    await page.getByRole("button", { name: "退出建档" }).click();
 
     // 普通账号建 13–17 岁：独立档案；没有"本人在场"这条路，写清楚用孩子的手机
     await page.getByRole("button", { name: "退出" }).click();

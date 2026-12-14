@@ -24,7 +24,7 @@ function fill(form: { sections: { fields: any[] }[] }, values: Obj): Obj {
 }
 
 async function intakeInput(page: Page, answers: Obj, extra: Obj) {
-  const f = await api(page, "/api/intake/form", answers);
+  const f = await api(page, "/api/intake/form", {...answers, conditions:undefined});
   const screening = Object.fromEntries((f.form.screening.items as string[]).map((x) => [x, "否"]));
   return { answers: { ...answers, screening }, startDate: day(0), timezone: "Asia/Shanghai", wake: "07:00", ...extra };
 }
@@ -187,6 +187,12 @@ test("窄屏可登记减重同意，查看段末目标并换场地", async ({ pa
     await panel.getByRole("button", { name: /没有适用的桌子或门框/ }).click();
     await panel.getByRole("button", { name: "核对条件并查看评估项" }).click();
     const preview = panel.getByRole("button", { name: "预览换版" });
+    const checked = panel.getByRole("button", { name: "已核对今天的要求，继续" });
+    await expect(checked).toBeVisible();
+    await expect(preview).toHaveCount(0);
+    await panel.getByRole("button", { name: "暂不测试，返回条件" }).click();
+    await panel.getByRole("button", { name: "核对条件并查看评估项" }).click();
+    await checked.click();
     await expect(preview).toBeVisible();
     for (const input of await panel.locator('input[type="number"]').all()) await input.fill("8");
     for (const select of await panel.locator("fieldset select").all()) await select.selectOption({ index: 1 });
@@ -241,6 +247,7 @@ test("成年交接双方分别操作，空账号能接收，换版前本人可�
     const section = page.locator("details").filter({ has: page.getByText("成年交接", { exact: true }) });
     const open = async (name: string) => {
       await page.getByRole("button", { name: "家庭与档案", exact: true }).click();
+      if (name === "本人接收档案") await page.getByRole("button", { name: "退出建档" }).click();
       await section.locator("summary").click();
       await section.getByRole("button", { name }).click();
       await section.getByLabel("档案代号", { exact: true }).fill("毕业甲");
