@@ -213,6 +213,10 @@ export function checkSchedule(
 
   const state = loadProfileState(db, id);
   const { bundle } = state;
+  if (bundle.calendar?.paused) {
+    block("PLAN_PAUSED",null,"计划已暂停，请先到周课表核对恢复条件。");
+    return result;
+  }
   const p = bundle.profile;
   const seg = currentSegment(p);
   const info = seg && productInfo(t.manifest, seg.product);
@@ -356,6 +360,10 @@ export function checkSchedule(
         : "筛查还有待核对的原题。请本人逐项核对并保存本次筛查。",
       { role: self, reason: has("screening_missing") ? "补题" : "重筛" },
     );
+  if (requires("gapScreen") && !requires("rescreen") && !has("screening_missing")) {
+    block("SCREENING_REQUIRED", "screening", pre.find(i => i.requirement === "gapScreen")!.message,
+      { role: meta.age === "a13" ? "本人和家长" : self, reason: "重筛" });
+  }
   if (has("FALL_FORMAL_REQUIRED"))
     block("FALL_FORMAL_REQUIRED", null, "先到医院或社区卫生服务中心做摔倒后的正式跌倒风险评估，并核对医生意见。", {
       ...stop,

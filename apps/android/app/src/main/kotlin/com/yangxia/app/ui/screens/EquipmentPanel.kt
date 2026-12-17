@@ -242,5 +242,16 @@ internal fun equipmentToggle(st: WorkoutSessionState): () -> Unit {
             dismissButton = { TextButton(onClick = { cancel() }) { Text("保持暂停") } },
         )
     }
-    return { if (needsCheck) open = true else WorkoutPlaybackBus.togglePause(ctx) }
+    val pending = st.specificPending
+    if (pending != null) {
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { WorkoutPlaybackBus.resumeChecks.cancel() }
+        DisposableEffect(st.startEventId, pending) { onDispose { WorkoutPlaybackBus.resumeChecks.cancel() } }
+    }
+    return {
+        if (needsCheck) open = true
+        else if (pending != null) WorkoutPlaybackBus.togglePause(ctx, st.startEventId) {
+            WorkoutPlaybackBus.state.value.specificPending == pending
+        }
+        else WorkoutPlaybackBus.togglePause(ctx)
+    }
 }

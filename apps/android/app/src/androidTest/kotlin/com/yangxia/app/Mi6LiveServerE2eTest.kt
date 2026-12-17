@@ -4,6 +4,10 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.day.DayAnswers
+import com.yangxia.app.day.DayEvent
+import com.yangxia.app.day.appointments
+import com.yangxia.app.day.guideEvent
 import com.yangxia.app.deeplink.DeepLinkParseResult
 import com.yangxia.app.deeplink.DeepLinkResolution
 import com.yangxia.app.deeplink.DeepLinkRouter
@@ -106,9 +110,27 @@ class Mi6LiveServerE2eTest {
             // 4. 启动真实 Android 15 mediaPlayback 前台服务跟练 + 验证推进与 M8 跟练中拦截
             // 真实联调仅用合成代管档案。告知状态由服务端样例准备，手机不代交。
             check(context.packageName != "com.yangxia.app")
-            val view = repo.requireDay(adult.profileId)
+            var view = repo.requireDay(adult.profileId)
+            var warmed = false
+            if (view.state.calendar?.managed == true) {
+                // 只在合成档案模拟独立活动和热身。两条回执都不能算正式开练。
+                assertEquals(listOf("lunch", "A", "walk"), view.state.appointments.map { it.relaxId ?: it.day })
+                val lunch = view.state.appointments.first()
+                repo.recordDay(view, DayEvent(view.date, decision = view.state.decision, recoveryAssignmentId = lunch.id))
+                repo.flushPendingSessions()
+                view = repo.requireDay(adult.profileId)
+                assertTrue(view.state.appointments.first().completed)
+                assertTrue(view.state.starts.isEmpty())
+                repo.recordDay(view, view.guideEvent(active, "warmup"))
+                repo.flushPendingSessions()
+                view = repo.requireDay(adult.profileId)
+                assertTrue(view.state.starts.isEmpty())
+                assertEquals(0, view.queued)
+                warmed = true
+            }
             var startId = ""
-            repo.startChecked(active, com.yangxia.app.day.DayAnswers(view.identity, safetyChecked = true)) { startId = it }
+            val answers = DayAnswers(view.identity, safetyChecked = true, warmup = if (warmed) ({ warmed }) else null)
+            repo.startChecked(active, answers) { startId = it }
             assertTrue(startId.isNotBlank())
             val startedAt = Instant.now().toString()
             WorkoutPlaybackBus.startWorkout(

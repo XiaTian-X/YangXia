@@ -233,6 +233,9 @@ fun SummaryScreen(
                 }
             }
 
+            if (!endedEarly && stopReason == null && symptoms.isEmpty()) {
+                Text("先按实际完成情况保存。保存后可核对练后整理，每部分只做一次。", color = YangXiaColors.Ink2)
+            }
             if (course.coaching?.manualStand != null) Text("这里只统计自动跟练部分。坐站起按实际情况复盘，已做过的不用重复。")
             val balance = course.coaching?.seniorGuide?.balance.orEmpty()
             if (balance.isNotEmpty()) {

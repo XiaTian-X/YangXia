@@ -78,6 +78,21 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
       lines.push(`**第 1 周练了 ${tw.attempt} 遍还没掌握，照规则进了后面几周：这一段保留呼吸练习、全程提示和讲解，不再做掌握评估。**${d?.refer ? `建议找${d.refer}看看。` : ""}`, "");
     }
   }
+  if (ctx.calendar) {
+    lines.push("## 本周已发布安排", "");
+    const spec = rules.readiness?.byProduct[seg.product];
+    const planned = ctx.calendar.entries.filter(e=>e.kind!=="empty" && e.date>=cur.start && e.date<=addDays(cur.start,6));
+    if(ctx.calendar.paused) lines.push("训练计划已暂停，恢复后请重新核对。");
+    else if(!planned.length) lines.push("本周尚无已发布的课，草稿不进入计划单。");
+    else for(const item of planned) {
+      const hasCourse=planned.some(e=>e.date===item.date && e.kind==="formal");
+      const choices=hasCourse?spec?.schedule?.trainingOptions:spec?.relax;
+      const label=item.kind==="formal" ? `正式训练 · ${item.day} 日${(item as {half?:boolean}).half?"（半量）":""}`
+        : choices?.find(o=>o.id===item.relaxId)?.label??"独立活动";
+      lines.push(`- ${item.date}　${item.start}–${item.end}　${label}`);
+    }
+    lines.push("", "以下为模板日说明。实际版本、轮换和临时限制以手机当天核对为准。", "");
+  }
   lines.push("## 训练", "");
   if (!p) {
     lines.push(`「${seg.product}」没有训练单（不用组数、次数）：照成品做。`, "");

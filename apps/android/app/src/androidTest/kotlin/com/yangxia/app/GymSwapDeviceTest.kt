@@ -58,7 +58,9 @@ class GymSwapDeviceTest {
             var resume by mutableStateOf(false)
             var day by mutableStateOf("B")
             var captured: Pair<CachedCourseEntity, DayAnswers>? = null
-            val actions = DayActions(DayScreen(view), repo.dayRules, { _,_ -> error("不应填写当天记录") },
+            val actions = DayActions(DayScreen(view), repo.dayRules, { _, event ->
+                check(event.guide == "warmup" && event.courseRecordId == null && event.guideCourseRecordId != null)
+            },
                 { _,_,_,_ -> error("不应触发停练") }, { c,a -> captured = c to a }, {})
             rule.setContent {
                 YangXiaTheme {
@@ -99,6 +101,10 @@ class GymSwapDeviceTest {
                     rule.onNodeWithTag("day-start").assertIsNotEnabled()
                     tap("gear-$i")
                 }
+                if (view.spec.schedule != null) {
+                    rule.onNodeWithTag("day-start").assertIsNotEnabled()
+                    tap("warmup-confirm")
+                }
                 tap("day-start")
                 val stale = rule.runOnIdle { checkNotNull(captured).second }
                 tap("gear-0")
@@ -113,6 +119,10 @@ class GymSwapDeviceTest {
                 for (i in 1..3) tap("gear-$i")
                 rule.onNodeWithTag("day-start").assertIsNotEnabled()
                 tap("gear-0")
+                if (view.spec.schedule != null) {
+                    rule.onNodeWithTag("day-start").assertIsNotEnabled()
+                    tap("warmup-confirm")
+                }
                 tap("day-start")
                 val (selected, answers) = rule.runOnIdle { checkNotNull(captured) }
                 check(selected == row && answers.equipment?.invoke() == prompts)

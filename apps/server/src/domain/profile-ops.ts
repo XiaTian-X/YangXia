@@ -1,5 +1,6 @@
 // 事务级核心业务操作（供 REST API 与阶段 3 Agent 工具共同调用，保证规则 100% 同源）：
 // 全部写入走单档案 BEGIN IMMEDIATE 锁 + 乐观锁 + engine.ts 门禁 + 脱敏审计 + 过重旧课自动作废。
+import { planState, recheckFormal, requireRunning } from "../db/calendar.ts";
 import { retireIntakeReceipts } from "./prepare-store.ts";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -66,7 +67,7 @@ import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
-import { repeatBlocked, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
+import { historicalPauseGap, repeatBlocked, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
@@ -269,7 +270,7 @@ function expiredSheets(bundle: Bundle, t: TemplatesSnapshot, now: Date) {
   const plans = bundle.docs.filter(d => d.kind === "plan" && !d.archived && !d.legacyReadonly && sheetMark(d.text));
   if (!plans.length) return [];
   const ctx = buildAssessContext(bundle, t, { now });
-  const paused = !doctorNeed(ctx).ok || missingScreening(t.manifest, bundle.profile).length > 0 || bundle.dayConflict;
+  const paused = bundle.calendar?.paused || !doctorNeed(ctx).ok || missingScreening(t.manifest, bundle.profile).length > 0 || bundle.dayConflict;
   return plans.filter(d => paused || checkSheet(ctx, d.name, d.text).length > 0);
 }
 
@@ -307,12 +308,12 @@ function diffTopKeys(before: Obj, after: Obj): string[] {
  */
 export function invalidateCourseDayInTx(db: DatabaseSync, profileId: string, rowId: string, reason: string, nowIso: string): string[] {
   const row = db
-    .prepare("SELECT id, status, segment, week, day, half, parts FROM courses WHERE id = ? AND profile_id = ?")
-    .get(rowId, profileId) as { id: string; status: string; segment: number; week: number; day: string; half: number; parts: number } | undefined;
+    .prepare("SELECT id, status, segment, week, day, half, parts, assignment_id, batch_id FROM courses WHERE id = ? AND profile_id = ?")
+    .get(rowId, profileId) as CourseDbRow | undefined;
   if (!row) return [];
   const ids = row.status === "active"
-    ? (db.prepare("SELECT id FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'")
-        .all(profileId, row.segment, row.week, row.day, row.half) as { id: string }[]).map((r) => r.id)
+    ? (db.prepare("SELECT id FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND assignment_id=? AND status = 'active'")
+        .all(profileId, row.segment, row.week, row.day, row.half, row.assignment_id) as { id: string }[]).map((r) => r.id)
     : [];
   const upd = db.prepare("UPDATE courses SET status = 'invalidated', invalidated_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'");
   for (const cid of ids) upd.run(reason, nowIso, cid);
@@ -362,7 +363,17 @@ export function invalidateAffectedCoursesInTx(
   const missing = missingScreening(templates.manifest, state.bundle.profile).length > 0;
   const product = String(currentSegment(state.bundle.profile)?.product ?? "");
   const ready = readinessFor(templates, product);
+  const conflicts=recheckFormal(db,state,templates);
   for (const row of state.activeCourseRows) {
+    if(row.assignment_id) {
+      const conflict=conflicts.get(row.assignment_id);
+      if(conflict) invalid.push({name:row.id,courseId:row.course_id,reason:conflict});
+      const slot=db.prepare("SELECT status,week_start,template_hash,product,batch_id FROM calendar_entries WHERE profile_id=? AND id=?")
+        .get(profileId,row.assignment_id);
+      if(slot?.status!=="published" || slot.week_start!==currentWeekStart(b.profile) || slot.template_hash!==templates.templateHash ||
+          slot.product!==product || slot.batch_id!==row.batch_id || b.calendar?.paused)
+        invalid.push({name:row.id,courseId:row.course_id,reason:"周历的处方周、模板或批次已变化，请重新核对日期"});
+    }
     if (missing || !ready || !row.batch_id || !JSON.parse(row.checks_json).some((c: { kind: string }) => c.kind === "readiness")) {
       invalid.push({ name: row.id, courseId: row.course_id, reason: missing ? "筛查有新问题，请补齐后重发" : "请配套更新模板，重新发布带练前自查的课程" });
     }
@@ -680,6 +691,26 @@ export function updateProfileOp(
     if (!isValidTimeZone(nextTz)) {
       throw new AppError(422, "INVALID_TIMEZONE", `非法 IANA 时区：${nextTz}`);
     }
+    // 收紧条件后可能有几项同时超限。网页一次只能改一项，允许逐项减量，
+    // 本次改的项目必须合规，其他项只能保留原有问题。出课仍查全部限制。
+    const priorLog = before.progressLog ?? [];
+    const appended = Array.isArray(candidate.progressLog) ? candidate.progressLog.slice(priorLog.length) : [];
+    const reducing = !input.replaceProfile && input.memberUserId === undefined && nextTz === meta.timezone &&
+      Object.keys(patch ?? {}).every(k => k === "progress" || k === "progressLog") &&
+      appended.length > 0 && appended.every((e: Obj) => e?.rule === "减量") &&
+      sameJson(priorLog, candidate.progressLog.slice(0, priorLog.length));
+    const heldChange = ["progress", "progressLog", "segments", "addOnLog"].some(k => !sameJson(before[k], candidate[k])) &&
+      planState(db, profileId).paused;
+    // 暂停中仅纠正收紧条件后原有的超限项，不能改动历史值、推进周次或顺带调整其他动作。
+    const priorErrors = () => onlyErrors(auditProfileForMutation(loadProfileState(db, profileId).bundle, templates, now));
+    const heldIssues = heldChange && reducing ? priorErrors() : [];
+    if (heldChange) {
+      const validReduction = reducing && templates.plans && templates.rules &&
+        appended.every((e: Obj) => Object.keys(e).every(k => ["date","move","field","to","rule"].includes(k)) &&
+          heldIssues.some(i => i.code === "PROGRESS_RANGE" && i.path.endsWith(`progress.${e.move}.${e.field}`))) &&
+        sameJson(candidate.progress, progressOn(candidate, templates.plans, templates.rules, "9999-12-31", now, nextTz));
+      if (!validReduction) requireRunning(db, profileId);
+    }
     candidate.timezone = nextTz;
     if (nextTz !== meta.timezone && readEvents(db, profileId).some(e =>
       e.date >= [dateInZone(now, meta.timezone), dateInZone(now, nextTz)].sort()[0])) {
@@ -741,20 +772,12 @@ export function updateProfileOp(
     const auditIssues = auditProfileForMutation(state.bundle, templates, now);
     const preparing = !input.replaceProfile && !input.memberUserId && nextTz===meta.timezone &&
       Object.keys(patch??{}).every(k=>["screening","conditions","choices","wake","bedtime","body","bodyStopDate","household"].includes(k));
-    // 收紧条件后可能有几项同时超限。网页一次只能改一项，允许逐项减量，
-    // 本次改的项目必须合规，其他项只能保留原有问题。出课仍查全部限制。
-    const priorLog = before.progressLog ?? [];
-    const appended = Array.isArray(candidate.progressLog) ? candidate.progressLog.slice(priorLog.length) : [];
-    const reducing = !input.replaceProfile && input.memberUserId === undefined && nextTz === meta.timezone &&
-      Object.keys(patch ?? {}).every(k => k === "progress" || k === "progressLog") &&
-      appended.length > 0 && appended.every((e: Obj) => e?.rule === "减量") &&
-      sameJson(priorLog, candidate.progressLog.slice(0, priorLog.length));
     // 停止采集不应被此前尚未解决的冲突卡住。只接受原有错误，仍保留告警与停课。
     const stopOnly = preparing && before.body === "记" && ["不记", "停记"].includes(candidate.body) &&
       Object.entries(patch ?? {}).every(([k, v]) => k === "body" || k === "bodyStopDate" || sameJson(before[k], v));
-    const priorIssues = stopOnly ? onlyErrors(auditProfileForMutation(loadProfileState(db, profileId).bundle, templates, now)) : [];
+    const priorIssues = stopOnly ? priorErrors() : heldIssues;
     const errs = onlyErrors(auditIssues).filter(i => {
-      if (stopOnly && priorIssues.some(old => old.path === i.path && old.message === i.message)) return false;
+      if ((stopOnly || (heldChange && i.code !== "PROGRESS_RANGE")) && priorIssues.some(old => old.path === i.path && old.message === i.message)) return false;
       if (needsFollowup(i)) return !preparing && !reducing;
       if (i.code !== "PROGRESS_RANGE") return true;
       if (preparing) return false;
@@ -764,6 +787,16 @@ export function updateProfileOp(
       throw new AppError(422, "PROFILE_VALIDATION_FAILED", "档案更新未通过规则校验", { issues: auditIssues });
     }
 
+    // 旧端补传也会把原有超限写入冲突。逐项消去本次确实修好的超限，保留其余待核事项。
+    let conflict = (stopOnly || heldChange) && meta.has_conflict ? meta.conflict_json : null;
+    if (heldChange && conflict) {
+      const prior = JSON.parse(conflict);
+      if (prior.kind === "late_session_conflict" && Array.isArray(prior.issues) && prior.issues.length) {
+        const remaining = prior.issues.filter((old: Obj) => !heldIssues.some(i => i.code === "PROGRESS_RANGE" &&
+          i.path === old.path && i.message === old.message && appended.some((e: Obj) => i.path.endsWith(`progress.${e.move}.${e.field}`))));
+        conflict = remaining.length ? JSON.stringify({ ...prior, issues: remaining }) : null;
+      }
+    }
     const nowIso = now.toISOString();
     const nextVersion = meta.version + 1;
     db.prepare(
@@ -771,7 +804,7 @@ export function updateProfileOp(
        SET code = ?, timezone = ?, profile_json = ?, version = ?, has_conflict = ?, conflict_json = ?, updated_at = ?
        WHERE id = ?`,
     ).run(String(candidate.code), nextTz, JSON.stringify(candidate), nextVersion,
-      stopOnly ? meta.has_conflict : 0, stopOnly ? meta.conflict_json : null, nowIso, profileId);
+      conflict ? 1 : 0, conflict, nowIso, profileId);
 
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);
     const changedFields = diffTopKeys(before, candidate);
@@ -1059,6 +1092,10 @@ export function submitReviewOp(
       assertHandoverReview(db,templates,meta);
       if (input.next || input.nextSegmentEntry || input.profilePatch) throw new AppError(409,"ADULT_CHANGE_REQUIRED","只保存旧段复盘，再从换版入口开成人版");
     }
+    // 暂停期间仍可按既有预览和确认流程撤回未开练的错误安排。不得夹带推周或修改档案。
+    if (input.next || input.nextSegmentEntry || Object.keys(input.profilePatch ?? {}).length ||
+        (input.repeatInstead && meta.adult_pending))
+      requireRunning(db, profileId);
     const safePatch: Obj = input.profilePatch ? { ...input.profilePatch } : {};
     if ("segments" in safePatch || (meta.has_conflict && "progressLog" in safePatch))
       throw new AppError(422, "REVIEW_HISTORY", "请通过周复盘选择下一周，实际进度单独核对");
@@ -1094,7 +1131,8 @@ export function submitReviewOp(
     keepWeekHistory(beforeProfile, candidateProfile);
     if (input.repeatInstead) {
       const reason = repeatBlocked(current, index);
-      if (reason || !existing || !advanceBlockedBy(input.reviewJson))
+      const facts = historicalPauseGap(current,index);
+      if (reason || !existing || !(advanceBlockedBy(input.reviewJson) || facts?.restricted || facts?.trained))
         throw new AppError(422, "REVIEW_REPEAT_UNAVAILABLE", reason || "只对因不适不能推周的既有安排办理重练");
       // 保留后续已经生效的减量、退回保持等限制。只改未练的错误周次。
       candidateProfile.segments = [...beforeSegs.slice(0, -1), { ...last, week: segMatch.week }];
@@ -1336,6 +1374,7 @@ export function generatePlanSheetOp(
   return withProfileLock(db, profileId, expectedVersion, (meta) => {
     assertConsent(db, templates, meta, "出课");
     const state = loadProfileState(db, profileId);
+    requireRunning(db,profileId);
     const res = generateProfileSheet(state.bundle, templates, { now });
     const errs = onlyErrors(res.issues);
     if (errs.length || !res.text || !res.file) {
@@ -1509,6 +1548,17 @@ export function publishCourseOp(
   now = new Date(),
 ) {
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+    requireRunning(db,profileId);
+    if (planState(db,profileId).managed)
+      throw new AppError(409,"CALENDAR_REQUIRED","已启用按日期排课，请在周课表选择日期和时段。");
+    return publishInTx(db,templates,actor,meta,input,now);
+  });
+}
+
+// 仅由已持有该档案写锁的发布入口调用。整周共用一次版本更新。
+export function publishInTx(db: DatabaseSync,templates:TemplatesSnapshot,actor:AuthActor,meta:ProfileRowMeta,
+  input:PublishCourseInput,now:Date,assignmentId="") {
+    const profileId = meta.id;
     // 网页预检仅供提示。按档案时区在正式写入锁内再核对日期，旧日确认不能带到新一天。
     if (input.date !== undefined && input.date !== dateInZone(now,meta.timezone))
       throw new AppError(409, "DAY_CHANGED", "档案所在地已换日。请重新读取排课，再核对今天的发布条件。");
@@ -1566,8 +1616,8 @@ export function publishCourseOp(
     db.prepare(
       `UPDATE courses
        SET status = 'superseded', updated_at = ?
-       WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND status = 'active'`,
-    ).run(nowIso, profileId, segN, input.week, input.day, halfInt);
+       WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND assignment_id=? AND status = 'active'`,
+    ).run(nowIso, profileId, segN, input.week, input.day, halfInt, assignmentId);
 
     const publishedLog = state.bundle.profile.progressLog ?? [];
     const progressHash = sha256Hex(JSON.stringify(publishedLog));
@@ -1577,12 +1627,12 @@ export function publishCourseOp(
       const part = i + 1;
       const recordId = newId();
       const snapshotHash = sha256Hex(JSON.stringify(env));
-      const legacyPath = `课程/第${segN}段-第${input.week}周-${input.day}日${halfTag}${version ? "-" + version : ""}${parts > 1 ? `-第${part}部分` : ""}.json`;
+      const legacyPath = `课程/${assignmentId ? assignmentId + "-" : ""}第${segN}段-第${input.week}周-${input.day}日${halfTag}${version ? "-" + version : ""}${parts > 1 ? `-第${part}部分` : ""}.json`;
       db.prepare(
         `INSERT INTO courses
           (id, profile_id, course_id, segment, week, day, half, part, parts, status, legacy_path, course_json, follow_json, notes_json, checks_json,
-           template_version, template_hash, motion_hashes_json, snapshot_hash, progress_count, progress_hash, created_at, updated_at, batch_id, variant)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           template_version, template_hash, motion_hashes_json, snapshot_hash, progress_count, progress_hash, created_at, updated_at, batch_id, variant, assignment_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         recordId,
         profileId,
@@ -1609,6 +1659,7 @@ export function publishCourseOp(
         nowIso,
         batchId,
         version,
+        assignmentId,
       );
       return { id: recordId, snapshotHash };
     });
@@ -1625,7 +1676,7 @@ export function publishCourseOp(
     const { id: recordId, snapshotHash } = rows[0];
 
     const nextVersion = meta.version + 1;
-    db.prepare("UPDATE profiles SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, nowIso, profileId);
+    if (!assignmentId) db.prepare("UPDATE profiles SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, nowIso, profileId);
 
     writeAuditLog(db, {
       actorUserId: actor.userId,
@@ -1647,7 +1698,6 @@ export function publishCourseOp(
       parts: rows.map((r, i) => ({ id: r.id, snapshotHash: r.snapshotHash, envelope: envelopes[i] })),
       warnings: onlyWarnings(exp.issues),
     };
-  });
 }
 
 export function invalidateCourseOp(
@@ -1661,8 +1711,8 @@ export function invalidateCourseOp(
 ) {
   return withProfileLock(db, profileId, expectedVersion, (meta) => {
     const row = db
-      .prepare("SELECT id, status, segment, week, day, half, parts FROM courses WHERE id = ? AND profile_id = ?")
-      .get(courseRecordId, profileId) as { id: string; status: string; segment: number; week: number; day: string; half: number; parts: number } | undefined;
+      .prepare("SELECT id, status, segment, week, day, half, parts, assignment_id, batch_id FROM courses WHERE id = ? AND profile_id = ?")
+      .get(courseRecordId, profileId) as CourseDbRow | undefined;
     if (!row) throw new AppError(404, "COURSE_NOT_FOUND", "找不到对应课程");
 
     const nowIso = now.toISOString();
@@ -2058,7 +2108,7 @@ export function submitMobileSessionOp(
     if (!courseRecord) {
       courseRecord = db
         .prepare(
-          "SELECT * FROM courses WHERE profile_id = ? AND course_id = ? ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
+          "SELECT * FROM courses WHERE profile_id = ? AND course_id = ? AND assignment_id='' ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
         )
         .get(profileId, courseId) as CourseDbRow | undefined;
     }
@@ -2068,9 +2118,9 @@ export function submitMobileSessionOp(
       if (courseRecord.status !== "active") staleCourse = 1;
       const activeSame = db
         .prepare(
-          "SELECT snapshot_hash FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND part = ? AND variant = ? AND status = 'active'",
+          "SELECT snapshot_hash FROM courses WHERE profile_id = ? AND segment = ? AND week = ? AND day = ? AND half = ? AND part = ? AND variant = ? AND assignment_id=? AND status = 'active'",
         )
-        .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0, courseRecord.part, courseRecord.variant) as
+        .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0, courseRecord.part, courseRecord.variant, courseRecord.assignment_id) as
         | { snapshot_hash: string }
         | undefined;
       if (input.courseSnapshotHash) {
@@ -2087,6 +2137,10 @@ export function submitMobileSessionOp(
     let sessionId: string;
     let legacyPath: string;
     const localDay = dateInZone(new Date(startedAt), state.bundle.timeZone);
+    if (courseRecord?.assignment_id) {
+      const item=db.prepare("SELECT local_day, status FROM calendar_entries WHERE profile_id=? AND id=?").get(profileId,courseRecord.assignment_id);
+      if (!input.startEventId || item?.local_day!==localDay || item?.status!=="published") staleCourse=1;
+    } else if (planState(db,profileId).managed && !courseRecord) staleCourse=1;
     const starts = readEvents(db, profileId).filter(isStart);
     const start = starts.find(e => e.id === input.startEventId);
     let complete = false;
@@ -2289,7 +2343,31 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
       const r = exportCourse({ plans: templates.plans, rules: templates.rules, manifest: templates.manifest, profile: p, week: seg.week, day, half: choice?.half, picks: choice?.picks, ...dayContext(ctx, seg.week, day) });
       if (!r.course) continue;
       const parts = r.parts ?? null;
+      const spec = readinessFor(templates,seg.product);
+      const sequence = (map: import("@yangxia/course-core").ReadinessSpec["warmups"]) => {
+        const guide = map?.[day] ?? map?.all;
+        return guide ? [guide.source,...guide.steps.map(s=>s.name),...guide.notes] : ["本日无完整分步依据，请按成品原文核对"];
+      };
+      const schedule = spec?.schedule;
+      const half = !!choice?.half;
+      const balanceMinutes = half ? 0 : schedule?.balanceMinutes ?? 0;
+      const skipCardioWarmup = half && !!schedule?.manualBefore[day] && spec?.age !== "a13";
+      const warmup = skipCardioWarmup
+        ? ["本次半量跳过有氧。没有独立的整套热身依据，请按成品原文核对，不沿用有氧热身。"]
+        : sequence(spec?.warmups);
+      // 半量的跳跃、平衡和有氧只认实际训练单，不能再接入整量版手动提示。
+      if (schedule?.manualBefore[day] && !half) warmup.push(schedule.manualBefore[day]);
+      if (half && spec?.age === "a13" && schedule?.manualBefore[day])
+        warmup.push("请按本次训练单的实际跳跃或替换安排核对，拆课只在第一部分执行。");
+      const stretch = skipCardioWarmup
+        ? ["本次半量跳过有氧，请按实际动作核对成品的整理原文。"]
+        : sequence(spec?.stretches);
+      if (!half && schedule?.manualAfter[day]) stretch.unshift(schedule.manualAfter[day]);
       out[day] = {
+        // 每部分各有热身和整理，长者平衡只在最后一部分预留一次。
+        budgetMinutes: (parts ?? [r.course]).reduce((total, c) => total + minutesOf(c)
+          + (skipCardioWarmup ? 0 : schedule?.warmupMinutes ?? 0) + (skipCardioWarmup ? 0 : schedule?.cooldownMinutes ?? 0), balanceMinutes),
+        balanceMinutes, warmup, stretch,
         variants: availableCourseVariants(state.bundle, templates, { week: seg.week, day, half: choice?.half, picks: choice?.picks, now })
           .map(id => readinessFor(templates, String(seg.product))?.variants.find(v => v.id === id)?.label ?? id),
         minutes: minutesOf(r.course),

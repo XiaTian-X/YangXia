@@ -88,7 +88,23 @@ export interface VariantRule {
   reps?: number;
   breathing?: string;
 }
+export interface GuideSequence {
+  source: string;
+  notes: string[];
+  steps: { name:string; text:string; breathing?:string; perSide?:boolean; seconds?:number }[];
+}
 export interface ReadinessSpec {
+  schedule?: {
+    trainingOptions: ReadinessSpec["relax"];
+    exclusiveGroups: string[][];
+    balanceMinutes?: number;
+    warmupMinutes?:number; morningMinutes?:number; winterMinutes?:number; cooldownMinutes?:number;
+    recoveries: string[]; source: string; standard: number[]; reduced: number[];
+    adjacent: string[][]; fixed: boolean; manualBefore: Record<string,string>; manualAfter: Record<string,string>;
+    specific?: string; guideVariants: string[];
+  };
+  warmups?: Record<string,GuideSequence>;
+  stretches?: Record<string,GuideSequence>;
   companionQuestion?: string;
   bars?: { move: string; kind: "low" | "high"; checks: string[]; source: string }[];
   age: string;
@@ -123,6 +139,9 @@ export interface ActivityEvent extends EventBase {
 export interface ReadinessEvent extends EventBase {
   schema: typeof DAY_FORMAT;
   decision: DayDecision;
+  recoveryAssignmentId?: string;
+  guide?: "warmup" | "stretch";
+  guideCourseRecordId?: string;
   relax?: RelaxKind[];
   relaxIds?: string[];
   allowedRelax?: string[];
@@ -211,6 +230,17 @@ export function validateDayEvent(raw: unknown): Issue[] {
     if (!Number.isInteger(r.minutes) || r.minutes < 1 || r.minutes > 1440) err("minutes", "请按当天实际分钟数填写正整数");
   } else {
     keys.push("priorDate", "priorId", "allowedRelax", "relaxIds", "decision", "medical", "allowedVariants", "relax", "recovery", "fall", "pending", "checkedIds", "recoveredIds");
+    if (r.guide !== undefined || r.guideCourseRecordId !== undefined || r.recoveryAssignmentId !== undefined) {
+      keys.push("guide","guideCourseRecordId","recoveryAssignmentId");
+      if (r.courseRecordId !== undefined || r.priorId !== undefined || r.relaxIds || r.relax ||
+          r.checkedIds || r.recoveredIds || r.pending || r.medical || r.recovery || r.fall ||
+          (r.recoveryAssignmentId !== undefined
+            ? !id(r.recoveryAssignmentId) || r.guide !== undefined || r.guideCourseRecordId !== undefined ||
+              !["照常","按非训练日过"].includes(r.decision)
+            : !id(r.guideCourseRecordId) || !["warmup","stretch"].includes(r.guide) ||
+              !["照常","精简版","最低可行"].includes(r.decision)))
+        err("guide", "请单独记录已做的环节或独立恢复课，停止信号另行记录");
+    }
     if (!DAY_DECISIONS.includes(r.decision)) err("decision", "当天结论不认识");
     if (r.relax !== undefined && (!list(r.relax, k => RELAX_KINDS.includes(k)) || (r.relax.length && r.decision !== "按非训练日过"))) err("relax", "只选按非训练日过时实际做了哪些");
     if (r.allowedRelax !== undefined && !list(r.allowedRelax, relaxId)) err("allowedRelax", "允许放松的项目编号不对");
@@ -324,7 +354,7 @@ export function foldDay(date: string, events: DayEvent[], base?: DayState | null
     if (e.schema === ACTIVITY_FORMAT) continue;
     result.decision = stricter(result.decision, e.decision);
     // 旧限制没有留下具体项目，不能借重新答题放宽。仅记完成的事实不改变已有范围。
-    const scope = e.allowedRelax ?? (e.decision !== "照常" && !e.courseRecordId && !e.relaxIds?.length ? [] : undefined);
+    const scope = e.allowedRelax ?? (e.decision !== "照常" && !e.courseRecordId && !e.guide && !e.recoveryAssignmentId && !e.relaxIds?.length ? [] : undefined);
     if (scope) result.allowedRelax = result.allowedRelax ? result.allowedRelax.filter(x => scope.includes(x)) : [...scope].sort();
     const allowed = e.courseRecordId ? [e.variant!] : e.allowedVariants;
     if (allowed) result.allowedVariants = result.allowedVariants ? result.allowedVariants.filter(v => allowed.includes(v)) : [...allowed];
@@ -357,6 +387,15 @@ export function dayEventBlock(state: DayState, event: DayEvent): string | null {
   if (event.schema === DAY_FORMAT && event.relaxIds?.length && (state.decision !== "按非训练日过" ||
     state.conflict || state.medicalIds.length || state.pendingIds.length || state.fallIds.length || state.recoveries.length ||
     event.relaxIds.some(id => !state.allowedRelax?.includes(id)))) return "今天不能再做这项放松";
+  if (event.schema === DAY_FORMAT && (event.recoveryAssignmentId || event.guide)) {
+    if (state.conflict || state.medicalIds.length || state.pendingIds.length || state.fallIds.length ||
+        hasSymptoms(state.symptoms) || state.decision==="今天不练" || state.decision==="生病停练")
+      return "当天限制未解除，请先核对";
+    if (event.recoveryAssignmentId && (state.recoveries.length || state.starts.some(s=>!state.closedStartIds.includes(s.id))))
+      return "先核对恢复条件或结束正在进行的正式课";
+    if (state.blocked && !(event.recoveryAssignmentId && state.decision==="按非训练日过" && event.decision===state.decision))
+      return "今天不能继续这项活动";
+  }
   if (event.schema === DAY_FORMAT && !event.courseRecordId) return null; // 始终可以追加限制
   if (event.schema === ACTIVITY_FORMAT && ["散步", "太极和广场舞"].includes(event.category)) return null;
   if (state.conflict) return "有重复开练待复核";

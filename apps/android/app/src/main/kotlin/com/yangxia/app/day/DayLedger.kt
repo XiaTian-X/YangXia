@@ -77,7 +77,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString(), r.dayState, true, canRebase)
+        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString(), r.dayState, r.activeCourses.map { it.id }, true, canRebase)
         return saved && rollback
     }
 
@@ -92,21 +92,25 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        return save(id, owner, r.profileVersion, r.serverNow, old.timezone, old.spec, r.dayState, false)
+        return save(id, owner, r.profileVersion, r.serverNow, old.timezone, old.spec, r.dayState, r.activeCourseRecordIds.orEmpty(), false)
     }
 
-    private suspend fun save(id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject, fresh: Boolean, authoritative: Boolean = false): Boolean {
+    private suspend fun save(id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject, ids: List<String>, fresh: Boolean, authoritative: Boolean = false): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         val next = runCatching {
             val time = Instant.parse(now)
             val date = time.atZone(ZoneId.of(zone)).toLocalDate().toString()
             require(raw.keys.containsAll(listOf("medicalIds","fallIds","closedStartIds","completedStartIds")))
             val incoming = dayJson.decodeFromJsonElement<DayState>(raw)
+            incoming.calendar?.checkSupported()
             // 补传回执能立即收紧。延长离线期限前，须完整刷新课程、限制和对应规则。
             val previous = old?.state?.takeIf { !fresh && it.isNotEmpty() }?.let { dayJson.decodeFromString<DayState>(it) }
-            val state = if (previous == null) incoming else incoming.copy(recheckOn =
-                if (previous.recheckOn == null || incoming.recheckOn == null) null
-                else minOf(previous.recheckOn, incoming.recheckOn))
+            val state = incoming.copy(
+                calendar = incoming.calendar?.withReceipt(previous?.calendar, ids, fresh),
+                recheckOn = if (previous == null) incoming.recheckOn
+                    else if (previous.recheckOn == null || incoming.recheckOn == null) null
+                    else minOf(previous.recheckOn, incoming.recheckOn),
+            )
             require(state.date == date && state.decision in decisions)
             require(!state.conflict || state.conflictIds.isNotEmpty())
             dayJson.decodeFromString<Readiness>(spec).checkSupported()
@@ -152,9 +156,13 @@ data class DayAnswers(
     // 仅这次界面有效。切换场地、退出页面或取消任一条件后，等待中的开练也失效。
     val equipment: (() -> List<String>)? = null,
     val supervision: (() -> String?)? = null,
+    val warmup: (() -> Boolean)? = null,
 )
 
 internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
+    check(if (view.state.calendar?.managed == true) warmup?.invoke() == true else warmup?.invoke() != false) {
+        "请重新核对本次热身，完成后再开始正式训练"
+    }
     check(view.spec.age == env.course.age) { "年龄段已变化，请刷新" }
     if (view.spec.age == "a65") {
         val mode = supervision?.invoke()
@@ -175,6 +183,7 @@ internal suspend fun DayRules.openEvent(
     view: DayView, course: CachedCourseEntity, env: DeliveryEnvelopeDto, a: DayAnswers,
 ): DayEvent {
     check(view.identity == a.identity && view.profileId == course.profileId && a.safetyChecked) { "请重新核对当天情况" }
+    check(view.permitsCourse(course) && view.state.training?.completed != true) { "这节课不在今天的有效安排内，请刷新" }
     a.checkSite(env, view)
     val gear = env.checks.filter { it.kind == "gear" }.map { it.ask }
     if (course.variant == "low-bar") {
@@ -216,7 +225,7 @@ internal fun DayEvent.retryStart(candidate: DayEvent, closed: List<String>): Day
 
 internal fun DayView.canPlay(course: CachedCourseEntity, startId: String): Boolean {
     val s = state.starts.firstOrNull { it.id == startId } ?: return false
-    return state.active(startId, course.courseRecordId) && s.batchId == course.batchId && s.variant == course.variant &&
+    return permitsCourse(course) && state.active(startId, course.courseRecordId) && s.batchId == course.batchId && s.variant == course.variant &&
         s.half == course.half && s.part == course.part && s.parts == course.parts
 }
 

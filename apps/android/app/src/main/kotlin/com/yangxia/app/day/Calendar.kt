@@ -1,0 +1,202 @@
+package com.yangxia.app.day
+
+import com.yangxia.app.storage.CachedCourseEntity
+import java.time.LocalDate
+import java.time.LocalTime
+import kotlinx.serialization.Serializable
+
+/** 分开保存有日期的排期与原来按当天本人回答给出的放松选项。 */
+@Serializable
+data class CalendarRules(
+    val source: String,
+    val recoveries: List<String>,
+    val onTrainingDays: List<String> = emptyList(),
+    val trainingOptions: List<Relax> = emptyList(),
+    val exclusiveGroups: List<List<String>> = emptyList(),
+    val guideVariants: List<String> = emptyList(),
+    val manualBefore: Map<String, String> = emptyMap(),
+    val manualAfter: Map<String, String> = emptyMap(),
+    val specific: String? = null,
+    val specificMoves: List<String> = emptyList(),
+)
+
+@Serializable
+data class Assignment(
+    val id: String, val date: String, val kind: String,
+    val day: String? = null, val batchId: String? = null, val relaxId: String? = null,
+    val completed: Boolean = false,
+    val start: String = "", val end: String = "",
+)
+
+@Serializable
+data class PlanCalendar(
+    val managed: Boolean,
+    val paused: Boolean,
+    val assignments: List<Assignment>,
+    val pauseDate: String? = null,
+    val pauseId: String? = null,
+    val resumedPauseIds: List<String> = emptyList(),
+    val templateHash: String = "",
+    val stretched: List<String> = emptyList(),
+    // 本地核对用。只由已核验的回执或今日详情写入，不接受周历内同名字段。
+    val expectedRows: List<String> = emptyList(),
+    val awaitingWeek: Boolean = false,
+) {
+    internal fun missingRows(active: List<CachedCourseEntity>): Boolean {
+        if (paused) return false
+        val ids = active.filter { it.status == "active" }.mapTo(mutableSetOf()) { it.courseRecordId }
+        if (!ids.containsAll(expectedRows)) return true
+        // 兼容之前没有保存清单的周历。判断原课，不能拿同批替代或不完整的拆课充数。
+        return assignments.any { slot ->
+            if (slot.kind != "formal") return@any false
+            val rows = active.filter { it.status == "active" && it.variant.isEmpty() && it.batchId == slot.batchId && it.day == slot.day }
+            rows.isEmpty() || rows.any { it.parts != rows.size } || rows.map { it.part }.sorted() != (1..rows.size).toList()
+        }
+    }
+
+    internal fun withReceipt(previous: PlanCalendar?, ids: List<String>, fresh: Boolean): PlanCalendar {
+        val needWeek = !fresh && !paused && (previous == null || previous.awaitingWeek ||
+            previous.templateHash != templateHash ||
+            assignments.any { slot -> previous.assignments.none { it.id == slot.id } } &&
+            assignments.none { slot -> slot.kind == "formal" && previous.assignments.any { it.id == slot.id } })
+        return copy(expectedRows = ids, awaitingWeek = needWeek)
+    }
+
+    internal fun checkSupported() {
+        require(!paused || !pauseId.isNullOrBlank())
+        require(managed || assignments.isEmpty())
+        require(assignments.distinctBy { it.id }.size == assignments.size)
+        require(assignments.distinctBy { it.date to it.relaxId }.size == assignments.size)
+        val batches = assignments.mapNotNull { it.batchId }
+        require(batches.distinct() == batches)
+        for (slots in assignments.groupBy { it.date }.values) {
+            require(slots.sortedBy { it.start }.zipWithNext().all { (a, b) -> a.end <= b.start })
+        }
+        for (a in assignments) {
+            require(a.start.length == 5 && a.end.length == 5 && a.start < a.end && LocalTime.parse(a.start).toString() == a.start && LocalTime.parse(a.end).toString() == a.end)
+            require(a.id.isNotBlank() && LocalDate.parse(a.date).toString() == a.date)
+            require(when (a.kind) {
+                "formal" -> !a.batchId.isNullOrBlank() && !a.day.isNullOrBlank() && a.relaxId == null
+                "recovery" -> !a.relaxId.isNullOrBlank() && a.batchId == null && a.day == null
+                else -> false
+            })
+        }
+    }
+
+    fun on(date: String) = assignments.filter { it.date == date }.sortedBy { it.start }
+
+    /** 本机已确认完成时立即关闭入口，迟到回执和断网重启均不能重复记录。 */
+    internal fun withPending(pending: List<DayEvent>): PlanCalendar {
+        val done = pending.mapNotNull { it.date to (it.recoveryAssignmentId ?: return@mapNotNull null) }.toSet()
+        return copy(
+            assignments = assignments.map {
+                if (it.kind == "recovery" && (it.date to it.id) in done) it.copy(completed = true) else it
+            },
+            stretched = (stretched + pending.filter { it.guide == "stretch" }.mapNotNull { it.guideCourseRecordId }).distinct(),
+        )
+    }
+}
+
+internal val DayState.appointments get() = calendar?.on(date).orEmpty()
+internal val DayState.training get() = appointments.singleOrNull { it.kind == "formal" }
+internal val DayState.paused get() = calendar?.paused == true
+internal fun DayState.allowsBatch(batchId: String, day: String? = null): Boolean {
+    if (paused) return false
+    if (calendar?.managed != true) return true
+    val a = training ?: return false
+    return a.kind == "formal" && batchId.isNotBlank() && a.batchId == batchId && (day == null || day == a.day)
+}
+
+internal fun DayView.permitsCourse(c: CachedCourseEntity) = c.status == "active" && c.profileId == profileId &&
+    state.allowsBatch(c.batchId, c.day)
+
+/** 同名的活动在有正式训练和没有正式训练的日子可有不同做法和时长。 */
+internal fun DayView.scheduledOption(a: Assignment): Relax? {
+    val rules = spec.schedule ?: return null
+    val sameDay = state.calendar?.on(a.date).orEmpty()
+    if (rules.exclusiveGroups.any { group -> sameDay.count { it.relaxId in group } > 1 }) return null
+    // 只重核今天未完成的活动。保留过往事实和之后日期原有日型。
+    val restToday = a.date == date && !a.completed && state.decision == "按非训练日过"
+    val formal = !restToday && sameDay.any { it.kind == "formal" }
+    if (formal && a.relaxId !in rules.onTrainingDays || !formal && a.relaxId !in rules.recoveries) return null
+    return (if (formal) rules.trainingOptions else spec.relax).singleOrNull { it.id == a.relaxId }
+}
+
+private fun DayView.permittedRecovery(a: Assignment): Relax? {
+    val starts = state.starts
+    if (starts.isNotEmpty() && (starts.any { it.id !in state.completedStartIds || !state.allowsBatch(it.batchId) } ||
+        starts.size != starts.first().parts)) return null
+    if (state.calendar?.managed != true || a.kind != "recovery" || a.completed ||
+        state.cannotRelax || spec.age == "a65") return null
+    if (state.allowedRelax?.contains(a.relaxId) == false) return null
+    when (state.decision) {
+        "照常" -> if (state.blocked) return null
+        "按非训练日过" -> if (state.allowedRelax == null || starts.isNotEmpty()) return null
+        else -> return null
+    }
+    return scheduledOption(a)
+}
+
+private fun Assignment.fits(item: Relax, week: Int): Boolean {
+    val seconds = item.duration(week) ?: return true
+    return LocalTime.parse(end).toSecondOfDay() - LocalTime.parse(start).toSecondOfDay() >= seconds
+}
+
+internal fun DayView.recoveryLesson(id: String): Relax? {
+    val slot = state.appointments.singleOrNull { it.id == id } ?: return null
+    return permittedRecovery(slot)?.takeIf { slot.fits(it, spec.week ?: 1) }
+}
+
+/** 晚归等条件可能改变同名活动的用时。时段过短时不得截短动作或确认原排课。 */
+internal fun DayView.needsMoreTime(slot: Assignment): Boolean =
+    permittedRecovery(slot)?.let { !slot.fits(it, spec.week ?: 1) } == true
+
+internal fun DayView.permitsTemporary(id: String): Boolean {
+    if (state.decision != "按非训练日过" || !permitsRelax(id)) return false
+    val slot = state.appointments.singleOrNull { it.relaxId == id } ?: return true
+    return needsMoreTime(slot)
+}
+
+/** 计时器可属于独立课或个人临时放松。换课和撤课后不得退回普通计时器继续。 */
+internal fun DayView.permitsTimer(id: String, assignmentId: String?, seconds: Int? = null): Boolean {
+    if (assignmentId != null) {
+        val item = recoveryLesson(assignmentId) ?: return false
+        return item.id == id && (seconds == null || item.duration(spec.week ?: 1) == seconds)
+    }
+    if (state.calendar?.managed != true) return permitsRelax(id)
+    val item = spec.relax.singleOrNull { it.id == id } ?: return false
+    return permitsTemporary(id) && (seconds == null || item.duration(spec.week ?: 1) == seconds)
+}
+
+internal fun DayView.verifyPhase(event: DayEvent, rows: List<CachedCourseEntity>) {
+    val slot = event.recoveryAssignmentId
+    if (slot != null) {
+        check(recoveryLesson(slot) != null && state.decision == event.decision) {
+            "今天的恢复安排或限制已变化，请重新核对"
+        }
+        return
+    }
+    val row = rows.singleOrNull { it.courseRecordId == event.guideCourseRecordId && permitsCourse(it) }
+    check(row != null && !state.cannotStart && state.pendingIds.isEmpty() &&
+        decisionOf(row.variant) == event.decision && state.allowedVariants?.contains(row.variant) != false) {
+        "当前没有适用的跟练环节，请重新核对"
+    }
+    checkEnvelope(row, rows, spec)
+    if (event.guide == "stretch") {
+        check(completedPart(rows) == row && state.calendar?.stretched?.contains(row.courseRecordId) != true) {
+            "练习记录或整理状态已变化，请刷新"
+        }
+    } else {
+        check(event.guide == "warmup" && (state.recoveries.isEmpty() || row.half) &&
+            row.part == state.completedStartIds.size + 1 && state.starts.all {
+                it.batchId == row.batchId && it.variant == row.variant && it.half == row.half &&
+                    (it.id in state.completedStartIds || it.courseRecordId == row.courseRecordId && it.id !in state.closedStartIds)
+            }) { "本次热身已失效，请回到今天页重新核对" }
+    }
+}
+
+internal fun DayView.guideEvent(row: CachedCourseEntity, phase: String): DayEvent {
+    val decision = decisionOf(row.variant)
+    return DayEvent(date, decision = decision, guide = phase, guideCourseRecordId = row.courseRecordId,
+        allowedVariants = if (decision == "照常") null else state.allowedVariants ?: listOf(row.variant))
+}

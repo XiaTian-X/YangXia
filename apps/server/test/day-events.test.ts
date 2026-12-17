@@ -10,9 +10,9 @@ const activity = { schema: ACTIVITY_FORMAT, id: "activity", date, category: "游
 let server: TestServerHandle;
 afterEach(() => server?.cleanup());
 
-async function fixture(bw = false) {
+async function fixture(bw = false, calendar = false) {
   const s = server = await createTestServer({ now: new Date(date + "T06:00:00Z") });
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", ...(calendar ? {"X-YangXia-Calendar":"1"}:{}) };
   const init = await s.req("/api/setup/init", {
     method: "POST", headers, body: JSON.stringify({
       username: "admin", password: "AdminPassword123", setupCode: TEST_SETUP_CODE,
@@ -67,7 +67,8 @@ function restorePreTrainingFixture(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("当天状态按档案合并，记录与练习分开", () => {
-  it("两个动作同时超过新上限时，先保存限制，再分两次减量，全部合规前不能出课", async () => {
+  it.each([[false,false], [true,false], [true,true]])(
+    "两个动作同时超过新上限时，先保存限制，再分两次减量，全部合规前不能出课（暂停 %s，旧端补传 %s）", async (paused, late) => {
     const f = await fixture(true);
     // 只在本例的内存训练单里缩短旧范围，直接从高于新上限的合法下限建档。
     const plans = f.s.ctx.templates.current().plans!;
@@ -83,15 +84,66 @@ describe("当天状态按档案合并，记录与练习分开", () => {
       const progressLog = Object.entries(values).map(([move, to]) => ({ date, move, field: "reps", rule: "建档", to }));
       const version = async () => (await f.request(f.path)).version;
       await f.request(f.path, { expectedVersion: await version(), patch: { progress, progressLog } }, 200, "PATCH");
+      const schedule = () => f.request(f.path + "/schedule");
+      const change = async (action: string, status=200) => f.request(f.path + "/calendar", {
+        action, expectedVersion: await version(), date, templateHash: f.s.ctx.templates.current().templateHash,
+      }, status);
+      const oldLesson = late ? await f.publish() : null;
+      if (late) {
+        const current = await schedule();
+        await f.request(f.path + "/calendar", {
+          action:"pause", date, expectedVersion:current.version, templateHash:current.templateHash, confirmReplace:true,
+        });
+      } else if (paused) await change("pause");
       await f.request(f.path, { expectedVersion: await version(), patch: { conditions: {} } }, 200, "PATCH");
+      if (oldLesson) {
+        // 减量前先收到旧设备补传，已有的超限会进入冲突提示。修妥后也要能核对恢复。
+        const session = buildSession(oldLesson.envelope.course,{
+          startedAt:new Date(date+"T00:00Z"), endedAt:new Date(date+"T00:30Z"), feeling:"正好", symptoms, setsDone:{0:1},
+        });
+        await f.request("/api/mobile/sessions",{profileId:f.id,idempotencyKey:"old-course",session},201);
+        expect((await schedule()).hasConflict).toBe(true);
+      }
       const reduce = async (move: string, to: number, status = 200) => f.request(f.path + "/progress-log", {
         expectedVersion: await version(), entries: [{ date, move, field: "reps", rule: "减量", to }],
       }, status);
       await reduce("plank", 20, 422);
+      const form = async () => (await f.request(f.path + "/progress/form")).form;
+      if (paused) {
+        expect((await form()).rules.map((r:any) => r.rule)).toEqual(["减量"]);
+        expect((await form()).moves.map((m:any) => m.move).sort()).toEqual(["plank", "wall-sit"]);
+        await f.request(f.path + "/progress-log", {
+          expectedVersion: await version(), entries: [{ date, move: "plank", field: "reps", rule: "加次数", to: 32 }],
+        }, 409);
+      }
       await reduce("plank", 30);
-      await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 422);
+      await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, paused ? 409 : 422);
+      if (paused) {
+        expect((await form()).moves.map((m:any) => m.move)).toEqual(["wall-sit"]);
+        await change("resume", 409);
+        await reduce("plank", 29, 409);
+        const {profile} = await f.request(f.path);
+        await f.request(f.path, { expectedVersion:await version(), patch:{
+          progress:{...profile.progress,"wall-sit":{reps:30}},
+          progressLog:[...profile.progressLog,{date,move:"wall-sit",field:"reps",rule:"减量",to:30}],conditions:{高血压:false},
+        } },409,"PATCH");
+      }
       await reduce("wall-sit", 30);
-      await f.publish();
+      if (!paused) await f.publish();
+      else {
+        expect((await form()).moves).toEqual([]);
+        const verified = await schedule();
+        expect(verified.hasConflict).toBe(false);
+        expect(verified.calendar.paused).toBe(true);
+        expect((await f.request(f.path)).profile.progressLog).toHaveLength(4);
+        if (late) {
+          expect(verified.calendar.resumeIssues).toEqual(["今天仍有开练限制，请按当天要求处理后再核对。"]);
+          await change("resume", 409);  // 旧课已练不能解除当天限制。
+        } else {
+          expect(verified.calendar.resumeIssues).toEqual([]);
+          await change("resume");
+        }
+      }
     } finally { plans.products[f.profile.product] = original; }
   });
 
@@ -569,4 +621,173 @@ it.each([false, true])("核对摔倒报告时先保留真实发生日期，再�
   const { preview } = await f.request(path + "/reviews", { ...revision, preview: true });
   await f.request(path + "/reviews", { ...revision, confirmation: preview.confirmation }, 201);
   expect((await f.request(path)).hasConflict).toBe(false);
+});
+
+describe("当地时间线和分次发布",()=>{
+  const formal=(d:string,day:string)=>({date:d,kind:"formal",day,start:"15:00",end:"17:00"});
+  const lunch={date,kind:"recovery",relaxId:"lunch",start:"12:30",end:"12:45"};
+  const walk={date,kind:"recovery",relaxId:"walk",start:"20:00",end:"20:15"};
+  const event={schema:DAY_FORMAT,date,symptoms,decision:"照常"};
+  function calendar(f:Awaited<ReturnType<typeof fixture>>,id=f.id) {
+    const path="/api/profiles/"+id;
+    const read=()=>f.request(path+"/schedule");
+    const edit=async(action:string,entries?:object[],status=200,extra:object={})=>{
+      const current=await read();
+      return f.request(path+"/calendar",{date:current.date,expectedVersion:current.version,templateHash:current.templateHash,action,entries,...extra},status);
+    };
+    return {read,edit};
+  }
+
+  it("同日三项按时间排，分别记录，热身不占正式开练，旧端与不同日期不能启动",async()=>{
+    const f=await fixture(true,true);
+    const {read,edit}=calendar(f);
+    const a=formal(date,"A"), b=formal("2026-11-03","B");
+    await edit("save",[a,walk,lunch,b]);
+    expect((await f.get()).activeCourses).toEqual([]);
+    await edit("publish",[a,walk,lunch,b]);
+    const today=await f.get();
+    const assignments=today.dayState.calendar.assignments;
+    expect(assignments.map((e:any)=>e.relaxId??e.day)).toEqual(["lunch","A","walk","B"]);
+    const rows=today.activeCourses;
+    const first=rows.find((r:any)=>r.batchId===assignments[1].batchId&&!r.variant&&r.part===1);
+    const later=rows.find((r:any)=>r.batchId===assignments[3].batchId&&!r.variant&&r.part===1);
+    await f.post(f.start(later,"too-soon"),409);
+    const legacy=await f.s.req("/api/mobile/today?profileId="+f.id,{cookie:f.cookie});
+    expect(legacy.status).toBe(426);
+    await f.request(f.path+"/courses/publish",{day:"A",week:1},409);
+    await f.request(f.path+"/plan-sheet",{},201);
+    expect(f.db.prepare("SELECT content_md FROM documents WHERE profile_id=? AND doc_type='plan'").get(f.id)?.content_md).toContain("12:30–12:45");
+    await f.post({...event,id:"lunch",recoveryAssignmentId:assignments[0].id});
+    await f.post({...event,id:"duplicate-lunch",recoveryAssignmentId:assignments[0].id},409);
+    await f.post({...event,id:"guide",guide:"warmup",guideCourseRecordId:first.id});
+    expect((await f.get()).dayState.starts).toHaveLength(0);
+    expect((await read()).calendar).toMatchObject({completed:0,recoveryCompleted:1});
+    await f.post(f.start(first));
+    await f.post({...event,id:"early-stretch",guide:"stretch",guideCourseRecordId:first.id},409);
+    await f.save(first,"one");
+    await f.post({...event,id:"stretch",guide:"stretch",guideCourseRecordId:first.id});
+    await f.post({...event,id:"walk",recoveryAssignmentId:assignments[2].id});
+    expect((await read()).calendar).toMatchObject({completed:1,recoveryCompleted:2});
+    await edit("publish",[{date,kind:"empty"}],422,{confirmReplace:true});
+  });
+
+  it("拒绝重叠、过短、二选一重复、错误挪日和跨版本写入，整批原子发布",async()=>{
+    const f=await fixture(true,true);
+    const {read,edit}=calendar(f);
+    const a=formal(date,"A");
+    const old=await read();
+    for(const bad of [[lunch,{...a,start:"12:40"}],[walk],[a,walk,{...walk,relaxId:"mindful",start:"20:15",end:"20:30"}],
+      [a,formal("2026-11-03","D")],[a,formal("2026-11-05","A")],[a,formal("2026-11-09","B")]]) await edit("publish",bad,422);
+    expect((await read()).version).toBe(old.version);
+    await edit("publish",[a,lunch,walk]);
+    await edit("save",[lunch],409,{expectedVersion:old.version});
+    await edit("publish",[lunch],409);
+    await edit("publish",[lunch],200,{confirmReplace:true});
+    expect((await f.get()).activeCourses).toHaveLength(0);
+    await edit("publish",[{date,kind:"empty"}],200,{confirmReplace:true});
+    expect((await read()).calendar.published).toEqual([]);
+  });
+
+  it("周六18点可以预排下一周，未放行不能部分发布，换日不覆盖旧草稿",async()=>{
+    const f=await fixture(true,true);
+    const {read,edit}=calendar(f);
+    const entry={...lunch,date:"2026-11-09"};
+    f.s.setNow(new Date("2026-11-07T09:59:59Z"));
+    expect((await read()).calendar.millisecondsUntilRefresh).toBe(1000);
+    await edit("save",[entry],422);
+    f.s.setNow(new Date("2026-11-07T10:00:00Z"));
+    await edit("save",[entry]);
+    await edit("publish",[{...lunch,date:"2026-11-07"},entry],422);
+    expect((await read()).calendar.published).toEqual([]);
+    f.s.setNow(new Date("2026-11-08T16:00:00Z"));
+    await edit("save",[entry],409,{date:"2026-11-08"});
+    expect((await read()).calendar.drafts).toEqual([entry]);
+  });
+
+  it("完成午间活动再暂停，恢复不重开晚间活动",async()=>{
+    const f=await fixture(true,true);
+    const {edit}=calendar(f);
+    await edit("publish",[lunch,{...walk,end:"20:25"}]);
+    const [first]=(await f.get()).dayState.calendar.assignments;
+    await f.post({...event,id:"lunch",recoveryAssignmentId:first.id});
+    await edit("pause",undefined,200,{confirmReplace:true});
+    await edit("resume");
+    const state=(await f.get()).dayState.calendar;
+    expect(state.assignments).toMatchObject([{id:first.id,completed:true}]);
+  });
+
+  it("旧设备迟到的实际练习占用处方周，只撤冲突的未开始日",async()=>{
+    const f=await fixture(true,true);
+    const {edit,read}=calendar(f);
+    const later="2026-11-03",other="2026-11-06";
+    await edit("publish",[formal(later,"A"),formal(other,"C")]);
+    const active=(await f.get()).activeCourses.find((r:any)=>r.day==="A"&&!r.variant&&r.part===1);
+    const session=buildSession(active.envelope.course,{
+      startedAt:new Date(date+"T03:00:00Z"),endedAt:new Date(date+"T03:30:00Z"),
+      feeling:"正好", symptoms,setsDone:{0:1}
+    });
+    await f.request("/api/mobile/sessions",{profileId:f.id,idempotencyKey:"old-phone-A",session},201);
+    const schedule=await read();
+    expect(schedule.calendar.published.map((e:any)=>e.date)).toEqual([other]);
+    expect(schedule.calendar.staleDates).toContain(later);
+    expect(schedule.calendar.completed).toBe(1);
+  });
+
+  it("补传只认原活动编号和目标日期，不能跨日认领",async()=>{
+    const f=await fixture(true,true);
+    const {edit,read}=calendar(f);
+    const tomorrow="2026-11-03";
+    await edit("publish",[{...lunch,date:tomorrow}]);
+    const row=(await read()).calendar.published[0];
+    await f.post({...event,id:"another-day",recoveryAssignmentId:row.id},201,true);
+    const week=(await read()).calendar;
+    expect(week.recoveryCompleted).toBe(0);
+    expect(week.locked).toEqual([]);
+    expect(week.published[0].completed).toBe(false);
+    await edit("save",[{...formal(date,"A"),picks:{unknown:"incorrect"}}],422);
+  });
+
+  it.each([["20:15",409],["20:20",201]])("晚归改为非训练日后，散步按实际版本核对预留至 %s",async(end,status)=>{
+    const f=await fixture(true,true);
+    const {edit,read}=calendar(f);
+    await edit("publish",[formal(date,"A"),{...walk,end},lunch]);
+    const row=(await read()).calendar.published.find((x:any)=>x.relaxId==="walk");
+    const decision="按非训练日过";
+    await f.post({...event,id:"late",decision,allowedRelax:["walk","stretch"]});
+    const record={...event,id:"walk",decision,recoveryAssignmentId:row.id};
+    await f.post(record,status);
+    if(status===409) await f.post(record,201,true);
+    expect((await read()).calendar.recoveryCompleted).toBe(status===201?1:0);
+  });
+
+  it("半量 D 不额外安排有氧或套用有氧配套的热身",async()=>{
+    const f=await fixture(true,true);
+    const result=await f.request(f.path+"/schedule/preview",{day:"D",half:true});
+    const preview=result.preview;
+    expect(preview.warmup.join(" ")).not.toContain("先做有氧");
+    expect(preview.warmup.join(" ")).toContain("半量");
+    expect(preview.stretch).toHaveLength(1);
+    expect(preview.stretch[0]).toContain("实际动作");
+  });
+
+  it("长者三次 A 的批次彼此独立，撤回一天不动其余两天",async()=>{
+    const {f,id}=await seniorReviewFixture();
+    const {read,edit}=calendar(f,id);
+    const original = await read();
+    expect(original.calendar.notes.join()).toContain("上午");
+    const first = original.dayPreview.A;
+    const half = (await f.request("/api/profiles/"+id+"/schedule/preview",{day:"A",half:true})).preview;
+    expect(first.balanceMinutes).toBe(8);
+    expect(first.budgetMinutes).toBe((first.parts??[first]).reduce((sum:number,p:any)=>sum+p.minutes+11,8));
+    expect(half.balanceMinutes).toBe(0);
+    expect(half.stretch.join(" ")).not.toContain("做平衡");
+    const days=[date,"2026-11-04","2026-11-06"];
+    await edit("publish",days.map(d=>formal(d,"A")),200,{confirmedNoFall:true});
+    const before=(await read()).calendar.published;
+    expect(new Set(before.map((e:any)=>e.batchId)).size).toBe(3);
+    await edit("publish",[{date:days[1],kind:"empty"}],200,{confirmReplace:true});
+    const after=await read();
+    expect(after.calendar.published).toEqual([before[0],before[2]]);
+    expect(new Set(after.activeCourses.map((r:any)=>r.batchId))).toEqual(new Set([before[0].batchId,before[2].batchId]));
+  });
 });

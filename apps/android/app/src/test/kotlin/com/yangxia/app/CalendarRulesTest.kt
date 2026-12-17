@@ -1,0 +1,333 @@
+package com.yangxia.app
+
+import com.yangxia.app.day.*
+import com.yangxia.app.player.*
+import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.storage.DayCache
+import com.yangxia.app.storage.PendingDay
+import com.yangxia.app.ui.screens.WarmupConfirmation
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.*
+import org.junit.Test
+
+class CalendarRulesTest {
+    private val today = "2026-12-19"
+    private val tomorrow = "2026-12-20"
+    private val course = Assignment("today", today, "formal", "A", "batch", start = "07:15", end = "08:10")
+    private val next = course.copy(id = "tomorrow", date = tomorrow, batchId = "future")
+    private val lunch = Assignment("noon", today, "recovery", relaxId = "lunch", start = "12:15", end = "12:30")
+    private val dinner = Assignment("evening", today, "recovery", relaxId = "walk", start = "18:00", end = "18:20")
+    private val calendar = PlanCalendar(true, false, listOf(dinner, next, course, lunch))
+    private val state = DayState(today, "照常", Symptoms(), false, emptyList(), emptyList(), emptyList(),
+        recheckOn = "2026-12-22", calendar = calendar)
+    private val questions = listOf("pain", "calf", "dizzy", "chest", "ill").map {
+        Question(it, "样例", "今天不练", "停")
+    }
+    private val guide = StretchSequence("原文", emptyList(), listOf(
+        StretchStep("手动", "自行掌握"), StretchStep("定时", "每侧", perSide = true, seconds = 5)
+    ))
+    private val schedule = CalendarRules("样例", listOf("lunch", "walk", "stretch"),
+        listOf("lunch", "walk"), listOf(Relax("lunch", "午餐后", "样例", 900), Relax("walk", "晚餐后", "样例", 900)),
+        listOf(listOf("mindful", "walk")), listOf("", "short", "pe"), mapOf("D" to "有氧", "A" to "跳跃"),
+        mapOf("A" to "平衡"), "第一项", listOf("squat", "split-squat"))
+    private val spec = Readiness("a18", "bw", questions, emptyList(),
+        listOf(Relax("lunch", "午餐后", "样例", 900), Relax("walk", "晚餐后", "样例", 1200), Relax("stretch", "拉伸", "样例")),
+        version = 1, stretches = mapOf("A" to guide), warmups = mapOf("A" to guide), schedule = schedule)
+    private val cache = DayCache("p", "owner", "Asia/Shanghai", 0, 0, 4,
+        dayJson.encodeToString(spec), dayJson.encodeToString(state), null)
+    private val day = DayView(cache, spec, state, 0)
+    private val start = Start("opened", "record", "batch", "", false, 1, 1)
+    private val env = DeliveryEnvelopeDto(course = CourseDto(id = "lesson", source = CourseSourceDto(day = "A")),
+        checks = listOf(PreSessionCheckDto(kind = "readiness")))
+    private val row = CachedCourseEntity("record","p","lesson","样例",1,1,"A",false,"hash",dayJson.encodeToString(env),
+        null,"active",null,"t",batchId = "batch")
+    private fun exercise(body: suspend DayRules.() -> Unit) = runBlocking {
+        QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { DayRules(it).body() }
+    }
+    private fun pending(e: DayEvent) = PendingDay(e.id, "p", "owner", e.wire().toString(), 0, true)
+
+    @Test fun allBundledProductsUseTheirOwnStepsAndIndependentOptions() {
+        val products = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
+            .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject
+        assertEquals(16, products.size)
+        for ((name, raw) in products) {
+            val rules = dayJson.decodeFromJsonElement(Readiness.serializer(),raw).copy(version = 1)
+            rules.checkSupported()
+            val policy = checkNotNull(rules.schedule) { name }
+            assertTrue(name, policy.source.isNotBlank())
+            assertEquals(name, policy.onTrainingDays.toSet(), policy.trainingOptions.map { it.id }.toSet())
+            assertTrue(name, policy.recoveries.all { id -> rules.relax.count { it.id == id } == 1 })
+            assertTrue(name, rules.warmups.isNotEmpty())
+            for (sequence in rules.warmups.values + rules.stretches.values) {
+                assertTrue(name, sequence.ordered().isNotEmpty())
+                assertTrue(name, sequence.durationHint().isNotBlank())
+            }
+            val sample = day.copy(spec = rules)
+            if (rules.age in listOf("a18","a40")) {
+                assertEquals(name, 900, sample.recoveryLesson(lunch.id)?.seconds)
+                assertEquals(name, 900, sample.recoveryLesson(dinner.id)?.seconds)
+                assertNull(name, sample.scheduledOption(dinner.copy(relaxId = "stretch")))
+            } else {
+                assertNull(name, sample.recoveryLesson(lunch.id))
+                assertNull(name, sample.recoveryLesson(dinner.id))
+            }
+        }
+    }
+
+    @Test fun sortedSameDayTimelineWithDistinctMealsAndOneFormal() {
+        calendar.checkSupported()
+        assertEquals(listOf(course, lunch, dinner), state.appointments)
+        val more = calendar.copy(assignments = calendar.assignments + lunch.copy(id = "duplicate", start = "14:00", end = "14:15"))
+        assertThrows(IllegalArgumentException::class.java) { more.checkSupported() }
+        for (bad in listOf(course.copy(start = "09:00"), dinner.copy(end = "00:30"), lunch.copy(start = "07:25"),
+            course.copy(batchId = "future"), next.copy(date = today), next.copy(batchId = null))) {
+            assertTrue(runCatching { calendar.copy(assignments = calendar.assignments.filter { it.id != bad.id } + bad).checkSupported() }.isFailure)
+        }
+        calendar.copy(assignments = listOf(course, lunch.copy(start = course.end))).checkSupported()
+        assertFalse(day.copy(state = state.copy(calendar = calendar.copy(assignments = emptyList()))).permitsCourse(row))
+        assertTrue(day.copy(state = state.copy(calendar = null)).permitsCourse(row))
+    }
+
+    @Test fun onlyTodaysExactBatchCanStartOrResume() = exercise {
+        val answers = DayAnswers(day.identity, safetyChecked = true, warmup = { true })
+        openEvent(day, row, env, answers)
+        assertTrue(runCatching { openEvent(day, row, env, answers.copy(warmup = null)) }.isFailure)
+        for (other in listOf(row.copy(batchId = "future"), row.copy(profileId = "other"), row.copy(status = "invalidated"),
+            row.copy(day = "B"), row.copy(batchId = "reissued"))) {
+            assertTrue(runCatching { openEvent(day, other, env, answers) }.isFailure)
+        }
+        val begun = state.copy(starts = listOf(start))
+        assertTrue(day.copy(state = begun).canPlay(row, start.id))
+        for (invalid in listOf(begun.copy(calendar = calendar.copy(paused = true, pauseId = "stop")),
+            begun.copy(calendar = calendar.copy(assignments = listOf(course.copy(batchId = "new")))),
+            begun.copy(date = tomorrow), begun.copy(conflict = true))) {
+            assertFalse(day.copy(state = invalid).canPlay(row, start.id))
+        }
+        val later = view(cache, tomorrow, emptyList(), emptyList())
+        assertFalse(later.permitsCourse(row))
+        assertTrue(later.permitsCourse(row.copy(batchId = "future")))
+    }
+
+    @Test fun offlineWarmupAndRecoveryNeverProduceAStart() = exercise {
+        val warmup = day.guideEvent(row, "warmup")
+        val recovery = DayEvent(today, decision = "照常", recoveryAssignmentId = lunch.id)
+        for (e in listOf(warmup, recovery)) {
+            check(state,e)
+            day.verifyPhase(e,listOf(row))
+            assertTrue(e.wire().keys.none { it in setOf("relax", "relaxIds", "courseRecordId", "batchId", "part", "parts") })
+        }
+        val now = view(cache, today,listOf(pending(warmup),pending(recovery)), emptyList())
+        assertTrue(now.state.starts.isEmpty())
+        assertTrue(now.state.done.isEmpty())
+        assertNull(now.recoveryLesson(lunch.id))
+        assertTrue(runCatching { now.verifyPhase(recovery,listOf(row)) }.isFailure)
+        assertNotNull(now.recoveryLesson(dinner.id))
+        assertTrue(now.permitsCourse(row))
+        val stopped = view(cache, today, listOf(pending(warmup), pending(recovery),
+            pending(DayEvent(today, Symptoms(chest = true), decision = "今天不练"))), emptyList())
+        assertTrue(stopped.state.cannotStart)
+        assertNull(stopped.recoveryLesson(dinner.id))
+        assertTrue(stopped.state.medicalIds.isNotEmpty())
+    }
+
+    @Test fun scheduledRecoveryUsesDailyRulesAndDistinctTrainingDose() {
+        assertEquals(900, day.recoveryLesson(dinner.id)?.seconds)
+        assertTrue(day.permitsTimer("walk", dinner.id, 900))
+        assertFalse(day.permitsTimer("walk", lunch.id, 900))
+        assertFalse(day.permitsTimer("walk", dinner.id, 1200))
+        assertFalse(day.permitsTimer("walk", null))
+        val rest = day.copy(state = state.copy(calendar = calendar.copy(assignments = listOf(dinner))))
+        assertEquals(1200, rest.recoveryLesson(dinner.id)?.seconds)
+        val restricted = state.copy(decision = "按非训练日过", blocked = true, allowedRelax = listOf("walk"))
+        assertEquals(1200, day.copy(state = restricted).recoveryLesson(dinner.id)?.seconds)
+        assertNull(day.copy(state = restricted).recoveryLesson(lunch.id))
+        val both = calendar.copy(assignments = calendar.assignments +
+            dinner.copy(id = "other",relaxId = "mindful", start = "19:00", end = "19:15"))
+        for (invalid in listOf(state.copy(calendar = both), state.copy(calendar = calendar.copy(paused = true)),
+            state.copy(pendingIds = listOf("x")), state.copy(blocked = true), state.copy(decision = "精简版"),
+            state.copy(starts = listOf(start)), state.copy(starts = listOf(start.copy(parts = 2)), completedStartIds = listOf(start.id)),
+            state.copy(medicalIds = listOf("x")), state.copy(conflict = true), restricted.copy(allowedRelax = null),
+            state.copy(recoveries = listOf(Recovery("x", today, "adult"))))) {
+            assertNull(day.copy(state = invalid).recoveryLesson(dinner.id))
+        }
+        val after = day.copy(state = state.copy(starts = listOf(start), completedStartIds = listOf(start.id)))
+        assertNotNull(after.recoveryLesson(dinner.id))
+        assertNull(day.copy(spec = spec.copy(schedule = null)).recoveryLesson(dinner.id))
+    }
+
+    @Test fun lateReturnRechecksActualDurationAndKeepsTemporaryOptionsWithoutDoubleCounting() = exercise {
+        val product = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
+            .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject.getValue("18-39岁-纯徒手版")
+        // 与 DayLedger.today 一样保留完整题目规则给核心，不把只用于显示的 Kotlin 类型转写为原文。
+        val raw = JsonObject(product.jsonObject + mapOf("version" to JsonPrimitive(1), "week" to JsonPrimitive(1))).toString()
+        val decision = decide(raw, setOf("late"), "A")
+        assertEquals("按非训练日过", decision.decision)
+        assertEquals(setOf("walk","stretch"), decision.relax.toSet())
+        val answered = DayEvent(today, decision = decision.decision, allowedRelax = decision.relax)
+        val scheduled = cache.copy(spec = raw)
+        val before = view(scheduled, today, emptyList(), emptyList())
+        assertTrue(before.permitsTimer("walk", dinner.id, 900))
+        val after = view(scheduled, today, listOf(pending(answered)), emptyList())
+        assertEquals(1200, after.recoveryLesson(dinner.id)?.seconds)
+        assertFalse(after.permitsTimer("walk", dinner.id, 900))
+        assertTrue(after.permitsTimer("walk", dinner.id, 1200))
+        assertFalse(after.permitsTemporary("walk"))
+        assertTrue(after.permitsTemporary("stretch"))
+        assertNull(after.recoveryLesson(lunch.id))
+        assertFalse(after.permitsTemporary("mindful"))
+        val done = DayEvent(today, decision = decision.decision, recoveryAssignmentId = dinner.id)
+        after.verifyPhase(done, emptyList())
+        val short = dinner.copy(end = "18:15")
+        val later = dinner.copy(date = tomorrow, id = "later")
+        val shortened = calendar.copy(assignments = listOf(course, short, next, later))
+        val narrow = scheduled.copy(state = dayJson.encodeToString(state.copy(calendar = shortened)))
+        val fallback = view(narrow, today, listOf(pending(answered)), emptyList())
+        assertEquals(900, fallback.scheduledOption(later)?.seconds)
+        assertTrue(fallback.needsMoreTime(short))
+        assertNull(fallback.recoveryLesson(short.id))
+        assertFalse(fallback.permitsTimer("walk", short.id, 900))
+        assertFalse(fallback.permitsTimer("walk", short.id, 1200))
+        assertFalse(fallback.permitsTimer("walk", null, 900))
+        assertTrue(fallback.permitsTimer("walk", null, 1200))
+        assertTrue(fallback.permitsTemporary("stretch"))
+        assertTrue(runCatching { fallback.verifyPhase(done, emptyList()) }.isFailure)
+        val completed = view(narrow, today, listOf(pending(done.copy(decision = "照常")),pending(answered)), emptyList())
+        assertFalse(completed.permitsTemporary("walk"))
+        val stopped = view(narrow, today, listOf(pending(answered),
+            pending(DayEvent(today,Symptoms(dizzy = true),decision = "今天不练"))), emptyList())
+        assertFalse(stopped.permitsTemporary("walk"))
+        assertFalse(stopped.permitsTemporary("stretch"))
+    }
+
+    @Test fun pauseNeedsProofAcrossRestoresAndAnOldTicketCannotAutoResume() {
+        val stopped = state.copy(calendar = calendar.copy(paused = true, pauseId = "stop"))
+        assertFalse(coversAfterRestore(state, stopped))
+        assertFalse(coversAfterRestore(state.copy(calendar = null), state))
+        assertFalse(coversAfterRestore(state.copy(date = tomorrow), stopped))
+        val back = state.copy(calendar = calendar.copy(assignments = emptyList(), resumedPauseIds = listOf("stop")))
+        assertTrue(coversAfterRestore(back, stopped))
+        assertFalse(day.copy(state = back).permitsCourse(row))
+    }
+
+    @Test fun exactVariantPerPartOnlyAndManualInstructionsOnce() {
+        val first = row.copy(parts = 2)
+        val second = first.copy(part = 2)
+        assertEquals("跳跃", spec.preparation(first, emptyList()).manualBefore)
+        assertNull(spec.preparation(first.copy(variant = "pe"), emptyList()).manualBefore)
+        assertNull(spec.preparation(second, emptyList()).manualBefore)
+        assertNull(spec.manualAfter(first))
+        assertEquals("平衡", spec.manualAfter(second))
+        assertEquals(mapOf(1 to "第一项"), spec.specificPrompts(row, listOf("push", "squat")))
+        val gym = spec.copy(venue = "gym")
+        assertEquals(mapOf(0 to "第一项"), gym.specificPrompts(first, listOf("squat", "split-squat")))
+        assertEquals(emptyMap<Int,String>(), gym.specificPrompts(second, listOf("squat")))
+        for (item in listOf(row.copy(variant = "minimum-push"), row.copy(variant = "low-bar"),
+            row.copy(day = "B+C"), second.copy(day = "D"), row.copy(day = "D", variant = "short"))) {
+            assertFalse(spec.guided(item))
+            assertNull(spec.preparation(item, listOf("squat")).sequence)
+        }
+        assertEquals("计时 10 秒 · 手动 1 项", guide.durationHint())
+    }
+
+    @Test fun receiptMustFetchMissingRowsAndCurrentWeekAfterReissue() {
+        val initial = calendar.copy(assignments = listOf(course, lunch))
+        val next = initial.copy(assignments = listOf(course.copy(id = "new", batchId = "new-batch"), dinner))
+        val ack = next.withReceipt(initial, listOf("base", "alternative"), fresh = false)
+        assertTrue(ack.awaitingWeek)
+        assertTrue(state.copy(calendar = ack).cannotStart)
+        assertTrue(ack.missingRows(listOf(row)))
+        val base = row.copy(courseRecordId = "base", batchId = "new-batch")
+        val alternative = base.copy(courseRecordId = "alternative", variant = "short")
+        assertTrue(ack.missingRows(listOf(base)))
+        assertTrue(ack.missingRows(listOf(base, alternative.copy(status = "invalidated"))))
+        assertFalse(ack.missingRows(listOf(base, alternative)))
+        val fresh = next.withReceipt(ack, listOf("base"), fresh = true)
+        assertFalse(fresh.awaitingWeek)
+        assertFalse(fresh.missingRows(listOf(base)))
+        assertTrue(fresh.missingRows(listOf(base.copy(parts = 2))))
+        assertFalse(fresh.copy(assignments = emptyList(), paused = true).missingRows(emptyList()))
+        assertFalse(initial.copy(assignments = listOf(course, lunch.copy(completed = true)))
+            .withReceipt(initial, listOf("row"), fresh = false).awaitingWeek)
+    }
+
+    @Test fun halfCourseNeverReintroducesFullDoseManualSegments() {
+        val products = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
+            .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject
+        for ((name, raw) in products) {
+            val rules = dayJson.decodeFromJsonElement(Readiness.serializer(), raw)
+            val half = row.copy(half = true)
+            when {
+                rules.venue == "gym" -> for (letter in "ABCD") assertNull(name, rules.manualAfter(half.copy(day = letter.toString())))
+                rules.age == "a65" -> {
+                    assertNull(name, rules.manualAfter(half))
+                    assertNotNull(name, rules.manualAfter(row))
+                }
+                rules.age == "a13" -> assertNull(name, rules.preparation(half, emptyList()).manualBefore)
+                else -> {
+                    val d = half.copy(day = "D")
+                    assertNull(name, rules.preparation(d, emptyList()).manualBefore)
+                    assertNull(name, rules.preparation(d, emptyList()).sequence)
+                }
+            }
+        }
+    }
+
+    @Test fun manualDoseComesOnlyFromThisPublishedPart() {
+        val teen = spec.copy(age = "a13")
+        val jump = listOf("跳跃组" to "本次 1 组。第 1 周只练落地定住")
+        val alternate = listOf("快速高抬膝踏步" to "本次 2 组，每组 20 秒")
+        val half = row.copy(half = true)
+        for (items in listOf(jump, alternate)) {
+            val (name, dose) = items.single()
+            val text = teen.preparation(half, emptyList(), items).manualBefore!!
+            assertTrue(name in text && dose in text)
+            assertNull(teen.preparation(row.copy(variant = "pe"), emptyList(), items).manualBefore)
+            assertNull(teen.preparation(half.copy(part = 2, parts = 2), emptyList(), items).manualBefore)
+        }
+        val gym = spec.copy(venue = "gym")
+        val aerobic = listOf("坡度快走或椭圆机" to "本部分播放结束后 · 按本周核定安排做有氧")
+        for (variant in listOf("swap-flat", "swap-cable")) {
+            val swap = row.copy(day = if (variant == "swap-flat") "B" else "C", variant = variant)
+            assertFalse(gym.guided(swap))
+            assertNull(gym.manualAfter(swap))
+            assertTrue(gym.manualAfter(swap, aerobic)!!.contains(aerobic.first().second))
+            assertNull(gym.manualAfter(swap.copy(parts = 2), aerobic))
+        }
+        assertNull(gym.manualAfter(half, aerobic))
+    }
+
+    @Test fun completedStretchDoesNotMarkAnotherPartOrOpenAgainOffline() = exercise {
+        val begun = state.copy(starts = listOf(start))
+        val completed = begun.copy(completedStartIds = listOf(start.id), closedStartIds = listOf(start.id))
+        val after = day.copy(state = completed)
+        val event = after.guideEvent(row,"stretch")
+        check(completed,event)
+        after.verifyPhase(event, listOf(row))
+        assertTrue(runCatching { day.copy(state = begun).verifyPhase(event, listOf(row)) }.isFailure)
+        assertEquals(guide, after.afterPractice(listOf(row)))
+        val later = view(cache.copy(state = dayJson.encodeToString(completed)),today,listOf(pending(event)),emptyList())
+        assertNull(later.afterPractice(listOf(row)))
+        assertEquals(completed.starts, later.state.starts)
+        assertEquals(completed.completedStartIds, later.state.completedStartIds)
+    }
+
+    @Test fun delayedWarmupCompletionAndPriorReceiptExpireOnLeave() {
+        val gate = WarmupConfirmation()
+        val late = gate.onSaved()
+        gate.clear()
+        late()
+        assertFalse(gate.ready)
+        gate.onSaved().invoke()
+        val old = gate.capture()
+        assertTrue(old())
+        gate.clear()
+        gate.onSaved().invoke()
+        assertFalse(old())
+        assertTrue(gate.capture()())
+    }
+}

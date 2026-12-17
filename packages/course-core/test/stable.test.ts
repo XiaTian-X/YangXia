@@ -483,14 +483,14 @@ describe("周期末结论和下一段", () => {
     const p = profile(weeks(1, "稳定", 1, 5), { focus: { areas: ["训练"] } });
     for (let k = 3; k < 5; k++) p.segments[k].start = plus(p.segments[k].start, 70);   // 第 3 周拖了 11 周
     const out = errs(ctx(p, reviews(p), [base(p), rec(p.segments[3].start, "触发", { reasons: ["中断"], conclusion: {} })])).join();
-    expect(out).toMatch(/断了 \d+ 天（超过 56 天）还接着练稳定期/);
+    expect(out).toMatch(/断了 \d+ 天（已达 56 天）还接着练稳定期/);
   });
   it("断了超过 8 周、正好跨过周期末又接着开下一个周期：照样拦", () => {
     const p = profile([...weeks(1, "稳定", 1, 12), [2, "稳定", 1], [2, "稳定", 2]], { focus: { areas: ["训练"] } });
     for (let k = 12; k < p.segments.length; k++) p.segments[k].start = plus(p.segments[k].start, 70);   // 第 12 周拖了 11 周
     const end = endRec(p, 1, { result: "达标", next: { phase: "稳定" }, goals: ["保持", "减脂", "增肌"] }, "周期末");
     const out = errs(ctx(p, reviews(p), [base(p), end, rec(p.segments[12].start, "触发", { reasons: ["中断"], conclusion: {} })])).join();
-    expect(out).toMatch(/断了 \d+ 天（超过 56 天）还接着练稳定期/);
+    expect(out).toMatch(/断了 \d+ 天（已达 56 天）还接着练稳定期/);
   });
   it("断了超过 8 周、回来那天先照旧课程练了一次，第二天照规矩回起始期：不误拦", () => {
     const p = profile([...weeks(1, "稳定", 1, 5), [2, "起始", 1], [2, "起始", 2]], { focus: { areas: ["训练"] } });
@@ -523,10 +523,25 @@ describe("周期末结论和下一段", () => {
     expect(errs(ctx(p, rv, [base(p), rec(p.segments[6].start, "触发", { reasons: ["回起始期"], conclusion: {} })]))).toEqual([]);
     expect(errs(ctx(p, rv, [base(p), rec(p.segments[6].start, "触发", { reasons: ["身体变化"], doctorRestart: true, conclusion: {} })]))).toEqual([]);
   });
-  it("稳定期断了超过 8 周：要回起始期", () => {
+  it("稳定期满四周需重筛，仅有同日中断评估不能放行", () => {
+    const p = profile(weeks(1, "稳定", 1, 1), { focus: { areas: ["训练"] } });
+    const date = plus(START, 28);
+    const assessments = [base(p), rec(date, "触发", { reasons: ["中断"], conclusion: {} })];
+    const issues = (offset: number) => errs(ctx(p, [], assessments, plus(START, offset))).join();
+    expect(issues(27)).not.toContain("重新核对安全筛查");
+    expect(issues(28)).toContain("重新核对安全筛查");
+    p.screening.date = plus(START, 27);
+    expect(issues(28)).toContain("重新核对安全筛查");
+    p.screening.date = date;
+    expect(issues(28)).not.toContain("重新核对安全筛查");
+  });
+  it("稳定期中断满 8 周就回起始期", () => {
     const p = profile(weeks(1, "稳定", 1, 3), { focus: { areas: ["训练"] } });
     const out = errs(ctx(p, reviews(p), [base(p), rec(plus(p.segments[2].start, 60), "触发", { reasons: ["中断"], conclusion: {} })], plus(p.segments[2].start, 62)));
     expect(out.join()).toMatch(/回到起始期那一份/);
+    const current = (days:number) => errs(ctx(p, reviews(p), [base(p)], plus(p.segments[2].start, days))).join();
+    expect(current(54)).not.toMatch(/已达 56 天/);
+    expect(current(55)).toMatch(/断了 56 天（已达 56 天）/);
   });
   it("仍在 18–39 岁起始段时满 40 岁，已明确的骨量条件从档案当地月初拦住计划和新旧课程", () => {
     const p = profile(weeks(1, "起始", 1, 4), {

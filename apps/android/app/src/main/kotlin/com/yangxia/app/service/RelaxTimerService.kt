@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
 import com.yangxia.app.R
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.day.permitsTimer
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -20,7 +21,7 @@ import kotlinx.coroutines.flow.first
 
 /** 散步到点只提醒，不生成练习或打卡。系统可能在息屏后暂停持有唤醒锁的前台服务。 */
 class RelaxTimerService : Service() {
-    data class Timer(val left: Int, val phase: String, val walking: Boolean, val exactEnd: Boolean, val total: Int = left)
+    data class Timer(val left: Int, val phase: String, val walking: Boolean, val exactEnd: Boolean, val total: Int = left, val assignmentId: String? = null)
     companion object {
         private const val CHANNEL = "relax_timer"
         private const val ID = 481
@@ -32,10 +33,10 @@ class RelaxTimerService : Service() {
         fun canScheduleEnd(context: Context) = Build.VERSION.SDK_INT < 31 ||
             context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
-        fun start(context: Context, profile: String, date: String, seconds: Int, inhale: Int, exhale: Int, item: String) {
+        fun start(context: Context, profile: String, date: String, seconds: Int, inhale: Int, exhale: Int, item: String, assignmentId: String? = null) {
             require(seconds > 0)
             context.startForegroundService(Intent(context, RelaxTimerService::class.java)
-                .putExtra("item", item).putExtra("profile", profile).putExtra("date",date)
+                .putExtra("item", item).putExtra("assignment", assignmentId).putExtra("profile", profile).putExtra("date",date)
                 .putExtra("seconds", seconds).putExtra("in", inhale).putExtra("out", exhale))
         }
         fun stop(context: Context) { context.stopService(Intent(context, RelaxTimerService::class.java)) }
@@ -114,10 +115,10 @@ class RelaxTimerService : Service() {
         return selected == id
     }
 
-    private suspend fun allowedDay(profile: String, date: String?, item: String) = try {
+    private suspend fun allowedDay(profile: String, date: String?, item: String, assignmentId: String?, seconds: Int) = try {
         withTimeoutOrNull(4_000) {
             repo.requireDay(profile).takeIf {
-                it.date == date && it.permitsRelax(item) && selected(profile, repo.prefsStore.prefsFlow.first().activeProfileId)
+                it.date == date && it.permitsTimer(item, assignmentId, seconds) && selected(profile, repo.prefsStore.prefsFlow.first().activeProfileId)
             }
         }
     } catch (e: CancellationException) {
@@ -134,6 +135,7 @@ class RelaxTimerService : Service() {
         val profile = intent?.getStringExtra("profile").orEmpty()
         val item = intent?.getStringExtra("item").orEmpty()
         val date = intent?.getStringExtra("date")
+        val assignmentId = intent?.getStringExtra("assignment")
         val inhale = intent?.getIntExtra("in", 0) ?: 0
         val exhale = intent?.getIntExtra("out", 0) ?: 0
         val walking = inhale <= 0 || exhale <= 0
@@ -158,14 +160,17 @@ class RelaxTimerService : Service() {
         if (tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 68) }.getOrNull()
         session.scope.launch {
             try {
-                val initial = allowedDay(profile, date, item) ?: return@launch
+                launch { repo.watchCalendar(profile) }
+                val initial = allowedDay(profile, date, item, assignmentId, seconds) ?: return@launch
                 launch {
                     repo.prefsStore.prefsFlow.collect { if (!selected(profile, it.activeProfileId)) end(session) }
                 }
                 launch {
                     repo.dayScreen(profile).collect { screen ->
                         val v = screen.view
-                        if (v == null || v.identity != initial.identity || !v.permitsRelax(item)) end(session)
+                        if (v == null || v.identity != initial.identity ||
+                            (assignmentId != null && v.state.decision != initial.state.decision) ||
+                            !v.permitsTimer(item, assignmentId, seconds)) end(session)
                     }
                 }
                 var lastPhase = ""
@@ -175,13 +180,14 @@ class RelaxTimerService : Service() {
                     val phase = if (walking) "" else if (elapsed % (inhale + exhale) < inhale) "吸气" else "呼气"
                     if (phase != lastPhase) tone?.startTone(if (phase == "吸气") ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_BEEP2, 140)
                     lastPhase = phase
-                    active.value = Timer(seconds - elapsed, phase, walking, exact, total = seconds)
+                    active.value = Timer(seconds - elapsed, phase, walking, exact, total = seconds, assignmentId = assignmentId)
                     withTimeoutOrNull(125) { session.tick.receive() }
                 }
                 // 息屏时观察流可能也被暂停。按档案时区和当前身份再读一次。
-                val latest = allowedDay(profile, date, item) ?: return@launch
-                if (current !== session || latest.identity != initial.identity) return@launch
-                active.value = Timer(0, "到时间了", walking, exact, total = seconds)
+                val latest = allowedDay(profile, date, item, assignmentId, seconds) ?: return@launch
+                if (current !== session || latest.identity != initial.identity ||
+                    (assignmentId != null && latest.state.decision != initial.state.decision)) return@launch
+                active.value = Timer(0, "到时间了", walking, exact, total = seconds, assignmentId = assignmentId)
                 tone?.startTone(ToneGenerator.TONE_PROP_ACK, 450)
                 @Suppress("DEPRECATION")
                 getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))

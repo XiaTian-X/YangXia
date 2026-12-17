@@ -45,6 +45,11 @@ export function ReviewHistory({ data, select, busy, task }: {
       <details><summary>查看本版原文和数据</summary><Original item={saved} /></details>
     </>}
     {latest.length > 0 && <div class="notice warn">最新记录包含{latest.join("、")}。请核对训练次数、正文和后续安排。</div>}
+    {(form.pauseGap?.restricted || form.pauseGap?.trained) && <div class="notice warn">
+      <strong>暂停跨周后另有记录</strong>
+      <p>第八天起另有{[form.pauseGap.trained && "练习", form.pauseGap.restricted && "安全限制"].filter(Boolean).join("和")}。
+        请按原日期核对后续安排，不把这些记录填进前七天的复盘。</p>
+    </div>}
     {history.map((r, i) => <details key={history.length - i}>
       <summary>第 {history.length - i} 版 · {new Date(r.changedAt).toLocaleString()} 已修订</summary>
       {r.replaced && <p>当时撤回了 {r.replaced.start} 开始的第 {r.replaced.week} 周安排。</p>}
@@ -62,7 +67,7 @@ export function ReviewHistory({ data, select, busy, task }: {
         </button>
         <span> 练习记录 {s.sessions} 条。{s.assessments.length ? s.assessments.join("、") + "评估。" : ""}同段同周课程在用 {s.active}，作废 {s.retired}。{s.progress.length ? s.progress.join("、") : "未记进度调整"}</span>
       </div>)}
-      <p>{data.repeatBlocked ?? "若本周有不适且后续确实未练，可在下方预览撤回错误安排并重练。"}。更正不删除已发生的练习、评估或进度。规则无法确定下一步时继续停课。</p>
+      <p>{data.repeatBlocked ?? (data.calendar?.paused ? "当前计划已暂停" : "本周有不适或暂停跨周后另有记录时，若后续确实未练，可预览撤回错误安排并重练")}。更正不删除已发生的练习、评估或进度。规则无法确定下一步时继续停课。</p>
     </>}
   </section>;
 }

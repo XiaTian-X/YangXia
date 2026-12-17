@@ -21,6 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import com.yangxia.app.ui.screens.ReminderDialog
@@ -191,7 +193,7 @@ class MainActivity : ComponentActivity() {
                                 if (entryForActive != null) day else day.copy(pendingDayCount = 0),
                                 vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
                                 activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true,
-                                vm::appendSafety, vm.repo::requireDay,
+                                vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar,
                             ),
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
@@ -224,6 +226,14 @@ class MainActivity : ComponentActivity() {
                                             view.canPlay(row, workoutState.startEventId)
                                     }
                                 }
+                                // 播放服务已结束，保存前的手动项和继续按钮仍须响应新暂停或撤课。
+                                if (current?.state?.calendar != null) {
+                                    LaunchedEffect(current.profileId, current.cache.owner) {
+                                        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                            vm.repo.watchCalendar(current.profileId)
+                                        }
+                                    }
+                                }
                                 SummaryScreen(
                                     draft = draft,
                                     error = error,
@@ -234,8 +244,8 @@ class MainActivity : ComponentActivity() {
                                     balancePolicy = current?.seniorPolicy(c)?.retaining(workoutState.supervision),
                                     stopReason = if (storageLocked) listOfNotNull(workoutState.stopReason,
                                         "本机登录信息暂时不可用。请保存这次记录，恢复登录后再同步。").joinToString("\n") else workoutState.stopReason,
-                                    gripText = if (storageLocked) null else workoutState.remainingGripText(),
-                                    gripPrompt = if (storageLocked) null else gripPrompt,
+                                    gripText = if (current == null) null else workoutState.remainingGripText(),
+                                    gripPrompt = if (current == null) null else gripPrompt,
                                     onAdvanceGrip = vm::advanceGrip,
                                     onCloseGrip = vm::closeGrip,
                                     onSymptom = { vm.recordSymptom(draft, it) },
@@ -244,10 +254,10 @@ class MainActivity : ComponentActivity() {
                                     revertible = revertibleItems,
                                     onSubmit = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, draft = draft) },
                                     onDiscard = { vm.discardSummary(draft) },
-                                    nextPartMinutes = if (storageLocked) null else androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
+                                    nextPartMinutes = if (current == null) null else androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
                                     endedEarly = workoutState.plan?.timeline?.let { workoutState.early || workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
-                                    nextPartAsks = !storageLocked && androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
-                                    onSubmitAndContinue = if (storageLocked) null else { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
+                                    nextPartAsks = current != null && androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
+                                    onSubmitAndContinue = if (current == null) null else { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
                                 )
                             } else {
                                 LaunchedEffect(workoutState.startEventId) {

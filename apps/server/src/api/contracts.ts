@@ -141,6 +141,7 @@ export interface AssessmentFormResponse {
 }
 
 export type ReviewFormResponse = ReturnType<typeof import("../domain/review-history.ts").reviewWorkspace> & {
+  calendar?: {managed:boolean; paused:boolean; formal:number; recovery:number; completed:number; recoveryCompleted:number};
   declaration: string;
 };
 
@@ -218,6 +219,10 @@ export interface ScheduleCourse {
 
 /** 排课页每天的预览（阶段 9）：按现在这一周、默认轮换、整量估算多长，要不要拆成几部分。 */
 export interface DayPreview {
+  budgetMinutes?: number;
+  balanceMinutes?: number;
+  warmup?: string[];
+  stretch?: string[];
   variants?: string[];
   /** 整节课约几分钟（向上取整）。 */
   minutes: number | null;
@@ -260,7 +265,42 @@ export interface ScheduleCheckResponse {
   items: ScheduleCheckItem[];
 }
 
+export interface CalendarEntry {
+  start?: string;
+  end?: string;
+  date: string;
+  kind: "formal" | "recovery" | "empty";
+  day?: string;
+  relaxId?: string;
+  half?: boolean;
+  picks?: Record<string,string>;
+}
+export interface ScheduleCalendar {
+  managed: boolean;
+  paused: boolean;
+  pauseDate?: string;
+  through: string;
+  nextStart?: string;
+  millisecondsUntilRefresh: number;
+  weekStart?: string;
+  weekEnd?: string;
+  target: number;
+  completed: number;
+  recoveryCompleted: number;
+  trainingOptions: ScheduleCalendar["recoveryOptions"];
+  exclusiveGroups: string[][];
+  resumeChoices?: {value:"repeat"|"advance";label:string}[];
+  recoveryOptions: {id:string; label:string; text:string; seconds?:number}[];
+  published: (CalendarEntry & {id:string; batchId?:string; completed?:boolean})[];
+  drafts: CalendarEntry[];
+  locked: string[];
+  staleDates?: string[];
+  resumeIssues: string[];
+  notes: string[];
+  suggestions: CalendarEntry[];
+}
 export interface ScheduleResponse {
+  calendar?: ScheduleCalendar;
   coursesHidden?: boolean;
   millisecondsUntilDayChange?: number;
   declaration: string;

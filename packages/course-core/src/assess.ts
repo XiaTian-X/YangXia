@@ -451,8 +451,11 @@ function extrasStep(next: NextRule[], code: string, habit: string): number | und
 
 // ---------- 整个档案目录的评估核对 ----------
 
-export interface AssessFile { name: string; raw: Obj; archived?: boolean; archivedSegment?: number }
+export interface AssessFile { pausedBeforeResume?:boolean; name: string; raw: Obj; archived?: boolean; archivedSegment?: number }
 export interface AssessContext {
+  pausedWeekStarts?: string[];
+  pausedWithinWeek?: string[];
+  calendar?: {paused:boolean; entries:import("./calendar.ts").TimedEntry[]};
   dayEvents?: import('./day.ts').DayEvent[];
   profile: Obj;
   manifest: Manifest;
@@ -992,10 +995,19 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
     const g = gap(ctx, code, today);
     if (g) {
       const since = g.fromStart ? `从 ${g.last} 开始还没有训练记录` : `按练习或复盘记录从 ${g.last} 起算`;
-      const backed = A.some((a) => hasReason(a, "中断") && a.raw.date >= g.last);
+      const gapDue = addDays(g.last, g.longDays);
+      const backed = A.some((a) => hasReason(a, "中断") && a.raw.date >= gapDue && a.raw.date <= today);
+      // 成人和青少年稳定期把复筛与中断评估分列。中断后刚切回起始期也要保留原要求。
+      const beforeGap = ss.filter(s => s.start <= g.last).at(-1);
+      if (g.long && ["a13","a18","a40"].includes(curInfo.age) &&
+          (phaseOf(last) === "稳定" || (beforeGap && phaseOf(beforeGap) === "稳定")) &&
+          (!sd || sd < gapDue || sd > today)) {
+        const who = curInfo.age === "a13" ? "请与家长一起" : "请本人";
+        err("档案.json screening.date", `稳定期中断已满 ${g.longDays} 天，${who}在家庭与档案中重新核对安全筛查。中断评估不能替代筛查。`, "REASSESS_REQUIRED", "gapScreen");
+      }
       const restartDays = phaseOf(last) === "稳定" ? stableParam(ctx.rules, code, "回起始期的中断天数")?.number : undefined;
-      if (restartDays !== undefined && g.days > restartDays) err("档案.json", `${since}，已经断了 ${g.days} 天（超过 ${restartDays} 天）：做触发评估（中断），回到起始期那一份，从标准段第 1 周开始`, "TRANSITION_REQUIRED", "restart");
-      else if (g.long && !backed) err("档案.json", `${since}，已经断了 ${g.days} 天（超过 ${g.longDays} 天）：先做触发评估（中断），问身体情况有没有变化`,"REASSESS_REQUIRED", "gap");
+      if (restartDays !== undefined && g.days >= restartDays) err("档案.json", `${since}，已经断了 ${g.days} 天（已达 ${restartDays} 天）：做触发评估（中断），回到起始期那一份，从标准段第 1 周开始`, "TRANSITION_REQUIRED", "restart");
+      else if (g.long && !backed) err("档案.json", `${since}，已经断了 ${g.days} 天（已达 ${g.longDays} 天）：先做触发评估（中断），问身体情况有没有变化`,"REASSESS_REQUIRED", "gap");
       else if (g.days > g.remindDays) warn("档案.json", `${since}，断了 ${g.days} 天：照成品"不补作业、不清零、不从头再来"，回来第一次只做一半的量（course export 加 --half）`);
     }
   }
@@ -1039,8 +1051,11 @@ export function offlineTiming(ctx: AssessContext) {
   const g = gap(ctx, code, today);
   if (g) {
     after(g.last, g.remindDays);
-    after(g.last, g.longDays);
-    if (phaseOf(last) === "稳定") after(g.last, stableParam(ctx.rules, code, "回起始期的中断天数")?.number);
+    consider(addDays(g.last, g.longDays));
+    if (phaseOf(last) === "稳定") {
+      const limit = stableParam(ctx.rules, code, "回起始期的中断天数")?.number;
+      if (limit !== undefined) consider(addDays(g.last, limit));
+    }
   }
   for (const key of ["cardioClear","weightClear","addClear"] as const) {
     // 续过的同意只看最近一次。加项逐项计算，不能用一项的新日期延长另一项。
@@ -1204,12 +1219,12 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
           const trained = trainingDates(ss,ctx.sessions,ctx.reviewData,today,ctxTz(ctx));
           const back = A.some((a) => (hasReason(a, "回起始期") || (prevInfo?.age === "a65" && hasReason(a, "生病住院")) ||
             (hasReason(a,"看完医生回来") && a.raw.doctorCleared === true && a.raw.doctorRestart === true && a.raw.doctorDate <= a.raw.date) ||
-            (hasReason(a,"中断") && limit !== undefined && gapBefore(trained,gapBase(ctx),a.raw.date) > limit))
+            (hasReason(a,"中断") && limit !== undefined && gapBefore(trained,gapBase(ctx),a.raw.date) >= limit))
             && a.raw.date >= prevSeg[0].start && a.raw.date <= s.start);
           if (c.next.phase === "稳定" && !curStable && !back) err(`segments[${i}]`, `第 ${prev.n} 段周期末的结论是"${c.result}"，接着开下一个周期（稳定期）；自己想回起始期的，做一份触发评估（原因：回起始期）`);
         }
       } else if (sameFam && !curStable) {
-        // 周期中途回起始期：断了超过 8 周、医生建议从头来、自己要求——都要有触发评估，回标准段
+        // 周期中途回起始期：断练达到回起始期天数、医生建议从头来、自己要求——都要有触发评估，回标准段
         const a65 = prevInfo?.age === "a65";
         const why = A.some((a) => a.raw.kind === "触发" && a.raw.date >= prevSeg[0].start && a.raw.date <= s.start
           && (hasReason(a, "中断") || hasReason(a, "回起始期") || a.raw.doctorRestart === true
@@ -1558,10 +1573,10 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
     const longDays = ctx.rules ? longGapDays(ctx.rules, code) : 28;
     for (const a of A.filter((x) => hasReason(x, "中断"))) {
       const d = gapBefore(trained, gapBase(ctx), a.raw.date);
-      if (d <= longDays) warn(a.name, `这份"中断"触发评估之前只断了 ${d} 天（不超过 ${longDays} 天）：不算长时间中断，稳定期不能按它找级`);
-      if (d <= longDays && a.raw.body !== undefined) err(`${a.name} body`, `没有真的断过 ${longDays} 天以上：这份"中断"触发评估不能记身体数据（体重腰围只在入门、段末、周期末评估里记）`);
+      if (d < longDays) warn(a.name, `这份"中断"触发评估之前只断了 ${d} 天（未满 ${longDays} 天）：不算长时间中断，稳定期不能按它找级`);
+      if (d < longDays && a.raw.body !== undefined) err(`${a.name} body`, `没有真的断过 ${longDays} 天以上：这份"中断"触发评估不能记身体数据（体重腰围只在入门、段末、周期末评估里记）`);
     }
-    // 稳定期中间断过超过"回起始期的中断天数"、后来又接着练（不只看最近一次）：断之前在稳定期，
+    // 稳定期中间断练达到"回起始期的中断天数"、后来又接着练（不只看最近一次）：断之前在稳定期，
     // 断了以后新开的第一项要是起始期（跨周期、接着开下一个周期也算没回去）；断完以后没新开过一项、就在原来那一周接着练的也算
     for (let k = 1; k < trained.length; k++) {
       const from = productAtIndex(ss, trained[k - 1]);
@@ -1569,13 +1584,13 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       const info2 = productInfo(ctx.manifest, ss[from].product);
       const limit = info2 ? stableParam(ctx.rules, info2.code, "回起始期的中断天数")?.number : undefined;
       const days = daysBetween(trained[k], trained[k - 1]);
-      if (limit === undefined || days <= limit) continue;
+      if (limit === undefined || days < limit) continue;
       // 断了以后：第一项起始期，或者第一项真的练过的（中间 0 次、重复本周的那几周跳过）
       const trainedIn = (j: number) => trained.some((d) => d >= ss[j].start && d < (j + 1 < ss.length ? ss[j + 1].start : "9999-12-31"));
       const next = ss.findIndex((x, j) => x.start > trained[k - 1] && (phaseOf(x) === "起始" || trainedIn(j)));
       if (next >= 0 && phaseOf(ss[next]) === "起始") continue;
       const at = next >= 0 ? next : productAtIndex(ss, trained[k]);
-      err(`segments[${at}]`, `${trained[k - 1]} 到 ${trained[k]} 断了 ${days} 天（超过 ${limit} 天）还接着练稳定期：断了八周以上要做触发评估（中断），回到起始期那一份，从标准段第 1 周开始`);
+      err(`segments[${at}]`, `${trained[k - 1]} 到 ${trained[k]} 断了 ${days} 天（已达 ${limit} 天）还接着练稳定期：达到回起始期的中断天数，要做触发评估（中断），回到起始期那一份，从标准段第 1 周开始`);
       break;
     }
   }
@@ -1622,7 +1637,7 @@ export function gap(ctx: AssessContext, code: string, today: string): { last: st
   const trained = trainingDates(ss, ctx.sessions, ctx.reviewData, today, ctxTz(ctx));
   const last = [gapBase(ctx), ...trained].sort().pop()!;
   const days = daysBetween(today, last);
-  return { last, fromStart: !trained.includes(last), days, remindDays, longDays, long: days > longDays };
+  return { last, fromStart: !trained.includes(last), days, remindDays, longDays, long: days >= longDays };
 }
 
 /**

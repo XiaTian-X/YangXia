@@ -137,7 +137,7 @@ function periodIndex(ss: SegmentEntry[], t: number, timeZone?: string): number {
 /**
  * 训练过的日期（中断按它算）：练习记录的日期；某一周没有练习记录、复盘数据写了练过的，按这一周开始后的第 7 天算，不晚于 today。
  * 对拖长的周是往早里算（宁可多报一次中断）；对正常 7 天的周是这一周最晚的一天（往晚里算：实际可能早几天就练完了，
- * 这样算出的中断会少几天——找级、"不算长时间中断"这类往上的放得更紧，"超过 28 天先做触发评估"会晚几天报；没有练习记录就只能这样）。
+ * 这样算出的中断会少几天——找级、"不算长时间中断"这类往上的放得更紧，"满 28 天先做触发评估"会晚几天报；没有练习记录就只能这样）。
  * 升序、不重复。
  */
 export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], reviewData: Record<string, Obj>, today: string, timeZone?: string): string[] {
@@ -175,6 +175,23 @@ export function seniorReviewIssues(week: SegmentEntry, rv: Obj, summary: ReturnT
   return issues;
 }
 
+/** 暂停跨周没有开启新周。第八天起的事实按原日期留存，不能逼使用者改写前七天的复盘。 */
+export function pauseGapEvidence(start: string, until: string, sessions: SessionFile[], timeZone?: string,
+  events: DayEvent[] = [], assessments: { raw: Obj }[] = []) {
+  const from = addDays(start, 7);
+  const inside = (date: string) => date >= from && date < until;
+  let restricted = adverseDays(events, assessments).some(e => inside(e.date));
+  const trainingDays = new Set<string>();
+  for (const { raw } of sessions) {
+    if (!Number.isFinite(Date.parse(raw?.startedAt))) continue;
+    const date = dateInZone(new Date(raw.startedAt), timeZone);
+    if (!inside(date)) continue;
+    if (symptomatic(raw)) restricted = true;
+    if (hasTraining(raw)) trainingDays.add(date);
+  }
+  return { restricted, trained: trainingDays.size > 0 };
+}
+
 /**
  * 按 segments 核对练习记录和周复盘：
  * - 除了正在进行的最后一周，每一周都要有复盘（.md 和 .json）；复盘数据的训练次数不能少于这一周的练习记录数，
@@ -182,13 +199,18 @@ export function seniorReviewIssues(week: SegmentEntry, rv: Obj, summary: ReturnT
  * - 某一周有不适，同一段的下一周不能比它高；
  * - 练习记录练的周次比当时高：提醒。
  */
-export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = [], manifest?: Manifest): Issue[] {
+export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = [], manifest?: Manifest, pausedWeekStarts: string[] = []): Issue[] {
   const tz = resolveTimeZone(timeZone, profile);
   const out: Issue[] = [];
   const ss = profile.segments as SegmentEntry[];
   if (!Array.isArray(ss) || validateSegments(profile, now, tz).some((i) => i.level === "error")) return out;
   const sick = new Set<number>();
-  for (const e of adverseDays(dayEvents)) if (hasSymptoms(e.symptoms)) sick.add(periodIndexForDate(ss, e.date));
+  const paused = new Set(pausedWeekStarts);
+  const inGap = (i: number, date: string) => i >= 0 && paused.has(ss[i].start) && date >= addDays(ss[i].start, 7);
+  for (const e of adverseDays(dayEvents)) if (hasSymptoms(e.symptoms)) {
+    const i = periodIndexForDate(ss, e.date);
+    if (!inGap(i, e.date)) sick.add(i);
+  }
   const halfWeeks = new Set<number>();
   const count = new Map<number, number>();
   const partsSeen = new Set<string>();
@@ -200,6 +222,7 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       if (!s.archived) out.push({ level: "warning", path: s.name, message: `练习记录早于开始日期 ${ss[0].start}，不算进任何一周` });
       continue;
     }
+    if (inGap(i, localDate(new Date(t), tz))) continue;
     // 历史/ 里的记录，日期落在这些周里的照样算数（不能靠挪进 历史/ 躲开不适记录）
     if (symptomatic(s.raw)) sick.add(i);
     if (!hasTraining(s.raw)) continue;
@@ -245,6 +268,11 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       if (data.symptoms === true) sick.add(i);
     }
     const next = ss[i + 1];
+    if (paused.has(e.start) && next.start > addDays(e.start, 7) && next.n === e.n && next.week > e.week) {
+      const gap = pauseGapEvidence(e.start, next.start, sessions, tz, dayEvents, assessments);
+      if (gap.restricted || gap.trained)
+        out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: "暂停跨周期间新增训练或不适，请核对后续安排。保留原周复盘，不直接推周" });
+    }
     if (data && ["falls", "nearFalls", "dizzy"].some(k => Number(data[k]) > 0) && next.n === e.n && next.week > e.week)
       out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: `${e.start} 起这一周有摔倒、差点摔倒或头晕，不能推到第 ${next.week} 周，先按成品核对` });
     if (sick.has(i) && next.n === e.n && next.week > e.week) {
@@ -617,13 +645,13 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       const prevN = ss[start - 1].n;
       return assessments.some((a) => a.raw?.kind === "周期末" && a.raw?.segment === prevN && a.raw?.conclusion?.next?.hold === true);
     };
-    // 长时间中断回来的头 N 天可以找级（不论周次）：那份"中断"触发评估之前真的断了超过"长时间中断天数"，返回评估的日期
+    // 长时间中断回来的头 N 天可以找级（不论周次）：那份"中断"触发评估之前真的已达"长时间中断天数"，返回评估的日期
     const gapReturn = (): string | null => {
       const days = stableParam(rules, p.code, "找级窗口天数")?.number ?? 14;
       const longDays = longGapDays(rules, p.code);
       const hit = assessments.filter((a) => a.raw?.kind === "触发" && Array.isArray(a.raw?.reasons) && a.raw.reasons.includes("中断")
         && typeof a.raw.date === "string" && DATE.test(a.raw.date) && a.raw.date <= e.date && daysBetween(e.date, a.raw.date) < days
-        && gapBefore(trained, ss.find((s) => plans.products[s.product])?.start ?? ss[0].start, a.raw.date) > longDays).map((a) => a.raw.date as string).sort();
+        && gapBefore(trained, ss.find((s) => plans.products[s.product])?.start ?? ss[0].start, a.raw.date) >= longDays).map((a) => a.raw.date as string).sort();
       return hit.length ? hit[hit.length - 1] : null;
     };
     const before = from ?? (field === "level" && ladder ? startLevel(ladder) : field === "reps" && row?.reps ? row.reps.min : undefined);

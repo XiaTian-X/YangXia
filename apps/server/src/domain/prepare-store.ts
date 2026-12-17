@@ -613,6 +613,8 @@ export function assertRepairable(
       "documents",
       "day_events",
       "day_conflicts",
+      "calendar_entries",
+      "plan_pauses",
       "day_clearances",
     ].some((table) => db.prepare(`SELECT 1 FROM ${table} WHERE profile_id=? LIMIT 1`).get(meta.id)) ||
     db.prepare("SELECT 1 FROM agent_pending_confirmations WHERE profile_id=? AND status IN ('pending','processing')").get(meta.id)

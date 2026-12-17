@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, dateInZone, reviewDataName, reviewForm, weekDaySummary, type ProfileBundle, type SegmentEntry,
+  addDays, dateInZone, pauseGapEvidence, reviewDataName, reviewForm, weekDaySummary, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
+import { calendarTotals } from "../db/calendar.ts";
 import { isStart } from "../db/day-data.ts";
 import type { LoadedProfileState } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
@@ -23,11 +24,18 @@ export function weekBundle(bundle: ProfileBundle, i: number): ProfileBundle {
   return { ...bundle, profile: { ...bundle.profile, segments, product: segments.at(-1).product } };
 }
 
+export function historicalPauseGap(bundle: ProfileBundle,i:number) {
+  const from=bundle.profile.segments[i], to=bundle.profile.segments[i+1];
+  if(!to || !bundle.pausedWeekStarts?.includes(from.start) || to.start<=addDays(from.start,7)) return;
+  return pauseGapEvidence(from.start,to.start,bundle.sessions,bundle.timeZone,bundle.dayEvents,bundle.assessments);
+}
+
 export function repeatBlocked(bundle: ProfileBundle, i: number): string | null {
   const ss: SegmentEntry[] = bundle.profile.segments;
   const from = ss[i], to = ss[i + 1];
   if (!to || to.n !== from.n || to.week <= from.week) return "没有紧接着的同段推周安排";
-  if (i + 2 !== ss.length || to.start !== addDays(from.start, 7)) return "已有多周或跨段安排，须逐周核对";
+  const resumed = bundle.pausedWeekStarts?.includes(from.start) && to.start>addDays(from.start,7);
+  if (i + 2 !== ss.length || (!resumed && to.start !== addDays(from.start, 7))) return "已有多周或跨段安排，须逐周核对";
   if (bundle.sessions.some(s => !Number.isFinite(Date.parse(s.raw.startedAt)) ||
       dateInZone(new Date(s.raw.startedAt), bundle.timeZone) >= to.start) ||
       bundle.dayEvents?.some(e => isStart(e) && e.date >= to.start)) return "后续已有开练或练习记录，保留实际经过";
@@ -90,7 +98,7 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const form = reviewForm(weekBundle(bundle, i), t, { now, symptoms: opts.symptoms ?? saved?.record.symptoms });
   if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
   const historical = i !== ss.length - 1;
-  if (historical) { form.next = []; form.training = null; form.cardio = []; }
+  if (historical) { form.pauseGap=historicalPauseGap(bundle,i); form.next = []; form.training = null; form.cardio = []; }
   const history = row ? db.prepare("SELECT * FROM review_versions WHERE review_id=? ORDER BY profile_version DESC").all(row.id).map(r => ({
     record: JSON.parse(String(r.review_json)) as Obj, md: String(r.review_md), changedAt: String(r.changed_at),
     replaced: r.replaced_week_json ? JSON.parse(String(r.replaced_week_json)) as SegmentEntry : null,
@@ -110,7 +118,7 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   }));
   const evidence = weekDaySummary(bundle, s.start);
   const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
-  return { form, version: meta.version, saved, history, weeks, historical, focus, issues,
+  return { form, calendar:calendarTotals(db,meta.id,bundle,s.start), version: meta.version, saved, history, weeks, historical, focus, issues,
     evidence: { symptoms: evidence.symptoms, falls: evidence.falls, nearFalls: evidence.nearFalls, dizzy: evidence.dizzy, minimumTrainings: evidence.minimumTrainings },
     repeatBlocked: repeatBlocked(bundle, i) };
 }

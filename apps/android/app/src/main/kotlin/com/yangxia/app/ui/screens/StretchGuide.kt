@@ -32,15 +32,24 @@ import kotlinx.coroutines.delay
 
 /** 只在前台带练。准备、换侧和原文没有时长的动作都由本人推进。 */
 @Composable
-internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, a: DayActions, relaxId: String? = null, policy: SeniorPolicy? = null) {
+internal fun StretchGuide(
+    v: DayView, sequence: StretchSequence, label: String, a: DayActions,
+    relaxId: String? = null, policy: SeniorPolicy? = null, assignmentId: String? = null,
+    warmup: Boolean = false, checkedSupervision: String? = null, onFinish: (() -> Unit)? = null,
+) {
     val positions = remember(sequence) { runCatching { sequence.ordered() }.getOrNull() } ?: return
     val otherTimer by RelaxTimerService.timer.collectAsState()
     var open by remember(v.identity,sequence) { mutableStateOf(false) }
-    if (otherTimer != null || v.state.cannotRelax || (relaxId != null && !v.permitsRelax(relaxId))) return
-    OutlinedButton({ open = true }, Modifier.testTag("stretch-open")) { Text(label) }
+    fun permits(day: DayView): Boolean {
+        if (warmup) return !day.state.cannotStart && day.state.pendingIds.isEmpty() && sequence in day.spec.warmups.values
+        if (day.state.cannotRelax || sequence !in day.spec.stretches.values) return false
+        return relaxId == null || day.permitsTimer(relaxId, assignmentId)
+    }
+    if (otherTimer != null || !permits(v)) return
+    OutlinedButton({ open = true }, Modifier.testTag(if (warmup) "warmup-open" else "stretch-open")) { Text(label) }
     if (!open) return
     // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。
-    if (v.spec.age == "a65" && policy == null) return
+    if (v.spec.age == "a65" && policy == null && !warmup && checkedSupervision == null) return
     val check = rememberSeniorCheck(policy)
     val openingState = remember { v.state }
     var index by remember { mutableIntStateOf(0) }
@@ -63,7 +72,7 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
         return current != null && current.identity == v.identity && current.state == openingState &&
-            !current.state.cannotRelax && (relaxId == null || current.permitsRelax(relaxId)) && current.spec.stretches.values.contains(sequence)
+            permits(current)
     }
     LaunchedEffect(index,running,resume,v.state,check.ready) {
         if (!check.ready) { running = false; valid = false; return@LaunchedEffect }
@@ -240,6 +249,7 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
                         }
                     }
                     Text(sequence.source, style = MaterialTheme.typography.bodySmall, color = YangXiaColors.Muted)
+                    StopGuide(v, a) { running = false; open = false }
                 }
             }
         },
@@ -252,9 +262,13 @@ internal fun StretchGuide(v: DayView, sequence: StretchSequence, label: String, 
                     }
                 } else {
                     Button({
-                        if (index == positions.lastIndex) open = false else index++
+                        if (index == positions.lastIndex) {
+                            open = false
+                            if (v.state == openingState) onFinish?.invoke()
+                        } else index++
                     }, enabled = valid, modifier = Modifier.testTag("stretch-next")) {
                         Text(when {
+                            index == positions.lastIndex && onFinish != null -> "已完成"
                             index == positions.lastIndex -> "结束"
                             position.side == 1 -> "换侧"
                             else -> "下一项"

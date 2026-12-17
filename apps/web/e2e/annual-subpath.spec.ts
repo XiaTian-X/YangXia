@@ -82,6 +82,8 @@ test("Android 补办入口保留 HTTPS 端口与 /Family/ 基路径，核对账�
     await button("继续核对前提").click();
     await expect(page.getByRole("group", { name: /最近 3 个月平均每周几天力量练习/ })).toBeVisible();
     await expect(page).toHaveURL(site);
+    // 表单已显示时，代理可能仍在转发下一次准备请求。等转发结束再验路径、关闭服务。
+    await page.unrouteAll({ behavior: "wait" });
     expect(requests).toEqual(expect.arrayContaining([
       "/Family/api/auth/login",
       "/Family/api/profiles",

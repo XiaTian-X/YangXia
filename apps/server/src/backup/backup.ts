@@ -51,6 +51,8 @@ const REQUIRED_TABLES = [
   "day_events",
   "day_clearances",
   "day_conflicts",
+  "calendar_entries",
+  "plan_pauses",
   "ownership_receipts",
   "instance_identity",
   "teen_accounts",

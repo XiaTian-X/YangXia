@@ -1,7 +1,7 @@
 // 从 SQLite 组装 @yangxia/course-core 的存储无关 ProfileBundle，确保服务端与 CLI 规则 100% 同源。
 import type { DatabaseSync } from "node:sqlite";
 import {
-  dateInZone,
+  addDays, dateInZone,
   resolveTimeZone,
   reviewDataName,
   reviewName,
@@ -13,6 +13,7 @@ import {
 } from "@yangxia/course-core";
 import { sha256Hex } from "../crypto/tokens.ts";
 import type { ProfileRowMeta } from "./lock.ts";
+import { intents, planState } from "./calendar.ts";
 import { dayData } from "./day-data.ts";
 
 export interface CourseDbRow {
@@ -25,6 +26,7 @@ export interface CourseDbRow {
   half: number;
   variant: string;
   batch_id: string;
+  assignment_id: string;
   /** 阶段 9（迁移 4）：一天拆成几部分时这是第几部分、一共几部分（不拆的都是 1）。 */
   part: number;
   parts: number;
@@ -224,7 +226,12 @@ export function loadProfileState(
   const assessRows = db
     .prepare("SELECT * FROM assessments WHERE profile_id = ? ORDER BY assess_date ASC, created_at ASC")
     .all(profileId) as unknown as AssessmentDbRow[];
+  // 只认服务端保存时刻，不能用客户端回填的评估日期延长培训截止日。
+  const inPause=db.prepare(`SELECT 1 FROM plan_pauses WHERE profile_id=? AND week_start=?
+    AND started_at<=? AND (resumed_at IS NULL OR resumed_at>=?)`);
   const assessments: AssessFile[] = assessRows.map((r) => ({
+    ...(r.kind==="培训" && inPause.get(profileId,JSON.parse(r.assessment_json).start??null,r.created_at,r.created_at)
+      ? {pausedBeforeResume:true} : {}),
     name: r.logical_path,
     raw: JSON.parse(r.assessment_json) as Record<string, any>,
     archived: r.archived_segment != null,
@@ -283,9 +290,24 @@ export function loadProfileState(
     }
   }
 
+  const plan=planState(db,profileId);
+  const week=profile.segments?.at(-1);
+  const appointments=plan.managed && week ? intents(db,profileId,"published",week.start,"9999-12-31")
+    .filter(r=>r.weekStart===week.start && r.product===week.product) : [];
+  const invalidDays=new Set(appointments.filter(r=>r.batchId && !activeCourseRows.some(c=>c.assignment_id===r.id && c.batch_id===r.batchId)).map(r=>r.entry.date));
+  const calendar=plan.managed ? {paused:plan.paused,entries:appointments.filter(r=>!invalidDays.has(r.entry.date))
+    .map(r=>({...r.entry,templateHash:String(r.templateHash)}))} : undefined;
+  // 周末后才暂停也要分开核对间隔期间的事实，只有在原周内暂停才可能保留培训次数。
+  const pauses = db.prepare(`SELECT week_start, min(local_day) AS first_pause FROM plan_pauses
+    WHERE profile_id=? AND week_start IS NOT NULL AND (resumed_on>=date(week_start,'+7 days') OR resumed_on IS NULL)
+    GROUP BY week_start`).all(profileId);
+  const pausedWeekStarts = pauses.map(r => String(r.week_start));
+  const pausedWithinWeek = pauses.filter(r => String(r.first_pause) <= addDays(String(r.week_start), 6))
+    .map(r => String(r.week_start));
   return {
     meta,
     bundle: {
+      pausedWeekStarts, pausedWithinWeek, calendar,
       profile,
       timeZone,
       sessions,

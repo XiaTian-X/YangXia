@@ -77,6 +77,82 @@ class DayFlowDeviceTest {
         return actual
     }
 
+    @Test fun pollPauseKeepsQueuedWarmupAndRecoveryButRejectsOldStart() = runBlocking {
+        val profile = blankDay()
+        val lesson = Assignment("formal",profile.date,"formal","A","batch",start="08:00",end="08:30")
+        val recovery = Assignment("recovery",profile.date,"recovery",relaxId="lunch",start="12:15",end="12:30")
+        val calendar = PlanCalendar(true,false,listOf(lesson,recovery),templateHash="sample")
+        val data = dayFixture(id,"a18","fixture")
+        val spec = data.spec.copy(schedule=CalendarRules("样例", listOf("lunch"), listOf("lunch"),
+            listOf(Relax("lunch","样例","样例",900)), guideVariants=listOf("")))
+        val paused = profile.copy(calendar=calendar.copy(assignments=emptyList(),paused=true,pauseId="p"))
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/profiles/$id/version" -> 200 to """{"version":2,"templateHash":"sample"}"""
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(paused)}}"""
+                else -> 200 to "{}"
+            }
+        }
+        val old = repo.requireDay(id)
+        repo.db.dayDao().store(old.cache.copy(spec=dayJson.encodeToString(spec), state=dayJson.encodeToString(profile.copy(calendar=calendar))))
+        val view = repo.requireDay(id)
+        val first = view.guideEvent(course,"warmup")
+        repo.recordDay(view,first)
+        val current = repo.requireDay(id)
+        val second = DayEvent(current.date, decision="照常",recoveryAssignmentId=recovery.id)
+        repo.recordDay(current,second)
+        Assert.assertNull(repo.requireDay(id).recoveryLesson(recovery.id))
+        Assert.assertTrue(repo.checkCalendar(id))
+        Assert.assertTrue(repo.requireDay(id).state.paused)
+        val answer = DayAnswers(view.identity, safetyChecked=true, warmup={true})
+        Assert.assertTrue(runCatching { repo.startChecked(course,answer) {} }.isFailure)
+        Assert.assertEquals(setOf(first.id,second.id),repo.db.dayDao().list(owner).map { it.id }.toSet())
+        Assert.assertTrue(server!!.log.none { it.path == "/api/mobile/day-events" })
+        Assert.assertEquals("grant-$id",server!!.log.single { it.path.endsWith("/version") }.grant)
+    }
+
+    @Test fun receiptRefreshesMissingBatchAndSameVersionPollRepairsPartialDownload() = runBlocking {
+        val base = blankDay()
+        val old = Assignment("first",base.date,"formal","A","batch",start="07:00",end="08:00")
+        val schedule = PlanCalendar(true,false,listOf(old),templateHash="sample")
+        val reissued = base.copy(calendar=schedule.copy(assignments=listOf(old.copy(id="second",batchId="new-batch"))))
+        val spec = dayFixture(id,"a18","fixture").spec
+        val rawState = dayJson.encodeToString(reissued)
+        val newRow = """{"id":"new","batchId":"new-batch","day":"A","week":2,"snapshotHash":"new-hash","envelope":${course.envelopeJson}}"""
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/day-events" -> 201 to """{"ok":true,"status":"accepted","profileVersion":3,
+                    "activeCourseRecordIds":["new"],"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "dayState":$rawState}"""
+                "/api/mobile/profiles/$id/version" -> 200 to """{"version":3,"templateHash":"sample"}"""
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":3,"week":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}","activeCourses":[$newRow],
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":$rawState}"""
+                else -> 200 to "{}"
+            }
+        }
+        val cache = repo.requireDay(id).cache
+        repo.db.dayDao().store(cache.copy(spec=dayJson.encodeToString(spec.copy(week=1)),
+            state=dayJson.encodeToString(base.copy(calendar=schedule))))
+        repo.recordDay(repo.requireDay(id), DayEvent(base.date, schema=ACTIVITY_FORMAT, category="散步", minutes=15))
+        Assert.assertEquals(1,repo.flushPendingSessions().syncedCount)
+        Assert.assertNull(repo.db.courseDao().getByRecordId("row"))
+        Assert.assertEquals("new-batch",repo.db.courseDao().getByRecordId("new")?.batchId)
+        Assert.assertEquals(2,repo.requireDay(id).spec.week)
+        fun count() = server!!.log.count { it.path == "/api/mobile/today" }
+        Assert.assertEquals(1,count())
+
+        // 模拟今天的状态已持久化，保存课程正文前进程退出。摘要版本未变也要补齐。
+        repo.db.courseDao().deleteAllActiveForProfile(id)
+        Assert.assertTrue(repo.checkCalendar(id))
+        Assert.assertEquals("new-batch",repo.db.courseDao().getByRecordId("new")?.batchId)
+        Assert.assertNull(repo.db.courseDao().getByRecordId("row"))
+        Assert.assertTrue(repo.checkCalendar(id))
+        Assert.assertEquals(2,count())
+    }
+
     @Test fun explicitRefusalNeverFallsBackOffline() = runBlocking {
         setup { 409 to """{"code":"DAY_BLOCKED","message":"今天已停练"}""" }
         Assert.assertTrue(runCatching { start() }.isFailure)

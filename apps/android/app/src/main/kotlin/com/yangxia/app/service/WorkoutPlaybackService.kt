@@ -4,6 +4,7 @@ import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.isGripRow
 import com.yangxia.app.day.currentGymChecks
 import com.yangxia.app.day.SeniorPolicy
+import com.yangxia.app.day.canPlay
 import com.yangxia.app.day.seniorPolicy
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
@@ -68,6 +69,8 @@ data class WorkoutSessionState(
     val early: Boolean = false,
     val gripText: String? = null,
     val gear: List<String> = emptyList(),
+    val specific: Map<Int, String> = emptyMap(),
+    val specificPending: Int? = null,
     val standPending: Boolean = false,
     val standRecheck: Long = 0,
     val seniorPolicy: SeniorPolicy? = null,
@@ -135,6 +138,7 @@ object WorkoutPlaybackBus {
         val gear: List<String> = emptyList(),
         val supervision: String? = null,
         val originalTimezone: String = "",
+        val specific: Map<Int, String> = emptyMap(),
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -280,6 +284,7 @@ class WorkoutPlaybackService : Service() {
         val manual = payload.course.coaching?.manualStand != null
         WorkoutPlaybackBus.update {
             WorkoutSessionState(
+                specific = payload.specific,
                 standPending = manual,
                 status = if (manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING,
                 startEventId = payload.startEventId,
@@ -312,13 +317,14 @@ class WorkoutPlaybackService : Service() {
         if (!manual) acquireWakeLock()
         permissionJob?.cancel()
         permissionJob = scope.launch {
+            launch { repo.watchCalendar(payload.profileId) }
             var first = true
             combine(repo.dayScreen(payload.profileId), repo.db.courseDao().observeByProfile(payload.profileId)) { day, courses ->
                 val active = day.view?.state?.active(payload.startEventId, payload.courseRecordId) == true &&
                     (payload.originalOwner == null || day.view.cache.owner == payload.originalOwner) &&
                     courses.any { it.courseRecordId == payload.courseRecordId && it.status == "active" &&
                         it.snapshotHash == payload.courseSnapshotHash && it.variant == payload.course.source.variant.orEmpty() &&
-                        day.view.currentGymChecks(it, courses, payload.gear) }
+                        day.view.canPlay(it, payload.startEventId) && day.view.currentGymChecks(it, courses, payload.gear) }
                 active to day.view?.seniorPolicy(payload.course)
             }.collect { (allowed, latestPolicy) ->
                 withContext(Dispatchers.Main.immediate) {
@@ -370,6 +376,10 @@ class WorkoutPlaybackService : Service() {
             }
             updateNotification("已暂停 · ${st.course?.name.orEmpty()}", "点击返回继续跟练")
         } else if (st.status == WorkoutPhaseStatus.PAUSED) {
+            if (st.specificPending != null && checkedStart != st.startEventId) {
+                updateNotification("专项热身", "请回到养夏核对本项后再继续")
+                return
+            }
             val senior = st.course?.age == "a65"
             if (senior && (checkedStart != st.startEventId || st.seniorPolicy?.allows(supervision) != true)) {
                 updateNotification("已暂停", "请回到养夏重新核对这次陪护")
@@ -395,7 +405,12 @@ class WorkoutPlaybackService : Service() {
                 if (!allowed) { finishSession("当前不能继续，请重新核对今天的课。"); return@launch }
                 baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
                 if (senior && current.seniorPolicy?.allows(supervision) != true) return@launch
-                WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PLAYING, supervision = supervision, seniorPolicy = it.seniorPolicy?.retaining(supervision), standPending = false) }
+                WorkoutPlaybackBus.update {
+                    it.copy(status = WorkoutPhaseStatus.PLAYING, supervision = supervision,
+                        seniorPolicy = it.seniorPolicy?.retaining(supervision), standPending = false,
+                        specific = if (it.specificPending != null) it.specific - it.specificPending else it.specific,
+                        specificPending = null)
+                }
                 acquireWakeLock()
                 if (current.standPending) beginAudio(requireNotNull(current.plan), requireNotNull(current.settings)) else startTicker()
                 updateNotification("${st.profileCode} · ${st.course?.name.orEmpty()}", "正在跟练（息屏持续语音播报中）")
@@ -406,7 +421,7 @@ class WorkoutPlaybackService : Service() {
     /** 按段精准跳转（上一段 / 下一段）：落点对齐整段起点，不破坏呼吸节拍，暂停中跳段只刷新画面不播报。 */
     private fun jumpStage(delta: Int) {
         val st = WorkoutPlaybackBus.state.value
-        if (st.standPending) return
+        if (st.standPending || st.specificPending != null) return
         val tl = st.plan?.timeline ?: return
         val cur = if (st.status == WorkoutPhaseStatus.PLAYING) currentElapsedSec() else accumulatedSec
         val (targetEvIdx, targetSec) = LiveViewMath.adjacentStageTarget(tl, cur, delta) ?: return
@@ -462,6 +477,16 @@ class WorkoutPlaybackService : Service() {
 
                     while (nextEventIdx < tl.events.size && tl.events[nextEventIdx].time <= nowSec) {
                         val ev = tl.events[nextEventIdx]
+                        // 不消耗当前事件。本人核对后从本拍继续，不把手动热身算成正式组。
+                        if (ev.itemIndex in st.specific && ev.state in listOf("prep", "action")) {
+                            accumulatedSec = ev.time
+                            audioEngine.stopAllPlayback()
+                            WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PAUSED,
+                                specificPending = ev.itemIndex, elapsedSec = accumulatedSec,
+                                playedEventIndices = playedIndices.toList()) }
+                            updateNotification("专项热身", "请回到养夏核对本项后再继续")
+                            return@launch
+                        }
                         playedIndices.add(nextEventIdx)
                         dispatchEventAudio(ev, settings)
                         nextEventIdx++

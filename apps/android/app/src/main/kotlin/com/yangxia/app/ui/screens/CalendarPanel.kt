@@ -1,0 +1,179 @@
+package com.yangxia.app.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.yangxia.app.day.*
+import com.yangxia.app.player.DeliveryEnvelopeDto
+import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.ui.theme.YangXiaColors as C
+import java.util.concurrent.atomic.AtomicLong
+
+internal val Assignment.period get() = if (start.isBlank() || end.isBlank()) "" else "$start–$end · "
+
+@Composable
+internal fun SchedulePreview(v: DayView, plan: PlanCalendar) {
+    if (plan.paused) {
+        Text("训练计划已暂停" + (plan.pauseDate?.let { " · $it 起" } ?: ""), fontWeight = FontWeight.Bold, color = C.WarnInk, modifier = Modifier.testTag("calendar-paused"))
+        Text("已保留进度和练习记录。请先同步所有设备，在网页核对恢复条件，再确认新的安排。")
+        return
+    }
+    if (!plan.managed) return
+    fun title(a: Assignment): String {
+        val label = if (a.kind == "formal") "正式课 · ${a.day} 日" else
+            "独立恢复 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
+        val opened = v.state.starts.filter { it.batchId == a.batchId }
+        val status = when {
+            a.kind == "formal" && opened.isNotEmpty() -> when {
+                opened.any { it.id in v.state.closedStartIds && it.id !in v.state.completedStartIds } -> " · 已提前结束"
+                opened.size == opened.first().parts && opened.all { it.id in v.state.completedStartIds } -> " · 已完成"
+                else -> " · 已开练"
+            }
+            a.completed -> " · 已完成"
+            else -> ""
+        }
+        return a.period + label + status
+    }
+    val today = v.state.appointments
+    if (today.isEmpty()) Text("今天没有排课", modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
+    if (today.isNotEmpty()) Text("正式课 ${today.count { it.kind == "formal" }} · 独立恢复 ${today.count { it.kind == "recovery" }}")
+    for (a in today) {
+        Text(title(a), fontWeight = FontWeight.Bold, color = if (a.completed) C.Muted else C.AccentStrong)
+        if (a.kind == "formal") Text("热身 → 正式训练 → 练后整理")
+    }
+    if (today.isNotEmpty()) Text("时间为预留时段。按实际情况逐项核对，不会自动开练。")
+    val future = plan.assignments.filter { it.date > v.date }.sortedWith(compareBy({ it.date }, { it.start }))
+    if (future.isNotEmpty()) {
+        var show by remember(v.identity) { mutableStateOf(false) }
+        TextButton({ show = !show }, Modifier.testTag("calendar-preview")) {
+            Text(if (show) "收起后续安排" else "查看后续安排")
+        }
+        if (show) future.forEach { Text("${it.date}  ${title(it)}") }
+    }
+}
+
+@Composable
+internal fun StopGuide(v: DayView, a: DayActions, onStop: () -> Unit = {}) {
+    val context = LocalContext.current
+    Text("出现不适，请立即停止。回到安全姿势后点选实际情况，立即记录并停练。", color = C.WarnInk)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((label, symptom) in listOf(
+            "疼痛" to Symptoms(pain = true), "头晕" to Symptoms(dizzy = true), "胸闷" to Symptoms(chest = true)
+        )) {
+            OutlinedButton({
+                onStop()
+                RelaxTimerService.stop(context)
+                a.save(v, DayEvent(v.date, symptom, decision = "今天不练", pending = true))
+            }) { Text(label, color = C.Danger) }
+        }
+    }
+}
+
+/** 完成热身只对本次核对有效，离开、换版或改答后连在途确认一起作废。 */
+internal class WarmupConfirmation {
+    private val revision = AtomicLong()
+    var ready by mutableStateOf(false)
+        private set
+    fun clear() {
+        revision.incrementAndGet()
+        ready = false
+    }
+    fun onSaved(): () -> Unit {
+        val token = revision.get()
+        return { if (token == revision.get()) ready = true }
+    }
+    fun capture(): () -> Boolean {
+        val token = revision.get()
+        val confirmed = ready
+        return { confirmed && revision.get() == token }
+    }
+}
+
+@Composable
+internal fun Warmup(
+    v: DayView, row: CachedCourseEntity, env: DeliveryEnvelopeDto, a: DayActions, gate: WarmupConfirmation, busy: Boolean,
+) {
+    val course = env.course
+    val plan = remember(row, v.spec) { v.spec.preparation(row, course.allItems().map { it.exercise }, env.followItems()) }
+    var guided by remember(gate) { mutableStateOf(false) }
+    Panel(if (gate.ready) "本次热身已确认" else "先热身 · 第 ${row.part} 部分") {
+        if (gate.ready) {
+            Text("确认身体和现场条件仍适合，再自行开始正式训练。")
+            return@Panel
+        }
+        if (plan.sequence != null) {
+            Text(plan.sequence.durationHint())
+            Text(plan.sequence.source, color = C.Ink2)
+            Text("晨练或冬季请核对适用的时长。原文未写明组合时自行掌握，不叠加计时。", color = C.Ink2)
+            if (!guided && !busy) {
+                StretchGuide(v, plan.sequence, "跟做本次热身", a, warmup = true) { guided = true }
+            }
+            if (guided) Text("热身步骤已结束。请核对以下提示后再确认。", color = C.AccentStrong)
+        } else {
+            Text("本版本没有可直接匹配的热身组合。请查看《${course.source.product}》对应训练日的热身原文，不拼接其他日。无法确认时先不练。", color = C.WarnInk)
+        }
+        plan.manualBefore?.let { Text(it, fontWeight = FontWeight.Bold) }
+        plan.specific?.let {
+            Text("专项热身 · 播放器会在适用动作的正式组前暂停，按原文核对后继续。", fontWeight = FontWeight.Bold)
+            Text(it)
+        }
+        Text("仅热身不计正式训练。手动项目另留时间，已做过的步骤不要重复。")
+        Action(if (guided) "本次热身已完成" else "我已按本次原文自行完成热身", !busy, "warmup-confirm") {
+            val saved = gate.onSaved()
+            // 开练回执已到但未开播时，重试仍要重新核对，不追加第二条开练前热身。
+            if (v.state.calendar != null && v.state.starts.none { it.courseRecordId == row.courseRecordId }) {
+                a.append(v, v.guideEvent(row, "warmup"), saved)
+            } else saved()
+        }
+        StopGuide(v, a) { gate.clear() }
+    }
+}
+
+/** 保存成功或离线入队后才出现。以实际完成部分而非用户预选日匹配。 */
+@Composable
+internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayActions, busy: Boolean) {
+    val row = v.completedPart(rows) ?: return
+    val s = v.state
+    if (s.calendar?.stretched?.contains(row.courseRecordId) == true) {
+        Text("本次练后整理已记录", color = C.AccentStrong)
+        return
+    }
+    val env = remember(row, rows, v.spec) { runCatching { checkEnvelope(row,rows,v.spec) }.getOrNull() } ?: return
+    val policy = v.seniorPolicy(env.course)?.retaining(s.starts.maxBy { it.part }.supervision)
+    if (v.spec.age == "a65" && policy == null) return
+    val guide = v.afterPractice(rows)?.takeIf { runCatching { it.ordered() }.isSuccess }
+    val manual = v.spec.manualAfter(row, env.followItems())
+    val label = if (row.parts > 1) "跟做第 ${row.part} 部分练后整理" else "跟做本次练后整理"
+    Panel(if (row.parts > 1) "已保存第 ${row.part} 部分" else "已保存本次训练") {
+        Text("核对是否仍适合练后整理，出现不适先停。退出整理不会丢失已存记录。")
+        val supervision = rememberSeniorCheck(policy)
+        SeniorFields(supervision)
+        if (!supervision.ready) return@Panel
+        var checked by remember(row.courseRecordId, manual) { mutableStateOf(false) }
+        if (manual != null) {
+            Text(manual, fontWeight = FontWeight.Bold)
+            Text("已完成的项目无需重复。")
+            Pick("已按原文核对并处理本次手动项目", checked, !busy, "guide-manual") { checked = !checked }
+        }
+        if (manual == null || checked) {
+            if (guide == null) {
+                Text("本版本缺少对应整理。请核对《${env.course.source.product}》与本次实际动作，按适用原文整理，无法确定时先不做。", color = C.WarnInk)
+            } else {
+                Text(guide.durationHint())
+                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision.mode) {
+                    if (s.calendar != null) a.save(v, v.guideEvent(row, "stretch"))
+                }
+            }
+            if (s.calendar != null) Action("已按适用原文自行完成整理", !busy, "guide-manual-complete") {
+                a.save(v, v.guideEvent(row, "stretch"))
+            }
+        }
+        StopGuide(v, a)
+    }
+}
