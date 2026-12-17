@@ -89,6 +89,9 @@ export interface ProfileDocItem {
 }
 
 export interface ProfileBundle {
+  pausedWeekStarts?: string[];
+  pausedWithinWeek?: string[];
+  calendar?: {paused:boolean; entries:import("./calendar.ts").TimedEntry[]};
   dayEvents?: import('./day.ts').DayEvent[];
   /** 有器械替代历史时，服务端核实的发布时进度日志长度，含已作废课程。用于重放加量依据。 */
   publishedProgress?: ReadonlyMap<string, number>;
@@ -220,6 +223,9 @@ export function buildAssessContext(bundle: ProfileBundle, templates: TemplateBun
   }
   return {
     profile: bundle.profile,
+    calendar: bundle.calendar && {...bundle.calendar,entries:bundle.calendar.entries.filter(e=>e.templateHash===templates.templateHash)},
+    pausedWeekStarts: bundle.pausedWeekStarts,
+    pausedWithinWeek: bundle.pausedWithinWeek,
     manifest: templates.manifest,
     plans: templates.plans,
     rules: templates.rules,
@@ -301,7 +307,7 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   const reviews = reviewNamesOf(bundle);
   const ctx = buildAssessContext(bundle, templates, { now });
-  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments, templates.manifest)];
+  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments, templates.manifest, bundle.pausedWeekStarts)];
   if (templates.plans && templates.rules) {
     out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents, bundle.publishedProgress)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));
@@ -484,6 +490,8 @@ export function exportProfileCourse(
     };
   }
   const pre = preExportErrors(bundle, templates, { now });
+  if (bundle.calendar?.paused) pre.push({level:"error",path:"calendar",message:"计划已暂停，请先核对恢复条件"});
+  if (input.offline && bundle.calendar) pre.push({level:"error",path:"calendar",message:"按日期发布的安排须在支持周课表的手机上核对"});
   if (input.offline && gymSlotSwap(input.variant)) pre.push({ level: "error", path: "variant", message: "这项替代需在手机逐次核对，不能导出独立课程" });
   const dayState = profileDayState(bundle, templates, dateInZone(now, tz));
   if (dayState.recoveries.length && !input.half) pre.push({ level: "error", path: "当天状态", message: "病后第一次只用半量，先核对恢复条件" });
@@ -786,6 +794,7 @@ export function generateProfileSheet(
   const pre = preExportErrors(bundle, templates, { now });
   const ctx = buildAssessContext(bundle, templates, { now });
   const doc = doctorNeed(ctx);
+  if (bundle.calendar?.paused) pre.push({level:"error",path:"calendar",message:"计划已暂停，请先核对恢复条件"});
   if (doc.needed && !doc.ok) {
     pre.push({ level: "error", path: "screening", message: `医生同意之前不出计划（${doc.reason}：医生同意的日期 doctorDate 要不早于 ${doc.after}）` });
   }

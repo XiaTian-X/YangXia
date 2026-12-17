@@ -44,10 +44,11 @@ class DayActions(
     val offline: Boolean = false,
     val append: (DayView, DayEvent, () -> Unit) -> Unit = { v,e,done -> save(v,e); done() },
     val freshDay: suspend (String) -> DayView? = { null },
+    val watch: suspend (String) -> Unit = {},
 )
 
 @Composable
-private fun Panel(title: String, warning: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(title: String, warning: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -62,7 +63,7 @@ private fun Panel(title: String, warning: Boolean = false, body: @Composable Col
 }
 
 @Composable
-private fun Action(label: String, enabled: Boolean = true, tag: String = "", run: () -> Unit) {
+internal fun Action(label: String, enabled: Boolean = true, tag: String = "", run: () -> Unit) {
     Button(
         onClick = run,
         enabled = enabled,
@@ -73,7 +74,7 @@ private fun Action(label: String, enabled: Boolean = true, tag: String = "", run
 }
 
 @Composable
-private fun Pick(label: String, selected: Boolean, enabled: Boolean = true, tag: String = "", action: () -> Unit) {
+internal fun Pick(label: String, selected: Boolean, enabled: Boolean = true, tag: String = "", action: () -> Unit) {
     FilterChip(
         selected = selected,
         onClick = action,
@@ -128,8 +129,17 @@ internal fun DayPanel(
         return
     }
     val s = v.state
+    val calendar = s.calendar
+    if (calendar != null) {
+        var foreground by remember { mutableStateOf(false) }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { foreground = true }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { foreground = false }
+        val timer by RelaxTimerService.timer.collectAsState()
+        if (foreground && timer == null) LaunchedEffect(v.profileId, v.cache.owner) { actions.watch(v.profileId) }
+    }
     val time = Instant.ofEpochMilli(v.cache.syncedAt).atZone(ZoneId.of(v.cache.timezone)).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
     Panel("今天 · ${v.date}") {
+        if (calendar != null) SchedulePreview(v, calendar)
         Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）")
         if (s.needsSync) Text("请联网刷新并完成复核。之前暂停跟练和放松引导，仍可补报和同步。", color = C.WarnInk)
         else Text("按档案日期，从 ${s.recheckOn} 起须重新联网复核。")
@@ -137,7 +147,8 @@ internal fun DayPanel(
         Text("断网时看不到其他设备的新限制。今天只用这一台，联网同步后再换设备。", color = C.WarnInk)
         SyncDays(v.queued, busy, actions.sync)
     }
-    val rows = courses.filter { it.profileId == profile.profileId && it.status == "active" }
+    val rows = courses.filter(v::permitsCourse)
+    if (s.training != null && rows.isEmpty() && !s.paused) Text("本次正式课尚未取到或已撤回，请联网刷新并核对。", color = C.WarnInk)
     val batches = rows.groupBy { it.batchId }
     val bound = s.starts.firstOrNull()?.batchId
     var chosen by remember(v.identity, focusId) { mutableStateOf<String?>(null) }
@@ -156,7 +167,7 @@ internal fun DayPanel(
     val group = batches[batch].orEmpty()
     val next = s.completedStartIds.size + 1
     // 安全信号会让服务端主动撤课。保留当前界面已选的提醒，让本人继续补齐其它情况。
-    key(v.identity, chosen, next) {
+    key(v.identity, s.appointments.map { it.id }, s.paused, chosen, next) {
         Questions(v, group, profile, actions, busy, next, entryAction.takeUnless { it == EntryAction.REVIEW_ON_WEB && rows.isNotEmpty() })
         var other by remember { mutableStateOf(false) }
         OutlinedButton({ other = !other }, Modifier.fillMaxWidth().testTag("day-other")) { Text(if (other) "收起其他运动" else "记其他运动") }
@@ -216,6 +227,7 @@ private fun Questions(
     val hasStop = s.cannotStart
     if (hasStop || s.pendingIds.isNotEmpty()) Panel(when {
         v.restoreReview -> "备份恢复后有未核对的限制"
+        s.paused -> "计划已暂停，仍可补报实际情况"
         s.needsSync -> "先联网刷新并核对档案"
         s.conflict -> "请先在网页复盘核对"
         s.pendingIds.isNotEmpty() -> "已停练，继续补完安全问题"
@@ -240,7 +252,9 @@ private fun Questions(
     // 先显示已有的停练、补答和同步提示。办理方向不改变练前结论。
     if (entryAction != null) EntryPanel(p.profileId, entryAction)
     if (s.pendingIds.isNotEmpty()) return
-    Panel(if (continuation) "再核对一次安全情况" else "今天适合练吗？") {
+    if (yes.isEmpty() && fall == null) CompletedPart(v, rows, a, busy)
+    val noTraining = s.paused || s.calendar?.managed == true && s.appointments.isEmpty()
+    Panel(if (noTraining) "补充今天的情况" else if (continuation) "再核对一次安全情况" else "今天适合练吗？") {
         Text("选出所有符合的情况。逐题答案只在本机临时使用。停止信号会立即锁定，今天不能改回。")
         fun mark(id: String) {
             yes = yes + id
@@ -267,12 +281,12 @@ private fun Questions(
             !busy && !checked && result != null, "day-safe") {
             checked = true
         }
-        if (p.trainingWeek == 1) Text(when (spec.age) {
+        if (p.trainingWeek == 1 && rows.isNotEmpty()) Text(when (spec.age) {
             "a65" -> "停练不算练过。培训周至少练两次，再按掌握评估决定下一周。"
             "a13" -> "这一练跳过后可能需要重练培训周，按掌握评估决定。"
             else -> "这次不算练过。本周没能按计划练全，可能需要重练培训周。"
         })
-        if (checked && !continuation && (!hasStop || s.decision == "按非训练日过") && result != null) {
+        if (checked && !noTraining && !continuation && (!hasStop || s.decision == "按非训练日过") && result != null) {
             val more = spec.questions.filterNot { it.safety }
             if (more.isNotEmpty()) {
                 Text("还有这些情况吗？可多选。选中后只会收紧今天的安排。", fontWeight = FontWeight.Bold)
@@ -308,21 +322,37 @@ private fun Questions(
     val ready = checked && (extrasChecked || continuation || spec.questions.all { it.safety }) && s.pendingIds.isEmpty()
     val newStop = result.symptoms.any || result.recovery != null || result.medical || fall != null ||
         result.decision in setOf("今天不练","生病停练")
-    if (!newStop) v.afterPractice(rows)?.let {
-        val label = if (s.starts.first().parts > 1) "跟做第 ${s.starts.size} 部分练后整理" else "跟做本次练后整理"
-        val row = rows.singleOrNull { c -> c.courseRecordId == s.starts.maxBy { start -> start.part }.courseRecordId }
-        val policy = row?.let { c -> runCatching { v.seniorPolicy(checkEnvelope(c,rows,v.spec).course)?.retaining(s.starts.maxBy { start -> start.part }.supervision) }.getOrNull() }
-        if (spec.age != "a65" || policy != null) StretchGuide(v,it,label,a,policy=policy)
-    }
-    if (ready && !hasStop && !newStop) {
-        if (rows.isEmpty()) {
+    if (ready && !newStop && !s.paused) {
+        val answers = DayAnswers(v.identity, yes, true, fall = fall, recovered = recovery)
+        if (s.calendar?.managed == true) {
+            if (rows.isEmpty() && s.recoveries.isNotEmpty() && !hasStop) Text("请先在网页发布半量课，再刷新。")
+            for (slot in s.appointments) key(slot.id) {
+                when {
+                    slot.kind == "formal" && !hasStop && !slot.completed && rows.isNotEmpty() ->
+                        CourseChoice(v, rows, p, result, answers, next, a, busy)
+                    slot.kind == "recovery" && !slot.completed -> {
+                        val option = v.recoveryLesson(slot.id)
+                        when {
+                            option != null && (result.decision == "照常" ||
+                                result.decision == "按非训练日过" && option.id in result.relax) ->
+                                RelaxPanel(v, listOf(option), spec.week ?: p.trainingWeek, true, a, busy, slot.id)
+                            v.needsMoreTime(slot) -> Text(
+                                "${slot.period}当前做法需要更长时间。请重新核对安排，不压缩时长。可按下方允许的临时放松单独记录。",
+                                color = C.WarnInk, modifier = Modifier.testTag("calendar-recheck-duration"),
+                            )
+                            s.starts.any { it.id !in s.closedStartIds } -> Text("正式课进行中，请先结束并保存。")
+                            else -> Text("本次独立恢复不符合当前安排或限制，先不进行。", color = C.WarnInk)
+                        }
+                    }
+                }
+            }
+        } else if (!hasStop && rows.isEmpty()) {
             Text("还没有可播放的课。仅文字日也可在这里记录当天状态。")
             if (s.recoveries.isNotEmpty()) Text("请先在网页发布半量课，再刷新。")
             else if (result.decision == "照常") Action("记录今天照常（不计为训练）", !busy, "day-text") {
                 a.save(v, DayEvent(v.date, decision = "照常"))
             }
-        }
-        else CourseChoice(v, rows, p, result, DayAnswers(v.identity, yes, true, fall = fall, recovered = recovery), next, a, busy)
+        } else if (!hasStop) CourseChoice(v, rows, p, result, answers, next, a, busy)
     }
     if (!newStop && !s.cannotRelax && spec.age != "a65" && !continuation) {
         val permitted = spec.relax.filter { v.permitsRelax(it.id) && (yes.isEmpty() || it.id in result.relax) }
@@ -338,8 +368,9 @@ private fun Questions(
         if (s.decision == "按非训练日过") {
             Text(spec.moveDay)
             if (permitted.isEmpty()) Text("今天没有共同允许的放松项目，暂停引导。")
-            if (permitted.isNotEmpty()) RelaxPanel(v, permitted, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy)
-        } else if (!s.blocked && yes.isEmpty()) {
+            val unscheduled = permitted.filter { v.permitsTemporary(it.id) }
+            if (unscheduled.isNotEmpty()) RelaxPanel(v, unscheduled, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy)
+        } else if (!s.blocked && yes.isEmpty() && s.calendar?.managed != true) {
             var show by remember { mutableStateOf(false) }
             OutlinedButton({ show = !show }) { Text(if (show) "收起放松说明" else "非训练日 · 查看放松说明") }
             if (show) RelaxPanel(v, spec.relax.filter { v.permitsRelax(it.id) }, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, false, a, busy)
@@ -454,7 +485,16 @@ private fun CourseChoice(
         if (conflict) Text("这份课与本次陪护条件不符，请重新核对并发课。")
         if (policy != null && mode != null && env.checks.any { it.condition == "本次上下台阶陪同" })
             Text(if (mode == "family") "做上下台阶时须家人一直在旁。" else "这次没有家人全程在旁，跳过上下台阶。")
-        val canStart = !busy && ok && recovered && here && supervision.ready && !conflict && !s.cannotStart
+        val timer by RelaxTimerService.timer.collectAsState()
+        val readyHere = ok && recovered && here && supervision.ready && !conflict && !s.cannotStart && timer == null
+        val needsWarmup = v.spec.schedule != null || s.calendar?.managed == true
+        val confirmation = remember(readyHere, conditions.answers, mode, s.training?.id, field.kind, answers.yes) { WarmupConfirmation() }
+        DisposableEffect(confirmation) { onDispose { confirmation.clear() } }
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { confirmation.clear() }
+        if (needsWarmup && readyHere) {
+            Warmup(v, c, env, a, confirmation, busy)
+        }
+        val canStart = !busy && readyHere && (!needsWarmup || confirmation.ready)
         if (env.course.coaching?.manualStand != null) {
             Text(
                 text = "先完成开练核对，再按屏幕提示练坐站起。坐稳后自行开始后续播放。",
@@ -485,15 +525,18 @@ private fun CourseChoice(
             )
         }
         Action(when {
+            timer != null -> "先结束恢复计时"
             !supervision.ready || conflict -> "先核对这次陪护"
             !here -> "先核对现场器材"
             !ok -> "先核对练前条件"
             !recovered -> "先核对病后恢复要求"
+            needsWarmup && !confirmation.ready -> "先完成本次热身"
             c.part > 1 -> "接着练第 ${c.part} 部分"
             c.parts > 1 -> "开始第 1 部分"
             else -> "核对完毕，开始跟练"
         }, canStart, "day-start") {
-            a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof, supervision = supervision.capture()))
+            a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof, supervision = supervision.capture(),
+                warmup = if (needsWarmup) confirmation.capture() else null))
         }
     }
 }
@@ -580,30 +623,40 @@ internal fun RelaxTimerCard(tm: RelaxTimerService.Timer, onStop: () -> Unit) {
 }
 
 @Composable
-private fun RelaxPanel(v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean) {
+private fun RelaxPanel(
+    v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean,
+    assignmentId: String? = null,
+) {
     val context = LocalContext.current
     val timer by RelaxTimerService.timer.collectAsState()
-    var done by remember(choices) { mutableStateOf(emptySet<String>()) }
-    Panel(if (record) "按非训练日过" else "放松说明") {
+    var done by remember(choices, v.state.decision) { mutableStateOf(emptySet<String>()) }
+    val slot = v.state.appointments.firstOrNull { it.id == assignmentId }
+    Panel(if (slot != null) slot.period + "独立恢复课" else if (record) "按非训练日过" else "放松说明") {
         Text(if (record) "不算训练。只勾选实际做过的项目，计时不会自动记录。" else "这里只查看和计时，不记为放松日。")
-        timer?.let { RelaxTimerCard(it) { RelaxTimerService.stop(context) } }
+        timer?.takeIf { it.assignmentId == assignmentId }?.let { RelaxTimerCard(it) { RelaxTimerService.stop(context) } }
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)
-            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id) }
+            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id, assignmentId = assignmentId) }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)
                 else Text("请保持亮屏。单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
-                OutlinedButton({ RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id) }, enabled = timer == null) {
+                OutlinedButton({ RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id, assignmentId) }, enabled = timer == null && !busy) {
                     Text("计时 ${sec / 60} 分钟")
                 }
             }
-            if (record) Pick("做了${r.label}", r.id in done, !busy) {
+            if (record) Pick("做了${r.label}", r.id in done, !busy && timer == null, if (assignmentId != null) "calendar-recovery-done" else "") {
                 done = if (r.id in done) done - r.id else done + r.id
             }
         }
-        if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy, "day-relax-save") {
+        if (assignmentId != null) {
+            Action("确认完成本次恢复", done.isNotEmpty() && !busy && timer == null, "calendar-recovery-save") {
+                a.save(v, DayEvent(v.date, decision = v.state.decision, recoveryAssignmentId = assignmentId))
+                done = emptySet()
+            }
+            StopGuide(v, a)
+        } else if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy, "day-relax-save") {
             a.save(v, DayEvent(v.date, decision = "按非训练日过", relaxIds = done.sorted(),
                 relax = choices.filter { it.id in done }.map { it.kind }.distinct().sorted()))
             done = emptySet()

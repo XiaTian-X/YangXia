@@ -1,5 +1,5 @@
 // v4 阶段 6b：65 岁以上稳定期——每周照第 4 周、进稳定期（≥ 10 练、没有摔倒头晕、习惯目标为空）、加一项（一轮第 1 周、上一轮 ≥ 10 练、
-// 没有摔倒头晕不适、医生同意、一轮一项、二选一、要条件）、一轮里摔倒头晕的轮末处理、周期末第 0 行和达标线、断了超过 28 天。只用 contracts/fixtures/。
+// 没有摔倒头晕不适、医生同意、一轮一项、二选一、要条件）、一轮里摔倒头晕的轮末处理、周期末第 0 行和达标线、断了已达 28 天。只用 contracts/fixtures/。
 import { describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, type AssessContext, assessRules, checkAssessments, cycleEnd, cycleHold, segmentEnd } from "../src/assess.ts";
 import { fallRiskConclusion, fallRiskRules } from "../src/fallrisk.ts";
@@ -304,11 +304,12 @@ describe("65 岁以上周期末", () => {
   });
 });
 
-describe("65 岁以上稳定期断了超过 28 天", () => {
-  it("回起始期第 1 周（超过 28 天就报）", () => {
+describe("65 岁以上稳定期断了已达 28 天", () => {
+  it("回起始期第 1 周（已达 28 天就报）", () => {
     const { p, rv, A } = path(3);
-    const e = errs(ctx(p, rv.slice(0, 5), A, plus(p.segments[5].start, 30)));
-    expect(e).toMatch(/超过 28 天/);
+    const e = errs(ctx(p, rv.slice(0, 5), A, plus(p.segments[5].start, 27)));
+    expect(e).toMatch(/断了 28 天（已达 28 天）/);
+    expect(errs(ctx(p, rv.slice(0, 5), A, plus(p.segments[5].start, 26)))).not.toMatch(/已达 28 天/);
   });
 });
 

@@ -16,6 +16,7 @@ import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.LoginRefreshException
 import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.data.SaveResult
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.ConsentMode
@@ -1196,6 +1197,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 }) { id ->
                     RelaxTimerService.stop(getApplication())
                     WorkoutPlaybackBus.startWorkout(getApplication(), payload.copy(startEventId = id, gripText = grip,
+                        specific = day.spec.specificPrompts(courseEntity, envelope.course.allItems().map { it.exercise }),
                         originalTimezone = day.cache.timezone, gear = envelope.checks.filter { it.kind == "gear" }.map { it.ask }))
                     navigate(AppScreen.WORKOUT)
                 }
@@ -1335,11 +1337,27 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     if (pendingLost) lost()
                     return@runCatching
                 }
-                // 每一部分重新核对，不能自动跳过续练自查。
-                val continueTo = nextPart?.takeIf { draft.symptoms.isEmpty() }
-                if (continueTo != null) _focusCourseId.value = continueTo.courseRecordId
-                _message.value = report.current.message(part?.n) + if (continueTo != null) "。继续前请重新核对安全情况。" else ""
+                // 保存成功与当前能否继续是两件事。回执可能同时带回撤回、整批作废或暂停。
+                val savedMessage = report.current.message(part?.n)
+                _message.value = savedMessage
                 runCatching { repo.refreshTodayForProfile(st.profileId) }
+                if (draft.symptoms.isNotEmpty() || !completed || st.stopReason != null ||
+                    report.current == SaveResult.WITHDRAWN || report.current == SaveResult.CLOCK ||
+                    storageLocked || storedPid() != st.profileId) return@runCatching
+                val canGuide = runCatching guide@{
+                    val view = repo.requireDay(st.profileId)
+                    val rows = repo.db.courseDao().listByProfile(st.profileId)
+                    val row = view.completedPart(rows) ?: return@guide false
+                    row.courseRecordId == st.courseRecordId && row.snapshotHash == st.courseSnapshotHash &&
+                        view.state.calendar?.stretched?.contains(row.courseRecordId) != true &&
+                        checkEnvelope(row, rows, view.spec).course.id == course.id
+                }.getOrDefault(false)
+                if (canGuide && _message.value == savedMessage && _screen.value == AppScreen.TODAY && activePid == st.profileId) {
+                    if (nextPart != null) _focusCourseId.value = nextPart.courseRecordId
+                    _message.value = savedMessage + if (nextPart != null)
+                        "。请先核对本部分的练后整理，继续前重新自查和热身。"
+                    else "。请核对本次适用的练后整理。"
+                }
             }.onFailure { e ->
                 if (draft === summaryFor(workoutState.value)) {
                     draft.submissionFailed()

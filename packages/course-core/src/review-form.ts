@@ -10,7 +10,7 @@ import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./e
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
 import { hasTraining, maxWeek, ordinaryChoice, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
-import { localDate, REVIEW_FORMAT } from "./progress.ts";
+import { localDate, pauseGapEvidence, REVIEW_FORMAT } from "./progress.ts";
 import { trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
 
 type Obj = Record<string, any>;
@@ -68,6 +68,7 @@ export interface ReviewForm {
   minTrainings: number;
   /** 记录里有疼痛、头晕、胸闷：复盘的"有不适"锁定为是。 */
   symptomsLocked: boolean;
+  pauseGap?: ReturnType<typeof pauseGapEvidence>;
   half: boolean;
   sections: FormSection[];
   /** 下一周怎么走（allowed 为 false 的给出原因；有不适不能推到下一周）。 */
@@ -135,6 +136,9 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   const daySummary = weekDaySummary(bundle, e.start);
   const symptomsLocked = hasSymptoms(daySummary.symptoms) || sessions.some((s) => s.symptoms.length > 0);
   const half = dated.some(({ raw }) => raw.course?.source?.half === true && hasTraining(raw));
+  const pauseGap = bundle.calendar?.paused && bundle.pausedWeekStarts?.includes(e.start)
+    ? pauseGapEvidence(e.start, localDate(opts.now ?? new Date(), tz), bundle.sessions, tz, bundle.dayEvents, bundle.assessments)
+    : undefined;
   const symptoms = symptomsLocked || opts.symptoms === true;
   const sections: FormSection[] = [];
 
@@ -259,6 +263,18 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   } else {
     next.push({ value: "end", label: phase === "稳定" ? "复盘后做周期末评估" : "复盘后做段末评估", allowed: true });
   }
+  if (pauseGap?.restricted || pauseGap?.trained) {
+    for (const choice of next) {
+      if (choice.value === "advance") {
+        choice.allowed = false;
+        choice.reason = "暂停跨周后另有记录，保留原周复盘，不直接推周";
+      }
+      if (choice.value === "repeat" && pauseGap.restricted) {
+        choice.allowed = true;
+        delete choice.reason;
+      }
+    }
+  }
   // 这一周的计划：每周几练、有氧（照课程提示的算法）
   const perWeek = ar ? param(ar.assess, type === "减量" ? "减量段每周排的训练" : "每周排的训练", code)?.number ?? null : null;
   const cardio: string[] = [];
@@ -273,7 +289,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   }
   return {
     segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio, training,
-    end, phase, type, product, age: info.age, sessions, minTrainings: counted, symptomsLocked, half, sections, next,
+    end, phase, type, product, age: info.age, sessions, pauseGap, minTrainings: counted, symptomsLocked, half, sections, next,
     ...(seniorSwitch ? { seniorSwitch: true as const, next: [], training: null } : {}),
   };
 }
@@ -302,12 +318,12 @@ export function advanceBlockedBy(rec: Record<string, unknown>): string | null {
 }
 
 /** 下一周的 segments 项：habitTargets、restart、training 只写在一段的第一项，不抄过去。 */
-export function nextWeekEntry(profile: Obj, choice: NextChoice): Obj | null {
+export function nextWeekEntry(profile: Obj, choice: NextChoice, resumedOn?: string): Obj | null {
   const ss = (profile.segments ?? []) as Obj[];
   const e = ss[ss.length - 1];
   if (!e || choice === "end") return null;
   const { habitTargets: _h, restart: _r, training: _t, priorGoal: _g, ...base } = e;
-  return { ...base, week: choice === "advance" ? e.week + 1 : e.week, start: addDays(e.start, 7) };
+  return { ...base, week: choice === "advance" ? e.week + 1 : e.week, start: resumedOn ?? addDays(e.start, 7) };
 }
 
 /**

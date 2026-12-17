@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fixtureTemplateDir } from "./fixture-templates.ts";
 import { exportProfileCourse, type Course, fallRiskConclusion, fallRiskRules, MENU_PRODUCT, safetySection, ASSESS_FORMAT, courseIdFor, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
-import { atomicStageRestoreSqliteFile, exportEncryptedBackup, recoverInterruptedRestore, RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
+import { atomicStageRestoreSqliteFile, decryptAndVerifyBackup, exportEncryptedBackup, recoverInterruptedRestore, RESTORE_NOTICE_KEY, runAutoBackup } from "../src/backup/backup.ts";
 import { DatabaseSync } from "node:sqlite";
 import { MIGRATIONS } from "../src/db/schema.ts";
 import { openDatabase, runMigrations } from "../src/db/database.ts";
@@ -670,4 +670,51 @@ it("从 008 原库升级保留人数和旧稿，重复启动不重新归档新�
     expect(db.prepare("SELECT * FROM reviews").get()).toMatchObject({ readonly_legacy: 0, review_md: "新版" });
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   } finally { db.close(); }
+});
+
+it("016 原库隔离升级，旧课不猜日期，重启和加密恢复保留暂停、活动及停练事实", async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"yangxia-calendar-upgrade-"));
+  const old=join(dir,"before.sqlite"),candidate=join(dir,"candidate.sqlite"),restored=join(dir,"restore.sqlite");
+  const phrase="OnlyForFixture123";
+  try {
+    const db=new DatabaseSync(old);
+    try {
+      db.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT)");
+      for(const m of MIGRATIONS.filter(m=>m.version<=16)) {
+        db.exec(m.sql);
+        db.prepare("INSERT INTO schema_migrations VALUES(?,?,'old')").run(m.version,m.name);
+      }
+      db.exec(`
+        INSERT INTO users(id,username,password_hash,role,created_at) VALUES('u','owner','unused','admin','old');
+        INSERT INTO profiles(id,code,owner_user_id,profile_json,created_at,updated_at)
+          VALUES('p','甲','u','{"age":"a18"}','old','old');
+        INSERT INTO courses(id,profile_id,course_id,segment,week,day,status,course_json,snapshot_hash,created_at,updated_at)
+          VALUES('c','p','lesson',1,1,'A','active','{}','old','old','old');
+      `);
+    } finally {db.close();}
+    const original=readFileSync(old);
+    copyFileSync(old,candidate);
+    const upgrade=openDatabase(candidate);
+    try {
+      expect(upgrade.prepare("SELECT assignment_id,status FROM courses").get()).toMatchObject({assignment_id:"",status:"active"});
+      upgrade.exec(`
+        INSERT INTO plan_pauses(id,profile_id,local_day,started_at) VALUES('pause','p','2026-11-02','test');
+        INSERT INTO calendar_entries(id,profile_id,local_day,slot,revision,intent,template_hash,product,status)
+          VALUES('a','p','2026-11-02','lunch',1,'{"kind":"recovery","relaxId":"lunch"}','t','product','draft');
+        INSERT INTO day_events(profile_id,id,local_day,event_json) VALUES('p','stop','2026-11-02','{"decision":"今天不练"}');
+      `);
+      runMigrations(upgrade);
+      const {buffer}=await exportEncryptedBackup(upgrade,phrase,{scrypt:FAST_SCRYPT});
+      const data=await decryptAndVerifyBackup(buffer,phrase);
+      writeFileSync(restored,data.sqliteBytes);
+    } finally {upgrade.close();}
+    const restoredDb=openDatabase(restored);
+    try {
+      expect(restoredDb.prepare("SELECT id FROM plan_pauses WHERE resumed_at IS NULL").get()?.id).toBe("pause");
+      expect(restoredDb.prepare("SELECT slot FROM calendar_entries").get()?.slot).toBe("lunch");
+      expect(restoredDb.prepare("SELECT event_json FROM day_events").get()?.event_json).toContain("今天不练");
+      expect(restoredDb.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(readFileSync(old).equals(original)).toBe(true);
+    } finally {restoredDb.close();}
+  } finally {rmSync(dir,{recursive:true,force:true});}
 });

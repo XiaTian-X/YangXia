@@ -56,6 +56,7 @@ import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
 import { ChangeDraft, ChangeSubmit, ChangeTarget, changeQuestions, changeNotice, confirmChange, changeForm, changePlan } from "../domain/change-plan.ts";
 import { reviewWorkspace } from "../domain/review-history.ts";
+import { CalendarSchema, changeCalendar, scheduleCalendar } from "../domain/calendar.ts";
 import { checkSchedule } from "../domain/schedule-check.ts";
 import { management, managementPatch, ManagementChange } from "../domain/management.ts";
 import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
@@ -821,6 +822,16 @@ export function registerProfileRoutes(
     const state = loadProfileState(db, id);
     const form = progressForm(state.bundle, ctx.templates.current(), { now: ctx.now() });
     if ("error" in form) throw new AppError(422, "PROGRESS_FORM_UNAVAILABLE", form.error);
+    if (state.bundle.calendar?.paused) {
+      // 只给可办理的超限减量，不用手输动作编号。提交仍按当时版本在锁内重放。
+      const issues = auditProfileBundle(state.bundle, ctx.templates.current(), { now: ctx.now() })
+        .filter(i => i.code === "PROGRESS_RANGE" && i.level === "error");
+      form.moves = form.moves.map(m => ({
+        ...m, fields: m.fields.filter(f => issues.some(i => i.path.endsWith(`progress.${m.move}.${f}`))),
+      })).filter(m => m.fields.length);
+      form.rules = form.rules.filter(r => r.rule === "减量");
+      form.evidence = { sessions: [], reviews: [], assessments: [] };
+    }
     return c.json({ declaration: DECLARATION, form, version: state.meta?.version } satisfies ProgressFormResponse);
   });
 
@@ -1056,7 +1067,8 @@ export function registerProfileRoutes(
       .all(id, id) as unknown as CourseDbRow[];
     const manager = actor.sessionKind === "web" && canPerformOnProfile(actor, meta, "manage")
       && !meta.withdraw_requested_at && !meta.adult_pending;
-    const showCourses = manager || !mobileConsent(db, snap, actor, meta).blocked;
+    // 带日期的课程只交给管理端或按日期核对的手机接口。
+    const showCourses = manager || (!mobileConsent(db, snap, actor, meta).blocked && !courseRows.some(r=>r.status==="active" && r.assignment_id));
     const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
     const recentSessions = db
       .prepare(
@@ -1071,6 +1083,7 @@ export function registerProfileRoutes(
       age: meta.age,
       version: meta.version,
       ...(clock ? { date:clock.today, millisecondsUntilDayChange:clock.millisecondsUntilDayChange, templateHash: snap.templateHash } : {}),
+      calendar:manager && meta.age!=="a06" ? scheduleCalendar(db,snap,id,now) : undefined,
       coursesHidden: !showCourses,
       hasConflict: manager && meta.has_conflict === 1,
       conflict: manager && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
@@ -1097,6 +1110,11 @@ export function registerProfileRoutes(
         })) : [],
       recentSessions: manager ? recentSessions : [],
     } satisfies ScheduleResponse);
+  });
+
+  app.post("/api/profiles/:id/calendar", async (c) => {
+    const input=CalendarSchema.parse(await c.req.json());
+    return c.json(changeCalendar(ctx.getDb(),ctx.templates.current(),c.get("actor"),c.req.param("id"),input,ctx.now()));
   });
 
   app.post("/api/profiles/:id/schedule/check", async (c) => {

@@ -13,6 +13,10 @@ export async function api<T = any>(page: Page, path: string, body?: unknown, met
       headers["X-YangXia-Client"] = "android/3";
       headers["X-YangXia-Course"] = "3";
       headers["X-YangXia-Identity"] = "1";
+      if ((body as { event?: { recoveryAssignmentId?: string } }).event?.recoveryAssignmentId) {
+        headers["X-YangXia-Course"] = "4";
+        headers["X-YangXia-Calendar"] = "1";
+      }
     }
     const res = await fetch(path, { method, headers, body: JSON.stringify(body) });
     const result = await res.json();

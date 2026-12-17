@@ -172,9 +172,9 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
     .filter(a => SWITCH_REASONS.some(r => hasReason(a, r)) && a.raw.product && a.raw.product !== last.product).at(-1);
   const interruption = stable ? gap(ctx, info.code, start) : null;
   const limit = stableParam(templates.rules, info.code, "回起始期的中断天数")?.number;
-  const long = interruption && limit !== undefined && interruption.days > limit;
+  const long = interruption && limit !== undefined && interruption.days >= limit;
   const longTrigger = long && triggers.find(a => hasReason(a,"中断") && a.raw.date > interruption.last &&
-    (gap(ctx,info.code,a.raw.date)?.days ?? 0) > limit);
+    (gap(ctx,info.code,a.raw.date)?.days ?? 0) >= limit);
   const back = stable ? triggers.filter(a => hasReason(a,"回起始期") ||
     (hasReason(a,"看完医生回来") && a.raw.doctorRestart === true && a.raw.doctorCleared === true) ||
     a===longTrigger).at(-1) : undefined;

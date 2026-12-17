@@ -338,6 +338,12 @@ describe("认证、安全加固与四类角色严格白名单", () => {
     expect(basic).toMatchObject({ days: [], pickGroupsByDay: {}, dayPreview: {}, invalidatedCourses: [], recentSessions: [], conflict: null });
     expect(basic.activeCourses.length).toBeGreaterThan(0);
     expect(basic).not.toHaveProperty("templateHash");
+    const unauthorized = await srv.req(`/api/profiles/${teenProfileId}/calendar`, {
+      method:"POST", cookie:teenWeb, csrf:true, origin:"http://localhost", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({expectedVersion:basic.version+1,date:"2026-11-02",templateHash:"wrong",action:"pause"}),
+    });
+    expect(unauthorized.status).toBe(403);
+    expect(JSON.stringify(await unauthorized.json())).not.toContain("currentVersion");
     const blocked = await srv.req(schedule + "/check", {
       method: "POST", cookie: teenWeb, csrf: true, origin: "http://localhost", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ expectedVersion: basic.version, day: "A" }),
@@ -503,6 +509,11 @@ describe("认证、安全加固与四类角色严格白名单", () => {
     const mobProfiles = await (await srv.req("/api/mobile/profiles", { token: boundToken })).json();
     expect(mobProfiles.profiles).toHaveLength(1);
     expect(mobProfiles.profiles[0].id).toBe(p2.id);
+    const version = (id:string,grant=mobProfiles.profiles[0].grantId) => srv!.req(`/api/mobile/profiles/${id}/version`,
+      {token:boundToken,headers:{"X-YangXia-Grant":grant}});
+    expect((await version(p2.id)).status).toBe(200);
+    expect((await version(p1.id)).status).toBe(403);
+    expect((await version(p2.id,"old")).status).toBe(409);
     expect((await srv.req(`/api/mobile/today?profileId=${p2.id}`, { token: boundToken })).status).toBe(200);
     expect((await srv.req(`/api/mobile/today?profileId=${p1.id}`, { token: boundToken })).status).toBe(403);
     expect((await srv.req("/api/profiles", { token: boundToken })).status).toBe(403);

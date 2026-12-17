@@ -331,6 +331,9 @@ describe("开下一段：触发换版和病后重来", () => {
     expect(gone.message).toMatch(/断了/);
     const comeback = day(84 + 70);
     st.bundle.assessments.push({name:`评估/${comeback}-触发.json`,raw:{schema:ASSESS_FORMAT,date:comeback,kind:"触发",reasons:["中断"],conclusion:{}}});
+    const onlyAssessment = openNextSegment(st.bundle,t,{now:noon(comeback),start:comeback,optionId:"trigger-return"});
+    expect(onlyAssessment).toMatchObject({code:"REJECTED",issues:expect.arrayContaining([expect.objectContaining({requirement:"gapScreen"})])});
+    st.bundle.profile.screening.date=comeback;
     const opened = openNextSegment(st.bundle,t,{now:noon(comeback),start:comeback,optionId:"trigger-return"});
     if ("error" in opened) throw new Error(opened.error);
     expect(opened.profile.segments.at(-1)).toMatchObject({week:1,product:FAM.home.product,type:"标准"});

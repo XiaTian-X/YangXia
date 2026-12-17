@@ -20,7 +20,10 @@ function Resolve({ id, issue, version, saved }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const selected = issue.options.filter(x => keep.includes(x.id));
+  const [noTraining, setNoTraining] = useState(false);
+  const unmatched = issue.options.length === 0;
   async function submit() {
+    if (busy || (unmatched && !noTraining)) return;
     setBusy(true);
     try {
       await apiRequest("/api/profiles/" + id + "/day-conflicts/resolve", {
@@ -31,15 +34,23 @@ function Resolve({ id, issue, version, saved }: {
     finally { setBusy(false); }
   }
   return <section class="banner warn" id={"day-conflict-"+issue.date} tabIndex={-1}>
-    <strong>{issue.date} 有多份开练记录，请和本人核对</strong>
-    <p>先同步所有设备。只选同一练实际完成的部分。原记录和不适会保留，今天不能再开练。</p>
+    <strong>{issue.date} {unmatched ? "有开练回执，尚未收到练习记录" : "的开练和练习记录需要核对"}</strong>
+    <p>先同步所有设备，并和本人核对。{unmatched
+      ? "如果实际练过，请在手机上保存并补传，刷新后再看。"
+      : "只选同一次训练实际完成的部分。"}保留原记录和不适，当天不能再开练。</p>
+    {unmatched && <label class="row">
+      <input type="checkbox" disabled={busy} checked={noTraining} onChange={e => setNoTraining(e.currentTarget.checked)} />
+      已同步所有设备并和本人核实，当天没有实际训练
+    </label>}
     {issue.options.map((o, i) => <label class="row" key={o.id}>
       <input type="checkbox" checked={keep.includes(o.id)}
         disabled={busy || selected.some(x => x.id !== o.id && (x.group !== o.group || x.part === o.part))}
         onChange={e => setKeep(e.currentTarget.checked ? [...keep, o.id] : keep.filter(x => x !== o.id))} />
       记录 {i + 1} · {o.name} · 第 {o.part} 部分
     </label>)}
-    <button type="button" class="btn" disabled={busy} onClick={submit}>{keep.length ? "只计所选记录" : "核对完毕，这一天均不计训练"}</button>
+    <button type="button" class="btn" disabled={busy || (unmatched && !noTraining)} onClick={submit}>
+      {unmatched ? "确认当天未练" : keep.length ? "只计所选记录" : "核对完毕，这一天均不计训练"}
+    </button>
     {error && <p role="alert">{error}</p>}
   </section>;
 }

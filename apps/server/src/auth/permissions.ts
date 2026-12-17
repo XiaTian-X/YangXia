@@ -32,6 +32,7 @@ const MOBILE_BOUND_WHITELIST: { method: string; pattern: RegExp }[] = [
   { method: "POST", pattern: /^\/api\/auth\/logout$/ },
   { method: "GET", pattern: /^\/api\/mobile\/profiles$/ },
   { method: "GET", pattern: /^\/api\/mobile\/today$/ },
+  { method: "GET", pattern: /^\/api\/mobile\/profiles\/[^/]+\/version$/ },
   { method: "GET", pattern: /^\/api\/mobile\/courses\/[^/]+$/ },
   { method: "POST", pattern: /^\/api\/mobile\/motions\/batch$/ },
   { method: "POST", pattern: /^\/api\/mobile\/sessions$/ },

@@ -637,4 +637,42 @@ WHEN NEW.withdraw_requested_at IS NOT NULL
 BEGIN UPDATE profiles SET entry_bp_pending=0,entry_checkup_pending=0 WHERE id=NEW.id; END;
 `,
   },
+  {
+    version: 17,
+    name: "017_calendar",
+    sql: `
+-- 旧课不推断日期。安排历史和草稿分开，重发生成新 ID，旧 ID 留给离线事实。
+ALTER TABLE courses ADD COLUMN assignment_id TEXT NOT NULL DEFAULT '';
+DROP INDEX idx_courses_active_unique;
+CREATE UNIQUE INDEX idx_courses_active_unique
+  ON courses(profile_id, assignment_id, segment, week, day, half, variant, part) WHERE status='active';
+CREATE TABLE calendar_entries (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  local_day TEXT NOT NULL,
+  slot TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  intent TEXT NOT NULL CHECK(json_valid(intent)),
+  week_start TEXT,
+  template_hash TEXT NOT NULL,
+  product TEXT NOT NULL,
+  batch_id TEXT,
+  completed_event_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('draft','published','retired')),
+  UNIQUE(profile_id,local_day,slot,revision)
+);
+CREATE UNIQUE INDEX current_calendar_entry ON calendar_entries(profile_id,local_day,slot,status) WHERE status<>'retired';
+CREATE TABLE plan_pauses (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  local_day TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  resumed_on TEXT,
+  resumed_at TEXT,
+  week_start TEXT
+);
+CREATE UNIQUE INDEX current_plan_pause ON plan_pauses(profile_id) WHERE resumed_at IS NULL;
+CREATE INDEX plan_pause_history ON plan_pauses(profile_id,started_at);
+`,
+  },
 ];

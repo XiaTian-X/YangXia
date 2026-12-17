@@ -317,6 +317,7 @@ class YangXiaApiClient internal constructor(
         // 每个请求带客户端版本：太旧的版本服务端不给课（看不到安全须知的确认）
         val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "4")
             .header("X-YangXia-Identity", "1")
+            .header("X-YangXia-Calendar", "1")
         if (!url.isHttps) reqBuilder.tag(HttpRequestApproval::class.java, HttpRequestApproval(url, httpTrust, approval))
         if (grant != null) reqBuilder.header("X-YangXia-Grant", grant)
         if (!token.isNullOrBlank()) {
@@ -407,6 +408,14 @@ class YangXiaApiClient internal constructor(
         val arr = obj["profiles"] as? JsonArray ?: throw IOException("服务器的回应不对：检查服务端地址")
         return arr.map { json.decodeFromJsonElement(MobileProfileListItem.serializer(), it) }
             .also { list -> if (list.any { !UUID_RE.matches(it.id) }) throw IOException("服务器的回应不对：检查服务端地址") }
+    }
+
+    @Serializable
+    data class CalendarVersion(val version: Int, val templateHash: String)
+
+    suspend fun calendarVersion(serverUrl: String, token: String, profileId: String, grant: String): CalendarVersion {
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "profiles", profileId, "version"), token = token, grant = grant)
+        return json.decodeFromString(CalendarVersion.serializer(), raw)
     }
 
     suspend fun fetchToday(serverUrl: String, token: String, profileId: String?): MobileTodayResponse {

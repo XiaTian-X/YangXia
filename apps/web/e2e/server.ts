@@ -97,6 +97,17 @@ export async function startLiveTestServer() {
       profile.screening.answers.pop();
       db.prepare("UPDATE profiles SET profile_json=?,version=version+1 WHERE id=?").run(JSON.stringify(profile), id);
     },
+    // 仅在合成服务的内存训练单模拟原条件下允许的初始次数。
+    earlierStartingReps() {
+      const products = templates.current().plans!.products;
+      const name = "18-39岁-居家版";
+      const plan = products[name] = structuredClone(products[name]);
+      for (const r of plan.rows) {
+        if (r.condition?.name !== "高血压" || r.condition.value || !r.reps) continue;
+        if (r.moves[0] === "wall-sit") r.reps.min = 46;
+        if (r.moves[0] === "plank") r.reps.min = 31;
+      }
+    },
     setupPath: setup.path,
     async close() {
       await new Promise<void>((res) => {

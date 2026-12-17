@@ -1,0 +1,219 @@
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import {
+  addDays, buildAssessContext, clockMinutes, dateInZone, dayRows, doctorNeed, planType,
+  formalProblem, preExportErrors,
+  scheduleWindow, timelineProblem, weekday,
+} from "@yangxia/course-core";
+import type { CalendarEntry, ScheduleCalendar } from "../api/contracts.ts";
+import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
+import { newId } from "../crypto/tokens.ts";
+import { writeAuditLog } from "../db/audit.ts";
+import { loadProfileState, type LoadedProfileState } from "../db/bundle.ts";
+import { actualAssignments, calendarTotals, options, knownFormal, intents, performed, planState, putEntry, requireRunning } from "../db/calendar.ts";
+import { AppError, withProfileLock } from "../db/lock.ts";
+import { isStart, noteDayConflict } from "../db/day-data.ts";
+import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { assertConsent, assertNotWithdrawn } from "./consent-ops.ts";
+import { invalidateAffectedCoursesInTx, invalidateCourseDayInTx, publishInTx, schedulePreview } from "./profile-ops.ts";
+import { resumeCheck, resumePlan, unsettledStarts } from "./resume.ts";
+
+const timed = { date: z.iso.date(), start: z.string().length(5), end: z.string().length(5) };
+const itemSchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...timed, kind: z.literal("formal"), day: z.string().min(1).max(12), half: z.boolean().optional(),
+    picks: z.record(z.string().min(1).max(64), z.string().min(1).max(64)).optional()
+  }).strict(),
+  z.object({ ...timed, kind: z.literal("recovery"), relaxId: z.string().min(1).max(24) }).strict(),
+  z.object({ date: z.iso.date(), kind: z.literal("empty") }).strict()
+]);
+export const CalendarSchema = z.object({
+  expectedVersion: z.number().int().positive(), date: z.iso.date(), templateHash: z.string().min(1),
+  action: z.enum(["save", "publish", "pause", "resume"]), entries: z.array(itemSchema).min(1).max(56).optional(),
+  confirmedNoFall: z.boolean().optional(), confirmReplace: z.boolean().optional(), next: z.enum(["repeat", "advance"]).optional(),
+}).strict();
+type Input = z.infer<typeof CalendarSchema>;
+const refuse = (message: string): never => { throw new AppError(422, "CALENDAR_BLOCKED", message) };
+
+export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date): ScheduleCalendar | undefined {
+  const state = loadProfileState(db, id);
+  const { meta, bundle } = state;
+  const available = options(state, t);
+  const status = planState(db, id);
+  if (!available && !status.managed) return;
+  const { today, ...window } = scheduleWindow(now, meta.timezone);
+  const through = window.through;
+  const policy = available?.policy;
+  const weekStart = policy?.start, weekEnd = weekStart && addDays(weekStart, 6);
+  const locked = [...performed(db, id, bundle).locked].filter(d => d >= today && d <= through);
+  const published = actualAssignments(db, id, bundle, t.templateHash, today, through);
+  const drafts = intents(db, id, "draft", today, through).map(r => r.entry);
+  const pending = intents(db, id, "published", today, through).filter(r => r.entry.kind !== "empty" && !published.some(p => p.id === r.id));
+  const drafted = new Set(drafts.map(e => e.date));
+  for (const r of pending) if (!drafted.has(r.entry.date)) drafts.push(r.entry);
+  const suggestions: CalendarEntry[] = [];
+  const notes: string[] = [];
+  if (pending.length) notes.push("部分安排已失效，保留原意向。请按当前模板和实际周次重新核对。");
+  const schedule = policy?.schedule;
+  if (policy && schedule) {
+    const known = knownFormal(db, state, t, policy);
+    const recommended = policy.reduced ? schedule.reduced : schedule.standard;
+    for (let d = today; d <= through; d = addDays(d, 1)) {
+      const n = recommended.indexOf(weekday(d));
+      if (n < 0 || locked.includes(d) || known.has(d)) continue;
+      const day = policy.days[schedule.fixed ? 0 : n];
+      if (!day) continue;
+      const candidate = new Map(known).set(d, day);
+      if (d >= policy.start && d <= weekEnd! && formalProblem(policy, candidate)) continue;
+      suggestions.push({ date: d, kind: "formal", day });
+      known.set(d, day);
+    }
+    notes.push(schedule.fixed ? (policy.reduced ? "按原减量日安排，不挪日或补课。" : "按成品指定日期上午安排，不挪日或补课。") : "按处方周核对正式训练和相邻日，周一不重置次数。");
+  }
+  const summary = weekStart ? calendarTotals(db, id, bundle, weekStart) : undefined;
+  const duration = (r: ScheduleCalendar["recoveryOptions"][number] & { week3Seconds?: number }) => ({
+    id: r.id, label: r.label, text: r.text, seconds: available && available.seg.week >= 3 ? r.week3Seconds ?? r.seconds : r.seconds
+  });
+  const resume = status.paused ? resumeCheck(db, t, state, now) : { resumeIssues: [], resumeNotes: [] };
+  notes.push(...resume.resumeNotes);
+  return {
+    staleDates: [...new Set(pending.map(r => r.entry.date))], managed: status.managed, paused: status.paused, pauseDate: status.pauseDate, ...window,
+    weekStart, weekEnd, target: policy?.target ?? 0, completed: summary?.completed ?? 0, recoveryCompleted: summary?.recoveryCompleted ?? 0,
+    recoveryOptions: available?.spec.relax.filter(r => schedule?.recoveries.includes(r.id)).map(duration) ?? [],
+    trainingOptions: schedule?.trainingOptions.map(duration) ?? [], exclusiveGroups: schedule?.exclusiveGroups ?? [],
+    published, drafts, locked, notes, suggestions, ...resume
+  };
+}
+
+function retire(db: DatabaseSync, id: string, date: string, status: "draft" | "published", now: Date) {
+  if (status === "published") {
+    const courses = db.prepare(`SELECT id FROM courses WHERE profile_id=? AND status='active' AND assignment_id IN
+      (SELECT id FROM calendar_entries WHERE profile_id=? AND local_day=? AND status='published')`).all(id, id, date);
+    for (const row of courses) invalidateCourseDayInTx(db, id, String(row.id), "已按日期调整安排", now.toISOString());
+  }
+  db.prepare("UPDATE calendar_entries SET status='retired' WHERE profile_id=? AND local_day=? AND status=?").run(id, date, status);
+}
+
+function confirm(input: Input) {
+  if (!input.confirmReplace) throw new AppError(409, "CONFIRM_REPLACE", "请先核对要撤回的日期和未同步设备，再确认。");
+}
+
+function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, state: LoadedProfileState, input: Input, now: Date) {
+  const { meta, bundle } = state;
+  const id = meta.id;
+  requireRunning(db, id);
+  const available = options(state, t);
+  if (!available || !input.entries?.length) return refuse("请核对当前成品与排课内容，旧版模板须更新后使用周课表。");
+  const { spec, policy, seg } = available;
+  const { today, through } = scheduleWindow(now, meta.timezone);
+  const publish = input.action === "publish";
+  if (publish && !bundle.calendar && unsettledStarts(db, id).length)
+    refuse("旧课还有开练记录未配对。请先暂停计划并同步所有设备，再到“每周状态与其他运动”与本人核对。");
+  const { locked } = performed(db, id, bundle);
+  const byDate = new Map<string, typeof input.entries>();
+  for (const entry of input.entries) byDate.set(entry.date, [...byDate.get(entry.date) ?? [], entry]);
+  const formal = knownFormal(db, state, t, policy);
+  const end = addDays(policy.start, 6);
+  const actionDates = [...byDate.keys()];
+  if (actionDates.some(d => d < today || d > through)) refuse("只能选择今天至本周日。档案当地周六 18:00 起可预排下周。");
+  const releasing = publish && input.entries.some(i => i.kind !== "empty");
+  if (releasing) {
+    assertConsent(db, t, meta, "出课");
+    if (meta.has_conflict || !doctorNeed(buildAssessContext(bundle, t, { now })).ok) refuse("请先核对记录冲突和医生同意。");
+    const error = preExportErrors(bundle, t, { now })[0];
+    if (error) refuse(error.message);
+  }
+  for (const [date, entries] of byDate) {
+    if (locked.has(date)) refuse(`${date} 已开练或已经记录，不能覆盖。`);
+    const empty = entries[0].kind === "empty";
+    if (publish && !empty && (date < policy.start || date > end)) refuse(`${date} 对应的处方周尚未放行，请先保存意向并完成复盘。`);
+    const reason = timelineProblem(entries, spec, seg.week);
+    if (reason) refuse(`${date} · ${reason}`);
+    const session = entries.find(e => e.kind === "formal");
+    formal.delete(date);
+    if (session) {
+      if (!policy.days.includes(session.day) && (publish || date <= end)) refuse(`${date} 的训练日不属于本周训练单。`);
+      const plan = t.plans!.products[seg.product];
+      if (!plan.segments[planType(seg)]?.days.includes(session.day)) refuse("请选择成品中的训练日");
+      // 意向里也只写可核对的动作编号，不能把轮换字段用作备注。
+      if (session.picks && Object.keys(session.picks).length) {
+        const rows = dayRows(plan, t.rules!, bundle.profile, planType(seg), seg.week, session.day);
+        for (const [name, pick] of Object.entries(session.picks)) {
+          if (!rows.some(r => r.trim.kind === "rotate" && r.trim.group === name && r.moves.includes(pick)))
+            refuse(`${date} 的轮换选择不属于所选训练日，请重选。`);
+        }
+      }
+      if (policy.schedule.fixed && !(policy.reduced ? policy.schedule.reduced : policy.schedule.standard).includes(weekday(date))) refuse(`${date} 不在成品指定日期。`);
+      if (publish) {
+        const preview = schedulePreview(db, t, id, now, session)[session.day];
+        const minutes = preview?.budgetMinutes ?? 0;
+        if (clockMinutes(session.end) - clockMinutes(session.start) < minutes) refuse(`${date} 至少预留约 ${minutes} 分钟，另为手动环节留时间。`);
+      }
+      formal.set(date, session.day);
+    }
+    if (publish && intents(db, id, "published", date, date).some(r => r.entry.kind !== "empty")) confirm(input);
+  }
+  if (publish) {
+    const issue = formalProblem(policy, formal);
+    if (issue && releasing) refuse(issue);
+    if (state.activeCourseRows.some(r => !r.assignment_id)) {
+      confirm(input);
+      for (const row of state.activeCourseRows) if (!row.assignment_id)
+        invalidateCourseDayInTx(db, id, row.id, "旧课未绑定日期，已改用周课表", now.toISOString());
+    }
+  }
+  // 先撤销全部受影响日期再重发，任何一天拒绝时整笔事务回滚。
+  for (const date of byDate.keys()) {
+    retire(db, id, date, "draft", now);
+    if (publish) retire(db, id, date, "published", now);
+  }
+  for (const entry of input.entries) {
+    const key = putEntry(db, id, entry, seg.product, t.templateHash, publish ? policy.start : undefined);
+    if (!publish || entry.kind !== "formal") continue;
+    const result = publishInTx(db, t, actor, meta, { ...entry, date: today, week: seg.week, confirmedNoFall: input.confirmedNoFall }, now, key);
+    db.prepare("UPDATE calendar_entries SET batch_id=? WHERE id=?").run(result.batchId, key);
+  }
+}
+
+export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, input: Input, now: Date) {
+  if (actor.sessionKind !== "web") throw new AppError(403, "FORBIDDEN", "请在管理端办理排课。");
+  // 先核身份，不能让无管理权的请求从版本冲突中获知档案状态。
+  assertProfileAccess(db, actor, id, "manage");
+  return withProfileLock(db, id, input.expectedVersion, meta => {
+    assertProfileAccess(db, actor, id, "manage");
+    assertNotWithdrawn(meta);
+    const today = dateInZone(now, meta.timezone);
+    if (input.date !== today || input.templateHash !== t.templateHash)
+      throw new AppError(409, "VERSION_CONFLICT", "档案当地日期或模板已变化，请刷新后核对原日期。");
+    const state = loadProfileState(db, id);
+    if (input.action === "pause") {
+      requireRunning(db, id);
+      if (meta.age === "a06" || (!state.bundle.calendar && !options(state, t)))
+        refuse("这份档案暂不支持周课表暂停，请核对所选成品和配套模板。");
+      if (state.activeCourseRows.length || intents(db, id, "published", today, "9999-12-31").some(r => r.entry.kind !== "empty")) confirm(input);
+      db.prepare("INSERT INTO plan_pauses(id,profile_id,local_day,started_at,week_start) VALUES(?,?,?,?,?)")
+        .run(newId(), id, today, now.toISOString(), state.bundle.profile.segments?.at(-1)?.start ?? null);
+      // 取得回执后可能改答、退出，不能假定已练或自动清掉回执。复用当天事实核对及补传重核。
+      for (const date of unsettledStarts(db, id)) noteDayConflict(db, id, date);
+      for (const row of state.activeCourseRows) invalidateCourseDayInTx(db, id, row.id, "训练计划已暂停", now.toISOString());
+      const facts = performed(db, id, state.bundle);
+      const started = new Set(state.bundle.dayEvents?.filter(isStart).map(e => e.batchId));
+      const drafts = intents(db, id, "draft", today, "9999-12-31");
+      for (const row of intents(db, id, "published", today, "9999-12-31")) {
+        // 已散步不等于其余时段已完成。恢复时不得让尚未开始的活动自动生效。
+        if (facts.recoveries.has(row.id) || (row.batchId && started.has(row.batchId))) continue;
+        if (!drafts.some(d => d.entry.date === row.entry.date)) putEntry(db, id, row.entry, String(row.product), String(row.templateHash));
+        db.prepare("UPDATE calendar_entries SET status='retired' WHERE id=?").run(row.id);
+      }
+    } else if (input.action === "resume") {
+      resumePlan(db, t, state, now, input.next);
+    } else applyEntries(db, t, actor, state, input, now);
+    if (input.action !== "save") invalidateAffectedCoursesInTx(db, id, t, now);
+    db.prepare("UPDATE profiles SET version=version+1,updated_at=? WHERE id=?").run(now.toISOString(), id);
+    writeAuditLog(db, {
+      actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: id,
+      action: "calendar." + input.action, fields: ["calendar"], ruleOrReason: "calendar", now
+    });
+    return { ok: true, version: meta.version + 1 };
+  });
+}

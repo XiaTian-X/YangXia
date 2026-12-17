@@ -39,7 +39,7 @@ data class Question(val id: String, val text: String, val outcome: String, val n
 )
 @Serializable data class SwapDose(val sets: Int, val reps: Int, val rest: Int)
 @Serializable data class Relax(val id: String, val label: String, val text: String, val seconds: Int? = null, val week3Seconds: Int? = null, val inhaleSeconds: Int = 0, val exhaleSeconds: Int = 0) {
-    val kind get() = if (id in listOf("walk30","stroll","slow","mindful")) "walk" else id
+    val kind get() = if (id in listOf("lunch","walk30","stroll","slow","mindful")) "walk" else id
     fun duration(week: Int) = if (week >= 3) week3Seconds ?: seconds else seconds
 }
 
@@ -51,6 +51,8 @@ data class Readiness(
     val age: String, val venue: String, val questions: List<Question>, val variants: List<Variant>,
     val relax: List<Relax>, val moveDay: String = "", val recovery: String = "", val version: Int = 0, val week: Int? = null,
     val stretches: Map<String,StretchSequence> = emptyMap(),
+    val warmups: Map<String,StretchSequence> = emptyMap(),
+    val schedule: CalendarRules? = null,
     val bars: List<BarRule> = emptyList(),
 ) {
     fun checkSupported() {
@@ -113,16 +115,17 @@ data class DayState(
     val familyRequired: Boolean? = null,
     val proofIds: List<String> = emptyList(),
     val conflictIds: List<String> = emptyList(),
+    val calendar: PlanCalendar? = null,
 ) {
     val requiresReview get() = medicalIds.isNotEmpty() || fallIds.isNotEmpty() || recoveries.any { it.kind == "senior" }
-    val needsSync get() = recheckOn == null || runCatching { java.time.LocalDate.parse(recheckOn).toString() <= date }.getOrDefault(true)
-    val cannotStart get() = needsSync || blocked || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.any { it.date >= date }
-    val cannotRelax get() = needsSync || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
+    val needsSync get() = calendar?.awaitingWeek == true || recheckOn == null || runCatching { java.time.LocalDate.parse(recheckOn).toString() <= date }.getOrDefault(true)
+    val cannotStart get() = paused || needsSync || blocked || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.any { it.date >= date }
+    val cannotRelax get() = paused || needsSync || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
         pendingIds.isNotEmpty() || decision in setOf("今天不练","生病停练")
     val done get() = starts.filter { it.id in completedStartIds }.map { it.courseRecordId }.toSet()
     fun active(id: String, course: String) = !cannotStart && pendingIds.isEmpty() &&
         id !in closedStartIds && id !in completedStartIds && starts.any {
-            it.id == id && it.courseRecordId == course && (allowedVariants == null || it.variant in allowedVariants) &&
+            it.id == id && it.courseRecordId == course && allowsBatch(it.batchId) && (allowedVariants == null || it.variant in allowedVariants) &&
                 (recoveries.isEmpty() || it.half && recoveries.all { r -> r.kind != "senior" && r.date < date })
         }
 }
@@ -157,6 +160,9 @@ data class DayEvent(
     val half: Boolean? = null,
     val part: Int? = null,
     val parts: Int? = null,
+    val recoveryAssignmentId: String? = null,
+    val guide: String? = null,
+    val guideCourseRecordId: String? = null,
 ) {
     fun wire() = dayJson.encodeToJsonElement(this).jsonObject
 }
@@ -172,7 +178,8 @@ data class DayView(
     val date get() = state.date
     val identity get() = listOf(cache.owner, profileId, date, cache.timezone, cache.spec)
     fun permitsRelax(id: String) = spec.age != "a65" && !state.cannotRelax && spec.relax.any { it.id == id } &&
-        (state.allowedRelax?.contains(id) ?: (state.decision != "按非训练日过"))
+        (state.allowedRelax?.contains(id) ?: (state.decision != "按非训练日过" &&
+            (spec.schedule == null || id in spec.schedule.recoveries && state.starts.isEmpty())))
 }
 
 /** 使用服务端时刻 + 单调时钟，手机时区不影响档案日期。重启或明显改钟后先重新校准。 */
@@ -268,6 +275,7 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         val spec = dayJson.decodeFromString<Readiness>(cache.spec).also { it.checkSupported() }
         val rows = pending.filter { it.profileId == cache.profileId && it.owner == cache.owner }
         val base = dayJson.decodeFromString<DayState>(cache.state)
+        base.calendar?.checkSupported()
         // 迟到或跨日的练习不适也交给同一个核心合并，胸部不适的就医义务不能在午夜消失。
         val mine = sessions.filter { it.profileId == cache.profileId && it.owner == cache.owner }
         fun localDate(m: PendingSessionEntity) = Instant.parse(m.startedAt).atZone(ZoneId.of(cache.timezone)).toLocalDate().toString()
@@ -286,6 +294,7 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         val state = s.copy(
             blocked = s.blocked || s.symptoms.any || otherStart,
             conflict = s.conflict || base.conflict || base.conflictIds.isNotEmpty() || review,
+            calendar = base.calendar?.withPending(rows.map { dayJson.decodeFromString<DayEvent>(it.event) }),
             halfReminder = base.halfReminder,
             conflictIds = base.conflictIds,
             proofIds = base.proofIds,
@@ -299,6 +308,12 @@ class DayRules(private val js: QuickJsTimelineProvider) {
 /** 每次替换旧快照前核对原编号。跨日只释放当日限制，跨日义务须仍在执行或已有核对依据。 */
 internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
     if (now.date < before.date) return false
+    // 不能用旧服务或暂停前的备份自动解除暂停、退回无日期开课。
+    if (before.calendar?.managed == true && now.calendar?.managed != true) return false
+    if (before.paused && before.calendar?.pauseId != now.calendar?.pauseId &&
+        now.calendar?.resumedPauseIds?.contains(before.calendar?.pauseId) != true) return false
+    if (!now.calendar?.resumedPauseIds.orEmpty().containsAll(before.calendar?.resumedPauseIds.orEmpty())) return false
+    if (before.appointments.any { a -> a.completed && now.appointments.any { it.id == a.id && !it.completed } }) return false
     val active = now.medicalIds + now.fallIds + now.pendingIds + now.recoveries.map { it.id }
     val required = before.medicalIds + before.fallIds + before.pendingIds + before.recoveries.map { it.id }
     if (!(active + now.proofIds).containsAll(required)) return false

@@ -1,0 +1,53 @@
+.weekly { container: weekly / inline-size; overflow-wrap: anywhere; }
+.weekly :is(p, h3) { margin: 0; }
+.weekly :is(small, .muted) { font-size: 13px; color: var(--ink-2); }
+.weekly :is(input, select, label, .stack, .row, .row-between, .row > *, fieldset) { min-width: 0; max-width: 100%; }
+.weekly :is(.week-counts,.week-totals) { color: var(--ink-2); font-size: 14px; column-gap: 16px; }
+.week-counts b { color: var(--ink); font: 700 17px var(--num); }
+.week-totals span:first-child, .weekly .formal { color: var(--accent-strong); }
+.week-totals span:nth-child(2), .weekly .recovery { color: var(--inhale-ink); }
+.week-grid { display: grid; gap: 8px; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+.week-cell {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px;
+  display: flex; flex-direction: column; gap: 9px; min-width: 0; font-size: 14px; text-align: left;
+}
+.week-cell:is([aria-pressed=true], :hover) { border-color: var(--accent); }
+.week-cell[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); background: #f4faf6; }
+.week-cell .row-between { width: 100%; gap: 2px 4px; }
+.week-cell b { color: var(--accent-strong); font-size: 12px; }
+.week-cell small { margin-top: auto; }
+.week-cell > div > span { display: block; border-radius: 8px; font-size: 13px; padding: 3px 6px; }
+.week-cell span + span { margin-top: 4px; }
+.week-cell .formal { font-weight: 700; background: var(--accent-soft); }
+.week-cell .recovery { background: var(--inhale-soft); }
+.week-cell .empty { color: var(--ink-2); background: var(--seg); }
+.weekly .week-fill select { flex: 1 1 160px; max-width: min(100%, 320px); }
+.week-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.week-editor, .week-guide, .week-confirm {
+  padding: 15px; border-radius: 14px; border: 1px solid var(--line); font-size: 14px;
+}
+.week-guide { background: var(--ground); }
+.week-guide button[aria-pressed=true] { color: var(--accent-ink); background: var(--accent-strong); border-color: var(--accent-strong); }
+.week-timeline { display: flex; flex-direction: column; gap: 8px; }
+.week-slot { padding-left: 12px; border-left: 3px solid var(--accent); }
+.week-slot.recovery { border-color: var(--inhale); }
+.week-link { padding: 0; background: none; border: none; color: inherit; font-weight: 700; }
+.week-link:is([aria-pressed=true], :hover) { text-decoration: underline; text-underline-offset: 3px; }
+.week-fill-time label.field, .week-slot label.field { flex: 1 1 115px; }
+.week-slot input { width: 100%; font-family: var(--num); }
+.week-issue, .week-change b { color: var(--warn-ink); font-weight: 600; }
+.week-change { padding-block: 6px; display: grid; gap: 3px; border-top: 1px solid var(--line); }
+.week-confirm { background: var(--ground); }
+.weekly .btn { min-height: 38px; }
+@container weekly (max-width: 860px) {
+  .week-grid { grid-template-columns: repeat(min(4, var(--n)), minmax(0, 1fr)); }
+}
+@container weekly (max-width: 660px) {
+  .week-columns { grid-template-columns: minmax(0, 1fr); }
+  .week-grid { grid-template-columns: repeat(min(3, var(--n)), minmax(0, 1fr)); }
+}
+@container weekly (max-width: 440px) {
+  .week-grid { grid-template-columns: repeat(min(2, var(--n)), minmax(0, 1fr)); }
+  .week-editor, .week-guide, .week-confirm, .week-cell { padding: 10px; }
+  .weekly .btn { min-height: 42px; }
+}

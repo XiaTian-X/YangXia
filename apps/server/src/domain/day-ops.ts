@@ -2,11 +2,12 @@
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  buildAssessContext, collectProgressIssues, offlineTiming, priorProblem, currentSegment, dateInZone, missingScreening, dayEventBlock, profileDayState, readinessFor, safetyOnly, validateDayEvent,
+  variantDecision, timelineProblem, buildAssessContext, collectProgressIssues, offlineTiming, priorProblem, currentSegment, dateInZone, missingScreening, dayEventBlock, profileDayState, readinessFor, safetyOnly, validateDayEvent,
   type DayEvent, type ProfileBundle,
 } from "@yangxia/course-core";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
+import { actualAssignments, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
 import { isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
@@ -108,6 +109,42 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     let reason = dayEventBlock(state, e);
     if (e.schema === "yangxia.day/1") {
       const age = meta.age;
+      if(e.courseRecordId || e.guide || e.recoveryAssignmentId) {
+        const plan=planState(db,profileId);
+        const assignments=actualAssignments(db,profileId,bundle,t.templateHash,e.date,e.date);
+        const events=(bundle.dayEvents??[]).filter(x=>x.schema==="yangxia.day/1" && x.date===e.date);
+        if(plan.paused || meta.has_conflict) reason="计划暂停或有冲突，请先同步并核对";
+        if(e.guide || e.recoveryAssignmentId) {
+          if(!offline) assertConsent(db,t,meta,"出课");
+          if(!spec || missingScreening(t.manifest,bundle.profile).length || (!offline && offlineTiming(buildAssessContext(bundle,t,{now})).recheckOn<=today))
+            reason="先联网复核档案和课程";
+        }
+        if(e.recoveryAssignmentId) {
+          const item=assignments.find(a=>a.id===e.recoveryAssignmentId && a.kind==="recovery");
+          const restricted=state.decision==="按非训练日过" || e.decision==="按非训练日过";
+          // 当天本人改答后，原训练日的活动时长不再适用。只重核这次实际选择的项目。
+          const checkItems=restricted && item ? [item] : assignments;
+          if(!spec || timelineProblem(checkItems,spec,bundle.profile.segments.at(-1)?.week??1) ||
+              (state.starts.length && (state.starts.length!==state.starts[0].parts || state.starts.some(s=>!state.completedStartIds.includes(s.id)))) ||
+              !item || item.completed || (state.allowedRelax && !state.allowedRelax.includes(item.relaxId!)) || (restricted && (!state.allowedRelax?.includes(item.relaxId!) || e.decision!=="按非训练日过")) ||
+              (!restricted && (state.decision!=="照常" || e.decision!=="照常"))) reason="请核对今天尚未完成且允许的独立活动";
+        } else {
+          const row=activeCourseRows.find(r=>r.id===(e.courseRecordId??e.guideCourseRecordId));
+          if(plan.managed && (!row || !assignments.some(a=>a.id===row.assignment_id && a.batchId===row.batch_id)))
+            reason="这节课不属于今天的有效安排，请重新同步";
+          if(e.guide) {
+            const start=state.starts.find(s=>s.courseRecordId===row?.id);
+            if(!row || e.decision!==variantDecision(row.variant) || (state.allowedVariants && !state.allowedVariants.includes(row.variant)) ||
+              (e.allowedVariants && !e.allowedVariants.includes(row.variant)) ||
+              (e.guide==="stretch" && (!start || !state.completedStartIds.includes(start.id) || state.starts.some(s=>s.part>row.part) ||
+                events.some(g=>g.schema==="yangxia.day/1" && g.guide==="stretch" && g.guideCourseRecordId===row.id))) ||
+                (e.guide==="warmup" && ((state.recoveries.length && !row.half) || row.part!==state.completedStartIds.length+1 ||
+                  state.starts.some(s=>s.batchId!==row.batch_id || s.variant!==row.variant || s.half!==!!row.half ||
+                    (!state.completedStartIds.includes(s.id) && (s.courseRecordId!==row.id || state.closedStartIds.includes(s.id)))))))
+              reason="请核对当前正式课、部分和整理顺序";
+          }
+        }
+      }
       const mismatch = priorProblem(e, bundle.dayEvents ?? []);
       if (mismatch) invalid(mismatch);
       if (!offline && (e.allowedRelax ?? []).concat(e.relaxIds ?? []).some(id => !spec?.relax.some(x => x.id === id)))
@@ -142,10 +179,15 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
         reason = "课程或规则已经变化，请同步后核对";
     }
     // 实时拒绝不会创建占位。断网时已经发生的事要保留，不能把迟到的不适当作无效输入丢掉。
-    if (reason && (!offline || !(isStart(e) || (e.schema === "yangxia.day/1" && e.relaxIds?.length))) && !symptoms) throw new AppError(409, "DAY_BLOCKED", reason);
+    if (reason && (!offline || !(isStart(e) || (e.schema === "yangxia.day/1" && (e.relaxIds?.length || e.guide || e.recoveryAssignmentId)))) && !symptoms) throw new AppError(409, "DAY_BLOCKED", reason);
     if (reason && isStart(e)) noteDayConflict(db, profileId, e.date);
     db.prepare("INSERT INTO day_events(profile_id,id,local_day,event_json) VALUES (?,?,?,?)")
       .run(profileId, e.id, e.date, JSON.stringify(reason && e.schema === "yangxia.activity/1" ? safetyOnly(e) : e));
+    // 离线实际记录和不适照收，失效或不匹配的记录不能把新安排标为完成。
+    if (!reason && e.schema==="yangxia.day/1" && e.recoveryAssignmentId) {
+      db.prepare(`UPDATE calendar_entries SET completed_event_id=? WHERE profile_id=? AND id=?
+        AND local_day=? AND status='published' AND completed_event_id IS NULL`).run(e.id,profileId,e.recoveryAssignmentId,e.date);
+    }
     if (symptoms || (e.schema === "yangxia.day/1" && (e.medical || e.fall || e.recovery === "senior"))) {
       for (const row of activeCourseRows) invalidateCourseDayInTx(db, profileId, row.id, "新记录需要重新核对训练安排", now.toISOString());
     }

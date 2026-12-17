@@ -731,6 +731,10 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val creds = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
         val now = checkedDay(view.profileId, creds)
         check(now.identity == view.identity && event.date == now.date) { "日期或规则有变化，请重新核对" }
+        if (event.guide != null || event.recoveryAssignmentId != null) {
+            check(view.state == now.state) { "当天安排或限制已变，请重新核对" }
+            now.verifyPhase(event, db.courseDao().listByProfile(view.profileId))
+        }
         val activityStop = event.schema == ACTIVITY_FORMAT && event.symptoms.any
         val accepted = runCatching { dayRules.check(now.state, event) }
         db.withTransaction {
@@ -914,6 +918,47 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     private suspend fun retainActive(id: String, keep: Set<String>) {
         if (keep.isEmpty()) db.courseDao().deleteAllActiveForProfile(id)
         else db.courseDao().pruneMissingActive(id, keep.toList())
+    }
+
+    /** 只在今天页或跟练服务运行时检查。有更新再取全量，不能用迟到的摘要覆写状态。 */
+    suspend fun watchCalendar(id: String) {
+        while (true) {
+            delay(15_000)
+            if (!checkCalendar(id)) return
+        }
+    }
+
+    internal suspend fun checkCalendar(id: String): Boolean {
+        val creds = tokenStore.loadCredentials() ?: return false
+        val grant = creds.grants[id] ?: return false
+        val cache = days.cache(id)?.takeIf { it.owner == creds.ownerOrNull(id) && it.blocked == null } ?: return false
+        val calendar = runCatching { dayJson.decodeFromString<DayState>(cache.state).calendar }.getOrNull() ?: return false
+        var changed = false
+        try {
+            val latest = profileCall(creds, id, readsProfile = true) {
+                api.calendarVersion(creds.serverUrl, creds.token, id, grant)
+            }
+            if (currentAccess(creds, id) == null) return false
+            offline(id, false)
+            changed = latest.version != cache.version || latest.templateHash != calendar.templateHash
+            // 回执可能先更新周历版本，今日响应也可能在预计算或写入正文前中断。
+            val incomplete = calendar.awaitingWeek || calendar.missingRows(db.courseDao().listByProfile(id))
+            if ((changed || incomplete) && days.cache(id) == cache) refreshTodayForProfile(id, creds)
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (currentAccess(creds, id) == null) return false
+            if (!changed && e.unreachable()) {
+                offline(id, true)
+                return true
+            }
+            // 已知有变更但没拿到详情，或服务端明确拒绝，不能沿用旧许可。
+            stateLock.withLock {
+                if (currentAccess(creds, id) != null && days.cache(id) == cache) days.block(id, REFRESH_DAY)
+            }
+            return false
+        }
     }
 
     suspend fun refreshTodayForProfile(profileId: String, expected: AuthCredentials? = tokenStore.loadCredentials()) {
@@ -1364,6 +1409,15 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         }
                         // 写入更新的限制与出队原子化。清单不完整只可收紧，重新取今天之前不可开练。
                         val applied = ledger.ack(id, owner, result)
+                        if (applied && ids != null) {
+                            val calendar = days.cache(id)?.let { dayJson.decodeFromString<DayState>(it.state).calendar }
+                            if (calendar != null && (calendar.awaitingWeek || calendar.missingRows(db.courseDao().listByProfile(id))))
+                                refresh += id
+                        } else if (result.readiness != null && result.profileVersion != null &&
+                            result.profileVersion >= (days.cache(id)?.version ?: 0)) {
+                            // 规则不同，回执不能自行放行。先取完整规则，待传记录仍按原编号重试。
+                            refresh += id
+                        }
                         // 没有新版锁的旧练习仍可按原协议补传。新记录必须先取得可应用的限制快照。
                         if (day != null || item?.startEventId != null) check(applied && ids != null) { REFRESH_DAY }
                         if (ids == null || result.hasConflict) days.block(id, REFRESH_DAY)

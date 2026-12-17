@@ -8,6 +8,7 @@ import type { ScheduleTask } from "../components/ScheduleTask.tsx";
 import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { usePreparations } from "./PreparationList.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
+import { verifiedDates, WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
 
 const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
 
@@ -54,7 +55,9 @@ export function SchedulePage({
   const [docLoading,setDocLoading] = useState(false);
   const [revision,refresh] = useState(0);
   const [unconfirmed,setUnconfirmed]=useState(false);
-  const [action,setAction] = useState<"plan"|"publish">();
+  const [action,setAction] = useState<"plan"|"publish"|"calendar">();
+  const [edits, setEdits] = useState<CalendarEdits>({});
+  const uncertainCalendar = useRef<CalendarWrite>();
   const [focusTarget,setFocusTarget] = useState("");
   const list = usePreparations(canPrepare);
   const [day, setDay] = useState("");
@@ -100,11 +103,20 @@ export function SchedulePage({
         setNewDate(true);
       }
       clearTimeout(midnight.current);
-      if(sched.millisecondsUntilDayChange && sched.millisecondsUntilDayChange>0){
+      const until=sched.calendar?.millisecondsUntilRefresh ?? sched.millisecondsUntilDayChange;
+      if(until && until>0){
         midnight.current=setTimeout(()=>{
           setNoFallFor("");
           void load(true);
-        },Math.max(300,sched.millisecondsUntilDayChange-(performance.now()-start)+200));
+        },Math.max(300,until-(performance.now()-start)+200));
+      }
+      if (sched.calendar && sched.date) {
+        const {calendar,date} = sched;
+        const matched = uncertainCalendar.current && verifiedDates(uncertainCalendar.current, calendar);
+        uncertainCalendar.current = undefined;
+        // 只保留原日期仍可编辑的选择。新一天绝不把昨天的未保存内容平移到今天。
+        setEdits(old => Object.fromEntries(Object.entries(old)
+          .filter(([d]) => d >= date && d <= calendar.through && !calendar.locked.includes(d) && !matched?.has(d))));
       }
       setData(sched);
       setDay(d=>sched.days.includes(d)?d:(sched.days[0]??""));
@@ -128,12 +140,16 @@ export function SchedulePage({
     setPicks({});
     void load();
     return ()=>{generation.current++;clearTimeout(midnight.current);};
-  }, [profile?.id, profile?.version, profile?.consentBlocked, profile?.adultPending,profile?.withdrawRequestedAt]);
+  }, [profile?.id, profile?.version, profile?.timezone, profile?.consentBlocked, profile?.adultPending,profile?.withdrawRequestedAt]);
 
   useEffect(()=>{
     const reread=()=>{if(!busy){list.refresh();void load(true);}};
     window.addEventListener("yangxia-schedule-refresh",reread);
-    return ()=>window.removeEventListener("yangxia-schedule-refresh",reread);
+    window.addEventListener("online",reread);
+    return ()=>{
+      window.removeEventListener("yangxia-schedule-refresh",reread);
+      window.removeEventListener("online",reread);
+    };
   },[profile?.id, busy]);
   const attention=useRef<HTMLDivElement>(null);
   useEffect(()=>{
@@ -163,7 +179,7 @@ export function SchedulePage({
     const target=item.target;
     if(!target || target==="phone" || !profile?.canManage) return;
     if(target==="day") return reach(item.start?"day-conflict-"+item.start:"day-medical");
-    if(target==="half" || target==="noFall") return reach("option-"+target);
+    if(target==="half" || target==="noFall") return reach(data?.calendar?.managed && !document.getElementById("option-"+target) ? "week-center" : "option-"+target);
     if(target==="changePlan" && !canChangePlan) return;
     onOpenTask(["review","assess","nextSegment","changePlan"].includes(target)?"assess":"profiles",item);
   };
@@ -237,15 +253,47 @@ export function SchedulePage({
   }
   const paused=!!profile.withdrawRequestedAt || !!profile.adultPending;
   const canManage=profile.canManage && !paused;
-  const canPlan=!loading && !unconfirmed && canManage && !profile.consentBlocked && check?.plan==="checked";
-  const canPublish=!loading && !unconfirmed && canManage && !profile.consentBlocked && check?.publish==="checked" && !previewProblem;
-  const failAction=(err:unknown,which:"plan"|"publish")=>{
+  const canPlan=!loading && !unconfirmed && canManage && !profile.consentBlocked && !data?.calendar?.paused && check?.plan==="checked";
+  const canPublish=!loading && !unconfirmed && canManage && !profile.consentBlocked && !data?.calendar?.managed && !data?.calendar?.paused && check?.publish==="checked" && !previewProblem;
+  const failAction=(err:unknown,which:"plan"|"publish"|"calendar")=>{
     setAction(which);
     if(err instanceof ApiError && err.code==="DAY_CHANGED"){setNoFallFor("");void load(true);}
     setUnconfirmed(!(err instanceof ApiError) || err.status >= 500);
     setError(formatApiError(err));
     refresh(n=>n+1);
     onRefreshProfiles();
+  };
+
+  const writeCalendar = async (write: CalendarWrite) => {
+    if (!canManage || !data?.calendar || !data.date || !data.templateHash || busy || loading || unconfirmed) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await apiRequest<{ok:true; version:number}>(`/api/profiles/${profile.id}/calendar`, {
+        method: "POST", signal: AbortSignal.timeout(30000),
+        body: { ...write, expectedVersion: data.version, date: data.date, templateHash: data.templateHash,
+          ...(data.age === "a65" && write.action === "publish" ? { confirmedNoFall } : {}) },
+      });
+      if (!result.ok || !Number.isInteger(result.version)) throw Error("未能核实处理结果。");
+      const saved = new Set(write.entries?.map(entry => entry.date));
+      setEdits(old => Object.fromEntries(Object.entries(old).filter(([date]) => !saved.has(date))));
+      setNotice({
+        save: "已保存草稿，未发布到手机。",
+        publish: "已发布日期安排，请让手机联网同步。更新个人计划单后可查看新安排。",
+        pause: "已暂停计划。请让各台手机联网同步，保留实际完成量和不适记录。",
+        resume: "已恢复计划。请逐日核对并重新发布，原课程不会自动恢复。",
+      }[write.action]);
+      setNoFallFor("");
+      onRefreshProfiles();
+      await load(true);
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status >= 500) uncertainCalendar.current = write;
+      failAction(err, "calendar");
+      if (err instanceof ApiError && err.status === 409 && err.code !== "DAY_CHANGED") await load(true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleGeneratePlan = async () => {
@@ -380,7 +428,7 @@ export function SchedulePage({
         <ConsentHint profile={profile} onNavigate={onNavigate} />}
       {!profile.canManage && <p class="notice plain">当前账号只能查看。{data?.hasConflict && "有冲突记录需要核对。"}请有管理权限的人打开这份档案处理排课和复盘。</p>}
       {newDate && data && <div role="status" class="banner info">
-        已到 {data.date}，以下按档案时区显示今天的安排。{data.age==="a65" && "请按今天的实际情况重新核对发课前确认。"}
+        已到 {data.date}，以下按档案时区显示今天的安排。请重新核对仍可编辑的草稿。{data.age==="a65" && "请按今天的实际情况重新核对发课前确认。"}
       </div>}
       {readError && <div class="banner warn" role="alert">本周课程未能读取。{readError}<button class="btn small" onClick={reload}>重新读取课程</button></div>}
       {canManage && data && !check && !verification?.error && <div role="status">正在检查本周计划和所选训练日…</div>}
@@ -401,7 +449,7 @@ export function SchedulePage({
       {error && <div class="banner danger schedule-error" ref={attention} tabIndex={-1} role="alert">
         <strong>{unconfirmed ? "尚未确认操作结果" : action==="publish"?"未能发布课程":action==="plan"?"未能生成计划单":"操作未完成"}</strong>
         <span>{error}</span>
-        {unconfirmed && <span>请先重新读取，核对下方的已发布课程和本周个人计划单，避免重复提交。</span>}
+        {unconfirmed && <span>{action==="calendar" ? "请先重新读取，核对计划状态、草稿和已发布的日期，避免重复提交。" : "请先重新读取，核对下方的已发布课程和本周个人计划单，避免重复提交。"}</span>}
         <div><button class="btn small" onClick={reload}>重新读取并检查</button></div>
       </div>}
       {notice && <div ref={attention} class="banner ok" tabIndex={-1} role="status">{notice}</div>}
@@ -422,13 +470,19 @@ export function SchedulePage({
       )}
 
       {/* 发布跟练课程卡片 */}
+      {data.supportedForWorkout && canManage && data.calendar && data.date && data.templateHash &&
+        <WeeklySchedule data={data} edits={edits} setEdits={setEdits} disabled={loading || busy || unconfirmed}
+          blocked={profile.consentBlocked || data.hasConflict || !check || check.publish === "unchecked"}
+          submit={writeCalendar} openTask={openTask} go={onNavigate} refresh={reload}
+          confirmedNoFall={confirmedNoFall} setNoFall={value=>setNoFallFor(value ? scope : "")}/>}
       {data?.supportedForWorkout && <MoveSearch key={profile.id} id={profile.id} />}
       {data?.supportedForWorkout && canManage && <DayPanel key={profile.id + ":" + data.version} revisionKey={revision} reloading={loading} id={profile.id} onChanged={() => { onRefreshProfiles(); void load(); }} />}
-      {data && data.supportedForWorkout && canManage && (
+      {data && data.supportedForWorkout && canManage && !data.calendar?.managed && !data.calendar?.paused && (
         <div class="card publish-card">
           <div class="row-between">
             <div>
               <h2 class="h2">发布跟练课程到手机</h2>
+              {data.calendar && <div class="muted">旧方式直接发课，不绑定日期。启用按日期发布后只在周课表中调整。</div>}
               <div class="muted">选择训练日，核对动作和时长后再发布。手机同步后，开练前还要核对当天状态。</div>
             </div>
           </div>
@@ -545,16 +599,18 @@ export function SchedulePage({
           </div>
           : <div class="card">
           <div class="row-between">
-            <h2 class="h2" id="history-courses" tabIndex={-1}>已发布课程（{data?.activeCourses.length ?? 0}）</h2>
+            <h2 class="h2" id="history-courses" tabIndex={-1}>{data.calendar?.managed ? "跟练版本及分课" : "已发布课程"}（{data.activeCourses.length}）</h2>
           </div>
           {!data?.activeCourses.length ? (
-            <p class="muted">暂时没有已发布的课程。{canManage && data.supportedForWorkout && canPublish && "核对上方训练日后可以手动发布。"}</p>
+            <p class="muted">{data.calendar?.managed ? "暂时没有有效的正式跟练课，独立恢复见周课表。" : "暂时没有已发布的课程。"}{canManage && data.supportedForWorkout && canPublish && "核对上方训练日后可以手动发布。"}</p>
           ) : (
             <div class="stack">
               {groups.map((g) => {
                 const c = g.rows[0];
+                const scheduled = data.calendar?.published.find(row=>row.batchId === c.batchId);
                 const details = (
                   <>
+                  {scheduled && <strong>{scheduled.date} · {scheduled.start}–{scheduled.end}</strong>}
                   {c.envelope.follow.length > 0 && (
                       <div class="muted">
                         <strong>照成品做（不在跟练里）：</strong>
@@ -588,7 +644,7 @@ export function SchedulePage({
                         <strong>{c.envelope.course.name}</strong>
                         <div class="row">
                           <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</span>
-                          {canManage && (
+                          {canManage && !data.calendar?.managed && (
                             <button class="btn small danger" onClick={() => void handleInvalidate(c.id, c.envelope.course.name)} disabled={busy}>
                               作废
                             </button>
@@ -607,7 +663,7 @@ export function SchedulePage({
                         <strong style={{ fontSize: "16px" }}>第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</strong>
                         <span class="chip choose">拆成 {c.parts} 部分 · 要当天练完</span>
                       </span>
-                      {canManage && (
+                      {canManage && !data.calendar?.managed && (
                         <button class="btn small danger" onClick={() => void handleInvalidate(c.id, `第 ${c.week} 周 ${c.day} 日`, c.parts)} disabled={busy}>
                           作废这一天（{c.parts} 部分一起）
                         </button>
@@ -625,6 +681,7 @@ export function SchedulePage({
                       </div>
                     ))}
                     <div class="part-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                      {scheduled && <strong>{scheduled.date} · {scheduled.start}–{scheduled.end}</strong>}
                       <CourseChecks checks={(c.envelope.checks ?? []).filter(k => k.kind !== "level")} />
                       {c.envelope.notes.length > 0 && (
                         <div class="muted"><strong>注意事项：</strong>{c.envelope.notes.map((item: any) => (typeof item === "string" ? item : item?.name)).filter(Boolean).join("；")}</div>

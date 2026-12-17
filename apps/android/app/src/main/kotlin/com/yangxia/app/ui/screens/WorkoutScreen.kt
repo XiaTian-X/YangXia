@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -113,6 +115,18 @@ fun WorkoutScreen(
     onGripStop: () -> Unit = onFinish,
     manualSets: androidx.compose.runtime.MutableIntState? = null,
 ) {
+    val pending = state.specificPending
+    if (pending != null && state.status == WorkoutPhaseStatus.PAUSED) {
+        Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("专项热身 · ${state.course?.allItems()?.getOrNull(pending)?.name.orEmpty()}", fontWeight = FontWeight.Bold, fontSize = 21.sp)
+            Text(state.specific[pending].orEmpty(), fontSize = 18.sp, lineHeight = 26.sp)
+            Text("正式组已暂停。按成品核对本项，已做过的无需重复。有不适请停止，保存记录并如实补报。")
+            Button(onClick = onTogglePause, modifier = Modifier.fillMaxWidth()) { Text("已按原文核对，继续正式训练") }
+            OutlinedButton(onClick = onFinish, modifier = Modifier.fillMaxWidth()) { Text("停止并记录实际练习") }
+        }
+        return
+    }
     if (state.standPending && state.status == WorkoutPhaseStatus.PAUSED) {
         StandScreen(state, onFinish)
         return

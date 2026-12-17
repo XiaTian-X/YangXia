@@ -20,6 +20,8 @@ export type {
   ProgressFormResponse,
   ProgressLogResponse,
   ReviewFormResponse,
+  CalendarEntry,
+  ScheduleCalendar,
   ScheduleResponse,
   ScheduleCheckResponse, ScheduleCheckItem, ScheduleCheckTarget,
   SetupStatusResponse,

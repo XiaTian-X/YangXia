@@ -15,7 +15,8 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "templates": "node scripts/templates-path.mjs",
-    "test": "vitest run",
+    "test": "npm run build:player -w @yangxia/course-core -- --emptyOutDir false && vitest run",
+    "check:docs": "vitest run scripts/test/docs-commands.test.ts",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "course": "node packages/course-core/src/cli.ts",
     "server": "node apps/server/src/index.ts",

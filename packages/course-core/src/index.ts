@@ -21,7 +21,7 @@ export { checkCourse, numbersBefore, type CheckContext } from "./check.ts";
 export { MANIFEST_FORMAT, productCode, type Manifest, type ManifestExercise, type ManifestProduct } from "./manifest.ts";
 export { checkDeclaration, checkNotes, DECLARATION, PROFILE_FORMAT, SESSION_FORMAT, isProfileCode, validateProfile, validateSession, type ValidateProfileOptions } from "./profile.ts";
 export { bedtimeFor, bedtimeNote, checkProfileWithTemplates, missingScreening, notCoveredItems, screeningFor } from "./intake.ts";
-export { checkProgress, checkProgressLog, FEELS, localDate, progressOn, retainProgressConditions, REVIEW_FORMAT, reviewDataName, reviewName, trainingDates, validateProgressShape, validateReview, validateSegments, type SegmentEntry, type SessionFile } from "./progress.ts";
+export { checkProgress, pauseGapEvidence, checkProgressLog, FEELS, localDate, progressOn, retainProgressConditions, REVIEW_FORMAT, reviewDataName, reviewName, trainingDates, validateProgressShape, validateReview, validateSegments, type SegmentEntry, type SessionFile } from "./progress.ts";
 export { addOnDefs, addOnsFromLog, allowedLevels, baseTempo, checkPlanCourse, conditionValue, courseIdFor, coursePartOf, currentSegment, dayRows, exportCourse, figureFor, habitPassWeeks, hasTraining, isStartCourse, MAX_PARTS, maxWeek, partLessonKey, PLANS_FORMAT, planDays, planType, progressRow, revertibleItems, ROUND_WEEKS, roundOf, roundWeek, RULES_FORMAT, ruleValue, stableParam, startLevel, trainingCount, type AddOnDef, type ExportInput, type ExportResult, type LadderLevel, type PlanRow, type PlanCue, type PlansData, type ProductPlan, type RulesData, type TrainingExport } from "./plan.ts";
 export { playbackText, offlineReceipt, type OfflineReceipt } from "./offline.ts";
 export { buildSession, PlayedSets, setsDoneFromPlayed, type Feeling, type ItemNote, type SessionInput, type Symptoms } from "./session.ts";
@@ -78,3 +78,4 @@ export { breathingSeconds, estimateCourseSeconds, EXPLAIN_MARGIN, explainedItems
 
 export * from "./day.ts";
 export * from "./day-profile.ts";
+export * from "./calendar.ts";

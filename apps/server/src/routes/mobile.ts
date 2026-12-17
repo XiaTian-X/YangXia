@@ -7,6 +7,7 @@ import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } 
 import { requireClientVersion, requireIdentityClient, supportsGymSwaps } from "../auth/client-version.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
+import { actualAssignments, performed, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
 import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
 import { AppError } from "../db/lock.ts";
@@ -80,6 +81,12 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
   const screeningRequired = missingScreening(t.manifest, bundle.profile).length > 0;
   const allowed = !screeningRequired && meta.age !== "a06" && !mobileConsent(db, t, actor, meta).blocked;
   const readiness = allowed ? readinessFor(t, productOf(bundle)) : null;
+  const today=dateInZone(now,bundle.timeZone);
+  const plan=planState(db,id);
+  const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31");
+  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:performed(db,id,bundle).stretched};
+  const available=activeCourseRows.filter(r=>r.batch_id && !plan.paused && (!plan.managed ||
+    assignments.some(a=>a.id===r.assignment_id && a.batchId===r.batch_id)));
   return {
     serverNow: now.toISOString(),
     profileVersion: meta.version,
@@ -88,11 +95,11 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
     canCollectDayEvents: !!readiness,
     readiness: readiness ? { ...readiness, version: 1 } : null,
     dayState: readiness ? {
-      ...currentDay(db, id, bundle, t, dateInZone(now, bundle.timeZone)),
+      ...currentDay(db, id, bundle, t, today), calendar,
       ...(meta.has_conflict ? { recheckOn: dateInZone(now, bundle.timeZone), halfReminder: false }
         : offlineTiming(buildAssessContext(bundle, t, { now }))),
     } : null,
-    activeCourseRecordIds: readiness ? activeCourseRows.filter(r => r.batch_id).map(r => r.id).sort() : [],
+    activeCourseRecordIds: readiness ? available.map(r=>r.id).sort() : [],
   };
 }
 
@@ -107,16 +114,31 @@ function requireReadable(c: Context, spec: ReturnType<typeof readinessFor>) {
   }
 }
 
+function requireCalendar(c:Context,managed?:boolean) {
+  if(managed && c.req.header("x-yangxia-calendar")!=="1")
+    throw new AppError(426,"UPGRADE_REQUIRED","请升级至支持周课表和计划暂停的养夏。未传记录仍能补传。");
+}
+
 function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string) {
   const snapshot = daySnapshot(ctx, actor, id);
   // 旧端仍需当天限制和版本才能确认补传并出队。不给新规则，也不保留旧缓存的开练资格。
-  return needsUpgrade(c, snapshot.readiness) ? { ...snapshot, readiness: null, activeCourseRecordIds: [] } : snapshot;
+  return needsUpgrade(c, snapshot.readiness) || (snapshot.dayState?.calendar.managed && c.req.header("x-yangxia-calendar")!=="1") ? { ...snapshot, readiness: null, activeCourseRecordIds: [] } : snapshot;
 }
 
 export function registerMobileRoutes(
   app: Hono<{ Variables: { actor: AuthActor } }>,
   ctx: ServerContext,
 ): void {
+  app.get("/api/mobile/profiles/:id/version",c=>{
+    requireIdentityClient(c);
+    const actor=c.get("actor");
+    const id=resolveTargetProfileId(actor,c.req.param("id"));
+    const meta=assertProfileAccess(ctx.getDb(),actor,id,"read_basic");
+    checkUploadGrant(c,ctx,actor,meta);
+    assertNotWithdrawn(meta);
+    return c.json({version:meta.version,templateHash:ctx.templates.current().templateHash});
+  });
+
   app.get("/api/mobile/profiles", (c) => {
     requireIdentityClient(c);
     const actor = c.get("actor");
@@ -238,12 +260,13 @@ export function registerMobileRoutes(
       }
     }
     const daily = daySnapshot(ctx, actor, profileId);
+    requireCalendar(c,daily.dayState?.calendar.managed);
     requireReadable(c, daily.readiness);
     const activeRows = consent.blocked || !daily.readiness
       ? []
       : (db
         .prepare("SELECT * FROM courses WHERE profile_id = ? AND status = 'active' AND batch_id <> '' ORDER BY segment DESC, week DESC, day, half, variant, part")
-          .all(profileId) as unknown as CourseDbRow[]);
+          .all(profileId) as unknown as CourseDbRow[]).filter(r=>daily.activeCourseRecordIds.includes(r.id));
     const invalidatedRows = db
       .prepare(
         "SELECT id, course_id, segment, week, day, half, part, parts, invalidated_reason, snapshot_hash, updated_at FROM courses WHERE profile_id = ? AND status = 'invalidated' ORDER BY updated_at DESC LIMIT 30",
@@ -325,6 +348,7 @@ export function registerMobileRoutes(
     assertConsent(db, ctx.templates.current(), meta, "出课");
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
     const daily = daySnapshot(ctx, actor, row.profile_id);
+    requireCalendar(c,daily.dayState?.calendar.managed);
     requireReadable(c, daily.readiness);
     if (!row.batch_id || !daily.activeCourseRecordIds.includes(id)) {
       throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
@@ -382,7 +406,9 @@ export function registerMobileRoutes(
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, actor, id, "submit_session");
     checkUploadGrant(c, ctx, actor, meta);
-    if (!body.offline && (body.event as { courseRecordId?: unknown } | null)?.courseRecordId) {
+    const submitted=body.event as {courseRecordId?:unknown;recoveryAssignmentId?:unknown;guide?:unknown}|null;
+    if (!body.offline && (submitted?.courseRecordId || submitted?.guide || submitted?.recoveryAssignmentId)) {
+      requireCalendar(c,planState(db,id).managed);
       const product = currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
       requireReadable(c, readinessFor(ctx.templates.current(), product));
     }

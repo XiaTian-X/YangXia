@@ -1,7 +1,7 @@
 // 仓库级的守门：Claude Code 的 git 命令拦截（.claude/hooks/guard-git.mjs）、提交前检查（.githooks/pre-commit）。
 // 模板仓库在时核对共用的基础检查。主仓另有自托管和安卓检查。
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -249,5 +249,65 @@ describe("提交前检查", () => {
   });
   it("放行样例目录里的档案样例和普通文件", () => {
     expect(run({ "contracts/fixtures/profiles/ok.json": JSON.stringify({ schema: PROFILE }), "README.md": "# x\n", "deploy/.env.example": "PORT=3000\n" }).code).toBe(0);
+  });
+});
+
+describe("Claude Code 结束检查", () => {
+  it("文档单查、代码合查，检查失败不能静默通过或回传个人信息", { timeout: 20_000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "yangxia-stop-"));
+    try {
+      const put = (path: string, text: string) => {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      };
+      for (const file of ["stop-check.mjs", "templates-path.mjs"]) {
+        put("scripts/" + file, readFileSync(join(ROOT, "scripts", file), "utf8"));
+      }
+      // 用本地替身主动返回失败。隔离两个仓库和全部档案，不运行真实构建或检查个人资料。
+      writeFileSync(join(dir, "npm"), '#!/bin/sh\necho "$@"\nexit 1\n', { mode: 0o755 });
+      const run = (input = "{}") => {
+        const proc = spawnSync(process.execPath, ["scripts/stop-check.mjs"], {
+          cwd: dir, input, encoding: "utf8",
+          env: { ...process.env, PATH: dir + ":" + process.env.PATH, YANGXIA_TEMPLATES: join(dir, "templates") },
+        });
+        expect(proc.stderr).not.toMatch(/合成代号|模拟私有诊断/);
+        expect(proc.status, proc.stderr).toBe(0);
+        if (!proc.stdout) return "";
+        const result = JSON.parse(proc.stdout);
+        expect(result.decision).toBe("block");
+        return result.reason as string;
+      };
+      expect(run()).toContain("无法核对主仓");
+      expect(spawnSync("git", ["init", "-q"], { cwd: dir }).status).toBe(0);
+      expect(spawnSync("git", ["config", "--local", "status.showUntrackedFiles", "no"], { cwd: dir }).status).toBe(0);
+      put(".gitignore", "/scripts/\n/packages/\n");
+      expect(run()).toBe("");
+      put("docs/history/归档.md", "# 示例");
+      expect(run()).toContain("npm run check:docs");
+      put("package.json", "{}");
+      const reason = run();
+      expect(reason).toContain("npm test");
+      expect(reason).not.toContain("check:docs");
+      expect(run('{"stop_hook_active":true}')).toBe("");
+      put("templates/tpl.py", "");
+      put("profiles/合成代号/档案.json", "{}");
+      put("packages/course-core/src/cli.ts", 'console.error("模拟私有诊断"); process.exit(1)');
+      const message = run();
+      expect(message).toContain("档案检查未通过");
+      expect(message).not.toMatch(/合成代号|模拟私有诊断/);
+      expect(existsSync(join(dir, "profiles/.stop-check"))).toBe(false);
+      put("packages/course-core/src/cli.ts", "process.exit(0)");
+      const broken = join(dir, "profiles/合成代号/断链");
+      symlinkSync("不存在", broken);
+      const failure = run();
+      expect(failure).toContain("档案检查未通过");
+      expect(failure).not.toContain("合成代号");
+      expect(existsSync(join(dir, "profiles/.stop-check"))).toBe(false);
+      rmSync(broken);
+      expect(run()).not.toContain("档案检查未通过");
+      expect(existsSync(join(dir, "profiles/.stop-check"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

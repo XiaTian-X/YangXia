@@ -318,12 +318,15 @@ describe("档案目录的评估核对", () => {
     const p = bw();
     expect(errs(ctx(p, [], [bwEntry(p)], plus(START, 367))).join()).toMatch(/超过 365 天/);
   });
-  it("中断：超过 5 天提醒、超过 28 天拦下（做了触发评估就放行）；按练习记录和周复盘里较晚的算", () => {
+  it("中断：超过 5 天提醒、满 28 天拦下（做了触发评估就放行）；按练习记录和周复盘里较晚的算", () => {
     const p = profile("18-39岁-纯徒手版", [[1, 1], [1, 2]]);
     const rv = [review(p, 0)] as [string, Record<string, any>][];
     const c = (now: string, more: any[] = []) => ctx(p, rv, [bwEntry(p), ...more], now);
     expect(gap(c(plus(START, 10)), "a18·bw", plus(START, 10))).toMatchObject({ last: plus(START, 6), days: 4 });
     expect(warns(c(plus(START, 13))).join()).toMatch(/一半的量/);
+    expect(errs(c(plus(START, 33))).join()).not.toMatch(/断了 27 天/);
+    expect(errs(c(plus(START, 34))).join()).toMatch(/断了 28 天/);
+    expect(errs(c(plus(START, 34), [rec(plus(START, 33), "触发", { reasons: ["中断"], conclusion: {} })])).join()).toMatch(/断了 28 天/);
     expect(errs(c(plus(START, 40))).join()).toMatch(/断了 34 天/);
     expect(errs(c(plus(START, 40), [rec(plus(START, 40), "触发", { reasons: ["中断"], conclusion: {} })])).join()).not.toMatch(/断了/);
   });
