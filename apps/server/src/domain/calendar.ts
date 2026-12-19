@@ -87,7 +87,7 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
   for (const r of pending) if (!drafted.has(r.entry.date)) drafts.push(r.entry);
   const suggestions: CalendarEntry[] = [];
   const notes: string[] = [];
-  if (pending.length) notes.push("部分安排已失效，保留原意向。请按当前模板和实际周次重新核对。");
+  if (pending.length) notes.push("部分安排已失效，原意向仍保留。请按当前模板和实际周次重新核对。");
   const schedule = policy?.schedule;
   const occupied: [string, string][] = [];
   if (policy && schedule) {
@@ -105,7 +105,7 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
       suggestions.push({ date: d, kind: "formal", day });
       known.set(d, day);
     }
-    notes.push(schedule.fixed ? (policy.reduced ? "按原减量日安排，不挪日或补课。" : "按成品指定日期上午安排，不挪日或补课。") : "按处方周核对正式训练和相邻日，周一不重置次数。");
+    notes.push(schedule.fixed ? (policy.reduced ? "按原减量日安排，不挪日或补课。" : "按成品指定日期上午安排，不挪日或补课。") : "正式训练和相邻日期按计划中的训练周核对。若周一仍在同一训练周内，次数不重置。");
   }
   const summary = weekStart ? calendarTotals(db, id, bundle, weekStart) : undefined;
   const duration = (r: ScheduleCalendar["recoveryOptions"][number] & { week3Seconds?: number }) => ({
@@ -167,7 +167,7 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
   const { today, through } = scheduleWindow(now, meta.timezone);
   const publish = input.action === "publish";
   if (publish && !bundle.calendar && unsettledStarts(db, id).length)
-    refuse("旧课还有开练记录未配对。请先暂停计划并同步所有设备，再到“每周状态与其他运动”与本人核对。");
+    refuse("旧课有开练记录未匹配到练习记录。请先暂停计划、同步所有设备，再到“每周状态与其他运动”和本人核对。");
   const { locked } = performed(db, id, bundle);
   const pilot=pilotProduct(spec);
   const partial=pilot && input.pilotRevision===1;

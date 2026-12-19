@@ -52,7 +52,16 @@ test("工作日午间与晚间各排一次，之后叠加主课，保留时段�
     }
     await expect(day(page, 2)).toContainText("午餐后散步");
     await expect(day(page, 2)).toContainText("晚餐后散步");
-    await page.getByRole("checkbox", { name: /已排日常活动的建议日/ }).check();
+    await page.getByRole("checkbox", { name: /建议日已有日常活动时，也可加正式课，保留原活动/ }).check();
+    const training = page.getByRole("checkbox", { name: /安排正式课 · 建议/ });
+    await training.uncheck();
+    await expect(page.getByText("要加正式课，请勾选“安排正式课”。")).toBeVisible();
+    await training.check();
+    await page.getByText("调整建议日或周末时间").click();
+    const monday = page.getByRole("checkbox", { name: "11/02 · A 日" });
+    await monday.uncheck();
+    await expect(page.getByText(/未选的建议日暂不排正式课，原活动和训练目标不变/)).toBeVisible();
+    await monday.check();
     await page.getByLabel("正式课统一开始时间").fill("09:30");
     await page.getByLabel("正式课统一结束时间").fill("11:30");
     await expect(button(page, "按建议安排")).toBeDisabled();

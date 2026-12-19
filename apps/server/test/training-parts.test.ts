@@ -316,6 +316,7 @@ describe("推进前的证据和已生成的计划单", () => {
     expect(checked.activeCourses).toHaveLength(0);
     expect(checked.profile).toMatchObject({ hasConflict: true, version: before.profile.version + 1 });
     expect(checked.profile.conflict.message).toContain("坐姿划船");
+    expect(checked.profile.conflict.message).toMatch(/同步所有设备.*网页「评估与复盘」.*保持停课.*保留实际记录/);
     expect(await post(base + "/reviews/form", { focusConflict: true }, 200)).toMatchObject({ focus: day(7) });
     expect(recheck()).toBe(0);
     expect((await today()).profile.version).toBe(checked.profile.version);

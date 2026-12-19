@@ -27,6 +27,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -174,11 +175,35 @@ fun SummaryScreen(
     val totalSets = planned.sumOf { it.first }
     val editable = !draft.submitting
     val blocked = busy || !editable
+    val canDiscard = !blocked && symptoms.isEmpty() && draft.warning == null
+    // 切换总结、跨日、开始保存或新增不适时，原来的放弃确认都不再有效。
+    var confirmingDiscard by remember(draft, trainingDate, canDiscard) { mutableStateOf(false) }
+
+    if (confirmingDiscard && canDiscard) AlertDialog(
+        onDismissRequest = { confirmingDiscard = false },
+        title = { Text(if (part == null) "不保存本次练习记录？" else "不保存第 ${part.n} 部分的练习记录？") },
+        text = {
+            Text(
+                (if (trainingDate != null) "原训练日 $trainingDate。" else "") +
+                    "开练记录会保留。放弃后，这份练习记录无法恢复或补传。即使只练了一部分，也请返回总结按实际情况保存。",
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
+        dismissButton = { Button(onClick = { confirmingDiscard = false }) { Text("返回总结") } },
+        confirmButton = {
+            TextButton(onClick = {
+                if (confirmingDiscard && !busy && !draft.submitting && symptoms.isEmpty()) {
+                    confirmingDiscard = false
+                    onDiscard()
+                }
+            }) { Text("确认不保存", color = YangXiaColors.Danger) }
+        },
+    )
 
     draft.warning?.let { ack ->
         AlertDialog(
             onDismissRequest = {},
-            text = { Text("练习记录已保存，但刚补报的不适未能记好。今天请先停练，回到原档案后补报不适。") },
+            text = { Text("练习记录已保存，不用重记。未能确认补报的不适是否都已保存。今天先停练，回原设备的原档案核对。今天漏报的在「今天」补报，往日情况到网页「评估与复盘 → 周复盘与个人进度」核对原周。") },
             confirmButton = { Button(onClick = { ack.complete(Unit) }) { Text("知道了，返回") } },
         )
     }
@@ -396,7 +421,7 @@ fun SummaryScreen(
                         fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2,
                         modifier = Modifier.testTag(if (endedEarly) "summary-early" else "summary-previous"))
                 } else if (part != null && endedEarly && symptoms.isEmpty()) {
-                    Text("这一部分提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
+                    Text("本部分已提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
                 }
                 if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
                     // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
@@ -430,9 +455,8 @@ fun SummaryScreen(
                             when {
                                 blocked -> "正在保存…"
                                 feeling == null -> "先选整体感受"
-                                trainingDate != null -> "保存本次练习记录"
-                                more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part.n + 1} 部分"
-                                else -> "保存并传回服务器"
+                                trainingDate == null && more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part.n + 1} 部分"
+                                else -> "保存本次练习记录"
                             },
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
@@ -440,9 +464,9 @@ fun SummaryScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (part != null) "每部分各存一条练习记录，没网时先存在手机上" else "没网时先存在手机上，连上家里的服务器自动传", fontSize = 12.sp, color = YangXiaColors.Ink2, modifier = Modifier.weight(1f))
+                    Text((if (part != null) "每部分各存一条练习记录。" else "") + "离线时先存到手机，联网后自动尝试同步。", fontSize = 12.sp, color = YangXiaColors.Ink2, modifier = Modifier.weight(1f))
                     if (symptoms.isEmpty()) Text("不保存", fontSize = 14.sp, color = YangXiaColors.Danger,
-                        modifier = Modifier.clickable(enabled = !blocked, role = Role.Button) { if (symptoms.isEmpty()) onDiscard() }.padding(8.dp))
+                        modifier = Modifier.clickable(enabled = canDiscard, role = Role.Button) { confirmingDiscard = true }.padding(8.dp))
                 }
             }
         }

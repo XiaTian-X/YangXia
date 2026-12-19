@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.yangxia.app.data.GuideStop
 import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
@@ -32,7 +33,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
 
-/** 只有待写入的报告随当前登录留在内存，换页不能绕过重试。按归属、档案、日期、时区和原题隔离。 */
+// 原始不适的待核和就医要求跨日仍在。按原身份和档案查找，日期和时区不能用来绕过待存报告。
+internal val DayView.guideIdentity get() = listOf(cache.owner, profileId)
+
+/** 只有待写入的报告随当前登录留在内存，换页不能绕过重试。问卷还要按原题隔离。 */
 class DayWrites {
     internal data class Supplement(val question: String, val event: DayEvent)
     internal val selections = mutableStateMapOf<List<String>, DaySelection>()
@@ -40,11 +44,13 @@ class DayWrites {
     // 只在本次主动点击后打开一次。进程重启、切换身份或改日后只保留手动入口。
     internal var openCalendarFor: List<String>? = null
     internal val sportStops = mutableStateMapOf<List<String>, DayEvent>()
+    internal val guideStops = mutableStateMapOf<List<String>, GuideStop>()
 
     internal fun clear() {
         selections.clear()
         supplements.clear()
         sportStops.clear()
+        guideStops.clear()
         openCalendarFor = null
     }
 }
@@ -61,7 +67,7 @@ class DayActions(
     val append: (DayView, DayEvent, () -> Unit) -> Unit = { v,e,done -> save(v,e); done() },
     val freshDay: suspend (String) -> DayView? = { null },
     val watch: suspend (String) -> Unit = {},
-    val writes: DayWrites? = null,
+    val writes: DayWrites = DayWrites(),
     val activity: suspend (DayView, Assignment, String) -> DayView = { _, _, _ -> error(REFRESH_DAY) },
     val webAddress: String = "",
     val calendarBrowser: (android.content.Context) -> ((String) -> Boolean)? = ::installedBrowser,
@@ -162,31 +168,33 @@ internal fun DayPanel(
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { foreground = false; away = true }
         DisposableEffect(v.identity) {
             onDispose {
-                if (actions.writes?.openCalendarFor == v.identity) actions.writes.openCalendarFor = null
+                if (actions.writes.openCalendarFor == v.identity) actions.writes.openCalendarFor = null
             }
         }
         val timer by RelaxTimerService.timer.collectAsState()
         if (foreground && timer == null && !calendar.pendingChange) LaunchedEffect(v.profileId, v.cache.owner) { actions.watch(v.profileId) }
     }
     val time = Instant.ofEpochMilli(v.cache.syncedAt).atZone(ZoneId.of(v.cache.timezone)).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
-    val writes = actions.writes ?: remember { DayWrites() }
+    val writes = actions.writes
     val identity = v.identity
     val held = writes.sportStops[identity]
+    val guideStop = writes.guideStops[v.guideIdentity]
     var sport by remember(v.identity) { mutableStateOf<Pair<String,(String) -> Unit>?>(null) }
     var other by remember(v.identity) { mutableStateOf(false) }
     val recordSport: (String, (String) -> Unit) -> Unit = { category, saved ->
         sport = category to saved
     }
     Panel("今天 · ${v.date}") {
-        if (calendar != null) SchedulePreview(v, calendar, actions, busy || other || sport != null || held != null, recordSport)
-        else PersonalAgenda(v, busy || other || sport != null || held != null, recordSport)
+        val locked = busy || other || sport != null || held != null || guideStop != null
+        if (calendar != null) SchedulePreview(v, calendar, actions, locked, recordSport)
+        else PersonalAgenda(v, locked, recordSport)
         Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）" +
             if (s.needsSync) "" else "\n${s.recheckOn} 起须联网复核",
             fontSize = 13.sp, lineHeight = 18.sp, color = if (actions.offline) C.WarnInk else C.Ink2)
         if (calendar?.pendingChange == true) ChangeReadback(calendar, actions, busy, identity)
-        else if (s.needsSync) Text("请联网刷新并完成复核。之前暂停跟练和放松引导，仍可补报和同步。", color = C.WarnInk)
-        if (!s.needsSync && s.halfReminder) Text("中断后回来第一次只做一半的量。请核对半量课，缺课时到网页重新发布。", color = C.WarnInk)
-        Text(if (actions.offline) "离线时看不到其他设备的新限制。今天只用这一台，联网同步后再换设备。"
+        else if (s.needsSync) Text("请联网点「刷新」并完成复核。复核前暂停跟练和放松引导，仍可补报、同步。", color = C.WarnInk)
+        if (!s.needsSync && s.halfReminder) Text("中断后回来第一次只做一半的量。请按当天核对结果确认半量课。", color = C.WarnInk)
+        Text(if (actions.offline) "离线时看不到其他设备的新限制。今天只用这台手机，换设备前先联网同步。"
             else "今天只用这一台，换设备前先联网同步。", color = C.WarnInk, fontSize = 13.sp, lineHeight = 18.sp)
         SyncDays(v.queued, busy, actions.sync)
     }
@@ -218,13 +226,13 @@ internal fun DayPanel(
     }
     saving?.let { choice ->
         if (!busy) Panel("今天的情况还没有存好", true) {
-            Text("先不要开练。请重试保存，写入这台手机后就能继续核对，无需等待联网。")
+            Text("先别开练。请按原记录重试保存，存到手机后再继续核对，不用等联网。")
             Action("重试保存", true, "day-retry") { submit(choice) }
         }
     }
     if (adding != null && adding.event.priorId !in s.pendingIds) {
         Panel("补报还没有存好", true) {
-            Text("待核列表已变化。请先保存刚才补报的不适，再继续核对。")
+            Text("待核对的记录有变化。请先保存刚补报的不适，再继续核对。")
             Action("重试保存", !busy, "prior-retry") {
                 actions.append(v, adding.event) { writes.supplements.remove(identity, adding) }
             }
@@ -252,7 +260,18 @@ internal fun DayPanel(
     val next = s.completedStartIds.size + 1
     val entry = entryAction.takeUnless { it == EntryAction.REVIEW_ON_WEB && rows.isNotEmpty() }
     key(v.identity) {
-        if (held != null) {
+        if (guideStop != null) {
+            val date = guideStop.event.date
+            Panel("请先停下，${date} 的不适还没有存好", true) {
+                Text("先别开练。按《安全须知》处理，必要时就医。")
+                if (date > v.date || date < v.date && !guideStop.dateVerified) {
+                    Text("请核对手机时间和原档时区，联网刷新。不能改为今天的情况。")
+                } else {
+                    Text("请按原日期重试保存，存到手机后再逐项核对。")
+                    Action("重试保存", !busy, "guide-stop-retry") { actions.saveGuideStop(v, guideStop) }
+                }
+            }
+        } else if (held != null) {
             Panel("请先停下，运动中的不适尚未存好", true) {
                 Text("按《安全须知》处理。写入本机前暂停开练和活动引导。")
                 if (sport == null && !other) Action("重试保存这次不适", !busy, "sport-retry") {
@@ -269,7 +288,7 @@ internal fun DayPanel(
             Questions(v, group, profile, actions, busy, next, entry, saving, saving?.signal(), ::submit)
         }
         // 其他运动的首项不适会立刻停练，仍须留在原表单中供本人继续补报。
-        if (sport == null) OutlinedButton({ other = !other }, enabled = !busy && held == null, modifier = Modifier.fillMaxWidth().testTag("day-other")) { Text(if (other) "收起其他运动" else "记其他运动") }
+        if (sport == null) OutlinedButton({ other = !other }, enabled = !busy && held == null && guideStop == null, modifier = Modifier.fillMaxWidth().testTag("day-other")) { Text(if (other) "收起其他运动" else "记其他运动") }
         if (other) OtherSport(v, actions, busy, writes)
     }
     Text("未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。", color = C.Ink2, modifier = Modifier.testTag("today-disclaimer"))
@@ -314,19 +333,22 @@ private fun DayLimits(v: DayView) {
         v.restoreReview -> "备份恢复后有未核对的限制"
         s.paused -> "计划已暂停，仍可补报实际情况"
         s.needsSync -> "先联网刷新并核对档案"
-        s.conflict -> "请先在网页复盘核对"
+        s.conflict -> "当天开练记录有冲突。请先同步所有设备，再到网页「排课中心 → 每周状态与其他运动」与本人核对。"
         s.pendingIds.isNotEmpty() -> "已停练，继续补完安全问题"
-        s.fallIds.isNotEmpty() -> "摔倒后先告诉家人，问医生并完成触发评估"
+        s.fallIds.isNotEmpty() -> "摔倒后先停练，告诉家人并问医生"
         else -> if (s.blocked) s.decision else "请先完成病后复核"
     }, true) {
         if (v.restoreReview) Text("请恢复匹配的备份，或从保留原记录的设备补传，再联网刷新。不要另填新报告代替原记录。核对完成前仍保留限制。")
         if (s.decision != "按非训练日过") Text("不能换一节课继续。若有其他情况，请一并核对。")
-        if (s.medicalIds.isNotEmpty()) Text("先问医生，并在网页排课或复盘里核对本次医生同意。不能只换成半量课。")
+        if (s.medicalIds.isNotEmpty()) Text("先问医生，并在网页「排课中心 → 每周状态与其他运动」核对本次医生同意。不能只换成半量课。")
         if (s.symptoms.any) Text("已记下不适。停止训练，按《安全须知》处理，必要时就医。")
         for (id in s.fallIds) Text("摔倒报告 · ${id.takeLast(8)}")
         for (r in s.recoveries.filter { it.kind == "senior" }) Text("病后报告 · ${r.id.takeLast(8)}")
-        if (s.fallIds.isNotEmpty() || s.recoveries.any { it.kind == "senior" })
-            Text("到网页「评估与复盘」选择对应编号的报告，按实际发生日填写触发评估。")
+        if (s.fallIds.isNotEmpty() || s.recoveries.any { it.kind == "senior" }) {
+            Text("先同步所有设备，请管理人和本人按网页「排课中心」的待办顺序核对。" +
+                if (s.fallIds.isNotEmpty()) "如需重筛，先完成重筛，再核对摔倒触发评估。" else "")
+            Text("未关联的报告请到「评估与复盘 → 评估 → 触发 → 核对手机报告」选对应编号。按实际发生日期填写，已有对应评估可直接关联。已关联的不用重做，按待办继续。")
+        }
         if (s.recoveries.isNotEmpty()) Text(spec.recovery)
         if (spec.moveDay.isNotBlank()) Text(spec.moveDay)
     }
@@ -408,7 +430,8 @@ private fun Questions(
     if (!hasStop) {
         when {
             unclosedStart -> Panel("今天这一部分已开练", true) {
-                Text("本次开练还没有结束记录。请先同步，在网页「评估与复盘」核对；今天不能重复开练。",
+                Text("这次开练还没有结束记录，今天不能重复开练。原设备若还留着总结，请先保存。只有原记录还在才能补传。练过但已放弃记录，不能选「确认当天未练」。" +
+                    "请同步所有设备。若网页提示需要暂停计划，请管理人先核对暂停的影响，再按提示到「排课中心 → 每周状态与其他运动」与本人核对。",
                     modifier = Modifier.testTag("today-unclosed-start"))
             }
             endedEarly -> Text("今天已提前结束，剩下的部分不再练。")
@@ -512,7 +535,8 @@ private fun Questions(
         ChangeDayAnswer(busy, ::edit)
     }
     if (!ready || result == null) return
-    if (s.recoveries.isNotEmpty() && !hasStop && formal) Panel("病后第一次只用半量", true) {
+    if (s.recoveries.isNotEmpty() && !hasStop && formal && !skipMain && !moving && !startedActivity &&
+        !dayGroups(rows).any(::groupIncomplete) && v.availableParts(rows, result, next).isNotEmpty()) Panel("病后第一次只用半量", true) {
         for (kind in s.recoveries.map { it.kind }.distinct()) {
             val ids = s.recoveries.filter { it.kind == kind }.map { it.id }
             val label = when (kind) {
@@ -528,9 +552,9 @@ private fun Questions(
     val newStop = result.symptoms.any || result.recovery != null || result.medical ||
         result.decision in setOf("今天不练","生病停练")
     if (!newStop && !s.paused) {
-        val answers = DayAnswers(v.identity, yes, true, recovered = recovery, stillCurrent = current::get)
+        val answers = DayAnswers(v.identity, yes, true, recovered = recovery,
+            stillCurrent = { current.get() && v.guideIdentity !in a.writes.guideStops })
         if (s.calendar?.managed == true) {
-            if (rows.isEmpty() && s.recoveries.isNotEmpty() && !hasStop) Text("请先在网页发布半量课，再刷新。")
             for (slot in s.appointments) key(slot.id) {
                 when {
                     slot.kind == "formal" && formal && !skipMain && !moving && !startedActivity && !hasStop && result.decision != "按非训练日过" ->
@@ -552,9 +576,8 @@ private fun Questions(
                 }
             }
         } else if (!hasStop && textOnly && result.decision != "按非训练日过") {
-            Text("还没有可播放的课。仅文字日也可在这里记录当天状态。")
-            if (s.recoveries.isNotEmpty()) Text("请先在网页发布半量课，再刷新。")
-            else if (result.decision == "照常") Action("记录今天照常（不计为训练）", !busy, "day-text") {
+            // 上方已说明仅记录状态或如何核对半量安排。
+            if (s.recoveries.isEmpty() && result.decision == "照常") Action("记录今天照常（不计为训练）", !busy, "day-text") {
                 a.save(v, DayEvent(v.date, decision = "照常"))
             }
         } else if (!hasStop && formal && result.decision != "按非训练日过") CourseChoice(v, rows, p, result, answers, next, a, busy)
@@ -566,7 +589,7 @@ private fun Questions(
             OutlinedButton({
                 a.save(v, DayEvent(v.date, decision = if (postpone) "今天不练" else "按非训练日过", allowedRelax = if (postpone) emptyList() else permitted.map { it.id }))
             }, enabled = !busy) {
-                Text(if (postpone) "今天不练，按成品挪到明天或跳过" else "改按非训练日过，今天不再开课")
+                Text(if (postpone) "今天不练，可按计划挪到明天或跳过" else "改按非训练日过，今天不再开课")
             }
             if (postpone) Text(spec.moveDay)
         }
@@ -612,10 +635,8 @@ private fun CourseChoice(
     part: Int, a: DayActions, busy: Boolean,
 ) {
     val s = v.state
-    if (dayGroups(rows).any { groupIncomplete(it) }) {
-        Text("这一天的几部分不全，请先刷新。", modifier = Modifier.testTag("today-parts-incomplete"))
-        return
-    }
+    // 与上方综合结果共用缺课说明，未收齐仍不可开练。
+    if (dayGroups(rows).any(::groupIncomplete)) return
     val choices = v.availableParts(rows, result, part)
     if (choices.isEmpty()) {
         if (v.spec.moveDay.isNotBlank()) Text(v.spec.moveDay)
@@ -644,8 +665,8 @@ private fun CourseChoice(
         CourseHead(c, env, minutes.filterNotNull().takeIf { it.size == group.size }?.sum(), trainingTag(env,c,p), group.size > 1)
         trainingLine(env,c,p)?.let { TrainingLineCard(it) }
         Text(when (decisionOf(c.variant)) {
-            "精简版" -> "计入训练和进阶次数。这一次不能作为加量依据。"
-            "最低可行" -> "只计入训练下限，不计进阶次数。这一次不能作为加量依据。"
+            "精简版" -> "算训练次数，也算进阶次数。不能作为加量依据。"
+            "最低可行" -> "只计入训练下限，不算进阶次数，也不能作为加量依据。"
             else -> if (c.half) "本次是半量课，沿用半量周限制。" else v.spec.label(c.variant)
         })
         if (group.size > 1) PartsCard(group, minutes,
@@ -824,7 +845,7 @@ private fun RelaxPanel(
     var done by remember(choices, v.state.decision) { mutableStateOf(emptySet<String>()) }
     val slot = v.state.appointments.firstOrNull { it.id == assignmentId }
     Panel(if (slot != null) slot.period + "独立恢复课" else if (record) "按非训练日过" else "放松说明") {
-        Text(if (record) "不算训练。只勾选实际做过的项目，计时不会自动记录。" else "这里只查看和计时，不记为放松日。")
+        Text(if (record) "只勾选实际做过的项目。计时不自动记录，放松不算训练。" else "这里只查看和计时，不记为放松日。")
         timer?.takeIf { it.assignmentId == assignmentId }?.let { RelaxTimerCard(it) { RelaxTimerService.stop(context) } }
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
@@ -835,7 +856,8 @@ private fun RelaxPanel(
                 if (r.kind == "walk") WalkReminder(timer)
                 else Text("请保持亮屏。单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
                 ScheduledTimer(v, slot, a, "计时 ${sec / 60} 分钟", timer == null && !busy) {
-                    RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id, assignmentId)
+                    if (v.guideIdentity !in a.writes.guideStops)
+                        RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id, assignmentId)
                 }
             }
             if (record) Pick("做了${r.label}", r.id in done, !busy && timer == null, if (assignmentId != null) "calendar-recovery-done" else "") {
@@ -871,7 +893,7 @@ private fun OtherSport(
     val kinds = if (limited) listOf("散步","太极和广场舞") else activities
     var confirm by remember { mutableStateOf(false) }
     Panel("记其他运动") {
-        Text("这是你自己的活动，养夏没有给出处方。单独汇总，不能抵计划训练或作为加量依据。不适会用于安全判断。")
+        Text("这是你自行安排的活动，养夏未提供处方。单独汇总，不抵计划训练，也不作为加量依据。不适会用于安全判断。")
         if (limited) Text("当前有限制，只能记录允许的活动。这张表只记实际情况。", color = C.WarnInk)
         val n = minutes.toIntOrNull() ?: 0
         if (!confirm) {

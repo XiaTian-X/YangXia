@@ -95,7 +95,7 @@ internal fun DailySafety(
     val topics = remember(spec) { spec.safetyTopics() }
     var expanded by remember(spec) { mutableStateOf(emptySet<SafetyTopic>()) }
     Text(
-        if (expanded.isEmpty()) "点一组查看原题。逐题答案只在本机临时使用。"
+        if (expanded.isEmpty()) "点开任一组可看原题。逐题答案只在本机临时使用。"
         else "只报告符合的情况，今天不能改回。拿不准先停下。",
         color = if (expanded.isEmpty()) C.Ink2 else C.WarnInk,
         fontSize = 14.sp, lineHeight = 20.sp,

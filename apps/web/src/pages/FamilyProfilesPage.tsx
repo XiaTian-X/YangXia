@@ -670,7 +670,7 @@ export function FamilyProfilesPage({
           {active && selectedProfile && blockedHealth && !selectedProfile.adultPending &&
             <p class="notice plain">健康信息尚未确认或已撤回，暂不读取本档案的健康资料。请先核对下方告知。</p>}
           {active && selectedProfile && !selectedProfile.adultPending && <ConsentPanel key={selectedProfile.id + ":" + selectedProfile.grantId}
-            task={destination("consent")} profile={selectedProfile} awaitingEntry={possibleEntry} onChanged={async () => {
+            task={destination("consent")} profile={selectedProfile} sendsTo={sendsTo} awaitingEntry={possibleEntry} onChanged={async () => {
               task?.saved(); goal?.saved(); setNotice(null);
               // 确认和撤回都可能来自另一台设备。先取最新摘要，不能按旧权限并行读取设置。
               const id=selectedProfile.id;

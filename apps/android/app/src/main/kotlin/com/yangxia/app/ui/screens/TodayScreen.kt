@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import com.yangxia.app.data.REVIEW_CONFLICT
 import com.yangxia.app.day.EntryAction
 import com.yangxia.app.day.sameGroup
 import androidx.compose.ui.platform.testTag
@@ -142,7 +143,7 @@ fun TodayScreen(
             if (activeProfile?.hasConflict == true) {
                 Banner(
                     title = "请先核对记录和进度",
-                    body = activeProfile.conflictMessage ?: "请先同步所有设备，到网页复盘核对。处理前暂停发课。",
+                    body = activeProfile.conflictMessage ?: REVIEW_CONFLICT,
                     bg = YangXiaColors.WarnSoft, fg = YangXiaColors.Warn,
                 )
             }
@@ -310,7 +311,8 @@ internal fun ChecksCard(checks: List<PreSessionCheckDto>, answers: Map<Int, Bool
                     )
                     if (c.blocks(a)) {
                         Text(
-                            c.stop ?: "今天和档案记的不一样，这节课是照档案排的：先在网页上改训练条件、重新发课，再来练",
+                            c.stop ?: if (c.requiresYes) "这项条件还没确认，先不开练。"
+                            else "今天的条件和档案不一致。请先到网页「家庭与档案」更新训练条件，再到「排课中心」重新发课，回手机刷新。",
                             modifier = Modifier.fillMaxWidth().background(YangXiaColors.DangerSoft, RoundedCornerShape(12.dp)).padding(12.dp),
                             fontSize = 14.sp,
                             lineHeight = 22.sp,
@@ -585,7 +587,7 @@ internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, don
         }
         if (incomplete) {
             Text(
-                "这一天的几部分不全（有一部分作废了，或者还没同步到）：先点「刷新」；还不行，请家人在网页上重新发布这一天。",
+                INCOMPLETE_PARTS,
                 fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Warn,
                 modifier = Modifier.testTag("today-parts-incomplete"),
             )
@@ -636,6 +638,6 @@ internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, don
                 )
             }
         }
-        Text("几部分算一次训练；热身、拉伸每部分都照成品做。", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+        Text("各部分合计算一次训练。每部分都要按原文热身、拉伸。", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
     }
 }

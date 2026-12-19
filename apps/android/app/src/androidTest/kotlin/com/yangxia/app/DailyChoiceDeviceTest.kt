@@ -92,7 +92,7 @@ class DailyChoiceDeviceTest {
         return Sample(view, profile, rows)
     }
 
-    private fun show(initial: Sample = sample(), failFirstHit: Boolean = false, failFirstAppend: Boolean = false) {
+    private fun show(initial: Sample = sample(), failFirstHit: Boolean = false, failFirstAppend: Boolean = false, offline: Boolean = false) {
         current = initial
         rule.setContent {
             val model = checkNotNull(current)
@@ -112,6 +112,7 @@ class DailyChoiceDeviceTest {
             val actions = DayActions(DayScreen(view), rules,
                 save = { _, event -> record(event) },
                 writes = writes,
+                offline = offline,
                 activity = { original, item, action ->
                     activityActions += item.id to action
                     check(item in original.state.appointments)
@@ -217,6 +218,173 @@ class DailyChoiceDeviceTest {
         assertTrue(starts.isEmpty())
     }
 
+    @Test fun offlineRecheckNamesWhatRemainsAvailableWithoutStartingALesson() {
+        show(sample(state = today.copy(recheckOn = today.date)), offline = true)
+        rule.onNodeWithText("复核前暂停跟练和放松引导，仍可补报、同步", substring = true).assertExists()
+        rule.onNodeWithText("离线时看不到其他设备的新限制。今天只用这台手机，换设备前先联网同步。").assertExists()
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+        absent("day-start", "day-arrange", "warmup-confirm", "day-relax-save")
+    }
+
+    @Test fun missingPartsHaveOneRefreshPathAndAnUnclosedStartRequiresRecordReview() {
+        val model = sample()
+        val row = model.rows.first().copy(parts = 2)
+        show(model.copy(rows = listOf(row)))
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("today-parts-incomplete").performScrollTo().assertIsDisplayed()
+            .assertTextContains("请先联网点「刷新」", substring = true)
+            .assertTextContains("有管理权限的人到网页「排课中心」核对是否需要重新发布", substring = true)
+        absent("day-start", "warmup-confirm")
+        val start = Start("open", row.courseRecordId, row.batchId, "", false, 1, 2)
+        rule.runOnIdle { current = sample(state = today.copy(starts = listOf(start))) }
+        rule.onNodeWithTag("today-unclosed-start")
+            .assertTextContains("今天不能重复开练", substring = true)
+            .assertTextContains("原设备若还留着总结，请先保存", substring = true)
+            .assertTextContains("只有原记录还在才能补传", substring = true)
+            .assertTextContains("练过但已放弃记录，不能选「确认当天未练」", substring = true)
+            .assertTextContains("请管理人先核对暂停的影响", substring = true)
+            .assertTextContains("排课中心 → 每周状态与其他运动", substring = true)
+        absent("today-parts-incomplete", "day-start", "day-safe", "warmup-confirm")
+    }
+
+    @Test fun sameDayConflictPointsToTheRecordCheckRatherThanTheWeeklyReview() {
+        show(sample(state = today.copy(conflict = true, conflictIds = listOf("first","other"))))
+        rule.onNodeWithText("当天开练记录有冲突", substring = true)
+            .assertTextContains("排课中心 → 每周状态与其他运动", substring = true)
+        absent("day-start", "warmup-confirm")
+    }
+
+    @Test fun incompatibleChoicesWarnBeforeAskingForAMissingHalfLesson() {
+        val recovery = Recovery("original", LocalDate.parse(today.date).minusDays(1).toString(), "adult")
+        show(sample(state = today.copy(recoveries = listOf(recovery), allowedVariants = listOf("short"), decision = "精简版")))
+        tap("day-safe")
+        tap("day-reluctant")
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithText("保存后，今天不能再练正式课", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("发布跟练课程到手机", substring = true).assertDoesNotExist()
+        assertTrue(attempts.isEmpty())
+        absent("day-start", "warmup-confirm")
+    }
+
+    private fun recoverySample(half: Boolean): Sample {
+        val recovery = Recovery("original", LocalDate.parse(today.date).minusDays(1).toString(), "adult")
+        val model = sample(state = today.copy(recoveries = listOf(recovery)))
+        if (!half) return model
+        val row = model.rows.single { it.variant.isEmpty() }
+        val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(row.envelopeJson)
+        val halfCourse = env.course.copy(source = env.course.source.copy(half = true))
+        return model.copy(rows = listOf(row.copy(half = true, envelopeJson = dayJson.encodeToString(env.copy(course = halfCourse)))))
+    }
+
+    @Test fun recoveryCannotCombineAShortChoiceWithAnUnpublishedHalfLesson() =
+        incompatibleHalfVersion(half = false, choice = "tired", label = "精简版")
+
+    @Test fun recoveryCannotCombineAMinimumChoiceWithAPublishedHalfLesson() =
+        incompatibleHalfVersion(half = true, choice = "reluctant", label = "最低可行")
+
+    private fun incompatibleHalfVersion(half: Boolean, choice: String, label: String) {
+        show(recoverySample(half))
+        fun noLessonOrPublishHint() {
+            rule.onNodeWithText("请管理人和本人在网页", substring = true).assertDoesNotExist()
+            rule.onNodeWithText("仍缺少版本时", substring = true).assertDoesNotExist()
+            absent("day-recover-adult", "warmup-confirm", "day-start")
+        }
+        tap("day-safe")
+        tap("day-$choice")
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("day-apply").fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithText("不能同时用$label", substring = true)
+            .assertTextContains("保存后，今天不能再练正式课", substring = true)
+        noLessonOrPublishHint()
+        assertTrue(attempts.isEmpty())
+        tap("day-apply")
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithText("今天已保存的限制只允许其他版本", substring = true).fetchSemanticsNodes().size == 1
+        }
+        assertEquals(setOf(choice), attempts.single().yes)
+        noLessonOrPublishHint()
+        tap("day-edit")
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("day-result").assertTextContains("今天不能练正式课", substring = true)
+        rule.onNodeWithText("今天已保存的限制只允许其他版本", substring = true).assertExists()
+        noLessonOrPublishHint()
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun correctingAnUnsavedChoiceStillRequiresRecoveryConfirmationForTheHalfLesson() {
+        show(recoverySample(half = true))
+        tap("day-safe")
+        tap("day-tired")
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("day-apply").fetchSemanticsNodes().size == 1 }
+        tap("day-tired")
+        tap("day-arrange")
+        rule.onNodeWithTag("day-result").assertTextContains("半量课", substring = true)
+        rule.onNodeWithTag("day-start").assertIsNotEnabled()
+        absent("warmup-confirm")
+        tap("day-recover-adult")
+        rule.onNodeWithTag("warmup-confirm").assertIsEnabled()
+        rule.onNodeWithTag("day-start").assertIsNotEnabled()
+        assertTrue(attempts.isEmpty())
+    }
+
+    @Test fun halfLessonHelpPointsToTheCurrentPublishingModeAndNeverStartsAFullLesson() {
+        val recovery = Recovery("original", LocalDate.parse(today.date).minusDays(1).toString(), "adult")
+        val state = today.copy(recoveries = listOf(recovery))
+        show(sample(state = state))
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithText("发布跟练课程到手机」核对「半量课」", substring = true)
+            .assertTextContains("请管理人和本人", substring = true)
+        rule.onNodeWithText("点今天的日期", substring = true).assertDoesNotExist()
+        absent("day-start", "warmup-confirm", "day-recover-adult")
+
+        val slot = Assignment("original", today.date, "formal", "A", "batch-A", start = "15:00", end = "17:00")
+        rule.runOnIdle { current = sample(state = state.copy(calendar = PlanCalendar(true, false, listOf(slot)))) }
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithText("点今天的日期，核对「半量安排」。管理人发布后回手机点「刷新」", substring = true).assertExists()
+        rule.onNodeWithText("发布跟练课程到手机", substring = true).assertDoesNotExist()
+        absent("day-start", "warmup-confirm", "day-recover-adult")
+    }
+
+    @Test fun textOnlyDayDoesNotRepeatTheSameExplanationOrCountATraining() {
+        show(sample().copy(rows = emptyList()))
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithText("暂无可播放的课。记录当天情况不算训练。").assertExists()
+        rule.onNodeWithText("还没有可播放的课", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag("day-text").assertIsEnabled()
+        absent("day-start", "warmup-confirm")
+    }
+
+    @Test fun aMissingSecondPartCannotBeReplacedByAnotherVersion() {
+        val start = Start("one", "original", "batch-A", "short", false, 1, 2)
+        val model = sample(state = today.copy(starts = listOf(start), completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
+        show(model.copy(rows = listOf(model.rows.first())))
+        rule.answerSafety()
+        rule.onNodeWithText("请先刷新，核对原课。各部分要用同一版本。").assertExists()
+        absent("day-start", "warmup-confirm")
+    }
+
+    @Test fun reportsAreLinkedUsingTheirOwnNumbersAndActualDates() {
+        val report = "report-12345678"
+        show(sample("65岁以上-椅子辅助版", state = today.copy(fallIds = listOf(report))))
+        rule.onNodeWithText("摔倒报告 · 12345678").assertExists()
+        rule.onNodeWithText("先同步所有设备，请管理人和本人按网页「排课中心」的待办顺序核对", substring = true)
+            .assertTextContains("先完成重筛，再核对摔倒触发评估", substring = true)
+        rule.onNodeWithText("未关联的报告请到「评估与复盘 → 评估 → 触发 → 核对手机报告」选对应编号", substring = true)
+            .assertTextContains("按实际发生日期填写，已有对应评估可直接关联", substring = true)
+        absent("day-start", "day-safe", "warmup-confirm")
+        val recovery = Recovery("ill-87654321", LocalDate.parse(today.date).minusDays(1).toString(), "senior")
+        rule.runOnIdle { current = sample("65岁以上-椅子辅助版", state = today.copy(recoveries = listOf(recovery))) }
+        rule.onNodeWithText("病后报告 · 87654321").assertExists()
+        rule.onNodeWithText("已关联的不用重做，按待办继续。", substring = true).assertExists()
+        rule.onNodeWithText("先完成重筛，再核对摔倒触发评估", substring = true).assertDoesNotExist()
+        absent("day-start", "day-safe", "warmup-confirm")
+    }
+
     @Test fun normalDayRequiresTwoChoicesAndNeverStartsAutomatically() {
         show()
         absent("day-arrange", "day-apply", "day-start", "day-result")
@@ -240,7 +408,9 @@ class DailyChoiceDeviceTest {
         val model = sample()
         show(model)
         val questions = model.view.spec.questions.filter { it.safety }
+        rule.onNodeWithText("点开任一组可看原题。逐题答案只在本机临时使用。").assertExists()
         tap("day-topic-pain")
+        rule.onNodeWithText("只报告符合的情况，今天不能改回。拿不准先停下。").assertExists()
         absent("day-safe", "day-chest")
         rule.onNodeWithTag("day-pain").assertIsEnabled()
         tap("day-safety-back")
@@ -253,6 +423,7 @@ class DailyChoiceDeviceTest {
         }
         tap("day-pain")
         val stopped = checkNotNull(current)
+        rule.onNodeWithText("已记下不适。停止训练，按《安全须知》处理，必要时就医。").assertExists()
         val report = stopped.pending.single().id
         assertTrue(stopped.view.state.symptoms.pain && stopped.view.state.cannotStart)
         assertEquals(listOf(report), stopped.view.state.pendingIds)
@@ -366,6 +537,7 @@ class DailyChoiceDeviceTest {
     @Test fun additionalSymptomsDoNotRepeatTheSportOrLoseTheFirstAnswer() {
         show()
         tap("day-other")
+        rule.onNodeWithText("不抵计划训练，也不作为加量依据。不适会用于安全判断。", substring = true).assertExists()
         tap(hasText("跑步"))
         rule.onNodeWithTag("day-minutes").performScrollTo().performTextInput("18")
         tap("day-other-next")
@@ -390,6 +562,7 @@ class DailyChoiceDeviceTest {
     private fun retryUnwrittenAnswer() {
         val first = attempts.single()
         assertTrue(checkNotNull(current).pending.isEmpty())
+        rule.onNodeWithText("存到手机后再继续核对，不用等联网", substring = true).assertExists()
         absent("day-start", "warmup-confirm", "day-relax-save")
         for (tag in listOf("day-safe", "day-edit", "day-arrange", "day-apply", "day-time")) {
             rule.onAllNodes(hasTestTag(tag) and isEnabled()).assertCountEquals(0)
@@ -413,6 +586,7 @@ class DailyChoiceDeviceTest {
         absent("day-retry")
         rule.onNodeWithTag("day-safe").assertIsEnabled()
         rule.runOnIdle { current = original }
+        rule.onNodeWithText("已记下不适", substring = true).assertDoesNotExist()
         retryUnwrittenAnswer()
         assertTrue(checkNotNull(current).view.state.symptoms.pain)
         absent("day-start", "prior-no-pain", "prior-yes-pain")
@@ -441,12 +615,27 @@ class DailyChoiceDeviceTest {
         absent("day-start", "day-safe")
     }
 
+    @Test fun supplementKeepsItsRetryWhenThePendingListChanges() {
+        val model = sample()
+        show(model, failFirstAppend = true)
+        tap("day-topic-pain")
+        tap("day-pain")
+        tap("prior-yes-chest")
+        rule.runOnIdle { current = model }
+        rule.onNodeWithText("待核对的记录有变化。请先保存刚补报的不适，再继续核对。").assertExists()
+        rule.onNodeWithTag("prior-retry").assertIsEnabled()
+        absent("day-start", "day-safe", "prior-done")
+        assertEquals(attempts.single().id, additions.single().priorId)
+    }
+
     @Test fun unsubmittedChoicesCanBeCorrectedWithoutRepeatingSafetyOrSavingAnExtraRestriction() {
         show()
         tap("day-safe")
         tap("day-tired")
         tap("day-reluctant")
         tap("day-notices")
+        rule.onNodeWithText("保存后今天不能换回原课", substring = true).assertExists()
+        rule.onNodeWithText("今天按上方的综合结果安排", substring = true).assertExists()
         rule.onNodeWithText("可以选精简版", substring = true).assertExists()
         tap("day-reluctant")
         tap("day-tired")
@@ -485,6 +674,8 @@ class DailyChoiceDeviceTest {
         show(sample(state = state))
         absent("calendar-recovery-done", "stretch-open")
         adjust("按非训练日过", "tired")
+        rule.onNodeWithText("今天不练正式课。只保留符合所有条件的活动。").assertExists()
+        rule.onNodeWithText("只勾选实际做过的项目。计时不自动记录，放松不算训练。").assertExists()
         assertEquals(listOf("stretch"), checkNotNull(current).view.state.allowedRelax)
         absent("day-start", "day-relax-save")
         rule.onNodeWithTag("stretch-open").assertIsEnabled()
@@ -500,6 +691,7 @@ class DailyChoiceDeviceTest {
         show()
         adjust("精简版", "tired", "time")
         assertEquals(listOf("short"), checkNotNull(current).view.state.allowedVariants)
+        rule.onNodeWithText("算训练次数，也算进阶次数。不能作为加量依据。").assertExists()
         start("short", "tired", "time")
     }
 
@@ -510,6 +702,7 @@ class DailyChoiceDeviceTest {
         rule.onNodeWithTag("day-version-minimum-squat").assertIsNotSelected()
         rule.onNodeWithTag("day-version-minimum-push").assertIsNotSelected()
         tap("day-version-minimum-squat")
+        rule.onNodeWithText("只计入训练下限，不算进阶次数，也不能作为加量依据。").assertExists()
         start("minimum-squat", "reluctant")
     }
 
@@ -534,6 +727,7 @@ class DailyChoiceDeviceTest {
         rule.waitUntil(10_000) {
             rule.onAllNodes(hasTestTag("day-apply") and hasText("保留新限制，今天不练")).fetchSemanticsNodes().size == 1
         }
+        rule.onNodeWithText("保存后，今天不能再练正式课", substring = true).assertExists()
         assertEquals(listOf("short"), checkNotNull(current).view.state.allowedVariants)
         tap("day-reluctant")
         tap("day-tired")
@@ -544,9 +738,15 @@ class DailyChoiceDeviceTest {
     @Test fun conflictingAdjustmentsNeverOfferOriginalOrEitherReducedLesson() {
         show()
         adjust("没有共同可练的版本", "tired", "reluctant")
+        rule.onNodeWithText("没有同时符合这些条件的课。今天不能换回原课。").assertExists()
         assertEquals(emptyList<String>(), checkNotNull(current).view.state.allowedVariants)
         absent("day-start", "warmup-confirm", "day-version-", "day-version-short",
             "day-version-minimum-push", "day-version-minimum-squat")
+        tap("day-edit")
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithText("按已有的限制，今天不能再练正式课。").assertExists()
+        absent("day-start", "warmup-confirm")
     }
 
     @Test fun poorSleepAndAlcoholShareNoRelaxation() {
@@ -563,7 +763,7 @@ class DailyChoiceDeviceTest {
         adjust("按非训练日过", "tired")
         assertEquals("按非训练日过", checkNotNull(current).view.state.decision)
         absent("day-start", "warmup-confirm", "day-version-short")
-        rule.onNodeWithTag("day-relax-save").assertIsNotEnabled()
+        rule.onNodeWithTag("day-relax-save").assertTextEquals("保存实际完成的项目").assertIsNotEnabled()
     }
 
     @Test fun schoolSportsAndExamWeekUseTheVersionForThisTrainingDay() {
@@ -607,6 +807,7 @@ class DailyChoiceDeviceTest {
         absent("day-safe", "day-arrange", "day-start")
         rule.runOnIdle { current = sample(state = today.copy(calendar = plan.copy(paused = true, pauseId = "pause"))) }
         rule.onNodeWithTag("calendar-paused").assertExists()
+        rule.onNodeWithText("再到网页「排课中心」核对恢复条件。确认恢复后需重新发布安排。", substring = true).assertExists()
         rule.onNodeWithTag("day-report").assertIsEnabled()
         absent("day-safe", "day-arrange", "day-start")
         tap("day-report")

@@ -36,7 +36,7 @@ function Resolve({ id, issue, version, saved }: {
   return <section class="banner warn" id={"day-conflict-"+issue.date} tabIndex={-1}>
     <strong>{issue.date} {unmatched ? "有开练回执，尚未收到练习记录" : "的开练和练习记录需要核对"}</strong>
     <p>先同步所有设备，并和本人核对。{unmatched
-      ? "如果实际练过，请在手机上保存并补传，刷新后再看。"
+      ? "实际练过，请先在原手机查找这次练习记录。还没保存的先保存，有待传记录时到“今天”点“立即同步”，再回网页刷新。原手机或记录丢失、无法核实时，请保持暂停，不要勾选“当天没有实际训练”。"
       : "只选同一次训练实际完成的部分。"}保留原记录和不适，当天不能再开练。</p>
     {unmatched && <label class="row">
       <input type="checkbox" disabled={busy} checked={noTraining} onChange={e => setNoTraining(e.currentTarget.checked)} />

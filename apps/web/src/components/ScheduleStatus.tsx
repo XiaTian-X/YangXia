@@ -64,7 +64,7 @@ function location(item: ScheduleCheckItem, code: string, weekly?: boolean) {
       if (weekly) return "整周预览 → 点要调整的日期 → 正式课 → 半量安排 → 核对预览后发布";
       return "发布跟练课程到手机 → 训练日 → 半量课 → 核对预览后发布";
     case "noFall":
-      if (weekly) return "整周预览 → 发布整周或按日发布 → 核对调整时由本人或家人确认";
+      if (weekly) return "周课表 → 发布本周安排、发布下周安排或按日发布 → 含正式课时，由本人或家人核对";
       return "发布跟练课程到手机 → 65 岁以上发课前必确认";
   }
 }
@@ -74,7 +74,7 @@ function Task({ item, open, inline, code, weekly }: { item: ScheduleCheckItem; o
   return (
     <div class="schedule-task">
       <div>
-        <span class="task-who">{role}</span>
+        {item.code !== "CONSENT_REQUIRED" && <span class="task-who">{role}</span>}
         <span>{message}</span>
         {path && <div class="task-location">{path}</div>}
       </div>
@@ -103,12 +103,16 @@ export function ScheduleStatus({
   action,
   code,
   weekly,
+  hasOverview,
+  workout,
 }: {
   check: ScheduleCheckResponse;
   open: Action;
   code: string;
   action?: "plan" | "publish";
   weekly?: boolean;
+  hasOverview?: boolean;
+  workout?: boolean;
 }) {
   const items = check.items.filter((i) => !action || i.affects.includes(action));
   if (!items.length) return null;
@@ -116,6 +120,17 @@ export function ScheduleStatus({
   const firstBlock = items.find((i) => i.level !== "notice" && i.affects.length) ?? items[0];
   const visible = action ? [firstBlock] : items.filter((i) => i.level === "stop" || i === firstBlock);
   const others = action ? [] : items.filter((i) => !visible.includes(i));
+  // 只缩短页首已有完整指引的同一项。逐日发布的复核结果可能不同，须独立说明。
+  if (action && hasOverview && firstBlock === check.items.find(i => i.level !== "notice" && i.affects.length) &&
+      firstBlock.code === "CONSENT_REQUIRED" && firstBlock.kind === "风险告知" && firstBlock.target === "consent" &&
+      check.items.filter(i => i.code === "CONSENT_REQUIRED").length === 1) {
+    return <div class="row notice warn">
+      <span>{action === "plan" ? "生成" : "发布"}前需{firstBlock.by}确认训练安全须知。</span>
+      <button class="btn small" type="button" onClick={() => open(firstBlock)}>核对训练须知</button>
+    </div>;
+  }
+  const tasks = items.filter(i => i.target && !i.historyTarget && i.reason !== "查看如何核对设备" && i.affects.length);
+  const canReturn = tasks.includes(firstBlock) && !["phone", "day", "half", "noFall"].includes(firstBlock.target!);
   const heading =
     !action && firstBlock.code === "CONSENT_REQUIRED"
       ? "还有告知没确认：不出课、不出计划单"
@@ -148,11 +163,10 @@ export function ScheduleStatus({
           ))}
         </details>
       )}
-      {!action &&
-        blocked &&
-        items.some((i) => i.target && !i.historyTarget && i.reason !== "查看如何核对设备" && i.affects.length) && (
-          <small>办完后返回排课重新检查，课程仍需手动发布。</small>
-        )}
+      {!action && blocked && tasks.length > 0 && (
+        <small>{canReturn ? "办完后点“返回排课重新检查”。" : firstBlock.target === "phone" ? "手机同步后回排课中心刷新核对。" : ""}
+          {workout && "确认可以排课后，仍需手动发布。"}</small>
+      )}
     </section>
   );
 }

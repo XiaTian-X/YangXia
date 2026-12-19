@@ -157,7 +157,9 @@ pre.code-box {
 .md-view hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
 
 /* Agent 对话布局 */
-.chat-layout { display: grid; grid-template-columns: 1fr; gap: 16px; }
+.chat-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow-wrap: anywhere; }
+.agent-recipient { display: grid; gap: 4px; font-size: 14px; color: var(--ink-2); }
+.agent-recipient strong { color: var(--ink); }
 @media (min-width: 900px) {
   .chat-layout { grid-template-columns: 250px minmax(0, 1fr); align-items: start; }
 }

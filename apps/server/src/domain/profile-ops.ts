@@ -325,7 +325,7 @@ function gymConflictHint(issues: Issue[]) {
     .sort((a, b) => a.reviewStart!.localeCompare(b.reviewStart!))[0];
   return first ? {
     reviewStart: first.reviewStart,
-    message: first.message + "。请先同步所有设备，到网页复盘核对。缺少依据时保持停课，保留实际记录。",
+    message: first.message + "。请先同步所有设备，再到网页「评估与复盘」核对。缺少依据时保持停课，保留实际记录。",
   } : {};
 }
 
@@ -1181,7 +1181,7 @@ export function submitReviewOp(
       if (rf.half && reviewJson.half !== true) throw new AppError(422, "REVIEW_HALF", "本周有半量练习，不能取消");
       if (rf.age === "a65" && ["falls", "nearFalls", "dizzy"].some(k =>
           Number(reviewJson[k] ?? 0) < facts[k as "falls" | "nearFalls" | "dizzy"]))
-        throw new AppError(422, "REVIEW_EVIDENCE", "不能少记已有的摔倒、差点摔倒或头晕，请核对原记录");
+        throw new AppError(422, "REVIEW_EVIDENCE", "摔倒、差点摔倒或头晕的次数不能少于已有记录，请核对原记录。");
       if (!(Number.isInteger(reviewJson.trainings) && reviewJson.trainings >= rf.minTrainings)) {
         throw new AppError(422, "REVIEW_TRAININGS_TOO_FEW", `这一周手机回传的练习记录合 ${rf.minTrainings} 次训练（拆成几部分的课同一天算一次）：训练次数不能少于它`);
       }
@@ -1298,7 +1298,7 @@ export function submitReviewOp(
       input.next, input.nextSegmentEntry, input.profilePatch, !!input.repeatInstead, changes, unresolved, invalidatedCourses.map(c => c.courseId)]));
     const preview = { changes, unresolved, requiresConfirmation, confirmation, retired: invalidatedCourses.length };
     if (!previewOnly && requiresConfirmation && input.confirmation !== confirmation)
-      throw new AppError(409, "REVIEW_CONFIRM_REQUIRED", "请先预览这次更正，核对原值、新值及后续影响后单独确认");
+      throw new AppError(409, "REVIEW_CONFIRM_REQUIRED", "请先预览更正，核对修改前后的内容及后续影响，再单独确认。");
     writeAuditLog(db, {
       actorUserId: actor.userId,
       actorSessionId: actor.sessionId,
@@ -1579,10 +1579,14 @@ export function publishInTx(db: DatabaseSync,templates:TemplatesSnapshot,actor:A
 
     const state = loadProfileState(db, profileId);
     if (state.bundle.profile.age === "a65" && input.confirmedNoFall !== true) {
+      // 首次按日期发布时也要指向本次周课表的确认区。
+      const location = assignmentId
+        ? "请本人或家人在周课表选择“发布本周安排”“发布下周安排”或“按日发布”后，核对含正式课的安排。"
+        : "请本人或家人核对“发布跟练课程到手机”中的“65 岁以上发课前必确认”。";
       throw new AppError(
         400,
         "CONFIRM_NO_FALL_REQUIRED",
-        "65 岁以上请先核对“发布跟练课程到手机”中的“65 岁以上发课前必确认”。上次练完后有摔倒、差点摔倒或头晕时，不能勾选继续。",
+        location + "上次练完后有摔倒、差点摔倒或头晕时，请按成品处理，不能勾选继续。",
       );
     }
 

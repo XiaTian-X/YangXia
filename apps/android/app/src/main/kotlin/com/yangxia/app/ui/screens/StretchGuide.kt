@@ -41,6 +41,7 @@ internal fun StretchGuide(
     val otherTimer by RelaxTimerService.timer.collectAsState()
     var open by remember(v.identity,sequence) { mutableStateOf(false) }
     fun permits(day: DayView): Boolean {
+        if (day.guideIdentity in a.writes.guideStops) return false
         if (warmup) return !day.state.cannotStart && day.state.pendingIds.isEmpty() && sequence in day.spec.warmups.values
         if (day.state.cannotRelax || sequence !in day.spec.stretches.values) return false
         return relaxId == null || day.permitsTimer(relaxId, assignmentId)

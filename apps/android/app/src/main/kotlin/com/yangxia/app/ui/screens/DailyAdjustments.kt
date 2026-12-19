@@ -31,7 +31,15 @@ internal fun DayView.availableParts(rows: List<CachedCourseEntity>, result: Deci
     }
 }
 
-internal data class DayRecommendation(val title: String, val action: String, val explanation: String? = null)
+internal const val INCOMPLETE_PARTS = "有些部分可能已作废或还没同步。请先联网点「刷新」，不要混用不同批次。仍不齐时，请有管理权限的人到网页「排课中心」核对是否需要重新发布。"
+
+internal val DayState.halfLessonHelp get() = if (calendar?.managed == true)
+    "请管理人和本人在网页「排课中心」点今天的日期，核对「半量安排」。管理人发布后回手机点「刷新」。"
+else "请管理人和本人在网页「排课中心 → 发布跟练课程到手机」核对「半量课」。管理人发布后回手机点「刷新」。"
+
+internal data class DayRecommendation(
+    val title: String, val action: String, val explanation: String? = null, val incomplete: Boolean = false,
+)
 
 internal fun DayView.recommendation(
     rows: List<CachedCourseEntity>, result: Decision, part: Int, activityOnly: Boolean,
@@ -43,7 +51,7 @@ internal fun DayView.recommendation(
             result.decision == "照常" -> !state.allowedRelax.isNullOrEmpty()
             else -> result.relax.any { state.allowedRelax?.contains(it) != false }
         }
-        return if (possible) DayRecommendation(rest, "查看今天可做的活动", "今天不练正式课，只保留同时符合条件的活动。")
+        return if (possible) DayRecommendation(rest, "查看今天可做的活动", "今天不练正式课。只保留符合所有条件的活动。")
         else DayRecommendation(rest, "今天休息", "今天没有共同允许的放松项目，暂停引导。")
     }
     if (activityOnly) return if (result.decision == "照常" && state.decision == "照常" &&
@@ -51,24 +59,35 @@ internal fun DayView.recommendation(
         DayRecommendation("按今天的独立活动安排", "查看活动")
     else DayRecommendation("今天先休息", "保留今天的限制", "当前调整不适用于已排的独立活动。")
     if (rows.isEmpty() && state.recoveries.isEmpty())
-        return DayRecommendation("仅记录今天的情况", "保存今天的情况", "没有可播放的课，记录状态不算训练。")
+        return DayRecommendation("仅记录今天的情况", "保存今天的情况", "暂无可播放的课。记录当天情况不算训练。")
     if (dayGroups(rows).any(::groupIncomplete))
-        return DayRecommendation("课程还没收全", "保留今天的限制", "请先联网刷新，取齐各部分后再练。")
+        return DayRecommendation("课程还没收全", "保留今天的限制", INCOMPLETE_PARTS, incomplete = true)
     if (part > 1) return if (availableParts(rows, result, part).isEmpty())
-        DayRecommendation("原版本暂不可用", "核对原课", "请先刷新核对。各部分不能换版本。")
+        DayRecommendation("原版本暂不可用", "核对原课", "请先刷新，核对原课。各部分要用同一版本。")
     else DayRecommendation("继续第 ${part} 部分", "查看本部分", "沿用本次已选版本，重新核对现场条件。")
     if (result.variants.isEmpty())
-        return DayRecommendation("没有共同可练的版本", "保留限制，今天不练", "所选情况没有共同适用的课，今天不换回原课。")
+        return DayRecommendation("没有共同可练的版本", "保留限制，今天不练",
+            if (state.allowedVariants?.isEmpty() == true) "没有同时符合这些条件的课。今天不能换回原课。"
+            else "没有同时符合这些条件的课。可以核对当前选择，保存后今天不能换回原课。")
     val parts = availableParts(rows, result, part)
     if (parts.isEmpty() && (rows.isNotEmpty() || state.recoveries.isNotEmpty())) {
-        val needHalf = state.recoveries.isNotEmpty() && rows.none { it.half }
+        val recovering = state.recoveries.isNotEmpty()
+        val conflict = state.allowedVariants?.let { allowed -> result.variants.none { it in allowed } } == true
         return when {
-            needHalf -> DayRecommendation("需要半量课", "保留今天的限制", "请在网页「排课中心」点今天的日期，核对半量安排并发布，再回手机刷新。")
-            state.allowedVariants != null && result.variants.none { it in state.allowedVariants } ->
-                if (result.decision == "照常") DayRecommendation("与已保存的安排不符", "保留今天的限制",
-                    "今天已有限制，不能改练原课。点下方“情况有变，重新核对”按实际情况选择，没有合适版本就休息。")
-                else DayRecommendation("没有共同可练的版本", "保留新限制，今天不练",
-                    "这次选择与今天已保存的限制没有共同版本。保存后今天不能再练正式课。")
+            state.allowedVariants?.isEmpty() == true -> DayRecommendation("没有共同可练的版本", "保留限制，今天不练",
+                "按已有的限制，今天不能再练正式课。")
+            conflict && result.decision != "照常" -> DayRecommendation("没有共同可练的版本", "保留新限制，今天不练",
+                "新选择和原有限制没有共同适用的课。保存后，今天不能再练正式课。")
+            // 核心库只发布不叠加其他版本的半量课。即使尚未取到课，也先核对两份限制能否同时满足。
+            recovering && state.allowedVariants?.contains("") == false ->
+                DayRecommendation("今天不能练正式课", "保留今天的限制",
+                    "病后第一次只能练半量课。今天已保存的限制只允许其他版本，不能和半量课一起用。")
+            recovering && "" !in result.variants ->
+                DayRecommendation("半量课不能叠加其他版本", "保留限制，今天不练",
+                    "病后第一次只能练半量课，不能同时用${result.decision}。请先核对选择。保存后，今天不能再练正式课。")
+            conflict -> DayRecommendation("与已保存的安排不符", "保留今天的限制",
+                "今天已有限制，不能改练原课。点下方“情况有变，重新核对”按实际情况选择，没有合适版本就休息。")
+            recovering && rows.none { it.half } -> DayRecommendation("需要半量课", "保留今天的限制", state.halfLessonHelp)
             else -> DayRecommendation("今天没有可用的${result.decision}课程", "保留今天的限制", "先在今天页刷新。仍缺少版本时，在网页「排课中心」核对今天的安排和已发布课程，不能换回更强的课。")
         }
     }
@@ -87,14 +106,16 @@ internal fun RecommendationText(info: DayRecommendation, result: Decision, reaso
             modifier = Modifier.testTag("day-result"))
         if (!reasons.isNullOrEmpty()) Text("本次选择 · " + reasons.joinToString("、") { it.text.removeSuffix("吗？") },
             color = C.Ink2, fontSize = 14.sp)
-        info.explanation?.let { Text(it, color = C.Ink2) }
+        info.explanation?.let {
+            Text(it, color = C.Ink2, modifier = if (info.incomplete) Modifier.testTag("today-parts-incomplete") else Modifier)
+        }
         // 调整项的单条建议可能与实际可选结果不同。停练提示不走这里，始终直接展示。
         val grouped = notices.isNotEmpty() && (notices.size > 1 || info.explanation != null)
         var details by remember(result, info) { mutableStateOf(false) }
         if (grouped) TextButton({ details = !details }, Modifier.testTag("day-notices")) {
             Text(if (details) "收起原文提示" else "查看各项原文提示")
         }
-        if (grouped && details) Text("单项提示可能不同，今天按上方结果安排。", color = C.Ink2, fontSize = 14.sp)
+        if (grouped && details) Text("各项提示可能不同，今天按上方的综合结果安排。", color = C.Ink2, fontSize = 14.sp)
         if (!grouped || details) notices.forEach { Text(it, color = C.WarnInk, fontSize = 14.sp) }
     }
 }

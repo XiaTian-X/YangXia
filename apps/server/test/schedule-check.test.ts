@@ -69,6 +69,23 @@ describe("排课前按本次操作和选择核对", () => {
     await f.request(f.path + "/courses/publish", { week: 1, day: "A", expectedVersion: version }, 409);
   });
 
+  it("训练单不可用时先指向刷新，核对未完成不算放行", async () => {
+    const f = await setup();
+    const products = f.s.ctx.templates.current().plans!.products;
+    const name = "18-39岁-居家版";
+    const original = products[name];
+    try {
+      delete products[name];
+      const result = await f.check();
+      expect(result).toMatchObject({ plan: "unchecked", publish: "unchecked" });
+      expect(result.items).toContainEqual(expect.objectContaining({
+        code: "UNVERIFIED", target: null, affects: ["plan", "publish"],
+        message: expect.stringMatching(/未完成.*刷新.*仍有问题.*部署者.*档案.*模板.*服务/),
+      }));
+    } finally { products[name] = original; }
+    expect(await f.check()).toMatchObject({ plan: "checked", publish: "checked" });
+  });
+
   it("有预览仍可缺医生意见、入门和确认，多周缺复盘不截断，也不允许先做测试", async () => {
     const f = await setup("empty");
     expect((await f.schedule()).dayPreview.A).toBeTruthy();
@@ -116,7 +133,10 @@ describe("排课前按本次操作和选择核对", () => {
     expect(item?.message).toContain("没有训练记录");
     expect(item?.message).not.toContain("最后一次训练");
     expect(short.items).toContainEqual(expect.objectContaining({ code: "REVIEW_DUE", start }));
-    expect(short.items).toContainEqual(expect.objectContaining({ code: "MASTERY", start, kind: "培训" }));
+    expect(short.items).toContainEqual(expect.objectContaining({
+      code: "MASTERY", start, kind: "培训", target: "assess", level: "notice", affects: [],
+      message: expect.stringMatching(/2026-11-02.*掌握评估.*未做按未掌握处理/),
+    }));
     await f.move("2026-12-16");
     for (const half of [false, true]) {
       const long = await f.check({ half });
@@ -186,6 +206,7 @@ describe("排课前按本次操作和选择核对", () => {
     const f = await setup();
     const { version, templateHash, date, calendar } = await f.schedule();
     expect(calendar.knownFormal).toEqual([]);
+    expect(calendar.notes.join()).toMatch(/正式训练和相邻日期.*训练周.*周一.*次数不重置/);
     expect(calendar.suggestions.length).toBeGreaterThan(0);
     const formal = { date, kind: "formal", day: "A", start: "08:00", end: "10:00" };
     const empty = { date: addDays(date, 1), kind: "empty" };
@@ -244,6 +265,7 @@ describe("排课前按本次操作和选择核对", () => {
     const steady = await f.check();
     expect(steady.items).toContainEqual(expect.objectContaining({
       code: "STEADY_CHECK", target: "review", start: addDays(start, 14), level: "notice",
+      affects: [], message: expect.stringMatching(/第 2 周.*2026-11-16.*稳态自查.*仍按稳态安排/),
     }));
     expect(steady.publish).toBe("checked");
     f.set(p => { delete p.conditions.高血压; });

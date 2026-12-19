@@ -88,7 +88,8 @@ function Compare({ data, entries, holds = [], apply, path }: Props & { path: str
   const activity = (id?: string) => cal.recoveryOptions.find(r => r.id === id)?.label ?? "独立活动";
   const label = (row: CalendarEntry) => (row.kind === "formal" ? row.day + " 日" : activity(row.relaxId)) +
     " " + row.start + "–" + row.end;
-  const fallback = "模型本次未能推荐，已保留规则方案。";
+  const fallback = "本次未采用模型结果，已保留规则方案。";
+  const localOnly = "本次未请求模型，已保留规则方案。";
   async function compare(authorize?: Preview) {
     if (!valid || active.current && !active.current.signal.aborted) return;
     const controller = new AbortController();
@@ -111,7 +112,7 @@ function Compare({ data, entries, holds = [], apply, path }: Props & { path: str
           },
         });
         signal.throwIfAborted();
-        if ("ruleOnly" in res) setNotice("当前没有更符合偏好的可选方案，保留原安排，未请求模型。");
+        if ("ruleOnly" in res) setNotice(localOnly);
         else {
           requestId.current = res.requestId;
           setPreview(res);
@@ -130,7 +131,8 @@ function Compare({ data, entries, holds = [], apply, path }: Props & { path: str
       // 手动退出沿用本人选择，连接超时则撤销本轮授权并明确回到原方案。
       if (controller.signal.aborted) return;
       reset(e instanceof ApiError && e.status === 422 ? "请先核对预览里的时段和活动。" :
-        e instanceof ApiError && [401,403,409].includes(e.status) ? "身份、安排或授权有变化，请刷新后再核对。" : fallback);
+        e instanceof ApiError && [401,403,409].includes(e.status) ? "身份、安排或授权有变化，请刷新后再核对。" :
+        authorize ? "未能核实比较结果，内容可能已发送。已保留规则方案。" : "候选核对未完成。" + localOnly);
     } finally {
       if (active.current === controller) {
         setPending(false);
@@ -184,7 +186,7 @@ function Compare({ data, entries, holds = [], apply, path }: Props & { path: str
       </>}
       {pending && <div class="row" role="status">
         {preview ? "正在比较，可随时停止" : "正在本地核对候选"}
-        <button type="button" class="btn" onClick={() => reset("本次比较已取消，保留原方案。")}>
+        <button type="button" class="btn" onClick={() => reset(preview ? "已停止等待，内容可能已发送。已保留规则方案。" : localOnly)}>
           {preview ? "停止比较，用回原方案" : "取消核对"}
         </button>
       </div>}

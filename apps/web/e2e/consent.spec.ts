@@ -49,10 +49,11 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
       birth: "1996-05", body: "不记", startDate: "2026-11-02", entry: fillStarterTests,
     });
     await expect(row(page, "健康信息-本人-训练")).toContainText("2026-11-02 在网页确认");
-    await expect(row(page, "风险告知-本人-训练")).toContainText("齐了");
+    await expect(row(page, "风险告知-本人-训练")).toContainText("已确认");
+    await expect(page.getByRole("region", { name: "确认", exact:true })).not.toContainText(/《安全须知》变了|接收方有变化|本人自己看、自己确认/);
     await expect(page.locator(".grid-3 .card", { hasText: "小夏" })).not.toContainText("缺确认");
     // 齐的也能再看一遍（没有勾）
-    await row(page, "健康信息-本人-训练").getByRole("button", { name: "再看一遍" }).click();
+    await row(page, "健康信息-本人-训练").getByRole("button", { name: "查看原文" }).click();
     await expect(page.getByRole("region", { name: "健康信息告知全文" })).toContainText("不发给任何人");
     await expect(page.locator(".modal-box .consent-check")).toHaveCount(0);
     await page.getByRole("button", { name: "关闭" }).click();
@@ -69,7 +70,12 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await expect(page.locator(".grid-3 .card", { hasText: "夏老" })).toContainText("缺确认，不出课");
     await tab(page, "排课中心");
     await expect(page.getByText("还有告知没确认：不出课、不出计划单")).toBeVisible();
-    await page.getByRole("button", {name:"去核对告知",exact:true}).click();
+    await expect(page.getByText(/请本人亲自阅读并确认《训练安全须知》/)).toHaveCount(1);
+    await expect(page.getByText("生成前需本人确认训练安全须知。")).toBeVisible();
+    // 还缺入门时没有直接发布卡，计划单旁仍能直达待办。
+    await expect(page.locator(".publish-card")).toHaveCount(0);
+    await page.getByRole("button", {name:"核对训练须知", exact:true}).click();
+    await expect(row(page, "风险告知-本人-训练")).toBeFocused();
     await page.locator(".grid-3 .card", { hasText: "夏老" }).getByRole("button", { name: "手机扫码绑定" }).click();
     const pairCode = await page.getByLabel("或者手动输入绑定码").inputValue();
     await page.getByRole("button", { name: "关闭" }).click();
@@ -97,7 +103,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
       school: { stage: "初中", entry: "2025" }, startDate: "2026-11-02", entry: "later",
     });
     await expect(page.getByText(/已建档「青青」。孩子本人还要看完/)).toBeVisible();
-    await expect(row(page, "健康信息-监护人-训练")).toContainText("齐了");
+    await expect(row(page, "健康信息-监护人-训练")).toContainText("已确认");
     await expect(row(page, "健康信息-本人-训练")).toContainText("孩子本人");
     for (const key of ["健康信息-本人-训练", "风险告知-本人-训练"]) {
       await row(page, key).getByRole("button", { name: "本人在场，一起看" }).click();
@@ -113,7 +119,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     // ④ 6–12 岁：监护人确认；第 1 步选了自己，不能选小学
     await page.getByRole("button", { name: "新建档案", exact: true }).click();
     await createProfileByWizard(page, { code: "童童", stage: "小学", product: "6-12岁-户外与游戏版（家长版）", school: { stage: "小学", entry: "2022" }, startDate: "2026-11-02", entry: "later" });
-    await expect(row(page, "风险告知-监护人-训练")).toContainText("齐了");
+    await expect(row(page, "风险告知-监护人-训练")).toContainText("已确认");
     await expect(row(page, "健康信息-本人-训练")).toHaveCount(0);
 
     // 大模型：选服务商 → 自己填地址要选在哪 → 换的时候提醒 → 健康信息要重新看，只停助手
@@ -125,14 +131,14 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await expect(warn).toHaveCount(0);
     await page.getByRole("button", { name: "保存大模型配置" }).click();
     await expect(page.getByText(/已保存大模型配置/)).toBeVisible();
-    await expect(page.getByText("没有配置大模型：档案只存在这台服务器上")).toBeVisible();
+    await expect(page.getByText("尚未设置助手服务。")).toBeVisible();
     // 第一次设：也要提醒
     await providerSel.selectOption("openai");
     await providerSel.selectOption("deepseek");
     await expect(page.getByText("DeepSeek 官方：境内")).toBeVisible();
     await expect(warn).toBeVisible();
     await page.getByRole("button", { name: "知道了，保存" }).click();
-    await expect(page.getByText("和助手对话会把档案摘要发给「DeepSeek」（境内）")).toBeVisible();
+    await expect(page.getByText("助手接收方为「DeepSeek」（境内）")).toBeVisible();
     await expect(warn).toHaveCount(0);
     await providerSel.selectOption("openai-compatible");
     await expect(warn).toBeVisible();
@@ -142,7 +148,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await shot("ops");
     await page.getByRole("button", { name: "知道了，保存" }).click();
     await expect(page.getByText(/已保存大模型配置/)).toBeVisible();
-    await expect(page.getByText("和助手对话会把档案摘要发给「自定义服务 10.0.0.5:8000」（境外）")).toBeVisible();
+    await expect(page.getByText("助手接收方为「自定义服务 10.0.0.5:8000」（境外）")).toBeVisible();
     // 只改在哪：也是变了
     await page.getByRole("group", { name: "这个服务在哪" }).getByRole("button", { name: "境内" }).click();
     await expect(warn).toBeVisible();
@@ -172,8 +178,13 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await pick(page, "小夏");
     await expect(page.locator(".grid-3 .card", { hasText: "小夏" })).toContainText("有 1 条确认要重新看");
     await expect(row(page, "健康信息-本人-训练")).toContainText("要重新确认");
+    await expect(row(page, "健康信息-本人-训练")).toContainText("仅此变化不影响规则排课或跟练");
     await tab(page, "养夏助手");
     await expect(page.getByText("健康信息要重新确认：这份档案的助手先停用")).toBeVisible();
+    await expect(page.locator("#agent-recipient")).toContainText("自定义服务 10.0.0.5:8000」（境外）");
+    await page.getByRole("textbox", { name: "消息" }).fill("未发送的草稿");
+    await expect(page.getByRole("button", { name: "发送", exact:true })).toBeDisabled();
+    await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("未发送的草稿");
     await tab(page, "排课中心");
     await expect(page.getByText("还有告知没确认")).toHaveCount(0); // 课照常
     await tab(page, "家庭与档案");
@@ -181,7 +192,7 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await expect(page.getByRole("region", { name: "健康信息告知全文" })).toContainText("自定义服务 10.0.0.5:8000");
     await readNotice(page, /健康信息告知全文/);
     await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
-    await expect(row(page, "健康信息-本人-训练")).toContainText("齐了");
+    await expect(row(page, "健康信息-本人-训练")).toContainText("已确认");
 
     // 网页上已勾选的当面确认晚于手机撤回提交，必须退回档案核对，不能恢复。
     await pick(page, "夏老");
@@ -346,6 +357,9 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     await page.unroute("**/api/intake/form");
     await nextBtn.click();
     await expect(page.locator(".consent-check input")).not.toBeChecked(); // 换了年龄段：重新看
+    await expect(page.getByText("请读到末尾，再亲自确认")).toHaveCount(1);
+    await expect(page.getByText(/先往下看完|看完，勾上才能往下/)).toHaveCount(0);
+    await expect(page.locator(".consent-check input")).toHaveAccessibleDescription("请读到末尾，再亲自确认");
     await expect(nextBtn).toBeDisabled();
     await page.reload();
     await tab(page, "家庭与档案");
@@ -364,7 +378,7 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
     // 弹窗里看完、勾上、点确认，恰好换了服务商：409；新告知取回来之前勾不了，回来以后要重新看到底、重新勾
-    await row(page, "健康信息-本人-训练").getByRole("button", { name: "再看一遍" }).click();
+    await row(page, "健康信息-本人-训练").getByRole("button", { name: "查看原文" }).click();
     await page.keyboard.press("Escape");
     await api("/api/admin/settings", "PATCH", { items: [{ key: "agent.provider", value: "openai" }] });
     await page.reload();
@@ -381,7 +395,7 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     await expect(ok).toBeDisabled();
     await readNotice(page, /健康信息告知全文/);
     await ok.click();
-    await expect(row(page, "健康信息-本人-训练")).toContainText("齐了", { timeout: 8000 });
+    await expect(row(page, "健康信息-本人-训练")).toContainText("已确认", { timeout: 8000 });
     await page.unroute("**/consents");
     // 取要问什么失败：能再试一次，不卡住
     await page.getByRole("button", { name: "新建档案", exact: true }).click();

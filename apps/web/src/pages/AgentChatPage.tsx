@@ -1,17 +1,20 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { apiRequest, formatApiError, streamSsePost } from "../lib/api.ts";
+import { ApiError, apiRequest, formatApiError, streamSsePost } from "../lib/api.ts";
 import { ConsentHint } from "../components/ConsentHint.tsx";
-import type { AuthMe, ProfileSummary, TabId } from "../types.ts";
+import type { AuthMe, ConsentStatus, ProfileSummary, TabId } from "../types.ts";
 
 interface AgentInfo {
   configured: boolean;
-  provider: string | null;
-  model: string | null;
+  providerName: string | null;
+  providerRegion: string | null;
+  recipientVersion?: string;
   declaration: string;
   disclosure: string;
   minModelRequirement: string;
   skills: string[];
 }
+
+const readInfo = () => apiRequest<AgentInfo>("/api/agent/info", { signal: AbortSignal.timeout(8000) });
 
 interface PendingCard {
   id: string;
@@ -51,8 +54,11 @@ export function AgentChatPage(props: Props) {
   </>;
 }
 
-function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
+function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: Props) {
   const [info, setInfo] = useState<AgentInfo | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [recipientChanged, setRecipientChanged] = useState(false);
+  const [healthReady, setHealthReady] = useState<boolean>();
   const [threads, setThreads] = useState<any[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<any[]>([]);
@@ -68,10 +74,50 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
 
   const [loading, setLoading] = useState(true);
   const [mutating, setMutating] = useState(false);
-  const busy = loading || mutating || streaming || !!busyConfirm;
+  const busy = loading || mutating || streaming || !!busyConfirm || checking;
   const alive = useRef(true);
   const detail = useRef(0);
+  const recipientRead = useRef(0);
   const scope = profile?.id ?? null;
+  const onNavigate = (tab: TabId) => {
+    if (!inputText.trim() || window.confirm("离开助手会清空未发送的草稿。确定离开？")) navigate(tab);
+  };
+
+  // 接收方与历史对话分别读取。失败时不能从空值推断服务没有配置。
+  const checkRecipient = async (beforeSend = false) => {
+    const ticket = ++recipientRead.current;
+    const active = () => alive.current && ticket === recipientRead.current;
+    setChecking(true);
+    try {
+      const current = await readInfo();
+      if (!active()) return false;
+      setInfo(current);
+      const changed = beforeSend && (current.recipientVersion !== info?.recipientVersion ||
+        current.providerName !== info?.providerName || current.providerRegion !== info?.providerRegion);
+      if (beforeSend) setRecipientChanged(changed);
+      if (changed) onRefreshProfiles();
+      // 仅缺训练须知不影响助手。多项同时缺失时，不能凭总数推断健康确认。
+      let ready = true;
+      if (profile && current.configured) {
+        try {
+          const { status } = await apiRequest<{status: ConsentStatus}>(`/api/profiles/${profile.id}/consents`, { signal: AbortSignal.timeout(8000) });
+          if (!active()) return false;
+          const health = status.items.filter(i => i.kind === "健康信息");
+          ready = status.profileId === profile.id && !status.withdrawRequestedAt && health.length > 0 && health.every(i => i.status === "齐");
+        } catch {
+          if (active()) setHealthReady(undefined);
+          return false;
+        }
+      }
+      setHealthReady(ready);
+      return !changed && ready && current.configured && !!current.providerName && (!profile || !!current.providerRegion);
+    } catch {
+      if (active()) setInfo(null);
+      return false;
+    } finally {
+      if (active()) setChecking(false);
+    }
+  };
 
   const loadThreads = async () => {
     const res = await apiRequest<{ threads: any[] }>("/api/agent/threads?profileId=" + (scope ?? ""));
@@ -107,10 +153,9 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
 
   useLayoutEffect(() => {
     alive.current = true;
-    void Promise.all([apiRequest<AgentInfo>("/api/agent/info"), loadThreads()])
-      .then(async ([inf, rows]) => {
+    void loadThreads()
+      .then(async rows => {
         if (!alive.current) return;
-        setInfo(inf);
         await select(rows[0]?.id ?? null);
       })
       .catch(err => setError(formatApiError(err)))
@@ -120,6 +165,11 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
       abortRef.current?.abort();
     };
   }, []);
+
+  // 其他设备完成确认后，应用回到前台会先重读档案摘要。只刷新可发送状态，不重选对话或清空草稿。
+  useLayoutEffect(() => {
+    void checkRecipient();
+  }, [profile?.version, profile?.consentMissing, profile?.consentBlocked]);
 
   const createNewThread = async () => {
     setMutating(true); setError(null); setCircuitNotice(null);
@@ -154,12 +204,15 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
     finally { setMutating(false); }
   };
 
+  const canSend = info?.configured && !!info.providerName && (!profile || (!!info.providerRegion && healthReady));
   const sendMessage = async (e: Event) => {
     e.preventDefault();
     const text = inputText.trim();
-    if (!text || busy) return;
+    if (!text || busy || !canSend || !info) return;
     setError(null);
     setCircuitNotice(null);
+    // 编辑期间设置可能改变。保留草稿，先让使用者看到新的接收方。
+    if (!await checkRecipient(true) || !alive.current) return;
 
     let tid = activeThreadId;
     if (!tid) {
@@ -167,8 +220,9 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
       if (!tid || !alive.current) return;
     }
 
+    const pendingId = `local-${Date.now()}`;
     setInputText("");
-    setMessages((prev) => [...prev, { id: `local-${Date.now()}`, role: "user", content: { text } }]);
+    setMessages((prev) => [...prev, { id: pendingId, role: "user", content: { text } }]);
     setStreaming(true);
     setStreamingText("");
 
@@ -178,7 +232,7 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
     try {
       await streamSsePost(
         `/api/agent/threads/${tid}/messages`,
-        { text, skill },
+        { text, skill, expectedRecipient: info.recipientVersion },
         (ev) => {
           if (ev.event === "text_delta" && typeof ev.data?.text === "string") {
             setStreamingText((prev) => prev + ev.data.text);
@@ -205,7 +259,16 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
       await loadThreadDetail(tid);
       onRefreshProfiles();
     } catch (err: any) {
-      if (err?.name !== "AbortError") {
+      // 仅处理明确发生在建立流之前的拒绝。中途断网时无法保证消息未发出。
+      if (alive.current && err instanceof ApiError &&
+          ["AGENT_RECIPIENT_CHANGED", "CONSENT_REQUIRED", "AGENT_NOT_CONFIGURED", "PROVIDER_REGION_REQUIRED"].includes(err.code)) {
+        setInputText(inputText);
+        setMessages(prev => prev.filter(m => m.id !== pendingId));
+        setRecipientChanged(err.code === "AGENT_RECIPIENT_CHANGED");
+        if (err.code !== "AGENT_RECIPIENT_CHANGED") setError(formatApiError(err));
+        onRefreshProfiles();
+        await checkRecipient();
+      } else if (err?.name !== "AbortError") {
         setError(formatApiError(err));
       }
     } finally {
@@ -237,37 +300,27 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
     <div class="stack" style={{ gap: "16px" }}>
       <div class="row-between">
         <div>
-          <div class="eyebrow">改档案的事都要你点确认才写进去</div>
           <h1 class="h1">养夏助手</h1>
         </div>
         <div class="row">
           <button class="btn small" onClick={() => onNavigate("assess")}>
-            高敏感数据改用可视表单（不经外发模型）
+            前往表单录入
           </button>
-          {me.user.role === "admin" && !info?.configured && (
+          {me.user.role === "admin" && info && !info.configured && (
             <button class="btn small primary" onClick={() => onNavigate("admin")}>
-              去配置外部模型 API Key
+              到系统管理核对模型
             </button>
           )}
         </div>
       </div>
 
-      {profile && info?.configured && <ConsentHint profile={profile} agent onNavigate={onNavigate} />}
+      {profile && info?.configured && profile.consentBlocked && <ConsentHint profile={profile} onNavigate={onNavigate} />}
       {/* 必显隐私披露与最低模型提示 */}
       {info && (
         <div class="banner info">
           <strong>隐私披露与模型说明</strong>
           <span>{info.disclosure}</span>
           <span style={{ fontSize: "13px", opacity: 0.9 }}>{info.minModelRequirement}</span>
-        </div>
-      )}
-
-      {info && !info.configured && (
-        <div class="banner warn">
-          <strong>尚未配置外部大模型 API Key</strong>
-          <span>
-            养夏不强依赖大模型：你仍可通过「排课中心」「评估与复盘」「家庭与档案」「饮食与模板阅读」完成全部日常流程；如需对话辅助，请管理员在「系统管理」中填写模型 API Key。
-          </span>
         </div>
       )}
 
@@ -377,21 +430,43 @@ function Conversation({ me, profile, onNavigate, onRefreshProfiles }: Props) {
             </div>
           ))}
 
+          <div id="agent-recipient" class="agent-recipient" role="status">
+            {checking ? "正在核对接收方…" :
+              !info || (info.configured && !info.providerName) ? "暂时无法核对接收方，请重新核对后再发送。" :
+              !info.configured ? <>
+                {info.providerName ? `已设置「${info.providerName}」（${info.providerRegion ?? "地区未声明"}），助手暂不可用。` : "尚未设置助手服务。"}
+                可继续使用排课和评估页面。
+              </> : <>
+                {recipientChanged && <strong>接收方已变化，消息未发送。请重新核对。</strong>}
+                <strong>接收方为「{info.providerName}」（{info.providerRegion ?? "地区未声明"}）</strong>
+                <span>发送本次消息及相关对话历史。{profile ? `已关联「${profile.code}」，可能按权限发送档案摘要和工具返回的相关资料。` : "当前对话未关联档案。"}</span>
+                {profile && !info.providerRegion && <span>服务地区尚未声明。请联系管理员核对后再发送。</span>}
+                {profile && healthReady === false && <>
+                  <strong>健康信息要重新确认：这份档案的助手先停用</strong>
+                  <span>请在“{profile.code} 的确认”核对接收方和记录范围。</span>
+                  <div><button type="button" class="btn small" onClick={() => onNavigate("profiles")}>去家庭与档案核对</button></div>
+                </>}
+                {profile && healthReady === undefined && <span>暂时无法核对健康信息确认，请重试。</span>}
+              </>}
+            {!checking && !canSend &&
+              <div><button class="btn small" disabled={busy} onClick={() => void checkRecipient()}>重新核对接收方</button></div>}
+          </div>
           <form class="row" onSubmit={sendMessage}>
             <input
               type="text"
-              style={{ flex: 1 }}
+              aria-label="消息" aria-describedby="agent-recipient"
+              style={{ flex: 1, minWidth: 0 }}
               value={inputText}
               disabled={busy}
               onInput={(e) => setInputText((e.target as HTMLInputElement).value)}
-              placeholder={info?.configured ? "输入问题或指令，如：帮我生成本周计划单并发布 A 日课程..." : "还没配置大模型：管理员在\"系统管理\"里配置；不配也能用各页的表单完成所有操作"}
+              placeholder="输入问题或指令"
             />
             {streaming ? (
               <button type="button" class="btn danger" onClick={() => abortRef.current?.abort()}>
                 停止生成
               </button>
             ) : (
-              <button type="submit" class="btn primary" disabled={busy || !inputText.trim()}>
+              <button type="submit" class="btn primary" aria-describedby="agent-recipient" disabled={busy || !canSend || !inputText.trim()}>
                 发送
               </button>
             )}

@@ -56,7 +56,7 @@ export function SchedulePage({
   const [docLoading,setDocLoading] = useState(false);
   const [revision,refresh] = useState(0);
   const [unconfirmed,setUnconfirmed]=useState(false);
-  const [action,setAction] = useState<"plan"|"publish"|"calendar">();
+  const [action,setAction] = useState<"plan"|"publish"|"calendar"|"invalidate">();
   const [edits, setEdits] = useState<CalendarEdits>({});
   const [holds, setHolds] = useState<Hold[]>([]);
   const uncertainCalendar = useRef<CalendarReceipt>();
@@ -242,7 +242,7 @@ export function SchedulePage({
   </section> : !list.items ? <div role="status">正在读取准备进度…</div> :
     resumable.length ? <section class="banner info">
       <strong>{resumable.length===1 ? resumable[0].code+" · 待开始" : "有 "+resumable.length+" 份待开始的准备记录"}</strong>
-      <span>请本人核对上次的准备，确认开始第 1 周后才可排课。{profile && "这是另存的准备记录。补办当前档案请按该档的提示操作。"}</span>
+      <span>请本人核对准备资料，确认开始第 1 周后再排课。{profile && "这是另存的准备记录。补办当前档案请按该档的提示操作。"}</span>
       <div><button class="btn small primary" onClick={()=>resumable.length===1 ? onResume(resumable[0].id) : onNavigate("profiles")}>继续准备</button></div>
     </section> : list.items.length ? <section class="banner info">
       <strong>准备记录由原办理账号继续</strong>
@@ -263,11 +263,15 @@ export function SchedulePage({
   const entryRequired = data?.calendar?.entryRequired;
   const canPlan=!entryRequired && !loading && !unconfirmed && canManage && !profile.consentBlocked && !data?.calendar?.paused && check?.plan==="checked";
   const canPublish=!entryRequired && !loading && !unconfirmed && canManage && !profile.consentBlocked && !data?.calendar?.managed && !data?.calendar?.paused && check?.publish==="checked" && !previewProblem;
-  const failAction=(err:unknown,which:"plan"|"publish"|"calendar")=>{
+  const failAction=(err:unknown,which:"plan"|"publish"|"calendar"|"invalidate")=>{
     setAction(which);
     if(err instanceof ApiError && err.code==="DAY_CHANGED"){setNoFallFor("");void load(true);}
-    setUnconfirmed(!(err instanceof ApiError) || err.status >= 500);
+    const unknown = !(err instanceof ApiError) || err.status >= 500;
+    setUnconfirmed(unknown);
     setError(formatApiError(err));
+    // 回执不明时先保留未保存的选择。断网时立即重读档案会因无法核实权限而关闭页面。
+    // 登录或授权失效仍由 API 统一处理，明确拒绝和用户主动重读仍重新核对。
+    if (unknown) return;
     refresh(n=>n+1);
     onRefreshProfiles();
   };
@@ -315,12 +319,18 @@ export function SchedulePage({
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ contentMd: string; file: string }>(`/api/profiles/${profile.id}/plan-sheet`, {
+      const res = await apiRequest<{ ok: true; version: number; id: string; contentMd: string; file: string }>(`/api/profiles/${profile.id}/plan-sheet`, {
         method: "POST", signal:AbortSignal.timeout(30000),
-        body: { expectedVersion: data?.version },
+        body: { expectedVersion: data.version },
       });
+      if (res?.ok !== true || res.version !== data.version + 1 ||
+          ![res.id, res.file, res.contentMd].every(value => typeof value === "string" && value.trim())) {
+        throw Error("未能核实本周个人计划单的生成结果。");
+      }
       setPlanDoc(res.contentMd);
-      setNotice("已生成本周个人计划单。发布课程后，手机同步即可查看。");
+      setNotice(data.supportedForWorkout
+        ? "本周个人计划单已生成。课程需另行发布，发布后请在手机上同步查看。"
+        : "本周个人计划单已生成。");
       onRefreshProfiles();
       await load();
     } catch (err) {
@@ -365,8 +375,14 @@ export function SchedulePage({
     }
   };
 
-  const handleInvalidate = async (courseRecordId: string, name: string, parts = 1) => {
-    const what = parts > 1 ? `${name}（${parts} 部分一起）` : `「${name}」`;
+  const handleInvalidate = async (course: ScheduleResponse["activeCourses"][number]) => {
+    if (!data || busy || unconfirmed) return;
+    const { id: courseRecordId, segment, week, day, half, parts } = course;
+    // 仅无日期的旧课有此入口。与服务端一致，同一段、周、训练日和半量标记的所有版本一起撤回。
+    const affected = data.activeCourses.filter(c => c.segment === segment && c.week === week && c.day === day && c.half === half);
+    const multiple = affected.some(c => c.variant !== course.variant);
+    const what = multiple ? `第 ${week} 周 ${day} 日${half ? "半量" : ""}课程的全部版本和各部分（共 ${affected.length} 份）` :
+      parts > 1 ? `第 ${week} 周 ${day} 日（${parts} 部分一起）` : `「${course.envelope.course.name}」`;
     setAction(undefined);
     const reason = window.prompt(`作废${what}？手机下次同步时会撤回，作废后不能恢复。\n写一句原因：`, "");
     if (reason === null) return;
@@ -378,14 +394,19 @@ export function SchedulePage({
     setError(null);
     setNotice(null);
     try {
-      await apiRequest(`/api/profiles/${profile.id}/courses/${courseRecordId}/invalidate`, {
+      const { ids } = await apiRequest<{ids: string[]}>(`/api/profiles/${profile.id}/courses/${courseRecordId}/invalidate`, {
         method: "POST", signal:AbortSignal.timeout(30000),
         body: { expectedVersion: data?.version, reason: reason.trim().slice(0, 200) },
       });
-      setNotice(parts > 1 ? `已作废这一天的 ${parts} 部分：手机下次同步时会撤回` : "已作废这节课：手机下次同步时会撤回");
+      if (!Array.isArray(ids) || ids.length !== affected.length || !affected.every(c => ids.includes(c.id))) {
+        throw Error("未能核实这批课程的作废范围。");
+      }
+      const result = multiple ? `已作废同批全部版本和各部分，共 ${ids.length} 份` :
+        parts > 1 ? `已作废这一天的 ${ids.length} 部分` : "已作废这节课";
+      setNotice(result + "。手机下次同步时会撤回。");
       await load();
     } catch (err) {
-      setError(formatApiError(err));
+      failAction(err,"invalidate");
     } finally {
       setBusy(false);
     }
@@ -454,7 +475,8 @@ export function SchedulePage({
           <div><button class="btn small" onClick={reload}>重新检查</button></div>
         </div>}
       {historyTask && missingHistory && <div class="banner warn" role="alert">当前页面未显示这条原记录。请保留原档，刷新后核对。<button class="btn small" onClick={reload}>重新读取课程</button></div>}
-      {canManage && check && <ScheduleStatus code={profile.code} check={check} open={openTask} weekly={data?.calendar?.managed}/>}
+      {canManage && check && <ScheduleStatus code={profile.code} check={check} open={openTask}
+        weekly={data?.calendar?.managed} hasOverview workout={data?.supportedForWorkout}/>}
       {canManage && entryRequired && <div class="banner info">
         <strong>完成入门评估后再排课</strong>
         <span>请先按上方提示核对原档。入门前不能保存草稿、发布留空或暂停计划。{data?.calendar?.paused && "原计划仍暂停，补办后请回这里核对恢复条件。"}</span>
@@ -468,7 +490,8 @@ export function SchedulePage({
       {error && <div class="banner danger schedule-error" ref={attention} tabIndex={-1} role="alert">
         <strong>{unconfirmed ? "尚未确认操作结果" : action==="publish"?"未能发布课程":action==="plan"?"未能生成计划单":"操作未完成"}</strong>
         <span>{error}</span>
-        {unconfirmed && <span>{action==="calendar" ? "请先重新读取，核对计划状态、草稿和已发布的日期，避免重复提交。" : "请先重新读取，核对下方的已发布课程和本周个人计划单，避免重复提交。"}</span>}
+        {unconfirmed && <span>请勿重复提交。联网后点“重新读取并检查”，核对{action==="calendar" ? "计划状态、草稿和已发布的日期" :
+          action==="plan" ? "本周个人计划单" : action==="invalidate" ? "已发布课程和作废了的课" : "已发布课程"}。</span>}
         <div><button class="btn small" onClick={reload}>重新读取并检查</button></div>
       </div>}
       {notice && <div ref={attention} class="banner ok" tabIndex={-1} role="status">{notice}</div>}
@@ -492,7 +515,7 @@ export function SchedulePage({
       {data.supportedForWorkout && canManage && !entryRequired && data.calendar && data.date && data.templateHash &&
         <WeeklySchedule data={data} holds={holds} setHolds={setHolds} edits={edits} setEdits={setEdits} disabled={loading || busy || unconfirmed}
           blocked={profile.consentBlocked || data.hasConflict || !check || check.publish === "unchecked"}
-          submit={writeCalendar} openTask={openTask} go={onNavigate} refresh={reload}
+          submit={writeCalendar} openTask={openTask} go={onNavigate} refresh={reload} showDayOverview={() => reach("day-overview")}
           confirmedNoFall={confirmedNoFall} setNoFall={value=>setNoFallFor(value ? scope : "")}/>}
       {data?.supportedForWorkout && <MoveSearch key={profile.id} id={profile.id} />}
       {data?.supportedForWorkout && canManage && <DayPanel key={profile.id + ":" + data.version} revisionKey={revision} reloading={loading} id={profile.id} onChanged={() => { onRefreshProfiles(); void load(); }} />}
@@ -501,7 +524,7 @@ export function SchedulePage({
           <div class="row-between">
             <div>
               <h2 class="h2">发布跟练课程到手机</h2>
-              {data.calendar && <div class="muted">旧方式直接发课，不绑定日期。启用按日期发布后只在周课表中调整。</div>}
+              {data.calendar && <div class="muted">这里发课不绑定日期。启用按日期发布后，只能在周课表中调整。</div>}
               <div class="muted">选择训练日，核对动作和时长后再发布。手机同步后，开练前还要核对当天状态。</div>
             </div>
           </div>
@@ -525,7 +548,7 @@ export function SchedulePage({
             })}
           </div>
 
-          {cur && <p class="hint">{cur.variants?.length ? "一并发布" + cur.variants.join("、") + "。开练前在手机上按当天情况选一个版本。涉及器材时须现场核对。同批版本一起作废。" : "这一天没有可单独播放的其他版本。培训、半量或原文无法确定做法时，照对应说明处理。"}</p>}
+          {cur && <p class="hint">{cur.variants?.length ? "一并发布" + cur.variants.join("、") + "。开练前按当天情况在手机上选一个版本。涉及器材时须现场核对。作废这批课时，同批版本一起作废。" : "这一天没有可单独播放的其他版本。培训、半量或原文无法确定做法时，照对应说明处理。"}</p>}
           {cur?.parts && (
             <div class="split-box">
               <div class="row" style={{ gap: "10px" }}>
@@ -547,7 +570,7 @@ export function SchedulePage({
                   );
                 })}
               </div>
-              <div class="muted">几部分算一次训练。每部分的热身、拉伸都照成品做。按当前选择估算，发布时重新核对。</div>
+              <div class="muted">各部分合计一次训练，每部分都按成品热身和拉伸。时长按当前选择估算，发布时再核对。</div>
             </div>
           )}
 
@@ -596,7 +619,8 @@ export function SchedulePage({
           )}
 
           {previewProblem && <p class="notice warn">暂不能发布，请先重新读取上方的训练日预览。</p>}
-          {check && check.publish!=="checked" && <ScheduleStatus code={profile.code} check={check} open={openTask} action="publish"/>}
+          {check && check.publish!=="checked" && <ScheduleStatus code={profile.code} check={check} open={openTask}
+            action="publish" hasOverview workout={data?.supportedForWorkout}/>}
           {verification?.error && <p class="notice warn">未能核实发布条件。<button class="btn small" onClick={reload}>重试检查</button></p>}
           <div class="row">
             <button
@@ -664,7 +688,7 @@ export function SchedulePage({
                         <div class="row">
                           <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</span>
                           {canManage && !data.calendar?.managed && (
-                            <button class="btn small danger" onClick={() => void handleInvalidate(c.id, c.envelope.course.name)} disabled={busy}>
+                            <button class="btn small danger" onClick={() => void handleInvalidate(c)} disabled={busy || unconfirmed}>
                               作废
                             </button>
                           )}
@@ -683,7 +707,7 @@ export function SchedulePage({
                         <span class="chip choose">拆成 {c.parts} 部分 · 要当天练完</span>
                       </span>
                       {canManage && !data.calendar?.managed && (
-                        <button class="btn small danger" onClick={() => void handleInvalidate(c.id, `第 ${c.week} 周 ${c.day} 日`, c.parts)} disabled={busy}>
+                        <button class="btn small danger" onClick={() => void handleInvalidate(c)} disabled={busy || unconfirmed}>
                           作废这一天（{c.parts} 部分一起）
                         </button>
                       )}
@@ -737,7 +761,8 @@ export function SchedulePage({
               </button>
             )}
           </div>
-          {canManage && check && check.plan!=="checked" && <ScheduleStatus code={profile.code} check={check} open={openTask} action="plan"/>}
+          {canManage && check && check.plan!=="checked" && <ScheduleStatus code={profile.code} check={check} open={openTask}
+            action="plan" hasOverview workout={data?.supportedForWorkout}/>}
           {verification?.error && <p class="notice warn">还未核实生成条件。<button class="btn small" onClick={reload}>重试检查计划单</button></p>}
           {docLoading ? <p role="status">正在读取本周计划单…</p> : docsError ? <p class="notice warn" role="alert">
             计划单读取失败。{docsError} <button class="btn small" onClick={reload}>重新读取计划单</button>

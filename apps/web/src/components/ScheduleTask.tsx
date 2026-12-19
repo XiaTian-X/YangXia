@@ -21,7 +21,7 @@ export function useScheduleTask(goal?: ScheduleCheckItem) {
       saved: () => {
         edited = false;
       },
-      canLeave: () => !edited || window.confirm("本页还有可能未保存的内容。离开会丢弃这些修改，确定离开？"),
+      canLeave: () => !edited || window.confirm("离开可能丢失未保存的修改，确定离开？"),
       focus(element: HTMLElement | null) {
         if (!element || reached) return;
         reached = true;

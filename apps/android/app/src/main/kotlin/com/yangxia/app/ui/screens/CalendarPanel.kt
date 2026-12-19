@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yangxia.app.data.GuideStop
 import com.yangxia.app.day.*
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.service.RelaxTimerService
@@ -60,7 +61,7 @@ internal fun SchedulePreview(
 ) {
     if (plan.paused) {
         Text("训练计划已暂停" + (plan.pauseDate?.let { " · $it 起" } ?: ""), fontWeight = FontWeight.Bold, color = C.WarnInk, modifier = Modifier.testTag("calendar-paused"))
-        Text("已保留进度和练习记录。请先同步所有设备，在网页核对恢复条件，再确认新的安排。")
+        Text("进度和记录已保留。请先同步所有设备，再到网页「排课中心」核对恢复条件。确认恢复后需重新发布安排。")
         PersonalAgenda(v, busy, onRecordSport)
         return
     }
@@ -112,6 +113,12 @@ internal fun SchedulePreview(
     }
 }
 
+internal fun DayActions.saveGuideStop(v: DayView, stop: GuideStop) {
+    val key = v.guideIdentity
+    if (writes.guideStops[key] !== stop) return
+    append(v, stop.event) { writes.guideStops.remove(key, stop) }
+}
+
 @Composable
 internal fun StopGuide(v: DayView, a: DayActions, onStop: () -> Unit = {}) {
     val context = LocalContext.current
@@ -123,7 +130,11 @@ internal fun StopGuide(v: DayView, a: DayActions, onStop: () -> Unit = {}) {
             OutlinedButton({
                 onStop()
                 RelaxTimerService.stop(context)
-                a.save(v, DayEvent(v.date, symptom, decision = "今天不练", pending = true))
+                if (v.guideIdentity !in a.writes.guideStops) {
+                    val stop = GuideStop(v, symptom)
+                    a.writes.guideStops[v.guideIdentity] = stop
+                    a.saveGuideStop(v, stop)
+                }
             }) { Text(label, color = C.Danger) }
         }
     }
@@ -170,14 +181,14 @@ internal fun Warmup(
             }
             if (guided) Text("热身步骤已结束。请核对以下提示后再确认。", color = C.AccentStrong)
         } else {
-            Text("本版本没有可直接匹配的热身组合。请查看《${course.source.product}》对应训练日的热身原文，不拼接其他日。无法确认时先不练。", color = C.WarnInk)
+            Text("没有匹配的热身组合。请看《${course.source.product}》对应训练日的热身原文，不要拼接其他天的动作。拿不准先不练。", color = C.WarnInk)
         }
         plan.manualBefore?.let { Text(it, fontWeight = FontWeight.Bold) }
         plan.specific?.let {
-            Text("专项热身 · 播放器会在适用动作的正式组前暂停，按原文核对后继续。", fontWeight = FontWeight.Bold)
+            Text("需要专项热身时，播放器会在正式组前暂停。请按原文核对后继续。", fontWeight = FontWeight.Bold)
             Text(it)
         }
-        Text("仅热身不计正式训练。手动项目另留时间，已做过的步骤不要重复。")
+        Text("只热身不算正式训练。请另留时间做手动项目，做过的不用重复。")
         Action(if (guided) "本次热身已完成" else "我已按本次原文自行完成热身", !busy, "warmup-confirm") {
             val saved = gate.onSaved()
             // 开练回执已到但未开播时，重试仍要重新核对，不追加第二条开练前热身。
@@ -219,7 +230,7 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
     val manual = v.spec.manualAfter(row, env.followItems())
     val label = if (row.parts > 1) "跟做第 ${row.part} 部分练后整理" else "跟做本次练后整理"
     Panel(if (row.parts > 1) "已保存第 ${row.part} 部分" else "已保存本次训练") {
-        Text("核对是否仍适合练后整理，出现不适先停。退出整理不会丢失已存记录。")
+        Text("先核对是否仍适合整理，出现不适先停。退出整理不会丢失已保存的记录。")
         val supervision = if (policy != null) key(v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash) {
             ManualSeniorFields(policy, retained, enabled = !busy) { selected ->
                 WorkoutCheckpointStore(context).retainCompletedSupervision(

@@ -67,6 +67,24 @@ import java.util.UUID
 
 internal class SportSafetySaved(val report: DayEvent) : IllegalStateException("这项运动不能计入，已保留不适")
 
+/** 只接受引导页的一次直接点选。不能传入事件、编号或日期，也不能把旧页面当作补填入口。 */
+internal class GuideStop(view: DayView, symptom: Symptoms) {
+    val owner = view.cache.owner
+    val profileId = view.profileId
+    val capturedAt = System.currentTimeMillis()
+    val original = view.state
+    val event = DayEvent(view.date, symptom, decision = "今天不练", pending = true)
+    val dateVerified = runCatching {
+        view.cache.profileDate(capturedAt, android.os.SystemClock.elapsedRealtime()) == event.date
+    }.getOrDefault(false)
+
+    init {
+        require(listOf(symptom.pain, symptom.dizzy, symptom.chest).count { it } == 1)
+    }
+}
+
+internal const val REVIEW_CONFLICT = "请先同步所有设备，再到网页「评估与复盘」核对。处理前暂停发课。"
+
 data class SyncReport(
     val syncedCount: Int,
     val clockSkewBlocked: Boolean,
@@ -804,6 +822,22 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         accepted.getOrThrow()
     }
 
+    /** 仅补存原设备尚未写入的跨日不适。普通当天记录仍须通过 recordDay 的当日检查。 */
+    internal suspend fun recordHeldGuideStop(view: DayView, stop: GuideStop, stillHeld: () -> Boolean) = stateLock.withLock {
+        val creds = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
+        val now = checkedDay(view.profileId, creds)
+        val event = stop.event
+        check(now.identity == view.identity && stop.profileId == now.profileId && stop.owner == creds.owner(now.profileId)) { REFRESH_DAY }
+        check(stop.dateVerified && event.date == stop.original.date && event.date < now.date) { "请核对原档日期并联网刷新" }
+        dayRules.check(stop.original, event)
+        val row = PendingDay(event.id, stop.profileId, stop.owner, event.wire().toString(), stop.capturedAt, true)
+        db.withTransaction {
+            val existing = days.list(stop.owner).firstOrNull { it.id == event.id }
+            check(stillHeld() && (existing == null || existing == row)) { REFRESH_DAY }
+            if (existing == null) days.add(row)
+        }
+    }
+
     internal suspend fun persistWorkoutSymptoms() = withContext(Dispatchers.IO) {
         stateLock.withLock { symptomInbox.transfer(days, checkpointStore) }
     }
@@ -1076,7 +1110,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             runCatching { fetchConsents(resolvedPid, false, request, creds) }
         }
         val conflictMsg = prof.conflict?.get("message")?.jsonPrimitive?.content
-            ?: if (prof.hasConflict) "请先同步所有设备，到网页复盘核对。处理前暂停发课。" else null
+            ?: if (prof.hasConflict) REVIEW_CONFLICT else null
 
         val cachedProfile = CachedProfileEntity(
             profileId = resolvedPid,

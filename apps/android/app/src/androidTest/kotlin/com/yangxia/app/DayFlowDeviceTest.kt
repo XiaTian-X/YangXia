@@ -1,6 +1,7 @@
 package com.yangxia.app
 
 import android.content.BroadcastReceiver
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -8,9 +9,11 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.ConsentFlowDeviceTest.FakeServer
+import com.yangxia.app.data.GuideStop
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.*
 import com.yangxia.app.player.*
@@ -18,9 +21,15 @@ import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.security.CredentialState
 import com.yangxia.app.storage.*
 import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.ui.AppScreen
+import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConditionChecks
+import com.yangxia.app.ui.screens.DayWrites
+import com.yangxia.app.ui.screens.guideIdentity
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -75,6 +84,126 @@ class DayFlowDeviceTest {
         repo.startChecked(course, DayAnswers(repo.requireDay(id).identity,safetyChecked=true)) { actual=it }
         check(actual.isNotEmpty())
         return actual
+    }
+
+    @Test fun localDayRetryClearsOnlyItsOwnFailureAndDoubleTapSavesOneReport() = runBlocking {
+        val base = blankDay()
+        val spec = dayFixture(id, "a18", "sample").spec
+        val received = java.util.concurrent.CopyOnWriteArrayList<DayEvent>()
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(base)}}"""
+                "/api/mobile/day-events" -> {
+                    val event = dayJson.decodeFromJsonElement(DayEvent.serializer(), dayJson.parseToJsonElement(req.body).jsonObject.getValue("event"))
+                    received += event
+                    val state = if (!event.symptoms.any) base else base.copy(blocked = true,
+                        decision = "今天不练", symptoms = event.symptoms, pendingIds = listOf(event.id),
+                        pendingDates = mapOf(event.id to event.date))
+                    200 to """{"ok":true,"status":"accepted","activeCourseRecordIds":[],"canCollectDayEvents":true,
+                        "profileVersion":${received.size + 2},"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        lateinit var vm: AppViewModel
+        inst.runOnMainSync { vm = AppViewModel(app.applicationContext as Application, repo) }
+        suspend fun waitFor(condition: () -> Boolean) = withTimeout(10_000) {
+            while (vm.busy.value || !condition()) delay(20)
+        }
+        try {
+            waitFor { vm.screen.value == AppScreen.TODAY && vm.dayScreen.value.view != null }
+            val v = repo.requireDay(id)
+            val unavailable = "样例暂时不能写入"
+            val ordinary = DayEvent(v.date, decision = "照常")
+            repo.db.dayDao().block(id, unavailable)
+            inst.runOnMainSync { vm.saveDay(v, ordinary) }
+            waitFor { vm.error.value == unavailable }
+            Assert.assertTrue(received.isEmpty())
+            repo.db.dayDao().store(v.cache)
+            val retry = DayEvent(v.date, decision = "照常")
+            inst.runOnMainSync { vm.saveDay(v, retry) }
+            waitFor { vm.message.value == "已保存并同步" }
+            Assert.assertNull(vm.error.value)
+            Assert.assertEquals(listOf(retry), received)
+
+            val now = repo.requireDay(id)
+            val stop = DayEvent(now.date, Symptoms(dizzy = true), decision = "今天不练", pending = true)
+            var callbacks = 0
+            repo.db.dayDao().block(id, unavailable)
+            inst.runOnMainSync { vm.appendSafety(now, stop) { callbacks++ } }
+            waitFor { vm.error.value == unavailable }
+            Assert.assertEquals(0, callbacks)
+            repo.db.dayDao().store(now.cache)
+            // 另一操作的成功不能抹掉不适报告的失败提示。
+            inst.runOnMainSync { vm.saveDay(now, DayEvent(now.date, decision = "照常")) }
+            waitFor { received.size == 2 && vm.message.value == "已保存并同步" }
+            Assert.assertEquals(unavailable, vm.error.value)
+            inst.runOnMainSync { repeat(2) { vm.appendSafety(now, stop) { callbacks++ } } }
+            waitFor { received.size >= 3 && vm.message.value == "已保存并同步" }
+            Assert.assertNull(vm.error.value)
+            Assert.assertEquals(1, callbacks)
+            Assert.assertEquals(listOf(stop), received.filter { it.symptoms.any })
+            Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+        } finally {
+            inst.runOnMainSync { vm.viewModelScope.cancel() }
+        }
+    }
+
+    @Test fun lateGuidePainKeepsTheOriginalDayAndNeedsReview() = lateGuideStop(Symptoms(pain = true))
+    @Test fun lateGuideChestStillNeedsMedicalReviewAfterCheckingTheReport() = lateGuideStop(Symptoms(chest = true))
+
+    private fun lateGuideStop(symptoms: Symptoms) = runBlocking {
+        setup { error("本机补存不需要联网") }
+        val cache = repo.requireDay(id).cache
+        // 以两个合成档案时区跨过午夜，不改手机时间。同一归属在原日期失败，换日后仍能核对原件。
+        suspend fun inZone(zone: String): DayView {
+            val day = java.time.LocalDate.now(java.time.ZoneId.of(zone)).toString()
+            repo.db.dayDao().store(cache.copy(timezone = zone, state = dayJson.encodeToString(blankDay().copy(date = day))))
+            return repo.requireDay(id)
+        }
+        val before = inZone("Etc/GMT+12")
+        val writes = DayWrites()
+        val stop = GuideStop(before, symptoms)
+        writes.guideStops[before.guideIdentity] = stop
+        repo.db.dayDao().block(id, "模拟本机暂时写不进去")
+        Assert.assertTrue(runCatching { repo.recordDay(before, stop.event) }.isFailure)
+        val after = inZone("Pacific/Kiritimati")
+        Assert.assertTrue(before.date < after.date)
+        Assert.assertSame(stop, writes.guideStops[after.guideIdentity])
+        suspend fun retry(original: GuideStop) = repo.recordHeldGuideStop(after, original) {
+            writes.guideStops[after.guideIdentity] === original
+        }
+        Assert.assertTrue(runCatching { repo.recordDay(after, stop.event) }.isFailure)
+        Assert.assertTrue(runCatching { retry(GuideStop(before, symptoms)) }.isFailure)
+        for (other in listOf(
+            before.copy(cache = before.cache.copy(owner = "other")),
+            before.copy(cache = before.cache.copy(profileId = "other")),
+            before.copy(state = before.state.copy(date = "2000-01-01")),
+        )) {
+            val invalid = GuideStop(other, symptoms)
+            writes.guideStops[after.guideIdentity] = invalid
+            Assert.assertTrue(runCatching { retry(invalid) }.isFailure)
+        }
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        writes.guideStops[after.guideIdentity] = stop
+        repeat(2) { retry(stop) }
+        val row = repo.db.dayDao().list(owner).single()
+        Assert.assertTrue(row.offline && row.profileId == id && row.id == stop.event.id)
+        Assert.assertEquals(stop.event, dayJson.decodeFromString<DayEvent>(row.event))
+        val pending = repo.requireDay(id)
+        Assert.assertEquals(listOf(row.id), pending.state.pendingIds)
+        Assert.assertEquals(before.date, pending.state.pendingDates[row.id])
+        Assert.assertFalse(pending.state.symptoms.any)
+        Assert.assertTrue(pending.state.cannotRelax)
+        repo.recordDay(pending, DayEvent(after.date, decision = "照常", priorId = row.id,
+            priorDate = before.date, checkedIds = listOf(row.id)))
+        val checked = repo.requireDay(id).state
+        Assert.assertTrue(checked.pendingIds.isEmpty())
+        Assert.assertEquals(if (symptoms.chest) listOf(row.id) else emptyList(), checked.medicalIds)
+        Assert.assertEquals(symptoms.chest, checked.cannotStart)
     }
 
     @Test fun finishOnlyTheStartedWalkAndKeepBothTheMainLessonAndEveningWalk() = runBlocking {

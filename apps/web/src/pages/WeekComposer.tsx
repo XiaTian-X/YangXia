@@ -116,16 +116,17 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
   const canFill = canCombine || !!formal.length || !!other.length && !!options.length;
   return <section class="week-setup stack" id="week-settings" tabIndex={-1} aria-label="按建议安排">
     <h3 class="h3">{manual ? "逐日选择正式课" : canFill ? "填写时段，预览整周" : "核对整周安排"}</h3>
-    {manual && <p>本周成品没有指定建议日。请点日期，再在“正式课”中按本周训练单逐日选择。</p>}
+    {manual && <p>本周未指定建议日。请点日期，在“正式课”中按本周训练单逐日选择。</p>}
     {canCombine && <label class="check">
       <input type="checkbox" checked={also} disabled={disabled} onChange={e => setAlso(e.currentTarget.checked)}/>
-      已排日常活动的建议日也加正式课，保留原活动
+      建议日已有日常活动时，也可加正式课，保留原活动
     </label>}
     {formal.length > 0 && <>
       {cal.pilot ? <label class="check formal">
         <input type="checkbox" checked={include} disabled={disabled} onChange={e => includeTraining(e.currentTarget.checked)}/>
         安排正式课 · 建议 {formal.length} 节
       </label> : <strong class="formal">正式课 · 建议安排 {formal.length} 节</strong>}
+      {canCombine && also && !include && <small>要加正式课，请勾选“安排正式课”。</small>}
       {include && <>
         <MorningNotice cal={cal}/>
         {!!planned.length && <>
@@ -148,7 +149,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
             {customWeekend && <Times label="周末正式课" slot={weekend} set={setWeekend} disabled={disabled}/>}
           </div>
         </details>}
-        {planned.length < formal.length && <small>未选的建议日暂不安排，训练目标仍按原计划。可点日期单独调整。</small>}
+        {planned.length < formal.length && <small>未选的建议日暂不排正式课，原活动和训练目标不变。可点日期单独调整。</small>}
       </>}
     </>}
     {remaining.length > 0 && (options.length ? <>
@@ -168,7 +169,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
     {issue && <span class="week-issue" role="alert">{issue}</span>}
     {rows.length > 0 && <button class="btn primary" disabled={disabled || !ready || !!issue}
       onClick={() => apply(rows)}>{manual || !include ? "填入独立恢复活动" : "按建议安排"}</button>}
-    <small>{canFill ? "沿用档案当地时间。保留已有选择和明确留空的日期，预览后再发布。" :
+    <small>{canFill ? "按档案当地时间安排。保留已选和明确留空的日期，预览后再发布。" :
       "点日期可逐日调整，已锁定的日期只能查看。"}</small>
   </section>;
 }

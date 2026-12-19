@@ -7,9 +7,9 @@ import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import type { ConsentItem, ConsentNotice, ConsentStatus, ProfileSummary } from "../types.ts";
 
 const key = (i: Pick<ConsentItem, "kind" | "by" | "scope">) => `${i.kind}-${i.by}-${i.scope}`;
-const kindName = (i: ConsentItem) => (i.kind === "健康信息" ? "健康信息" : i.scope === "菜单" ? "菜单的安全须知" : "安全须知");
+const kindName = (i: ConsentItem) => (i.kind === "健康信息" ? "健康信息" : i.scope === "菜单" ? "菜单的安全须知" : "训练安全须知");
 
-export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awaitingEntry?:boolean; profile: ProfileSummary; onChanged: () => void; task?: ScheduleTask }) {
+export function ConsentPanel({ profile, onChanged, task, awaitingEntry, sendsTo }: { awaitingEntry?:boolean; profile: ProfileSummary; onChanged: () => void; task?: ScheduleTask; sendsTo?: string | null }) {
   const [status, setStatus] = useState<ConsentStatus | null>(null);
   const [open, setOpen] = useState<ConsentItem | null>(null);
   // 勾的是哪一版（告知在看过以后变了，旧的勾不算）
@@ -19,14 +19,30 @@ export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awai
   const minor = profile.age === "a06" || profile.age === "a13";
   const byName = (i: ConsentItem) => (i.by === "监护人" ? "监护人" : minor ? "孩子本人" : "本人");
 
+  const reads = useRef(0);
   const load = async () => {
+    const ticket = ++reads.current;
     try {
-      setStatus((await apiRequest<{ status: ConsentStatus }>(`/api/profiles/${profile.id}/consents`)).status);
+      const res = await apiRequest<{ status: ConsentStatus }>(`/api/profiles/${profile.id}/consents`);
+      if (ticket !== reads.current) return;
+      if (res.status.profileId !== profile.id) throw Error("档案已变化，请重新核对。");
+      setStatus(res.status);
+      setOpen(prev => {
+        if (!prev) return null;
+        const next = res.status.items.find(i => key(i) === key(prev));
+        return next && next.status === prev.status && next.canConfirm === prev.canConfirm && next.needInPerson === prev.needInPerson ? next : null;
+      });
     } catch (e) {
+      if (ticket !== reads.current) return;
+      setStatus(null);
+      setOpen(null);
       setError(formatApiError(e));
     }
   };
-  useEffect(() => { void load(); }, [profile.id, profile.withdrawRequestedAt]);
+  useEffect(() => {
+    void load();
+    return () => { reads.current++; };
+  }, [profile.id, profile.version, profile.withdrawRequestedAt, profile.consentMissing, profile.consentBlocked, sendsTo]);
 
   // 弹窗：打开时焦点进去，Esc 关上，关上以后焦点回到点的那个按钮
   const dialog = useRef<HTMLDivElement>(null);
@@ -50,6 +66,7 @@ export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awai
     setOpen(i);
   };
   const notice: ConsentNotice | undefined = open ? status?.notices.find((n) => n.kind === open.kind && n.audience === open.by && n.scope === open.scope) : undefined;
+  useLayoutEffect(() => { setCheckedVersion(""); }, [notice?.version]);
 
   const checked = !!notice && checkedVersion === notice.version;
 
@@ -79,7 +96,9 @@ export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awai
     }
   };
 
-  if (!status) return error ? <div {...taskFocus(task, "banner danger")} role="alert">{error}</div> : null;
+  if (!status) return error ? <div {...taskFocus(task, "banner danger")} role="alert">{error}
+    <button type="button" class="btn small" onClick={() => { setError(null); void load(); }}>重新读取告知</button>
+  </div> : null;
   const target = task && status.items.find(i => i.scope === "训练" && (task.kind || i.status!=="齐") &&
     (!task.kind || i.kind === task.kind) && (!task.by || i.by === task.by) &&
     (profile.canManage || i.canConfirm));
@@ -89,15 +108,15 @@ export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awai
       : status.withdrawRequestedAt ? (i.kind === "健康信息" ? `已撤回；${profile.age === "a13" ? "监护人和本人两份都重新确认，就恢复" : "重新看完、确认，就恢复"}` : `已撤回；${i.scope === "菜单" ? "存菜单" : "出课"}之前要重新确认`)
       : i.status === "过期" && i.scope === "菜单" ? "菜单的安全须知变了：存菜单之前重新看"
       : i.status === "过期" && i.needsHealthUpdate ? "记录的内容有变化。请重新阅读并确认，之后才能继续训练和填写新记录"
-      : i.status === "过期" ? (i.kind === "健康信息" ? "健康信息的发送渠道有变化。重新确认之前助手不能用，单独这项更新不影响训练" : "《安全须知》变了：重新看完之前不出课")
+      : i.status === "过期" ? (i.kind === "健康信息" ? "接收方有变化。重新确认前，关联档案的助手暂停使用。原可用的模型比较也会暂停。仅此变化不影响规则排课或跟练。" : "训练安全须知已更新，重新确认后才能生成计划单或发布课程。")
       : i.scope === "菜单" ? "存菜单之前确认" : "没确认之前不出课、不出计划单";
-  const tagOf = (i: ConsentItem) => (i.status === "齐" ? ["ok", "齐了"] : i.status === "过期" ? ["info", "要重新确认"] : ["warn", "缺"]);
+  const tagOf = (i: ConsentItem) => (i.status === "齐" ? ["ok", "已确认"] : i.status === "过期" ? ["info", "要重新确认"] : ["warn", "缺"]);
 
   return (
     <section class="section" aria-label="确认">
       <div class="row-between">
         <h2 style={{ margin: 0, fontSize: "19px" }}>{profile.code} 的确认</h2>
-        <span class="muted">{lead}</span>
+        {status.items.some(i => i.scope === "训练" && i.status !== "齐") && <span class="muted">{lead}</span>}
       </div>
       {awaitingEntry && <p class="muted">{bindingCaution}</p>}
       {error && !open && <div class="banner danger" role="alert">{error}</div>}
@@ -112,11 +131,10 @@ export function ConsentPanel({ profile, onChanged, task, awaitingEntry }: { awai
             )}
             {i.status !== "齐" && !i.canConfirm && <span class="why">{i.why}</span>}
             {i.status !== "齐" && !i.version && <span class="why">成品里找不到《安全须知》一节：先把模板更新好</span>}
-            {i.status === "齐" && i.version && <button type="button" class="btn small" onClick={() => start(i)}>再看一遍</button>}
+            {i.status === "齐" && i.version && <button type="button" class="btn small" onClick={() => start(i)}>查看原文</button>}
           </div>
         ))}
       </div>
-      <div class="muted">《安全须知》变了，重新确认后才能出课。健康信息告知或接收方变了，重新确认后才能用助手。</div>
 
       {open && notice && (
         <div class="modal-mask" onClick={() => setOpen(null)}>

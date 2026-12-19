@@ -1,5 +1,13 @@
 import type { Page } from "@playwright/test";
 
+// 对话使用回环测试服务注入的模拟模型，给发送区域一个明确的合成接收方。
+export async function mockRecipient(page: Page) {
+  await page.route("**/api/agent/info", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), providerName: "模拟服务", providerRegion: "本机" } });
+  });
+}
+
 // 只用于准备合成数据。页面请求使用自己的固定会话，跨标签测试直接操作界面。
 export async function api<T = any>(page: Page, path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> {
   return page.evaluate(async ({ path, body, method }) => {
