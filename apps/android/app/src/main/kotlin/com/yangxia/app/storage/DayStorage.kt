@@ -67,6 +67,9 @@ interface DayDao {
     @Query("SELECT * FROM start_ticket WHERE profileId=:id AND owner=:owner")
     suspend fun ticket(id: String, owner: String): StartTicket?
 
+    @Query("SELECT * FROM start_ticket WHERE profileId=:id")
+    fun observeTickets(id: String): Flow<List<StartTicket>>
+
     @Query("DELETE FROM start_ticket WHERE profileId=:id AND owner=:owner")
     suspend fun cancel(id: String, owner: String)
 

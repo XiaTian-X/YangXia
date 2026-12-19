@@ -7,7 +7,7 @@
 import { isReceipt, type OfflineReceipt } from "./offline.ts";
 import { adverseDays, weekDaySummary, dayRecordIssues, daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
 import { gymSlotSwap, hasSymptoms } from "./day.ts";
-import { trainingExportFor, trainingIssues } from "./training.ts";
+import { trainingExportFor, trainingIssues, week1Decision } from "./training.ts";
 import {
   ASSESS_FORMAT,
   type AssessContext,
@@ -307,7 +307,8 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   const tz = resolveTimeZone(bundle.timeZone, bundle.profile);
   const reviews = reviewNamesOf(bundle);
   const ctx = buildAssessContext(bundle, templates, { now });
-  const out = [...checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents, bundle.assessments, templates.manifest, bundle.pausedWeekStarts)];
+  const out = checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents,
+    bundle.assessments, templates.manifest, bundle.pausedWeekStarts, i => week1Decision(ctx, i));
   if (templates.plans && templates.rules) {
     out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents, bundle.publishedProgress)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));

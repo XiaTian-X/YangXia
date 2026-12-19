@@ -88,7 +88,7 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
     return result();
   }
   if (form.pauseGap?.restricted || form.pauseGap?.trained)
-    resumeNotes.push("原周结束后另有训练或不适记录。保留发生日期，恢复时不直接推周。");
+    resumeNotes.push("原周结束后另有训练或不适记录。请按实际日期分别核对，不能计入前七天的复盘。");
   if (issues.size) return result();
   const noTraining = review.trainings === 0 && form.minTrainings === 0 && bundle.pausedWithinWeek?.includes(current.start);
   const options: ResumeCheck["resumeChoices"] = [];

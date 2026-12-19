@@ -1,0 +1,167 @@
+import { expect, test, type Page } from "@playwright/test";
+import { ASSESS_FORMAT } from "@yangxia/course-core";
+import type { ScheduleResponse } from "../src/types.ts";
+import { startLiveTestServer } from "./server.ts";
+import { createByApi } from "./wizard.ts";
+import { api } from "./api.ts";
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const day = (page: Page, n: number) => page.getByRole("button", { name: new RegExp("^2026-11-0" + n + " ") });
+
+async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
+  await page.goto(srv.baseUrl);
+  await page.locator('input[name="setupCode"]').fill(srv.setupCode);
+  await page.locator('input[name="password"]').fill("AdminPass123!");
+  await page.locator('input[name="confirmPassword"]').fill("AdminPass123!");
+  await button(page, "创建管理员并进入").click();
+  await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+  const answers = { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" };
+  const intake = await api(page, "/api/intake/form", answers);
+  const screening = Object.fromEntries((intake.form.screening.items as string[]).map(key => [key, "否"]));
+  const created = await createByApi(page, api, "/api/profiles/from-intake", {
+    input: { answers: { ...answers, screening, conditions: { 高血压: false } }, startDate: "2026-11-02", timezone: "Asia/Shanghai",
+      wake: "07:00", code: "周历样例", birth: "1995-05", body: "不记", choices: ["table-row"] },
+    initialAssessment: { schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0,
+      tests: [{ id: "pushup-test", level: 2, value: 8 }] },
+  });
+  const path = "/api/profiles/" + created.id;
+  const read = () => api<ScheduleResponse>(page, path + "/schedule");
+  return { path, read };
+}
+
+test("工作日午间与晚间各排一次，之后叠加主课，保留时段不会写入周历", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { read } = await fixture(page, srv);
+    await page.setViewportSize({ width: 320, height: 840 });
+    await page.reload();
+    await page.getByText("添加日常活动或保留时段", { exact: true }).click();
+    const panel = page.locator(".week-daily");
+    await panel.getByLabel("日常活动操作").selectOption("reserve");
+    await panel.getByLabel("保留时段开始时间").fill("09:00");
+    await panel.getByLabel("保留时段结束时间").fill("10:00");
+    await button(page, "适用工作日").click();
+    await button(page, "保留时段（5 天）").click();
+    await panel.getByLabel("日常活动操作").selectOption("add");
+    for (const [id, start, end] of [["lunch", "12:30", "13:00"], ["walk", "20:00", "20:30"]]) {
+      await panel.getByLabel("日常活动项目").selectOption(id);
+      await panel.getByLabel("日常活动开始时间").fill(start);
+      await panel.getByLabel("日常活动结束时间").fill(end);
+      await button(page, "适用工作日").click();
+      await button(page, "填入预览（5 天）").click();
+    }
+    await expect(day(page, 2)).toContainText("午餐后散步");
+    await expect(day(page, 2)).toContainText("晚餐后散步");
+    await page.getByRole("checkbox", { name: /已排日常活动的建议日/ }).check();
+    await page.getByLabel("正式课统一开始时间").fill("09:30");
+    await page.getByLabel("正式课统一结束时间").fill("11:30");
+    await expect(button(page, "按建议安排")).toBeDisabled();
+    await page.getByLabel("正式课统一开始时间").fill("16:00");
+    await page.getByLabel("正式课统一结束时间").fill("18:00");
+    await button(page, "按建议安排").click();
+    await expect(day(page, 2)).toContainText("下肢与臀部");
+    await expect(day(page, 7)).toContainText("单车有氧");
+    await expect(page.locator(".week-totals")).toContainText("独立恢复 10 项");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await button(page, "发布本周安排").click();
+    await button(page, "确认发布").click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    const saved = (await read()).calendar!.published;
+    expect(saved).toHaveLength(14);
+    expect(saved.filter(e => e.date === "2026-11-02").map(e => e.relaxId ?? e.day)).toEqual(["lunch","A","walk"]);
+    expect(saved.some(e => e.start === "09:00")).toBe(false);
+  } finally { await srv.close(); }
+});
+
+test("只移动已发主课，择日显示间隔冲突，取消无写入，发布保留两天的原活动编号", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, read } = await fixture(page, srv);
+    const data = await read();
+    const entries = [
+      { date: "2026-11-02", kind: "recovery", relaxId: "lunch", start: "12:20", end: "13:00" },
+      { date: "2026-11-02", kind: "formal", day: "C", start: "15:00", end: "18:00" },
+      { date: "2026-11-03", kind: "recovery", relaxId: "walk", start: "20:00", end: "20:30" },
+      { date: "2026-11-05", kind: "formal", day: "D", start: "14:00", end: "17:00" },
+    ];
+    await api(page, path + "/calendar", { expectedVersion: data.version, action: "publish",
+      templateHash: data.templateHash, date: data.date, entries, pilotRevision: 1 });
+    const before = (await read()).calendar!.published;
+    await page.reload();
+    await button(page, "今天的课改日期").click();
+    const preview = page.getByRole("region", { name: "改正式课日期" });
+    await preview.getByText("哪些日期不能改？", { exact: true }).click();
+    await expect(preview.getByText(/11\/04.*间隔/)).toBeVisible();
+    await button(page, "11/03 周二").click();
+    const half = preview.getByRole("checkbox", { name: /半量安排/ });
+    await expect(half).not.toBeChecked();
+    await page.route("**/schedule/check", async route => {
+      const res = await route.fetch();
+      const result = await res.json();
+      await route.fulfill({ response: res, json: { ...result, publish: "blocked",
+        items: [{ level: "stop", affects: ["publish"], code: "HALF_REQUIRED", role: "本人",
+          target: "half", message: "请核对本次半量安排" }] } });
+    }, { times: 1 });
+    await button(page, "核对两天的安排").click();
+    await page.getByRole("region", { name: "核对调整" }).getByRole("button", { name: /查看半量课选项/ }).click();
+    await expect(half).toBeFocused();
+    await expect(half).not.toBeChecked();
+    await expect(preview).toBeVisible();
+    await expect(button(page, "确认改这两天并发布")).toHaveCount(0);
+    await button(page, "核对两天的安排").click();
+    await expect(button(page, "确认改这两天并发布")).toBeEnabled();
+    await button(page, "取消").click();
+    expect((await read()).calendar!.published).toEqual(before);
+    await button(page, "核对两天的安排").click();
+    await button(page, "确认改这两天并发布").click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    const after = (await read()).calendar!.published;
+    expect(after.filter(e => e.day !== "C")).toEqual(before.filter(e => e.day !== "C"));
+    expect(after.find(e => e.day === "C")?.date).toBe("2026-11-03");
+  } finally { await srv.close(); }
+});
+
+test("只预填勾选的两项到下周，按次改时保留其他日期和手工例外，不提前发布", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, read } = await fixture(page, srv);
+    const lunch = { kind: "recovery", relaxId: "lunch", start: "12:00", end: "12:30" };
+    const walk = { kind: "recovery", relaxId: "walk", start: "19:00", end: "19:30" };
+    const data = await read();
+    await api(page, path + "/calendar", { expectedVersion: data.version, action: "publish",
+      templateHash: data.templateHash, date: data.date, pilotRevision: 1, entries: [
+        { ...lunch, date: "2026-11-02" }, { ...lunch, date: "2026-11-03" }, { ...walk, date: "2026-11-03" },
+      ] });
+    expect((await read()).calendar?.currentWeekActivities).toBeUndefined();
+    srv.setNow(new Date("2026-11-07T10:15:00Z"));
+    const opened = await read();
+    const manual = { ...lunch, date: "2026-11-09", start: "12:30", end: "13:00" };
+    await api(page, path + "/calendar", { expectedVersion: opened.version, action: "save",
+      templateHash: opened.templateHash, date: opened.date, pilotRevision: 1, entries: [manual] });
+    await page.setViewportSize({ width: 320, height: 840 });
+    await page.reload();
+    await page.getByText("用本周活动预填下周", { exact: true }).click();
+    await expect(page.getByRole("checkbox", { name: /11\/02 → 11\/09/ })).toBeDisabled();
+    await page.getByRole("checkbox", { name: /11\/03 → 11\/10.*午餐后散步/ }).check();
+    await page.getByRole("checkbox", { name: /11\/03 → 11\/10.*晚餐后散步/ }).check();
+    await button(page, "查看下周预览（2 项）").click();
+    await expect(button(page, "发布下周安排")).toBeDisabled();
+    expect((await read()).calendar?.drafts).toEqual([manual]);
+    await page.getByText("添加日常活动或保留时段", { exact: true }).click();
+    await page.getByLabel("日常活动操作").selectOption("change");
+    await page.getByLabel("日常活动项目").selectOption("lunch");
+    await page.getByLabel("日常活动开始时间").fill("12:15");
+    await page.getByLabel("日常活动结束时间").fill("12:45");
+    await page.getByRole("checkbox", { name: /11\/10.*12:00/ }).check();
+    await expect(page.getByRole("checkbox", { name: /11\/09.*12:30/ })).not.toBeChecked();
+    await button(page, "填入预览（1 天）").click();
+    await button(page, "保存下周草稿").click();
+    await button(page, "确认保存草稿").click();
+    await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
+    const saved = (await read()).calendar!;
+    expect(saved.drafts).toEqual([manual, { ...lunch, date: "2026-11-10", start: "12:15", end: "12:45" },
+      { ...walk, date: "2026-11-10" }]);
+    expect(saved.published).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally { await srv.close(); }
+});

@@ -1,7 +1,7 @@
 // 网页用到的接口返回值类型（v2 第一轮审查 P1-9）：服务端处理函数用 satisfies 对上，网页用 import type 引用，
 // 服务端改了字段，网页类型检查就报错（以前网页自己另写一份，学段字段名不对就是这么漏的）。
 // 这个文件只放类型，不 import 运行时代码（网页打包时只引类型）。
-import type { AssessmentForm, CourseDeliveryEnvelope, currentSegment, IntakeForm, NextSegmentOption, NextSegmentOptions, ProgressForm } from "@yangxia/course-core";
+import type { AssessmentForm, CourseDeliveryEnvelope, currentSegment, IntakeForm, NextSegmentOption, NextSegmentOptions, ProgressForm, WeekRules } from "@yangxia/course-core";
 
 export interface SetupStatusResponse {
   needsSetup: boolean;
@@ -276,6 +276,18 @@ export interface CalendarEntry {
   picks?: Record<string,string>;
 }
 export interface ScheduleCalendar {
+  pilot?: boolean;
+  savedDraftDates?: string[];
+  protectedActivities?: string[];
+  movingTodayBlocked?: boolean;
+  allowInitialHalfToday?: boolean;
+  currentWeekActivities?: CalendarEntry[];
+  entryRequired?: boolean;
+  policy?: WeekRules;
+  knownFormal?: [string, string][];
+  clearedDates?: string[];
+  /** 有已发布内容，可主动撤回旧安排，含模板变化后待核对的日期。 */
+  withdrawableDates?: string[];
   managed: boolean;
   paused: boolean;
   pauseDate?: string;
@@ -291,7 +303,7 @@ export interface ScheduleCalendar {
   exclusiveGroups: string[][];
   resumeChoices?: {value:"repeat"|"advance";label:string}[];
   recoveryOptions: {id:string; label:string; text:string; seconds?:number}[];
-  published: (CalendarEntry & {id:string; batchId?:string; completed?:boolean})[];
+  published: (CalendarEntry & {id:string; batchId?:string; completed?:boolean; activityState?:"started"|"skipped"})[];
   drafts: CalendarEntry[];
   locked: string[];
   staleDates?: string[];

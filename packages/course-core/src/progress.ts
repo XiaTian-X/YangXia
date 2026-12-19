@@ -9,6 +9,7 @@ import { addDays, dateInZone, daysBetween, isCalendarDate, resolveTimeZone } fro
 import { hasTraining, addOnsFromLog, allowedLevels, currentSegment, dayRows, partLessonKey, planType, type PlansData, type ProductPlan, progressRow, ROUND_WEEKS, roundOf, roundWeek, ruleValue, type RulesData, stableParam, startLevel } from "./plan.ts";
 import { validateGoalReview } from "./goals.ts";
 import type { Manifest } from "./manifest.ts";
+import type { Week1Decision } from "./training.ts";
 import type { Issue } from "./types.ts";
 
 export interface SegmentEntry {
@@ -192,6 +193,11 @@ export function pauseGapEvidence(start: string, until: string, sessions: Session
   return { restricted, trained: trainingDays.size > 0 };
 }
 
+/** 普通间隔练习不能直接推周。培训次数用尽且没有限制时，模板只允许保留提示进第 2 周。 */
+export function pauseGapBlocksAdvance(gap: ReturnType<typeof pauseGapEvidence>, decision?: Week1Decision | null) {
+  return gap.restricted || (gap.trained && decision?.next !== "afterMax");
+}
+
 /**
  * 按 segments 核对练习记录和周复盘：
  * - 除了正在进行的最后一周，每一周都要有复盘（.md 和 .json）；复盘数据的训练次数不能少于这一周的练习记录数，
@@ -199,7 +205,8 @@ export function pauseGapEvidence(start: string, until: string, sessions: Session
  * - 某一周有不适，同一段的下一周不能比它高；
  * - 练习记录练的周次比当时高：提醒。
  */
-export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = [], manifest?: Manifest, pausedWeekStarts: string[] = []): Issue[] {
+export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = [], manifest?: Manifest, pausedWeekStarts: string[] = [],
+  trainingDecision?: (index: number) => Week1Decision | null): Issue[] {
   const tz = resolveTimeZone(timeZone, profile);
   const out: Issue[] = [];
   const ss = profile.segments as SegmentEntry[];
@@ -270,7 +277,7 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
     const next = ss[i + 1];
     if (paused.has(e.start) && next.start > addDays(e.start, 7) && next.n === e.n && next.week > e.week) {
       const gap = pauseGapEvidence(e.start, next.start, sessions, tz, dayEvents, assessments);
-      if (gap.restricted || gap.trained)
+      if (pauseGapBlocksAdvance(gap, trainingDecision?.(i)))
         out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: "暂停跨周期间新增训练或不适，请核对后续安排。保留原周复盘，不直接推周" });
     }
     if (data && ["falls", "nearFalls", "dizzy"].some(k => Number(data[k]) > 0) && next.n === e.n && next.week > e.week)

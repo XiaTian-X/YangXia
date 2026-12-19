@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.yangxia.app.day.*
 import com.yangxia.app.network.ChangeNoticeDto
 import com.yangxia.app.storage.PendingDay
+import com.yangxia.app.storage.PersonalReminderStore
 import com.yangxia.app.storage.StartTicket
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.CancellationException
@@ -32,14 +33,14 @@ import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.player.ServerPrecomputedTimelineProvider
 import com.yangxia.app.player.TimelineProvider
 import com.yangxia.app.security.*
-import com.yangxia.app.service.WorkoutPhaseStatus
-import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.storage.WorkoutSymptomInbox
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedMotionEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.storage.DevicePrefsStore
 import com.yangxia.app.storage.PendingSessionEntity
+import com.yangxia.app.storage.WorkoutCheckpointStore
 import com.yangxia.app.storage.YangXiaDatabase
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,8 +63,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 import java.time.Instant
-import java.time.ZoneId
 import java.util.UUID
+
+internal class SportSafetySaved(val report: DayEvent) : IllegalStateException("这项运动不能计入，已保留不适")
 
 data class SyncReport(
     val syncedCount: Int,
@@ -135,6 +137,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     private val appContext = context.applicationContext
     val prefsStore = DevicePrefsStore(appContext)
+    val checkpointStore = WorkoutCheckpointStore(appContext)
+    internal val symptomInbox = WorkoutSymptomInbox(appContext)
     val db = YangXiaDatabase.getInstance(appContext)
     private val _access = MutableStateFlow<AuthCredentials?>(null)
     val access = _access.asStateFlow()
@@ -191,6 +195,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     internal suspend fun restoreCredentials(retry: Boolean = false): CredentialState = withContext(Dispatchers.IO) {
         stateLock.withLock {
+            // 先把已发生的停止信号交给原授权，再核对登录、恢复总结或清理旧断点。
+            symptomInbox.transfer(days, checkpointStore)
             val state = if (retry) tokenStore.retryRead() else tokenStore.readState()
             _access.value = (state as? CredentialState.Ready)?.takeUnless { it.needsVerification }?.credentials
             state
@@ -254,6 +260,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             db.profileDao().pruneMissing(keep)
             db.courseDao().pruneProfiles(keep)
         }
+        PersonalReminderStore.forgetExcept(appContext, if (all) emptyList() else keep)
     }
 
     /** 调用方已持有 stateLock。清理仅限明确退出或已核对的会话失效。 */
@@ -296,6 +303,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     suspend fun finishDisconnect() = withContext(Dispatchers.IO) {
         stateLock.withLock {
             if (tokenStore.readState() != CredentialState.Empty) return@withLock
+            checkpointStore.clear()
             val lost = prefsStore.lostFlow.first()
             forgetExcept(emptyList(), all = true)
             if (lost.isNotBlank()) prefsStore.setLost(lost)
@@ -308,6 +316,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
         val previous = stateLock.withLock {
             val state = tokenStore.readState()
+            checkpointStore.clear()
             withContext(NonCancellable) { clearLogin(null) }
             state
         }
@@ -557,6 +566,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val s = status ?: ConsentStatusDto(profileId = id, withdrawRequestedAt = Instant.now().toString())
         setConsent(id) { ProfileConsent(required = s) }
         db.courseDao().deleteAllActiveForProfile(id)
+        PersonalReminderStore.forget(appContext, id)
     }
 
     /** 旧版只给待传记录记过撤回错误。升级或重启后先恢复锁，重新确认后清掉该错误，保留记录。 */
@@ -669,7 +679,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     private suspend fun checkedDay(id: String, creds: AuthCredentials): DayView {
         check(currentAccess(creds, id) != null)
-        ledger.checkPending(id, creds.owner(id))
+        ledger.checkPending(id, creds.owner(id), symptomInbox.transfer(days, checkpointStore))
         check(id in prefsStore.lookOkFlow.first() && id !in prefsStore.withdrawnFlow.first()) { REFRESH_DAY }
         return ledger.current(id, creds.owner(id))
     }
@@ -702,7 +712,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             }
         }
         return combine(days.observe(id), days.observePending(id), db.pendingSessionDao().observeByProfile(id),
-            combine(prefsStore.lookOkFlow, prefsStore.withdrawnFlow) { a,b -> a to b },
+            combine(prefsStore.lookOkFlow, prefsStore.withdrawnFlow, days.observeTickets(id)) { a, b, t -> Triple(a, b, t) },
             combine(tick, entryHints) { _, hints -> hints[id] }) { _,pending,_,_,hint ->
             var entry: EntryGuidance? = null
             var queued = 0
@@ -725,6 +735,53 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }.distinctUntilChanged()
     }
 
+    /** 调课和单次跳过不写训练事实。只按刚同步的原安排 ID 请求，不能猜配另一时段。 */
+    suspend fun activityAction(view: DayView, slot: Assignment, action: String): DayView {
+        val id = view.profileId
+        val login = tokenStore.loadCredentials() ?: error(VERIFY_IDENTITY)
+        check(login.owner(id) == view.cache.owner && currentAccess(login, id) != null) { VERIFY_IDENTITY }
+        val report = flushPendingSessions()
+        check(!report.authLost && !report.clockSkewBlocked) { REFRESH_DAY }
+        val current = stateLock.withLock {
+            val latest = checkedDay(id, login)
+            check(latest.identity == view.identity && latest.state.calendar?.pilot == true &&
+                !latest.state.calendar.pendingChange &&
+                latest.state.appointments.any { it == slot && !it.completed } &&
+                (action != "start" || latest.recoveryLesson(slot.id) != null) &&
+                (action != "handoff" || !latest.state.cannotStart && latest.state.starts.isEmpty() &&
+                    latest.state.pendingIds.isEmpty() && latest.state.recoveries.isEmpty() &&
+                    latest.state.allowedVariants?.isEmpty() != true)) { "本次安排或状态有变，请刷新后核对。" }
+            check(latest.queued == 0 && days.ticket(id, view.cache.owner) == null &&
+                db.pendingSessionDao().listAll().none { it.profileId == id }) { "原设备还有记录待同步，请先联网同步。" }
+            latest
+        }
+        val receipt = profileCall(login, id) {
+            api.activityAction(login.serverUrl, login.token, id, login.grants.getValue(id),
+                current.date, current.cache.version, slot.id, action)
+        }
+        return stateLock.withLock {
+            check(currentAccess(login, id) != null && receipt.ok && ledger.ack(id, view.cache.owner, receipt)) { REFRESH_DAY }
+            val after = checkedDay(id, login)
+            check(after.identity == current.identity && after.queued == 0 &&
+                after.cache.version == receipt.profileVersion && after.state.appointments.any {
+                    it.id == slot.id && when (action) {
+                        "skip" -> it.activityState == "skipped"
+                        "start" -> it.activityState == "started" && after.recoveryLesson(it.id) != null
+                        else -> !after.state.cannotStart && !it.completed && it.activityState == null &&
+                            (it.kind == "formal" || after.state.training == null)
+                    }
+                }) { REFRESH_DAY }
+            if (action == "handoff") {
+                // 保存服务器快照上的标记，不把本机合并的事件或逐题答案写回服务器状态。
+                val base = dayJson.decodeFromString<DayState>(after.cache.state)
+                val waiting = base.copy(calendar = checkNotNull(base.calendar).copy(pendingChange = true))
+                order(id).invalidate()
+                days.store(after.cache.copy(state = dayJson.encodeToString(DayState.serializer(), waiting)))
+            }
+            after
+        }
+    }
+
     /** 命中即写队列，不能等网络。队列本身就是本机锁的一部分。 */
     suspend fun recordDay(view: DayView, event: DayEvent) = stateLock.withLock {
         require(event.courseRecordId == null)
@@ -743,29 +800,25 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             // 即使活动与刚收到的锁冲突，仍让不适独立进入安全判断。
             if (activityStop && accepted.isFailure) store(DayEvent(now.date, event.symptoms, decision = "今天不练"))
         }
-        if (activityStop && accepted.isFailure) error("这项运动不能计入，已保留不适")
+        if (activityStop && accepted.isFailure) throw SportSafetySaved(event)
         accepted.getOrThrow()
     }
 
-    /** 总结可能晚于凭据失效。只追加本人这次已发生的不适，不读取其他档案，也不授予开练或同步权限。 */
-    internal suspend fun recordWorkoutSymptom(session: WorkoutSessionState, symptom: Symptoms) {
-        val id = session.profileId
-        val owner = checkNotNull(session.originalOwner)
-        require(session.status == WorkoutPhaseStatus.COMPLETED && symptom.any)
-        require(id.isNotBlank() && owner.isNotBlank() && session.startEventId.isNotBlank() && session.courseRecordId.isNotBlank())
-        val reportedAt = System.currentTimeMillis()
-        val elapsed = android.os.SystemClock.elapsedRealtime()
-        stateLock.withLock {
-            val cache = days.cache(id)?.takeIf { it.owner == owner }
-            // 正常时沿用档案校准的时刻。换权后可读副本可能已清，仍用开练时的档案时区。
-            val timezone = cache?.timezone ?: session.originalTimezone
-            val time = if (cache != null && elapsed >= cache.elapsedAtSync) {
-                cache.syncedAt + (elapsed - cache.elapsedAtSync)
-            } else reportedAt
-            val date = Instant.ofEpochMilli(time).atZone(ZoneId.of(timezone)).toLocalDate().toString()
-            val event = DayEvent(date, symptom, decision = "今天不练")
-            days.add(PendingDay(event.id, id, owner, event.wire().toString(), reportedAt, offline = true))
-        }
+    internal suspend fun persistWorkoutSymptoms() = withContext(Dispatchers.IO) {
+        stateLock.withLock { symptomInbox.transfer(days, checkpointStore) }
+    }
+
+    // 读队列与检查交接标记要共用出队时的锁，避免恰逢回执落地两边都漏掉。
+    internal suspend fun savedWorkout(id: String, owner: String, start: String): Boolean = withContext(Dispatchers.IO) {
+        stateLock.withLock { savedWorkoutLocked(id, owner, start) }
+    }
+
+    private suspend fun savedWorkoutLocked(id: String, owner: String, start: String): Boolean {
+        if (start.isBlank() || owner.isBlank() || id.isBlank()) return false
+        return db.pendingSessionDao().listAll().any { it.profileId == id && it.owner == owner && it.startEventId == start } ||
+            checkpointStore.load()?.let {
+                it.progress.sessionQueued && it.record.startEventId == start && it.record.profileId == id && it.record.originalOwner == owner
+            } == true
     }
 
     /** 资料页、深链和“接着练”都须带本次的自查。服务端拒绝后不可回落离线。 */
@@ -933,6 +986,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val grant = creds.grants[id] ?: return false
         val cache = days.cache(id)?.takeIf { it.owner == creds.ownerOrNull(id) && it.blocked == null } ?: return false
         val calendar = runCatching { dayJson.decodeFromString<DayState>(cache.state).calendar }.getOrNull() ?: return false
+        if (calendar.pendingChange) return false
         var changed = false
         try {
             val latest = profileCall(creds, id, readsProfile = true) {
@@ -1243,7 +1297,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         timelineJson: String,
         playedIndices: List<Int>,
         startedAtIso: String,
-        endedAtIso: String,
+        endedAtIso: String?,
         symptoms: List<String>,
         feel: String,
         note: String,
@@ -1262,13 +1316,14 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         } else {
             quickJsProvider
         }
-        val finalSessionJson = if (setsDoneOverride.isNotEmpty()) {
+        // 构造器要求完整时间。旧断点或进程中断无法证明结束时刻时，生成后移除该可选字段。
+        val built = if (setsDoneOverride.isNotEmpty()) {
             provider.buildSessionWithSetsDoneJson(
                 courseJson = courseJson,
                 setsDone = setsDoneOverride,
                 edited = adjusted,
                 startedAtIso = startedAtIso,
-                endedAtIso = endedAtIso,
+                endedAtIso = endedAtIso ?: startedAtIso,
                 symptoms = symptoms,
                 feeling = feel,
                 note = note,
@@ -1281,7 +1336,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 playedIndices = playedIndices,
                 edited = adjusted,
                 startedAtIso = startedAtIso,
-                endedAtIso = endedAtIso,
+                endedAtIso = endedAtIso ?: startedAtIso,
                 symptoms = symptoms,
                 feeling = feel,
                 note = note,
@@ -1289,6 +1344,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             )
         }
 
+        val finalSessionJson = if (endedAtIso != null) built
+            else kotlinx.serialization.json.JsonObject(json.parseToJsonElement(built).jsonObject - "endedAt").toString()
         val course = json.decodeFromString(CourseDto.serializer(), courseJson)
         val item = PendingSessionEntity(
             idempotencyKey = UUID.randomUUID().toString(),
@@ -1300,7 +1357,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             sessionJson = finalSessionJson,
             owner = owner,
             startEventId = startEventId,
-            completed = startEventId?.let { completed && !adjusted && symptoms.isEmpty() },
+            completed = startEventId?.let { completed && endedAtIso != null && !adjusted && symptoms.isEmpty() },
             lastErrorCode = null,
             lastErrorMessage = null,
             retryCount = 0,
@@ -1312,14 +1369,18 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     internal suspend fun enqueueAndFlush(item: PendingSessionEntity): SyncReport = syncLock.withLock {
         stateLock.withLock {
             require(item.owner.isNotBlank())
+            if (item.startEventId != null && savedWorkoutLocked(item.profileId, item.owner, item.startEventId)) {
+                return SyncReport(0, false, "本次记录已保存，请在今天页核对同步状态")
+            }
             db.pendingSessionDao().insertIgnore(item)
         }
         // 已入队的事实不能因密钥不可用而引导用户再保存一条。
         try {
             flush(item.idempotencyKey)
         } catch (e: Exception) {
-            if (e is CancellationException || tokenStore.problem.value == null) throw e
-            SyncReport(0, false, "本机登录信息暂不可用，记录已留在本机")
+            if (e is CancellationException) throw e
+            SyncReport(0, false, if (tokenStore.problem.value != null) "本机登录信息暂不可用，记录已留在本机"
+                else "本次记录已保存，请在今天页重试同步")
         }
     }
 
@@ -1342,7 +1403,14 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         data class Upload(val time: Long, val id: String, val session: PendingSessionEntity? = null, val day: PendingDay? = null)
         val queue = stateLock.withLock {
             check(tokenStore.loadCredentials() == creds) { VERIFY_IDENTITY }
+            symptomInbox.transfer(days, checkpointStore)
             val sessions = db.pendingSessionDao().listAll()
+            // 先有 Room 记录，再让断点记住已保存，最后才允许上传出队。后台同步也走这里。
+            if (sessions.isNotEmpty()) checkpointStore.load()?.record?.let { record ->
+                if (sessions.any { it.startEventId == record.startEventId && it.profileId == record.profileId && it.owner == record.originalOwner }) {
+                    checkpointStore.markSessionQueued(record.profileId, record.originalOwner, record.startEventId)
+                }
+            }
             creds.grants.keys.flatMap { id ->
                 val owner = creds.owner(id)
                 restoreLock(id)

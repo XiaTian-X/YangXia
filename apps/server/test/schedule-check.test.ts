@@ -158,6 +158,49 @@ describe("排课前按本次操作和选择核对", () => {
     expect(check).toMatchObject({ plan: "blocked", publish: "blocked" });
   });
 
+  it("未办入门时不写入空周、正式草稿或暂停，过期后仍可补办", async () => {
+    const f = await setup("empty");
+    for (const day of [start, "2026-12-16"]) {
+      await f.move(day);
+      const { version, date, templateHash } = await f.schedule();
+      const empty = [{ date, kind: "empty" }];
+      const formal = [{ date, kind: "formal", day: "A", start: "09:00", end: "11:00" }];
+      for (const op of [
+        { action: "save", entries: empty }, { action: "publish", entries: empty },
+        { action: "save", entries: formal }, { action: "publish", entries: formal }, { action: "pause" },
+      ]) {
+        const result = await f.request(f.path + "/calendar", {
+          expectedVersion: version, date, templateHash, confirmReplace: true, ...op,
+        }, 422);
+        expect(result.message).toContain("入门");
+      }
+      expect(await f.schedule()).toMatchObject({ version, calendar: { entryRequired: true, managed: false, drafts: [] } });
+      expect(await f.request(f.path + "/entry-preparation")).toMatchObject({ eligible: true });
+      expect((await f.check()).items[0]).toMatchObject({ target: "entry" });
+      for (const table of ["calendar_entries", "plan_pauses"])
+        expect(f.db.prepare(`SELECT 1 FROM ${table} WHERE profile_id=?`).get(f.id)).toBeUndefined();
+    }
+  });
+
+  it("整周预览区分发布留空、正式占用和建议，不把未发布的意向算进已占用", async () => {
+    const f = await setup();
+    const { version, templateHash, date, calendar } = await f.schedule();
+    expect(calendar.knownFormal).toEqual([]);
+    expect(calendar.suggestions.length).toBeGreaterThan(0);
+    const formal = { date, kind: "formal", day: "A", start: "08:00", end: "10:00" };
+    const empty = { date: addDays(date, 1), kind: "empty" };
+    await f.request(f.path + "/calendar", { action: "publish", expectedVersion: version, date, templateHash,
+      entries: [formal, empty] });
+    await f.request(f.path + "/calendar", { action: "save", expectedVersion: version + 1, date, templateHash,
+      entries: [{ ...formal, date: addDays(date, 2), day: "B" }] });
+    const updated = await f.schedule();
+    expect(updated.calendar).toMatchObject({ entryRequired: false, policy: { start, days: updated.days },
+      knownFormal: [[date, "A"]], clearedDates: [empty.date], drafts: [{ day: "B" }] });
+    f.db.prepare("UPDATE calendar_entries SET template_hash='previous-template' WHERE profile_id=? AND local_day=?")
+      .run(f.id, empty.date);
+    expect((await f.schedule()).calendar.clearedDates).toEqual([empty.date]);
+  });
+
   it("空档超期后先重筛，核实原题后指向联办，普通触发仍不能单交", async () => {
     const f = await setup("empty");
     f.set(p => { p.screening.recheckPending = true; });

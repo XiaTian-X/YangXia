@@ -314,6 +314,16 @@ class DayRulesTest {
             assertTrue(guide.interrupted)
             assertEquals(listOf("glute-bridge","plank"),guide.rounds.first().map { it.exercise })
             assertEquals("superman",guide.rounds[1][2].exercise)
+            // 首次停播仍可核对剩余整组。退出时不能确定做到了哪一轮，重建总结不得重新引导。
+            val record = WorkoutSessionRecord(startEventId = "start", profileId = "p", profileCode = "test",
+                originalOwner = cache.owner, courseRecordId = "normal", courseSnapshotHash = "normal", course = c,
+                courseJson = json, plan = plan, settings = plan.effectiveSettings,
+                startedAtIso = "2026-12-03T03:00:00Z", gripText = mid.gripText)
+            val gripStop = mid.copy(gripStopped = true)
+            assertNotNull(gripRemainder(gripStop, day, rows))
+            val restored = StoredWorkout(record, gripStop.checkpoint(mid.playedEventIndices.size)).toCompletedSessionState()
+            assertNull(gripRemainder(restored, day, rows))
+            assertEquals(mid.finishedIndices(), restored.finishedIndices())
             assertEquals(0,player.computeSetsDone(json,dayJson.encodeToString(plan.timeline),mid.finishedIndices())[2])
             val rest = stopped(e.first { it.state == "rest" }.time)
             assertTrue(checkNotNull(gripRemainder(rest,day,rows)).startsNewRound)
@@ -345,5 +355,24 @@ class DayRulesTest {
         assertNull(paused.copy(playedEventIndices=listOf(0,1)).remainingGripText())
         assertNull(paused.copy(elapsedSec=31.0).remainingGripText())
         assertNull(paused.copy(stopReason="已停练").remainingGripText())
+    }
+
+    @Test fun consumedUnclosedStartBlocksReentryWhileUnconsumedTicketAllowsRetry() {
+        val start = Start("start-1", "course-1", "batch-1", "", false, 1, 2)
+        val parsedSpec = dayJson.decodeFromString(Readiness.serializer(), spec)
+        val openState = state.copy(starts = listOf(start))
+        val consumedView = DayView(cache, parsedSpec, openState, queued = 0, retryStartId = null)
+        assertTrue(consumedView.hasConsumedUnclosedStart)
+
+        val unconsumedTicketView = consumedView.copy(retryStartId = start.id)
+        assertFalse(unconsumedTicketView.hasConsumedUnclosedStart)
+
+        val earlyClosedView = consumedView.copy(state = openState.copy(closedStartIds = listOf(start.id)))
+        assertFalse(earlyClosedView.hasConsumedUnclosedStart)
+
+        val completedView = consumedView.copy(
+            state = openState.copy(closedStartIds = listOf(start.id), completedStartIds = listOf(start.id)),
+        )
+        assertFalse(completedView.hasConsumedUnclosedStart)
     }
 }

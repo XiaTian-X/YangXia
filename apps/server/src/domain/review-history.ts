@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, dateInZone, pauseGapEvidence, reviewDataName, reviewForm, weekDaySummary, type ProfileBundle, type SegmentEntry,
+  addDays, buildAssessContext, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
+  week1Decision, weekDaySummary, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
 import { calendarTotals } from "../db/calendar.ts";
 import { isStart } from "../db/day-data.ts";
@@ -47,6 +48,17 @@ export function repeatBlocked(bundle: ProfileBundle, i: number): string | null {
   return null;
 }
 
+/** 历史周的掌握结论按当时记录核对。截到原周的表单会把迟到感受当成本周依据，不能用于判定撤回。 */
+export function historicalRepeat(bundle: ProfileBundle, i: number, t: TemplatesSnapshot, now: Date, symptoms: boolean) {
+  const gap = historicalPauseGap(bundle, i);
+  const ctx = buildAssessContext(bundle, t, { now });
+  const decision = week1Decision(ctx, i);
+  const retainedAttempt = !!decision && pausedWithoutTraining(ctx, bundle.profile.segments[i]);
+  const afterMax = gap?.trained && !gap.restricted && !symptoms && !retainedAttempt && decision?.next === "afterMax";
+  const reason = repeatBlocked(bundle, i) ?? (afterMax ? "已用完培训次数，进入第 2 周并保留培训提示" : null);
+  return { gap, retainedAttempt, reason };
+}
+
 const labels: Record<string, string> = {
   weight: "体重", cardioMinutes: "有氧分钟", checkinDays: "打卡天数", trainings: "训练次数", minimumTrainings: "最低可行次数", symptoms: "不适", falls: "摔倒", nearFalls: "差点摔倒", dizzy: "头晕",
   weightDrop: "体重明显下降", sickDays: "生病天数", half: "半量", tired: "没力气", sickOrMeds: "生病或换药", steadyCheck: "稳态自查",
@@ -82,7 +94,9 @@ export function conflictStart(db: DatabaseSync, state: LoadedProfileState): stri
     .get(meta.id, conflict.sessionId);
   const day = event ? ("priorDate" in event && event.priorDate) || event.date :
     session ? dateInZone(new Date(String(session.started_at)), meta.timezone) : conflict.reviewStart;
-  return ss.find(s => s.start <= day && day <= addDays(s.start, 6))?.start;
+  // 暂停间隔的冲突应在原周核对后续安排。只定位表单，不更改练习归日或原周次数。
+  return ss.find((s, i) => s.start <= day && (day <= addDays(s.start, 6) ||
+    (bundle.pausedWeekStarts?.includes(s.start) && ss[i + 1] && day < ss[i + 1].start)))?.start;
 }
 
 export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, now: Date,
@@ -98,7 +112,14 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const form = reviewForm(weekBundle(bundle, i), t, { now, symptoms: opts.symptoms ?? saved?.record.symptoms });
   if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
   const historical = i !== ss.length - 1;
-  if (historical) { form.pauseGap=historicalPauseGap(bundle,i); form.next = []; form.training = null; form.cardio = []; }
+  let repeatIssue: string | null;
+  if (historical) {
+    const check = historicalRepeat(bundle, i, t, now, form.symptomsLocked || opts.symptoms === true);
+    form.pauseGap = check.gap;
+    if (check.retainedAttempt) form.retainedAttempt = true;
+    repeatIssue = check.reason;
+    form.next = []; form.training = null; form.cardio = [];
+  } else repeatIssue = repeatBlocked(bundle, i);
   const history = row ? db.prepare("SELECT * FROM review_versions WHERE review_id=? ORDER BY profile_version DESC").all(row.id).map(r => ({
     record: JSON.parse(String(r.review_json)) as Obj, md: String(r.review_md), changedAt: String(r.changed_at),
     replaced: r.replaced_week_json ? JSON.parse(String(r.replaced_week_json)) as SegmentEntry : null,
@@ -120,5 +141,5 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
   return { form, calendar:calendarTotals(db,meta.id,bundle,s.start), version: meta.version, saved, history, weeks, historical, focus, issues,
     evidence: { symptoms: evidence.symptoms, falls: evidence.falls, nearFalls: evidence.nearFalls, dizzy: evidence.dizzy, minimumTrainings: evidence.minimumTrainings },
-    repeatBlocked: repeatBlocked(bundle, i) };
+    repeatBlocked: repeatIssue };
 }

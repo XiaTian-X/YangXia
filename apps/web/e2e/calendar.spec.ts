@@ -1,6 +1,6 @@
 // 真服务端和一次性合成档案。档案时间由服务端测试时钟控制，不修改浏览器或系统日期。
 import { expect, test, type Page } from "@playwright/test";
-import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildReviewRecord, type ReviewForm } from "@yangxia/course-core";
+import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildReviewRecord, buildSession, type ReviewForm } from "@yangxia/course-core";
 import { api } from "./api.ts";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi } from "./wizard.ts";
@@ -12,6 +12,7 @@ const calendar = (page: Page) => page.getByRole("region", { name: "按日期安�
 const date = (page: Page, day: string) => calendar(page).getByRole("button", { name: new RegExp("^" + day + " ") });
 const time = (page: Page, label: string) => calendar(page).getByLabel(label, { exact: true });
 const formal = (page: Page) => calendar(page).getByRole("combobox", { name: "正式课", exact: true });
+const more = (page: Page) => calendar(page).getByText("更多操作 · 批量添加或留空").click();
 const refresh = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
 async function reserve(page: Page, name: string, start: string, end: string) {
   await time(page, name + "开始时间").fill(start);
@@ -49,12 +50,18 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
     srv.setNow(new Date("2026-11-07T10:00:00Z"));
     await expect(page.locator(".week-cell")).toHaveCount(9);
     await date(page, "2026-11-09").click();
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await button(page, "当天留空").click();
+    await expect(button(page, "发布下周安排")).toBeDisabled();
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await expect(button(page, "保存下周草稿")).toBeEnabled();
+    expect((await api<ScheduleResponse>(page, path + "/schedule")).calendar?.managed).toBe(false);
     await formal(page).selectOption("A");
     await reserve(page, "A 日", "15:00", "16:45");
-    await button(page, "发布下周安排").click();
-    await expect(button(page, "确认发布")).toBeDisabled();
+    await expect(button(page, "发布下周安排")).toBeDisabled();
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await expect(button(page, "确认发布")).toHaveCount(0);
     await expect(page.getByText(/11\/09 尚未放行/)).toBeVisible();
-    await button(page, "取消").click();
     await button(page, "保存下周草稿").click();
     await expect(button(page, "确认保存草稿")).toBeEnabled();
     srv.setNow(new Date("2026-11-08T01:00:00Z"));
@@ -71,6 +78,7 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
     await page.reload();
     await expect(page.locator(".week-cell")).toHaveCount(7);
     await expect(date(page, "2026-11-09")).toHaveAttribute("aria-pressed", "true");
+    await date(page, "2026-11-09").click();
     await expect(time(page, "A 日开始时间")).toHaveValue("15:00");
     expect((await api<ScheduleResponse>(page, path + "/schedule")).calendar!.published).toEqual([]);
   } finally { await srv.close(); }
@@ -83,6 +91,7 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     await page.reload();
     const read = () => api<ScheduleResponse>(page, path + "/schedule");
     await expect(page.locator(".week-cell")).toHaveCount(7);
+    await date(page, "2026-11-02").click();
     await formal(page).selectOption("A");
     await calendar(page).getByRole("checkbox", { name: "晚餐后散步", exact: true }).check();
     await calendar(page).getByRole("checkbox", { name: "午餐后散步", exact: true }).check();
@@ -130,10 +139,14 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     expect(restored.calendar!.paused).toBe(false);
     expect(restored.calendar!.published).toHaveLength(0);
     expect(restored.currentSegment).toEqual(original.currentSegment);
+    await more(page);
     await button(page, "本周留空").click();
     await button(page, "应用到草稿").click();
     await expect(calendar(page)).toContainText("留空 7 天");
     await button(page, "发布本周安排").click();
+    await expect(button(page, "确认发布")).toBeDisabled();
+    await expect(calendar(page)).toContainText("这些日期另有不同的草稿");
+    await calendar(page).getByRole("checkbox", { name: /放弃以上旧草稿/ }).check();
     await button(page, "确认发布").click();
     await expect(page.getByText(/已发布日期安排/)).toBeVisible();
     expect((await read()).activeCourses).toHaveLength(0);
@@ -146,21 +159,21 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
     const path = await setup(page, srv);
     await page.reload();
     const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    await more(page);
     await button(page, "按模板填入正式课").click();
-    await page.getByLabel("统一开始时间").fill("16:00");
-    await page.getByLabel("统一结束时间").fill("18:00");
+    await reserve(page, "统一", "16:00", "18:00");
     await button(page, "应用到草稿").click();
     const scheduled = await read();
     const count = scheduled.calendar!.suggestions.filter(s => s.kind === "formal").length;
     expect(count).toBeGreaterThan(0);
     await expect(calendar(page)).toContainText(`正式课 ${count} 节`);
+    await date(page, "2026-11-02").click();
     await expect(calendar(page).getByText("按当天状态、场地和版本核对")).toBeVisible();
     await button(page, "练后整理").click();
     await expect(calendar(page)).toContainText("先保存完成量和不适");
     await calendar(page).getByLabel("批量选择恢复项目").selectOption("lunch");
     await button(page, "补到适用日期（7 天）").click();
-    await page.getByLabel("统一开始时间").fill("12:20");
-    await page.getByLabel("统一结束时间").fill("12:40");
+    await reserve(page, "统一", "12:20", "12:40");
     await button(page, "应用到草稿").click();
     await expect(calendar(page)).toContainText("独立恢复 7 项");
     await expect(calendar(page)).toContainText(`正式课 ${count} 节`);
@@ -178,6 +191,7 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
     // 回执丢失后自动读取新版档案，等待这次服务端回读，页面不会自动重发。
     await expect(button(page, "发布本周安排")).toBeDisabled({ timeout: 15000 });
     await button(page, "重新读取并检查").click();
+    await date(page, "2026-11-02").click();
     await expect(calendar(page)).toContainText("已发布 · 12:20–12:40");
     await expect(button(page, "发布本周安排")).toBeDisabled();
     const published = (await read()).calendar!.published;
@@ -198,6 +212,7 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
         symptoms: { pain: false, dizzy: false, chest: false } },
     });
     await page.reload();
+    await date(page, "2026-11-02").click();
     await expect(calendar(page)).toContainText("午餐后散步已记录");
     await expect(calendar(page)).toContainText("这一天已锁定");
     await expect(formal(page)).toBeDisabled();
@@ -335,4 +350,295 @@ test("暂停后收紧条件，只列出超限动作，逐项减量后仍须恢�
     await expect(progress).toHaveCount(0);
     expect((await api(page,path+"/schedule")).calendar).toMatchObject({paused:true,resumeIssues:[]});
   } finally { await srv.close(); }
+});
+
+test("一次填写两种时段，整周核对后直接发布。正式课和独立恢复分开，手机也能改一天", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    const read = async () => (await api<ScheduleResponse>(page, path + "/schedule")).calendar!;
+    const { target, suggestions } = await read();
+    const count = suggestions.filter(e => e.kind === "formal").length;
+    expect(count).toBe(target);
+    expect(count).toBeLessThan(7);
+    await page.reload();
+    const plan = button(page, "按建议安排");
+    await expect(plan).toBeDisabled();
+    await expect(calendar(page)).toContainText(`正式训练最多 ${target} 次`);
+    await reserve(page, "正式课统一", "16:00", "16:01");
+    await expect(calendar(page)).toContainText("正式课时段太短");
+    await expect(plan).toBeDisabled();
+    await time(page, "正式课统一结束时间").fill("18:00");
+    await time(page, "其余日期的独立恢复活动").selectOption("lunch");
+    await expect(plan).toBeDisabled();
+    // 同一轮连续填入起止时刻，不能让第二次更新把尚未渲染的开始时间覆盖掉。
+    await calendar(page).locator('input[aria-label^="独立恢复统一"]').evaluateAll(fields => {
+      fields.forEach((field, i) => {
+        (field as HTMLInputElement).value = i === 0 ? "12:15" : "12:45";
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
+    await expect(time(page, "独立恢复统一开始时间")).toHaveValue("12:15");
+    await expect(plan).toBeEnabled();
+    const shots = process.env.YANGXIA_E2E_SHOTS;
+    for (const width of [1280, 820, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      const layout = await calendar(page).locator(".week-layout").evaluate(node =>
+        [...node.children].map(e => e.getBoundingClientRect().top));
+      if (width === 1280) expect(layout[0]).toEqual(layout[1]);
+      if (width <= 390) expect(layout[1]).toBeGreaterThan(layout[0]);
+      if (shots) await calendar(page).screenshot({ path: `${shots}/schedule-${width}.png` });
+    }
+    await plan.click();
+    await expect(calendar(page)).toContainText(`正式课 ${count} 节`);
+    await expect(calendar(page)).toContainText(`独立恢复 ${7 - count} 项`);
+    await expect(calendar(page)).toContainText("留空 0 天");
+    await expect(date(page, "2026-11-02")).toContainText("16:00–18:00");
+    await expect(date(page, "2026-11-08")).toContainText("12:15–12:45");
+    await date(page, "2026-11-02").click();
+    await time(page, "A 日开始时间").fill("15:45");
+    expect(await read()).toMatchObject({ drafts: [], published: [] });
+    await button(page, "发布本周安排").click();
+    await expect(page.getByRole("region", { name: "核对调整" })).toContainText("15:45–18:00");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await button(page, "确认发布").click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    const published = (await read()).published;
+    expect(new Set(published.map(e => e.date)).size).toBe(7);
+    expect(published.filter(e => e.kind === "formal").map(e => e.day)).toEqual(suggestions.map(e => e.day));
+    expect(published[0].start).toBe("15:45");
+    expect(published.filter(e => e.kind === "recovery")).toHaveLength(7 - count);
+    for (const entry of published.filter(e => e.kind === "recovery"))
+      expect(entry).toMatchObject({ relaxId: "lunch", start: "12:15", end: "12:45" });
+  } finally { await srv.close(); }
+});
+
+test("周中保留已发布留空和手选训练日，先提示重复与间隔，不自动补额", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    srv.setNow(new Date("2026-11-04T03:00:00Z"));
+    await page.reload();
+    await expect(page.locator(".week-cell")).toHaveCount(5);
+    const read = async () => (await api<ScheduleResponse>(page, path + "/schedule")).calendar!;
+    const { suggestions } = await read();
+    const first = suggestions[0];
+    expect(first.date).toBe("2026-11-05");
+    await date(page, "2026-11-08").click();
+    await button(page, "当天留空").click();
+    await button(page, "按日发布").click();
+    await button(page, "确认发布").click();
+    await expect(date(page, "2026-11-08")).toContainText("已发留空");
+    await date(page, "2026-11-04").click();
+    await formal(page).selectOption(first.day!);
+    await reserve(page, first.day + " 日", "14:10", "16:45");
+    await expect(date(page, first.date)).toContainText(/已安排或已练过|需要间隔/);
+    await date(page, first.date).click();
+    await formal(page).selectOption(first.day!);
+    await reserve(page, first.day + " 日", "15:00", "17:00");
+    await expect(calendar(page).getByRole("alert")).toContainText(/已安排或已练过|需要间隔/);
+    await expect(button(page, "发布本周安排")).toBeDisabled();
+    await button(page, "放弃当天修改").click();
+    if (await time(page, "正式课统一开始时间").isVisible()) await reserve(page, "正式课统一", "16:00", "18:00");
+    await time(page, "其余日期的独立恢复活动").selectOption("lunch");
+    await reserve(page, "独立恢复统一", "12:15", "12:45");
+    await button(page, "按建议安排").click();
+    await expect(date(page, first.date)).toContainText("午餐后散步");
+    await expect(date(page, "2026-11-04")).toContainText("14:10–16:45");
+    await expect(date(page, "2026-11-08")).toContainText("已发留空");
+    await button(page, "发布本周安排").click();
+    await button(page, "确认发布").click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    const saved = await read();
+    expect(saved.clearedDates).toContain("2026-11-08");
+    expect(saved.published.filter(e => e.day === first.day)).toHaveLength(1);
+    expect(saved.published.filter(e => e.date === "2026-11-08")).toHaveLength(0);
+  } finally { await srv.close(); }
+});
+
+for (const correct of [false, true]) test(correct ? "末次培训恢复后原周更正为零练，可以核对并撤回未练的推周"
+  : "末次培训后另有练习，复盘只填原周，恢复须明确选择并保留培训提示", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const path = await setup(page, srv);
+    const at = async (day: string) => {
+      srv.setNow(new Date(day + "T05:00:00Z"));
+      await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });
+    };
+    const review = async (startDate: string, repeat = false) => {
+      const {form} = await api<{form: ReviewForm}>(page, path + "/reviews/form", { symptoms: false });
+      const habits = Object.fromEntries(form.sections.flatMap(s => s.fields).filter(f => f.key.startsWith("habits.")).map(f => [f.key, 1]));
+      const reviewJson = buildReviewRecord(form, { ...habits, trainings: 1, symptoms: false });
+      await api(page, path + "/reviews", { startDate, week: 1, reviewJson, reviewMd: DECLARATION, next: repeat ? "repeat" : undefined });
+    };
+    await at("2026-11-08");
+    await review("2026-11-02", true);
+    await at("2026-11-15");
+    await review("2026-11-09", true);
+    const pause = async (date: string) => {
+      const current = await api<ScheduleResponse>(page, path + "/schedule");
+      await api(page, path + "/calendar", { action: "pause", date, confirmReplace: true,
+        expectedVersion: current.version, templateHash: current.templateHash });
+    };
+    if (correct) {
+      await at("2026-11-21");
+      await pause("2026-11-21");
+      await at("2026-11-22");
+      await review("2026-11-16");
+      await at("2026-11-24");
+      const current = await api<ScheduleResponse>(page, path + "/schedule");
+      await api(page, path + "/calendar", { action: "resume", date: "2026-11-24", next: "advance",
+        expectedVersion: current.version, templateHash: current.templateHash });
+      await page.reload();
+      await button(page, "评估复盘").click();
+      await page.getByLabel("核对哪一周").selectOption("2026-11-16");
+      await page.getByLabel("这一周练了几次").fill("0");
+      await button(page, "预览更正").click();
+      await button(page, "确认更正并保存").click();
+      await expect(page.getByText(/已保存原周零练记录/)).toBeVisible();
+      const repeat = page.getByRole("checkbox", {name:/后续尚未开练/});
+      await expect(repeat).not.toBeChecked();
+      await repeat.check();
+      await button(page, "预览更正").click();
+      await button(page, "确认更正并保存").click();
+      await expect(page.getByText(/已保存更正并撤回未练的安排/)).toBeVisible();
+      const state = await api(page, path);
+      expect(state.profile.segments.at(-1)).toMatchObject({ week: 1, start: "2026-11-24" });
+      expect(state.hasConflict).toBe(false);
+      return;
+    }
+    await at("2026-11-23");
+    const row = await api(page, path + "/courses/publish", { day: "A", week: 1 });
+    const profileId = path.split("/").at(-1);
+    const symptoms = { pain: false, dizzy: false, chest: false };
+    await api(page, "/api/mobile/day-events", { profileId, event: {
+      schema: DAY_FORMAT, id: "training-gap", date: "2026-11-23", decision: "照常", symptoms, courseRecordId: row.id,
+      batchId: row.batchId, variant: "", half: false, part: 1, parts: row.parts.length,
+    } });
+    const session = buildSession(row.envelope.course, { startedAt: new Date("2026-11-23T02:00:00Z"),
+      endedAt: new Date("2026-11-23T02:30:00Z"), feeling: "正好", symptoms, setsDone: { 0: 1 } });
+    await api(page, "/api/mobile/sessions", { profileId, session, courseRecordId: row.id, startEventId: "training-gap",
+      courseSnapshotHash: row.snapshotHash, idempotencyKey: "training-gap" });
+    await at("2026-11-24");
+    await pause("2026-11-24");
+    await review("2026-11-16");
+    await page.reload();
+    await button(page, "评估复盘").click();
+    await page.getByLabel("核对哪一周").selectOption("2026-11-16");
+    await expect(page.getByText(/核对之后的练习。确认后进入第 2 周/)).toBeVisible();
+    await expect(page.getByLabel("这一周练了几次")).toHaveValue("1");
+    await button(page, "到排课中心核对恢复条件").click();
+    await button(page, "恢复计划").click();
+    await expect(button(page, "确认恢复")).toBeDisabled();
+    await page.getByRole("radio", { name: /核对间隔练习后进第 2 周，保留培训提示/ }).check();
+    await button(page, "确认恢复").click();
+    await expect(page.getByText(/已恢复计划/)).toBeVisible();
+    expect((await api(page, path)).profile.segments.at(-1)).toMatchObject({ week: 2, start: "2026-11-24" });
+  } finally { await srv.close(); }
+});
+
+for (const managed of [false, true]) test(`病后整周核对逐日定位受拒的半量选项，不代选或误改其他日期（已启用周历 ${managed}）`, async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    const { profileId } = await read();
+    await api(page, "/api/mobile/day-events", { profileId, event: {
+      schema: DAY_FORMAT, id: "ill", date: "2026-11-02", decision: "生病停练", recovery: "adult",
+      symptoms: { pain: false, dizzy: false, chest: false },
+    } });
+    if (managed) {
+      const { date, version, templateHash } = await read();
+      await api(page, path + "/calendar", { action: "publish", date, templateHash, expectedVersion: version, entries: [{ date, kind: "empty" }] });
+    }
+    srv.setNow(new Date("2026-11-05T03:00:00Z"));
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.reload();
+    expect((await read()).calendar?.managed).toBe(managed);
+    if (managed) {
+      await expect(page.getByText(/整周预览 → 点要调整的日期/)).toBeVisible();
+      await button(page, "查看半量课选项").click();
+      await expect(calendar(page).getByRole("group", { name: "本周预览" })).toBeFocused();
+    }
+    await reserve(page, "正式课统一", "15:00", "18:00");
+    await button(page, "按建议安排").click();
+    await date(page, "2026-11-07").click();
+    await time(page, "D 日开始时间").fill("15:10");
+    await button(page, "返回整周预览").click();
+    for (const [d, day, start] of [["2026-11-05", "C", "15:00"], ["2026-11-07", "D", "15:10"]]) {
+      await button(page, "发布本周安排").click();
+      const confirmation = calendar(page).getByRole("region", { name: "核对调整" });
+      await expect(confirmation).toContainText(d + " 的发布条件未通过");
+      await expect(confirmation).toContainText("病后首次练习");
+      await expect(button(page, "确认发布")).toBeDisabled();
+      await confirmation.getByRole("button", { name: /查看半量课选项/ }).click();
+      await expect(date(page, d)).toHaveAttribute("aria-pressed", "true");
+      const half = calendar(page).getByRole("checkbox", { name: /半量安排/ });
+      await expect(half).toBeFocused();
+      await expect(half).toBeInViewport({ ratio: 1 });
+      await expect(half).not.toBeChecked();
+      await expect(formal(page)).toHaveValue(day);
+      await expect(time(page, day + " 日开始时间")).toHaveValue(start);
+      if (!managed) await expect(page.locator(".publish-card #option-half")).not.toBeChecked();
+      await half.check();
+      await expect(date(page, d)).toContainText("半量");
+    }
+    expect((await read()).calendar?.published).toHaveLength(0);
+    await button(page, "发布本周安排").click();
+    await button(page, "确认发布").click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    expect((await read()).calendar?.published).toMatchObject([
+      { date: "2026-11-05", day: "C", start: "15:00", half: true },
+      { date: "2026-11-07", day: "D", start: "15:10", half: true },
+    ]);
+  } finally { await srv.close(); }
+});
+
+test("未放行日期可撤回旧模板的已发布活动，不能连带发布新的空白日", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    const original = "2026-11-09";
+    srv.setNow(new Date("2026-11-07T10:00:00Z"));
+    srv.staleActivity(path.split("/").at(-1)!, original);
+    await page.reload();
+    await date(page, original).click();
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await expect(calendar(page)).toContainText("可留空撤回旧安排");
+    await button(page, "当天留空").click();
+    await expect(button(page, "发布下周安排")).toBeEnabled();
+    await date(page, "2026-11-10").click();
+    await button(page, "当天留空").click();
+    await expect(button(page, "发布下周安排")).toBeDisabled();
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await date(page, original).click();
+    await button(page, "按日发布").click();
+    await expect(calendar(page).getByRole("region", { name: "核对调整" })).toContainText("撤回原安排及同批版本");
+    await button(page, "确认发布").click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    const { calendar: saved } = await api<ScheduleResponse>(page, path + "/schedule");
+    expect(saved?.clearedDates).toEqual([original]);
+    expect(saved?.withdrawableDates).toEqual([]);
+    await date(page, original).click();
+    await expect(button(page, "按日发布")).toBeDisabled();
+  } finally { await srv.close(); }
+});
+
+test("改日期入口先核对原账号与档案，既不自动选档也不在地址里传身份",async({page})=>{
+  const srv = await startLiveTestServer();
+  try {
+    srv.setNow(new Date("2026-11-02T06:00:00Z"));
+    await setup(page,srv);
+    await page.goto(srv.baseUrl+"/#/reschedule");
+    await expect(page.getByRole("heading",{name:"先核对网页账号"})).toBeVisible();
+    await expect(calendar(page)).toHaveCount(0);
+    await button(page,"用此账号继续").click();
+    await expect(page.getByRole("heading",{name:"选择要核对的原档案"})).toBeVisible();
+    await page.getByRole("button",{name:/周历甲/}).click();
+    await expect(calendar(page)).toBeVisible();
+    expect(new URL(page.url()).hash).toBe("");
+    expect(new URL(page.url()).search).toBe("");
+  }finally{await srv.close()}
 });

@@ -5,6 +5,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import com.yangxia.app.storage.WorkoutCheckpointStore
+import com.yangxia.app.storage.WorkoutSessionRecord
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -91,7 +96,7 @@ class SummaryFlowDeviceTest {
         val bus = WorkoutPlaybackBus
         assumeTrue(bus.state.value.status == WorkoutPhaseStatus.IDLE)
         val state = WorkoutSessionState(
-            profileId = "fixture", originalOwner = "fixture-owner", courseRecordId = "record", startEventId = "start",
+            profileId = "fixture", originalOwner = "fixture-owner", originalTimezone = "Asia/Shanghai", courseRecordId = "record", startEventId = "start",
             status = WorkoutPhaseStatus.COMPLETED, course = split,
             plan = PlayerPlanResultDto(split, PlaybackSettingsDto(), timeline = TimelineDto()),
         )
@@ -163,7 +168,55 @@ class SummaryFlowDeviceTest {
             }
         } finally {
             scenario.onActivity { bus.resetToIdle() }
+            runBlocking {
+                repo.persistWorkoutSymptoms()
+                repo.clearFixture()
+            }
         }
+    }
+
+    @Test fun missingLegacyTimezoneDefersOnlyThatOwnerUntilRefresh() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(app.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(app)
+        assumeTrue(repo.isEmptyFixture())
+        try {
+            val state = WorkoutSessionState(profileId = "test", originalOwner = "original", courseRecordId = "record",
+                startEventId = "start", status = WorkoutPhaseStatus.COMPLETED)
+            val report = repo.symptomInbox.prepare(state, "头晕").copy(
+                reportedAt = java.time.Instant.parse("2026-11-02T15:59:59Z").toEpochMilli(), elapsed = 0)
+            repo.symptomInbox.capture(report)
+            val days = repo.db.dayDao()
+            days.store(dayFixture("test", "a18", "someone-else").cache)
+            assertEquals(setOf("test" to "original"), repo.persistWorkoutSymptoms())
+            repo.restoreCredentials()
+            assertTrue(days.list("someone-else").isEmpty() && days.list("original").isEmpty())
+            days.store(dayFixture("test", "a18", "original").cache)
+            assertTrue(repo.persistWorkoutSymptoms().isEmpty())
+            val saved = days.list("original").single()
+            assertEquals(report.id, saved.id)
+            assertEquals("2026-11-02", org.json.JSONObject(saved.event).getString("date"))
+        } finally {
+            repo.clearFixture()
+            repo.quickJsProvider.close()
+        }
+    }
+
+    @Test fun previousDaySummaryNeverOffersToContinueYesterday() {
+        val early = androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split, listOf(1), false, trainingDate = "2026-11-02", endedEarly = early.value,
+                    onSubmit = { _, _, _, _ -> }, onDiscard = {}, onSubmitAndContinue = { _, _, _, _ -> error("不能续练") })
+            }
+        }
+        rule.onNodeWithTag("summary-early").assertTextContains("回到今天页", substring = true)
+        rule.onNodeWithTag("summary-continue").assertDoesNotExist()
+        rule.runOnIdle { early.value = false }
+        rule.onNodeWithTag("summary-previous").assertTextContains("回到今天页", substring = true)
+        rule.onNodeWithTag("summary-continue").assertDoesNotExist()
+        rule.onNodeWithTag("summary-later").assertDoesNotExist()
+        rule.onNodeWithTag("summary-save").assertExists()
     }
 
     @Test fun submittingLocksAnswersButStillWaitsForLateSymptoms() = runBlocking {
@@ -194,6 +247,68 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithText("知道了，返回").performClick()
         withTimeout(5_000) { pending.join() }
         assertTrue(draft.submitting)
+    }
+
+    @Test fun standTightensBeforeAutomaticPlaybackAndRechecksOnReturn() = manualSupervision(stand = true)
+    @Test fun balanceTightensBeforeSavingAndRechecksOnReturn() = manualSupervision(stand = false)
+
+    private fun manualSupervision(stand: Boolean) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(app.packageName != "com.yangxia.app")
+        val store = WorkoutCheckpointStore(app)
+        val bus = WorkoutPlaybackBus
+        check(store.load() == null && bus.state.value.status == WorkoutPhaseStatus.IDLE)
+        val course = CourseDto(id = "chair", age = "a65", coaching = CoachingDto(
+            seniorGuide = SeniorGuideDto(true, listOf("样例平衡提示")),
+            manualStand = ManualStandDto("a65-01-sit-to-stand", "坐站起", 2, 8, 60, 2, CuesDto(how = "样例"), listOf("样例")),
+        ))
+        val settings = PlaybackSettingsDto()
+        val plan = PlayerPlanResultDto(course, settings, timeline = TimelineDto(totalDuration = 1.0))
+        val st = WorkoutSessionState(status = if (stand) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.COMPLETED,
+            profileId = "fixture", originalOwner = "test", startEventId = "manual", courseRecordId = "chair", courseSnapshotHash = "hash",
+            course = course, plan = plan, standPending = stand, standRecheck = 1L, supervision = "solo",
+            seniorPolicy = SeniorPolicy(false, true), endedAtIso = if (stand) null else "2026-11-02T00:00:01Z")
+        val record = WorkoutSessionRecord(startEventId = st.startEventId, profileId = st.profileId, profileCode = "样例",
+            originalOwner = "test", courseRecordId = st.courseRecordId, courseSnapshotHash = "hash", course = course,
+            courseJson = com.yangxia.app.day.dayJson.encodeToString(CourseDto.serializer(), course), plan = plan,
+            settings = settings, startedAtIso = "2026-11-02T00:00:00Z", initialSupervision = "solo")
+        val visit = androidx.compose.runtime.mutableIntStateOf(0)
+        val content = if (stand) "改用逐组确认" else "样例平衡提示"
+        try {
+            store.saveSession(record, st.checkpoint(0))
+            bus.update { st }
+            rule.setContent {
+                val live = bus.state.collectAsState().value
+                key(visit.intValue) {
+                    YangXiaTheme {
+                        if (stand) StandScreen(live) {}
+                        else SummaryScreen("样例", course, listOf(), false, draft = remember { SummaryDraft(live) },
+                            balancePolicy = live.seniorPolicy, onSubmit = { _, _, _, _ -> }, onDiscard = {})
+                    }
+                }
+            }
+            rule.onNodeWithTag("senior-solo").assertExists()
+            rule.onNodeWithTag("senior-accompanied").performScrollTo().performClick()
+            rule.onNodeWithText(content).assertDoesNotExist()
+            assertEquals("solo", store.load()?.progress?.supervision)
+            rule.onNodeWithTag("senior-confirm").performScrollTo().performClick()
+            rule.onNodeWithText(content).assertExists()
+            if (stand) {
+                rule.onNodeWithText(content).performScrollTo().performClick()
+                rule.onNodeWithText("已坐稳，确认一组").performScrollTo().performClick()
+                assertEquals(1, store.load()?.progress?.standSets)
+            }
+            assertEquals("family", store.load()?.progress?.supervision)
+            rule.runOnIdle { visit.intValue++ }
+            rule.onNodeWithTag("senior-solo").assertDoesNotExist()
+            rule.onNodeWithTag("senior-other").assertDoesNotExist()
+            rule.onNodeWithText(content).assertDoesNotExist()
+            rule.onNodeWithTag("senior-accompanied").performScrollTo().performClick()
+            rule.onNodeWithText(if (stand) "已确认 1 / 2 组" else content).assertExists()
+        } finally {
+            rule.runOnIdle { bus.resetToIdle() }
+            store.clear()
+        }
     }
 
     @Test fun confirmingBreathingOnShortScreenStartsAtTheTopOfTheStandInstructions() {

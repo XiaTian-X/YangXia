@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { addDays, ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildAssessContext, buildSession, trainingWeekOf } from "@yangxia/course-core";
+import { addDays, ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildAssessContext, buildSession, trainingWeekOf, week1Decision } from "@yangxia/course-core";
 import { createTestServer, extractSessionCookie, makeA18HomeProfile, makeA06Profile, passTrainingWeek, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
 
@@ -108,6 +108,74 @@ describe("暂停与恢复按档案当地的实际周核对", () => {
     expect((await f.detail()).segments.at(-1)).toMatchObject({start:day(22),week:1});
   });
 
+  it.each([
+    { attempt: 2, late: true, pain: false, choice: "repeat" },
+    { attempt: 3, late: false, pain: false, choice: "advance" },
+    { attempt: 3, late: true, pain: false, choice: "advance" },
+    { attempt: 3, late: true, pain: true, choice: "repeat" },
+  ] as const)("培训末次和前一次跨周，原周复盘与间隔记录分别核对 %j", async ({ attempt, late, pain, choice }) => {
+    const f = await fixture();
+    const offset = (attempt - 1) * 7;
+    for (let week = 0; week < offset; week += 7) {
+      await f.at(week + 6);
+      await f.review(week, 1, "repeat");
+    }
+    if (late) {
+      await f.at(offset + 7);
+      const date = day(offset + 7);
+      const item = await f.request(f.path + "/courses/publish", { day: "A", week: 1 }, 201);
+      const symptoms = { pain: false, dizzy: false, chest: false };
+      await f.request("/api/mobile/day-events", { profileId: f.id, event: {
+        schema: DAY_FORMAT, id: "gap-training", date, decision: "照常", symptoms, courseRecordId: item.id,
+        batchId: item.batchId, variant: "", half: false, part: 1, parts: item.parts.length,
+      } }, 201);
+      const session = buildSession(item.envelope.course, {
+        startedAt: new Date(date + "T02:00:00Z"), endedAt: new Date(date + "T02:30:00Z"),
+        feeling: "正好", symptoms: { ...symptoms, pain }, setsDone: { 0: 1 },
+      });
+      await f.request("/api/mobile/sessions", { profileId: f.id, courseRecordId: item.id, startEventId: "gap-training",
+        courseSnapshotHash: item.snapshotHash, session, idempotencyKey: "gap-training" }, 201);
+    }
+    await f.at(offset + 8);
+    await f.change("pause");
+    await f.change("resume", "advance", 409); // 原周复盘未交，不能凭间隔练习恢复
+    await f.review(offset, 1);
+    const { form } = await f.request(f.path + "/reviews/form", {});
+    expect(form).toMatchObject({ pauseGap: { trained: late, restricted: pain }, minTrainings: 0, training: { attempt } });
+    expect(form.next.filter((o: {allowed:boolean}) => o.allowed)).toMatchObject([{ value: choice }]);
+    const { calendar } = await f.schedule();
+    expect(calendar.resumeIssues).toEqual([]);
+    expect(calendar.resumeChoices).toMatchObject([{ value: choice }]);
+    if (late && choice === "advance") expect(calendar.resumeChoices[0].label).toMatch(/核对.*保留培训/);
+    await f.change("resume", undefined, 422);
+    await f.change("resume", choice === "repeat" ? "advance" : "repeat", 422);
+    await f.change("resume", choice);
+    expect((await f.detail()).segments.at(-1)).toMatchObject({ start: day(offset + 8), week: choice === "advance" ? 2 : 1 });
+    expect(f.context().reviewData[day(offset) + "-第1周.json"]).toMatchObject({ trainings: 1, symptoms: false });
+    if (choice === "advance") {
+      expect(trainingWeekOf(f.context(), attempt)).toMatchObject({ afterMax: true, attempt });
+      expect((await f.schedule()).calendar.paused).toBe(false);
+      if (late) {
+        const original = await f.request(f.path + "/reviews/form", { startDate: day(offset) });
+        expect(original.repeatBlocked).toContain("保留培训");
+        const correction = { startDate: day(offset), week: 1, reviewMd: DECLARATION, reviewJson: original.saved.record,
+          repeatInstead: true, preview: true };
+        await f.request(f.path + "/reviews", { ...correction, expectedVersion: original.version }, 422);
+        // 恢复后才补报间隔中的不适，立即撤销上述例外。可预览撤回未练的推周，不改原周回答。
+        await f.request("/api/mobile/day-events", { profileId: f.id, offline: true, event: {
+          schema: DAY_FORMAT, id: "gap-pain", date: day(offset + 7), decision: "今天不练",
+          symptoms: { pain: true, dizzy: false, chest: false },
+        } }, 201);
+        expect((await f.schedule()).hasConflict).toBe(true);
+        const updated = await f.request(f.path + "/reviews/form", { focusConflict: true });
+        expect(updated.form.start).toBe(day(offset));
+        expect(updated.repeatBlocked).toBeNull();
+        await f.request(f.path + "/reviews", { ...correction, expectedVersion: updated.version });
+        expect(updated.saved.record.symptoms).toBe(false);
+      }
+    }
+  });
+
   it("完成训练和掌握评估后，跨周恢复仍需明确选择", async () => {
     const f = await fixture();
     await f.at(5);
@@ -122,6 +190,84 @@ describe("暂停与恢复按档案当地的实际周核对", () => {
     await f.change("resume", "advance");
     expect((await f.detail()).segments.at(-1)).toMatchObject({start:day(10),week:2});
   });
+
+  it.each(["零练", "间隔练习", "后续已练", "后续已复盘", "原周掌握后补传"] as const)(
+    "第三遍暂停恢复后按完整历史更正，保留间隔记录和当时结论 · %s", async scenario => {
+      const f = await fixture();
+      for (const start of [0, 7]) {
+        await f.at(start + 6);
+        await f.review(start, 1, "repeat");
+      }
+      await f.at(14);
+      const course = await f.request(f.path + "/courses/publish", { day: "A", week: 1 }, 201);
+      const savePractice = async (offset: number, difficult = false) => {
+        const session = buildSession(course.envelope.course, {
+          startedAt: new Date(day(offset) + "T02:00Z"), endedAt: new Date(day(offset) + "T02:30Z"),
+          symptoms: { pain: false, dizzy: false, chest: false }, feeling: "正好", setsDone: { 0: 1 },
+          ...(difficult ? { perItem: { 0: { feel: "做不到下限或后面几下变形" as const } } } : {}),
+        });
+        await f.request("/api/mobile/sessions", { profileId: f.id, courseRecordId: course.id,
+          courseSnapshotHash: course.snapshotHash, session, idempotencyKey: "late-" + offset }, 201);
+      };
+      await f.at(19);
+      await f.change("pause");
+      const mastered = scenario === "原周掌握后补传";
+      await f.at(20);
+      if (mastered) await f.train(14);
+      await f.review(14, 1);
+      await f.at(22);
+      if (scenario === "间隔练习") await savePractice(21);
+      await f.change("resume", "advance");
+      const startDate = day(14);
+      const workspace = (extra = {}) => f.request(f.path + "/reviews/form", { startDate, ...extra });
+      async function revise(trainings: number, repeatInstead: boolean, blocked = false) {
+        const current = await workspace();
+        const body = { expectedVersion: current.version, startDate, week: 1, reviewMd: DECLARATION,
+          reviewJson: { ...current.saved.record, trainings }, repeatInstead };
+        const { preview } = await f.request(f.path + "/reviews", { ...body, preview: true }, blocked ? 422 : 200);
+        if (blocked) return;
+        expect(preview.requiresConfirmation).toBe(true);
+        await f.request(f.path + "/reviews", { ...body, confirmation: preview.confirmation }, 201);
+      }
+      if (mastered) {
+        await savePractice(21);
+        await savePractice(18, true);
+        expect(week1Decision(f.context(), 2)).toMatchObject({ next: "week2", mastery: "掌握" });
+        const old = await workspace();
+        expect(old.form.retainedAttempt).toBeFalsy();
+        expect(old.form.pauseGap.trained).toBe(true);
+        expect(old.repeatBlocked).toBeNull();
+        await revise(1, true);
+      } else {
+        if (scenario === "后续已练") await savePractice(22);
+        if (scenario === "后续已复盘") {
+          await f.at(28);
+          await f.request(f.path + "/reviews", { startDate: day(22), week: 2, reviewMd: DECLARATION,
+            reviewJson: { trainings: 1, symptoms: false, moves: [] } }, 201);
+        }
+        if (scenario === "间隔练习") {
+          expect((await workspace()).repeatBlocked).toContain("保留培训");
+          expect((await workspace({ symptoms: true })).repeatBlocked).toBeNull();
+        }
+        await revise(0, false);
+        expect((await f.schedule()).hasConflict).toBe(true);
+        const old = await workspace();
+        expect(old.form.retainedAttempt).toBe(true);
+        if (scenario === "后续已练" || scenario === "后续已复盘") {
+          expect(old.repeatBlocked).toContain(scenario === "后续已练" ? "后续已有开练" : "后续已有复盘");
+          await revise(0, true, true);
+          return;
+        }
+        expect(old.repeatBlocked).toBeNull();
+        await revise(1, true, true); // 不能在撤回时改回非零，沿用已失效的零练条件
+        await revise(0, true);
+        expect(trainingWeekOf(f.context(), 3)).toMatchObject({ training: true, attempt: 3 });
+      }
+      expect((await f.detail()).segments.at(-1)).toMatchObject({ start: day(22), week: 1 });
+      expect((await f.schedule()).hasConflict).toBe(false);
+      expect(f.context().sessions).toHaveLength(mastered ? 2 : scenario === "间隔练习" ? 1 : 0);
+    },
+  );
 
   it.each([4,9])("第 %i 天暂停，恢复时不将暂停期间已存评估判成事后补录", async offset => {
     const f = await fixture();

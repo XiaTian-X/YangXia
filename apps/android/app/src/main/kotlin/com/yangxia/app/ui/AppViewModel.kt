@@ -20,6 +20,7 @@ import com.yangxia.app.data.SaveResult
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.ConsentMode
+import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.ui.screens.SummaryDraft
 import com.yangxia.app.deeplink.DeepLinkParseResult
 import com.yangxia.app.deeplink.DeepLinkResolution
@@ -38,6 +39,7 @@ import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.storage.PendingSessionEntity
+import com.yangxia.app.storage.WorkoutProgressCheckpoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -163,10 +165,10 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     internal fun discardSummary(draft: SummaryDraft) {
         if (draft !== summaryFor(workoutState.value) || draft.submitting || draft.symptoms.isNotEmpty() || _busy.value) return
-        WorkoutPlaybackBus.resetToIdle()
+        WorkoutPlaybackBus.clearSession(getApplication(), workoutState.value.startEventId.takeIf { it.isNotBlank() })
         backToToday()
     }
-    private var gripStopId: String? = null
+    private var offerGripOnce: String? = null
     private val _gripPrompt = MutableStateFlow<GripPrompt?>(null)
     val gripPrompt = _gripPrompt.asStateFlow()
 
@@ -260,6 +262,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             if (id.isBlank() || token == null) flowOf(DayScreen()) else repo.dayScreen(id)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, DayScreen())
 
+    internal val dayWrites = DayWrites()
     private val dayWrite = Mutex()
 
     private fun record(v: DayView, saved: () -> Unit = {}, make: suspend () -> DayEvent) {
@@ -271,6 +274,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 saved()
                 if (activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
             } catch (e: Exception) {
+                if (e is com.yangxia.app.data.SportSafetySaved) dayWrites.sportStops.remove(v.identity,e.report)
                 if (activePid == v.profileId) _error.value = readable(e) ?: "没有记好，请核对后重试"
                 return@launch
             } finally {
@@ -292,13 +296,19 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         if (!symptom.any) return
         _gripPrompt.value = null
         if (label !in draft.symptoms) draft.symptoms.add(label)
-        // 同一进程重开总结时仍须保留勾选。离开本次练习时随总线清空。
-        WorkoutPlaybackBus.update { it.copy(reportedSymptoms = it.reportedSymptoms + label) }
+        // 先同步保留原身份和报告时刻。即使总结已经上传，也不能随总结删除这个独立信号。
+        val stop = repo.symptomInbox.prepare(state, label)
+        val captured = runCatching { repo.symptomInbox.capture(stop) }
+        // 同一进程与断点重开总结时仍须保留勾选。离开本次练习时随总线与断点一并清空。
+        WorkoutPlaybackBus.recordReportedSymptom(getApplication(), state.startEventId, label)
         val result = draft.supplement()
         viewModelScope.launch {
             // 锁定后没有今天页，仍按开练时的身份单独落盘。提交中的补报只等本机写入。
             try {
-                withContext(NonCancellable) { repo.recordWorkoutSymptom(state, symptom) }
+                withContext(NonCancellable) {
+                    if (captured.isFailure) repo.symptomInbox.capture(stop)
+                    repo.persistWorkoutSymptoms()
+                }
                 result?.complete(true)
             } catch (e: Exception) {
                 result?.complete(false)
@@ -317,15 +327,10 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     fun saveDay(v: DayView, event: DayEvent) = record(v) { event }
 
-    fun answerDay(v: DayView, yes: Set<String>, fall: String?, day: String) = record(v) {
-        val result = repo.dayRules.decide(v.cache.spec, yes, day)
-        val decision = if (fall != null) "今天不练" else result.decision
-        val stop = decision == "今天不练" || decision == "生病停练"
-        if (stop) RelaxTimerService.stop(getApplication())
-        DayEvent(v.date, result.symptoms, decision = decision, fall = fall, recovery = result.recovery, medical = true.takeIf { result.medical },
-            pending = true.takeIf { stop },
-            allowedRelax = result.relax.takeIf { decision != "照常" },
-            allowedVariants = result.variants.takeIf { decision == "精简版" || decision == "最低可行" })
+    fun answerDay(v: DayView, choice: DaySelection, saved: () -> Unit) = record(v, saved) {
+        repo.dayRules.answerEvent(v, choice.yes, choice.fall, choice.day, choice.id).also {
+            if (it.pending == true) RelaxTimerService.stop(getApplication())
+        }
     }
 
     /** 试听专用纯离线音频引擎（复用单实例、不绑定 TTS，onCleared 统一释放，避免反复点击泄漏线程/服务）。 */
@@ -461,6 +466,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     private fun clearPrivateViews(keepConsentPage: Boolean = false) {
         invalidateVisit(keepConsentPage)
+        if (_creds.value == null) dayWrites.clear()
         if (!keepConsentPage || _consentView.value?.profileId != activePid) _consentView.value = null
         if (!keepConsentPage || settingsProfileId != activePid) {
             settingsProfileId = null
@@ -485,6 +491,147 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         _revertibleItems.value = null
     }
 
+    private suspend fun loadWorkoutPresentation(session: WorkoutSessionState) {
+        val course = session.course ?: return
+        val revertible = session.revertible ?: runCatching {
+            repo.db.courseDao().getByRecordId(session.courseRecordId)?.envelopeJson?.let { raw ->
+                repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), raw).revertible?.toSet()
+            }
+        }.getOrNull()
+        val clipIds = course.allItems().mapNotNull { it.figure }.distinct()
+        val (rawMap, metaMap) = runCatching { repo.loadMotionClips(clipIds) }
+            .getOrElse { emptyMap<String, String>() to emptyMap() }
+        _revertibleItems.value = revertible
+        _motionRawMap.value = rawMap
+        _motionMetaMap.value = metaMap
+    }
+
+    /** 凭据受阻冷启动时若有尚未入队的本机断点，转入总结供按开练原身份保存，不启动后台续播。 */
+    private suspend fun hydrateLockedCheckpointIfIdle() {
+        if (workoutState.value.status != WorkoutPhaseStatus.IDLE) return
+        val stored = withContext(Dispatchers.IO) { repo.checkpointStore.load() } ?: return
+        val rec = stored.record
+        if (repo.savedWorkout(rec.profileId, rec.originalOwner, rec.startEventId)) {
+            repo.checkpointStore.clear(rec.startEventId)
+            return
+        }
+        val completed = stored.toCompletedSessionState(
+            defaultStopReason = if (stored.progress.status != WorkoutProgressCheckpoint.STATUS_COMPLETED) {
+                "上次跟练因应用退出已中断。"
+            } else null,
+        )
+        repo.checkpointStore.updateProgress(
+            stored.progress.copy(
+                status = WorkoutProgressCheckpoint.STATUS_COMPLETED,
+                early = completed.early,
+                stopReason = completed.stopReason,
+            ),
+        )
+        WorkoutPlaybackBus.restoreCompleted(completed)
+    }
+
+    /**
+     * Activity 重建或进程回收重开后接回正在进行的跟练或未保存的总结：
+     * 1. 进程内服务仍在运行或刚播完：核对归属未变且未入队后直接回到 WORKOUT / SUMMARY；
+     * 2. 进程曾被系统回收：从本机断点核对归属、未入队与未结案状态，可续播时以暂停态拉起服务回 WORKOUT，
+     *    已播完或不再满足当日可播条件时转入 SUMMARY 保存已练部分。
+     */
+    private suspend fun resumeOrRestoreWorkout(creds: AuthCredentials): Boolean {
+        val inMemory = workoutState.value
+        if (inMemory.status != WorkoutPhaseStatus.IDLE) {
+            val owner = inMemory.originalOwner
+            if (owner.isNullOrBlank() || creds.ownerOrNull(inMemory.profileId) != owner) {
+                WorkoutPlaybackBus.abortAndStop(getApplication())
+                return false
+            }
+            if (repo.savedWorkout(inMemory.profileId, owner, inMemory.startEventId)) {
+                WorkoutPlaybackBus.clearSession(getApplication(), inMemory.startEventId)
+                return false
+            }
+            if (storedPid() != inMemory.profileId) repo.selectProfile(inMemory.profileId, creds)
+            loadWorkoutPresentation(inMemory)
+            val latest = workoutState.value
+            return when (latest.status) {
+                WorkoutPhaseStatus.PLAYING, WorkoutPhaseStatus.PAUSED -> {
+                    navigate(AppScreen.WORKOUT)
+                    if (workoutState.value.status == WorkoutPhaseStatus.COMPLETED) {
+                        prepareSummaryAndShow(AppScreen.WORKOUT)
+                    }
+                    true
+                }
+                WorkoutPhaseStatus.COMPLETED -> {
+                    prepareSummaryAndShow(from = _screen.value)
+                    _screen.value == AppScreen.SUMMARY
+                }
+                WorkoutPhaseStatus.IDLE -> false
+            }
+        }
+
+        val stored = withContext(Dispatchers.IO) { repo.checkpointStore.load() } ?: return false
+        val rec = stored.record
+        val prog = stored.progress
+        if (creds.ownerOrNull(rec.profileId) != rec.originalOwner) {
+            repo.checkpointStore.clear(rec.startEventId)
+            return false
+        }
+        if (repo.savedWorkout(rec.profileId, rec.originalOwner, rec.startEventId)) {
+            repo.checkpointStore.clear(rec.startEventId)
+            return false
+        }
+        val dayView = try { repo.requireDay(rec.profileId) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        if (dayView != null && (rec.startEventId in dayView.state.closedStartIds || rec.startEventId in dayView.state.completedStartIds)) {
+            repo.checkpointStore.clear(rec.startEventId)
+            return false
+        }
+        if (storedPid() != rec.profileId) repo.selectProfile(rec.profileId, creds)
+        val playable = stored.canResume && try {
+            repo.stillPlayable(rec.profileId, rec.courseRecordId, rec.courseSnapshotHash, rec.startEventId, rec.gear)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+        return if (playable) {
+            val prefs = repo.prefsStore.prefsFlow.first()
+            val payload = stored.toResumeStartPayload(prefs)
+            RelaxTimerService.stop(getApplication())
+            try {
+                WorkoutPlaybackBus.startWorkout(getApplication(), payload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: RuntimeException) {
+                // 本次开练已经发生，启动失败也不能重新领取一次。
+                val stopped = stored.toCompletedSessionState("未能恢复播放，请先保存上次实际已练部分。")
+                repo.checkpointStore.updateProgressField(rec.startEventId) {
+                    it.copy(status = WorkoutProgressCheckpoint.STATUS_COMPLETED, early = true, stopReason = stopped.stopReason)
+                }
+                WorkoutPlaybackBus.restoreCompleted(stopped)
+            }
+            loadWorkoutPresentation(workoutState.value)
+            navigate(AppScreen.WORKOUT)
+            if (workoutState.value.status == WorkoutPhaseStatus.COMPLETED) {
+                prepareSummaryAndShow(AppScreen.WORKOUT)
+            }
+            true
+        } else {
+            val completed = stored.toCompletedSessionState(
+                defaultStopReason = if (prog.status != WorkoutProgressCheckpoint.STATUS_COMPLETED) {
+                    "档案、日期或可练范围有变化。请先保存上次实际已练部分。"
+                } else null,
+            )
+            repo.checkpointStore.updateProgress(
+                prog.copy(
+                    status = WorkoutProgressCheckpoint.STATUS_COMPLETED,
+                    early = completed.early,
+                    stopReason = completed.stopReason,
+                ),
+            )
+            WorkoutPlaybackBus.restoreCompleted(completed)
+            loadWorkoutPresentation(completed)
+            prepareSummaryAndShow(from = _screen.value)
+            _screen.value == AppScreen.SUMMARY
+        }
+    }
+
     /** 读取失败与真正退出分开处理。保留可读副本和队列，只撤掉界面的访问权。 */
     private fun lockStorage(reason: String) {
         loginVisit++
@@ -502,7 +649,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         val session = workoutState.value
         if (session.status == WorkoutPhaseStatus.COMPLETED && _screen.value != AppScreen.CHECKING) {
             // 已经回到普通页面，不能因稍后其他档案读取失败而打开以前的总结。
-            WorkoutPlaybackBus.resetToIdle()
+            WorkoutPlaybackBus.clearSession(getApplication(), session.startEventId.takeIf { it.isNotBlank() })
             navigate(AppScreen.LOST)
             return
         }
@@ -520,18 +667,21 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 return@launch
             }
             val queued = try {
-                repo.db.pendingSessionDao().observeByProfile(finished.profileId).first().any {
-                    it.owner == finished.originalOwner && it.startEventId == finished.startEventId
-                }
+                repo.savedWorkout(finished.profileId, checkNotNull(finished.originalOwner), finished.startEventId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 return@launch navigate(AppScreen.LOST)
             }
             if (workoutState.value != finished || queued) {
-                if (queued && workoutState.value == finished) WorkoutPlaybackBus.resetToIdle()
+                if (queued && workoutState.value == finished) {
+                    WorkoutPlaybackBus.clearSession(getApplication(), finished.startEventId.takeIf { it.isNotBlank() })
+                }
                 navigate(AppScreen.LOST)
-            } else prepareSummaryAndShow(AppScreen.CHECKING)
+            } else {
+                loadWorkoutPresentation(finished)
+                prepareSummaryAndShow(AppScreen.CHECKING)
+            }
         }
     }
 
@@ -549,28 +699,40 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (attempt == loginVisit) lockStorage((e as? CredentialException)?.problem?.message ?: "未能核对本机登录信息，请重试。")
+            if (attempt == loginVisit) {
+                hydrateLockedCheckpointIfIdle()
+                lockStorage((e as? CredentialException)?.problem?.message ?: "未能核对本机登录信息，请重试。")
+            }
             return@launch
         }
         if (attempt != loginVisit) return@launch
-        repo.tokenStore.problem.value?.let { return@launch lockStorage(it.message) }
-        // 原登录受阻时只接回进程内本次练习。正常进入普通页面后，不再保留上次退出的总结。
-        if (state !is CredentialState.Locked && workoutState.value.status == WorkoutPhaseStatus.COMPLETED) {
-            WorkoutPlaybackBus.resetToIdle()
+        repo.tokenStore.problem.value?.let {
+            hydrateLockedCheckpointIfIdle()
+            return@launch lockStorage(it.message)
         }
         clearBanner()
         _busy.value = false
         _lostKind.value = kind
         when (state) {
-            is CredentialState.Locked -> return@launch lockStorage(state.problem.message)
-            CredentialState.Empty -> navigate(if (kind.isBlank()) AppScreen.CONNECT else AppScreen.LOST)
+            is CredentialState.Locked -> {
+                hydrateLockedCheckpointIfIdle()
+                return@launch lockStorage(state.problem.message)
+            }
+            CredentialState.Empty -> {
+                if (workoutState.value.status != WorkoutPhaseStatus.IDLE) {
+                    WorkoutPlaybackBus.abortAndStop(getApplication())
+                }
+                navigate(if (kind.isBlank()) AppScreen.CONNECT else AppScreen.LOST)
+            }
             is CredentialState.Ready -> if (state.needsVerification || state.credentials.identity == null) {
                 _lostKind.value = "upgrade"
                 navigate(AppScreen.LOST)
                 verifyUpgrade()
             } else {
                 _creds.value = state.credentials
-                navigate(AppScreen.TODAY)
+                if (!resumeOrRestoreWorkout(state.credentials)) {
+                    navigate(AppScreen.TODAY)
+                }
                 requestHttpIfNeeded(state.credentials.serverUrl)
                 // 即使未批准网络，仍须先从本机恢复已知撤回和离线限制。
                 refreshAll()
@@ -599,9 +761,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             } else if (state is CredentialState.Ready && !state.needsVerification && state.credentials.identity != null) {
                 _creds.value = state.credentials
                 _lostKind.value = ""
-                navigate(AppScreen.TODAY)
-                syncPendingNow()
-                openConsentIfNeeded()
+                if (!resumeOrRestoreWorkout(state.credentials)) {
+                    navigate(AppScreen.TODAY)
+                    syncPendingNow()
+                    openConsentIfNeeded()
+                } else {
+                    syncPendingNow()
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -827,6 +993,9 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun backToToday() {
+        if (_screen.value == AppScreen.SUMMARY && !WorkoutPlaybackBus.isActiveWorkout()) {
+            WorkoutPlaybackBus.clearSession(getApplication(), workoutState.value.startEventId.takeIf { it.isNotBlank() })
+        }
         if (storageLocked) {
             navigate(AppScreen.LOST)
             return
@@ -998,9 +1167,9 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         RelaxTimerService.stop(getApplication())
         viewModelScope.launch {
             WorkoutPlaybackBus.abortAndStop(getApplication())
+            _creds.value = null
             clearPrivateViews()
             _busy.value = true
-            _creds.value = null
             pendingLost = false
             pendingUpgrade = null
             navigate(AppScreen.CHECKING)
@@ -1066,11 +1235,16 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 if (!current()) return@runCatching
                 val report = repo.flushPendingSessions()
                 if (!current() || report.authLost) return@runCatching
-                if (report.lastError != null) _error.value = report.lastError
+                if (report.lastError != null && !inWorkout()) _error.value = report.lastError
                 if (report.syncedCount > 0) _message.value = "已自动补传 ${report.syncedCount} 条离线记录"
                 if (_screen.value == AppScreen.UPGRADE) navigate(AppScreen.TODAY)
                 if (!inWorkout() && _screen.value == AppScreen.TODAY) openConsentIfNeeded()
-            }.onFailure { e -> if (current()) onFailure(e, "刷新失败，请检查网络和服务端版本") }
+            }.onFailure { e ->
+                if (current() && (!inWorkout() || e is CredentialException ||
+                        (e is ApiHttpException && (e.isUpgradeRequired || e.isAuthLost)))) {
+                    onFailure(e, "刷新失败，请检查网络和服务端版本")
+                }
+            }
             if (attempt == loginVisit) _busy.value = false
         }
     }
@@ -1168,7 +1342,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     if (pendingLost) lost()
                     return@runCatching
                 }
-                _revertibleItems.value = envelope.revertible?.toSet()
+                val revertible = envelope.revertible?.toSet()
+                _revertibleItems.value = revertible
                 _motionRawMap.value = rawMap
                 _motionMetaMap.value = metaMap
                 val payload = WorkoutPlaybackBus.StartPayload(
@@ -1188,6 +1363,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     startEventId = "",
                     originalOwner = key.owner,
                     supervision = answers.supervision?.invoke(),
+                    revertible = revertible,
                 )
                 val day = repo.requireDay(courseEntity.profileId)
                 val grip = day.spec.gripNotice(envelope.course)
@@ -1226,13 +1402,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     fun stopForGrip() {
         val st = workoutState.value
         if (st.status != WorkoutPhaseStatus.PAUSED || st.startEventId.isBlank() || st.remainingGripText() == null) return
-        gripStopId = st.startEventId
-        finishWorkoutEarly()
+        offerGripOnce = st.startEventId
+        WorkoutPlaybackBus.markGripStopped(getApplication(), st.startEventId)
     }
 
     private suspend fun currentGrip(): GripRemainder? {
         val st = workoutState.value
-        if (storageLocked || gripStopId != st.startEventId || pendingLost || pendingUpgrade != null) return null
+        if (storageLocked || !st.gripStopped || pendingLost || pendingUpgrade != null) return null
         return runCatching {
             if (storedPid() != st.profileId) return null
             val rows = repo.db.courseDao().listByProfile(st.profileId)
@@ -1260,9 +1436,11 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
             repo.quickJsProvider.computeSetsDone(cJson, tJson, st.finishedIndices())
         }.getOrElse { course.allItems().map { 0 } }
-        val guide = currentGrip()
+        // 仅允许本次主动停播打开一次。关闭、已做了几轮或重开总结后均不从头再带。
+        val guide = if (offerGripOnce == st.startEventId) currentGrip() else null
         val draft = SummaryDraft(st)
         if (_screen.value != from || !draft.matches(workoutState.value)) return
+        offerGripOnce = null
         _summarySetsDone.value = sets
         summaryDraft = draft
         navigate(AppScreen.SUMMARY)
@@ -1292,8 +1470,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             runCatching {
                 val cJson = st.courseJson.ifBlank { repo.json.encodeToString(CourseDto.serializer(), course) }
                 val tJson = repo.json.encodeToString(TimelineDto.serializer(), tl)
-                val adjusted = gripStopId == st.startEventId
-                val completed = !adjusted && !st.early && st.elapsedSec >= tl.totalDuration - 0.5 && reported.isEmpty() &&
+                val adjusted = st.gripStopped
+                val completed = !adjusted && !st.early && st.endedAtIso != null && st.elapsedSec >= tl.totalDuration - 0.5 && reported.isEmpty() &&
                     _summarySetsDone.value == course.plannedPerItem().map { it.first }
                 val report = repo.enqueueAndSyncSession(
                     originalOwner = st.originalOwner,
@@ -1307,7 +1485,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     playedIndices = st.finishedIndices(),
                     adjusted = adjusted,
                     startedAtIso = st.startedAtIso.ifBlank { Instant.now().toString() },
-                    endedAtIso = Instant.now().toString(),
+                    endedAtIso = st.endedAtIso,
                     symptoms = reported,
                     feel = feel,
                     note = note,
@@ -1326,7 +1504,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 if (draft !== summaryFor(workoutState.value)) return@runCatching
                 draft.awaitSupplements()
                 if (draft !== summaryFor(workoutState.value)) return@runCatching
-                WorkoutPlaybackBus.resetToIdle()
+                WorkoutPlaybackBus.clearSession(getApplication(), st.startEventId.takeIf { it.isNotBlank() })
                 if (storageLocked) {
                     navigate(AppScreen.LOST)
                     return@runCatching

@@ -31,6 +31,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,9 +61,14 @@ private fun StandSteps(state: WorkoutSessionState, visible: Boolean, onPrepared:
     val coaching = state.course?.coaching ?: return
     val m = coaching.manualStand ?: return
     val breathing = coaching.breathing
-    var prepared by rememberSaveable(state.startEventId) { mutableStateOf(false) }
-    var count by rememberSaveable(state.startEventId) { mutableStateOf(false) }
-    var done by rememberSaveable(state.startEventId) { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    var prepared by remember(state.startEventId) { mutableStateOf(state.standBreathingDone) }
+    var count by rememberSaveable(state.startEventId) { mutableStateOf(state.standSets > 0) }
+    var done by remember(state.startEventId) { mutableIntStateOf(state.standSets.coerceIn(0, m.sets)) }
+    fun recordSets(value: Int) {
+        done = value.coerceIn(0, m.sets)
+        WorkoutPlaybackBus.updateStandProgress(context, state.startEventId, prepared, done)
+    }
     // 临时切到后台先收起卡片，复核后沿用本次计数，避免重复做。
     if (!visible) return
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -95,6 +101,7 @@ private fun StandSteps(state: WorkoutSessionState, visible: Boolean, onPrepared:
             }
             BreathGuide(breathing) {
                 prepared = true
+                WorkoutPlaybackBus.updateStandProgress(context, state.startEventId, prepared, done)
                 onPrepared()
             }
             return@Column
@@ -194,7 +201,7 @@ private fun StandSteps(state: WorkoutSessionState, visible: Boolean, onPrepared:
                 }
                 Button(
                     enabled = done < m.sets,
-                    onClick = { done = (done + 1).coerceAtMost(m.sets) },
+                    onClick = { recordSets(done + 1) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -208,7 +215,7 @@ private fun StandSteps(state: WorkoutSessionState, visible: Boolean, onPrepared:
                 }
                 if (done > 0) {
                     OutlinedButton(
-                        onClick = { done = (done - 1).coerceAtLeast(0) },
+                        onClick = { recordSets(done - 1) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, YangXiaColors.WorkoutLine),
@@ -232,10 +239,8 @@ private fun StandSteps(state: WorkoutSessionState, visible: Boolean, onPrepared:
 internal fun StandScreen(state: WorkoutSessionState, onFinish: () -> Unit) {
     val ctx = LocalContext.current
     val policy = state.seniorPolicy
-    val check = rememberSeniorCheck(policy)
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val mode = if (state.standRecheck == 0L) state.supervision else check.mode
     DisposableEffect(state.startEventId) { onDispose { WorkoutPlaybackBus.resumeChecks.cancel() } }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         WorkoutPlaybackBus.resumeChecks.cancel()
@@ -294,16 +299,21 @@ internal fun StandScreen(state: WorkoutSessionState, onFinish: () -> Unit) {
             if (policy == null) {
                 Text("正在核对本次可练范围，请等待。", fontSize = 16.sp, color = YangXiaColors.WorkoutInkMuted)
             } else {
-                if (state.standRecheck > 0) SeniorFields(check, dark = true)
+                val check = if (state.standRecheck > 0) key(state.startEventId, state.standRecheck) {
+                    ManualSeniorFields(policy, state.supervision, dark = true) { selected ->
+                        WorkoutPlaybackBus.retainSupervision(ctx, state, selected)
+                    }
+                } else null
+                val mode = if (state.standRecheck == 0L) state.supervision else check?.mode
                 StandSteps(state, mode != null && policy.allows(mode), onPrepared = {
                     // 呼吸页按钮在末尾，不能把原来的偏移带到坐站起的做法和提醒中段。
                     scope.launch { scroll.scrollTo(0) }
                 }) {
                     val revision = state.standRecheck
-                    val supervision = check.capture()
-                    if (mode != null && (revision == 0L || supervision() == mode)) {
+                    val supervision = check?.capture()
+                    if (mode != null && (revision == 0L || supervision?.invoke() == mode)) {
                         WorkoutPlaybackBus.togglePause(ctx, state.startEventId, mode, revision) {
-                            revision == 0L || supervision() == mode
+                            revision == 0L || supervision?.invoke() == mode
                         }
                     }
                 }

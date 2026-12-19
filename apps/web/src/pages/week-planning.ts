@@ -1,0 +1,238 @@
+// 只在管理网页中使用的预览。发布前仍由服务端按当前权限、原训练周和实练事实校验。
+import { addDays, formalProblem, timelineIssue } from "@yangxia/course-core";
+import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
+
+export type CalendarEdits = Record<string, CalendarEntry[]>;
+export type Schedule = ScheduleResponse & { calendar: ScheduleCalendar; date: string };
+export type Hold = { date: string; start: string; end: string };
+
+export const empty = (date: string): CalendarEntry => ({ date, kind: "empty" });
+export const sortTime = (a: CalendarEntry, b: CalendarEntry) => (a.start || "99:99").localeCompare(b.start || "99:99");
+export const formalOf = (rows: CalendarEntry[]) => rows.find(row => row.kind === "formal");
+export const recoveryOf = (rows: CalendarEntry[]) => rows.filter(row => row.kind === "recovery");
+export const byDate = (entries: CalendarEntry[]) => [...new Set(entries.map(e => e.date))];
+export const on = <T extends {date: string}>(entries: T[], date: string) => entries.filter(e => e.date === date);
+
+/** 复制时只携带可编辑字段，不能把原批次、完成状态或占位发回去。 */
+export function copy(entry: CalendarEntry, date = entry.date): CalendarEntry {
+  const { kind, day, half, picks, relaxId, start, end } = entry;
+  if (kind === "formal") return { date, kind, day, half, picks, start, end };
+  if (kind === "recovery") return { date, kind, relaxId, start, end };
+  return empty(date);
+}
+
+export function normalize(date: string, entries: CalendarEntry[]) {
+  const selected = entries.filter(e => e.kind !== "empty");
+  return selected.length ? selected.map(e => copy(e, date)).sort(sortTime) : [empty(date)];
+}
+
+export function group(entries: CalendarEntry[]): CalendarEdits {
+  return Object.fromEntries(byDate(entries).map(d => [d, normalize(d, on(entries, d))]));
+}
+
+export function sameEntries(a: CalendarEntry[], b: CalendarEntry[]) {
+  const canonical = (items: CalendarEntry[]) => JSON.stringify(items.map(e => copy(e)).sort(sortTime)
+    .map(e => [e.date, e.kind, e.day, e.relaxId, e.start, e.end, !!e.half, Object.entries(e.picks ?? {}).sort()]));
+  return canonical(a) === canonical(b);
+}
+
+/** 待重核的旧发布也会回填到 drafts。仅真实保存的草稿参与覆盖确认和断线回读。 */
+export function savedDraft(cal: ScheduleCalendar, date: string) {
+  if (!(cal.savedDraftDates?.includes(date) ?? !cal.staleDates?.includes(date))) return [];
+  return on(cal.drafts, date);
+}
+
+export type CalendarReceipt = {
+  profileId: string; date: string; version: number; templateHash: string;
+  calendar: ScheduleCalendar; action: "save" | "publish" | "pause" | "resume"; entries: CalendarEntry[];
+};
+
+/** 日期批量写入必须整批回读，断线时也不能只清掉匹配的一天或自动重发。 */
+export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
+  const none = new Set<string>();
+  const cal = read?.calendar;
+  if (!read || !cal || read.profileId !== sent.profileId || read.templateHash !== sent.templateHash ||
+      read.date !== sent.date || read.version !== sent.version || !!cal.pilot !== !!sent.calendar.pilot) return none;
+  const dates = byDate(sent.entries);
+  for (const d of dates) {
+    const items = on(sent.entries, d);
+    const draft = savedDraft(cal, d);
+    if (sent.action === "save") {
+      if (!sameEntries(items, draft)) return none;
+      continue;
+    }
+    const actual = on(cal.published, d);
+    const saved = cal.clearedDates?.includes(d) ? [...actual, empty(d)] : actual;
+    if (draft.length || cal.staleDates?.includes(d) || !sameEntries(items, saved)) return none;
+    if (!cal.pilot) continue;
+    for (const row of actual) {
+      if (!row.id || row.kind === "formal" && !row.batchId) return none;
+      const prior = sent.calendar.published.find(old => sameEntries([old], [row]));
+      if (prior) {
+        if (row.id !== prior.id || row.batchId !== prior.batchId || !!row.completed !== !!prior.completed ||
+            row.activityState !== prior.activityState) return none;
+      } else if (sent.calendar.published.some(old => old.id === row.id || row.batchId && row.batchId === old.batchId)) return none;
+    }
+  }
+  return new Set(dates);
+}
+
+export function inPrescription(cal: ScheduleCalendar, date: string) {
+  return !!cal.weekStart && !!cal.weekEnd && date >= cal.weekStart && date <= cal.weekEnd;
+}
+
+/** 只替换这批将提交的日期，保留已练、相邻周和其他已发布日期。 */
+export function withChanges(cal: ScheduleCalendar, entries: CalendarEntry[]) {
+  const known = new Map(cal.knownFormal);
+  for (const e of entries) known.delete(e.date);
+  for (const e of entries) if (e.kind === "formal" && e.day) known.set(e.date, e.day);
+  return known;
+}
+
+export function formalConflict(cal: ScheduleCalendar, entries: CalendarEntry[]) {
+  if (!cal.policy || !entries.some(row => row.kind !== "empty")) return;
+  return formalProblem(cal.policy, withChanges(cal, entries));
+}
+
+export function focusName(data: ScheduleResponse, row: CalendarEntry): string {
+  if (!data.calendar?.pilot || row.kind !== "formal") return "";
+  switch (row.day) {
+    case "A": return "下肢与臀部";
+    case "B": return "上肢推与核心";
+    case "C": return "上肢拉与背部";
+    case "B+C": return "上肢推拉合练";
+    case "D": return row.half ? "全身循环" :
+      data.currentSegment?.product.includes("居家") ? "单车有氧与全身循环" : "徒手有氧与全身循环";
+    default: return "";
+  }
+}
+
+/** 成品当前不允许同日重复同一编号。只在原日匹配到恰好那一项，完成事实不带去目标日。 */
+export function protectedOn(cal: ScheduleCalendar, date: string) {
+  return cal.published.filter(e => e.date === date && e.kind === "recovery" && e.relaxId &&
+    (e.completed || e.activityState || cal.protectedActivities?.includes(e.id)));
+}
+
+export function protectedActivity(cal: ScheduleCalendar, row: CalendarEntry) {
+  return row.kind === "recovery" ? protectedOn(cal, row.date).find(e => e.relaxId === row.relaxId) : undefined;
+}
+
+/** 原草稿比刚同步的事实旧时，必须保留实际发生项。其他冲突在预览中明确处理。 */
+export function preserveActivities(cal: ScheduleCalendar, date: string, rows: CalendarEntry[]) {
+  const kept = protectedOn(cal, date);
+  if (!kept.length) return rows;
+  return normalize(date, [...rows.filter(row => !protectedActivity(cal, row)), ...kept]);
+}
+
+export function overlaps(a: Pick<CalendarEntry, "start"|"end"|"date">, b: Hold) {
+  return a.date === b.date && !!a.start && !!a.end && a.start < b.end && b.start < a.end;
+}
+
+export function timeIssues(rows: CalendarEntry[], cal: ScheduleCalendar, holds: Hold[] = []) {
+  const kept = protectedOn(cal, rows[0]?.date);
+  if (kept.some(e => !rows.some(r => r.kind === "recovery" && r.relaxId === e.relaxId && r.start === e.start && r.end === e.end)))
+    return ["请保留已记录的活动与原预留时段。"];
+  const issue = timelineIssue(rows, formalOf(rows) ? cal.trainingOptions : cal.recoveryOptions, cal.exclusiveGroups,
+    new Set(kept.map(e => e.relaxId!)));
+  if (issue) return [issue];
+  const hold = holds.find(h => rows.some(e => overlaps(e, h)));
+  return hold ? [hold.start + "–" + hold.end + " 是已保留的时间，请换时段。"] : [];
+}
+
+export function lockedReason(data: Schedule, date: string) {
+  const cal = data.calendar;
+  const items = on(cal.published, date);
+  if (items.some(e => e.activityState === "started"))
+    return "这一天还有进行中的活动。请先在原手机“今天”结束计时并联网同步。";
+  if (date === data.date && cal.movingTodayBlocked)
+    return "当天已有开练记录或其他限制，不能改主课。请在原手机“今天”联网刷新并核对。";
+  if (date !== data.date || !items.some(e => !e.completed && !e.activityState && !protectedActivity(cal, e)))
+    return "这一天已锁定，没有可改的未开始项目。已记录的安排会保留。";
+  return "这一天已锁定。请在原手机“今天 → 查看可改日期”（代管档案选“怎么调整日期？”）同步，10 分钟内刷新网页再核对。已开练的主课不能移动。";
+}
+
+export function skipMainToday(cal: ScheduleCalendar) {
+  return !!cal.pilot && !!cal.movingTodayBlocked && !cal.allowInitialHalfToday;
+}
+
+export function moveBlock(data: Schedule, date: string) {
+  const { calendar: cal } = data;
+  if (!cal.pilot || !cal.policy || !inPrescription(cal, date) || date < data.date || date > cal.through)
+    return "只能在本次已放行的训练周内改日期。";
+  if (cal.paused) return "计划已暂停，请先核对恢复条件。";
+  if (cal.locked.includes(date)) return lockedReason(data, date);
+  if (date === data.date && cal.movingTodayBlocked) return "今天的状态或记录还不允许调课，请在原设备同步并核对。";
+  if (cal.staleDates?.includes(date)) return "这一天的课已失效，请先重新核对。";
+  const from = formalOf(on(cal.published, date));
+  const options = from ? cal.recoveryOptions : cal.trainingOptions;
+  const kept = protectedOn(cal, date).find(e => !options.some(o => o.id === e.relaxId));
+  if (kept) {
+    const label = [...cal.recoveryOptions, ...cal.trainingOptions].find(o => o.id === kept.relaxId)?.label ?? "活动";
+    return label + "已有记录，必须保留，不能" + (from ? "移走" : "移入") + "正式课。";
+  }
+}
+
+/** 挪课只替换主课。即使从周日挪到周一也必须同时提交两天，不能先撤旧课。 */
+export function moveOptions(data: Schedule, date: string, dates: string[], edits: CalendarEdits) {
+  const { calendar: cal } = data;
+  const from = on(cal.published, date);
+  const lesson = formalOf(from);
+  if (!lesson || moveBlock(data, date) || edits[date]) return [];
+  return dates.filter(to => to !== date).map(to => {
+    const target = on(cal.published, to);
+    const rows = [...normalize(date, recoveryOf(from)), ...normalize(to, [...target, lesson])];
+    const protectedDay = moveBlock(data, to) ||
+      (edits[to] ? "这天有未保存的修改，请先处理。" :
+        cal.clearedDates?.includes(to) ? "已明确留空休息。" :
+        formalOf(target) ? "已有正式课。" : undefined);
+    const conflict = protectedDay || formalConflict(cal, rows);
+    return { date: to, rows, conflict };
+  });
+}
+
+export type DailyAction = "add" | "reserve" | "change" | "remove";
+export function activityChange(cal: ScheduleCalendar, date: string, rows: CalendarEntry[], holds: Hold[],
+  action: DailyAction, id: string, slot: Pick<Hold,"start"|"end">) {
+  const hold = { date, ...slot };
+  const old = rows.find(e => e.relaxId === id && e.kind === "recovery");
+  const refuse = (reason: string) => ({ reason, items: [] as CalendarEntry[] });
+  if (cal.locked.includes(date)) return refuse("已锁定");
+  if (action !== "remove" && (!slot.start || !slot.end || slot.start >= slot.end))
+    return refuse("请填写有效时段");
+  if (action === "reserve") {
+    if (rows.some(r => overlaps(r, hold)) || holds.some(r => overlaps(r, hold))) return refuse("与已有安排重叠");
+    return { items: [], reason: "" };
+  }
+  if (old && protectedActivity(cal, old)) return refuse("已开始或已记录");
+  if (action === "add") {
+    if (old) return refuse("已有这项活动");
+    if (rows[0]?.kind === "empty") return refuse("已明确留空");
+  } else if (!old) return refuse("没有该项活动");
+  const rest = rows.filter(e => e !== old);
+  const items = normalize(date, action === "remove" ? rest : [...rest, { date, kind: "recovery", relaxId: id, ...slot }]);
+  return { items, reason: timeIssues(items, cal, holds)[0] ?? "" };
+}
+
+/** 仅从本周本人逐项选中的活动预填下周同星期。无隐式续订，不覆盖下周的手工例外。 */
+export function reuseActivities(data: Schedule, days: string[], choices: (d: string) => CalendarEntry[],
+  holds: Hold[], selected: string[]) {
+  const cal = data.calendar;
+  const changes: CalendarEdits = {};
+  const next = cal.nextStart;
+  const options: { key: string; item: CalendarEntry; date: string; reason: string }[] = [];
+  if (!cal.pilot || !next || cal.paused) return { options, changes };
+  const past = (cal.currentWeekActivities ?? []).filter(e => e.date < data.date);
+  const current = days.filter(d => !cal.staleDates?.includes(d)).flatMap(choices);
+  for (const item of recoveryOf([...past, ...current])) {
+    const date = addDays(item.date, 7);
+    if (!item.start || !item.end || !item.relaxId || date < next || date > cal.through ||
+        item.date >= next || protectedActivity(cal, item)?.activityState) continue;
+    const key = [item.date, item.relaxId, item.start, item.end].join("/");
+    const old = changes[date] ?? choices(date);
+    const result = activityChange(cal, date, old, holds, "add", item.relaxId, { start: item.start, end: item.end });
+    const reason = cal.staleDates?.includes(date) ? "下周原安排待重核" : result.reason;
+    options.push({ key, item, date, reason });
+    if (selected.includes(key) && !reason) changes[date] = result.items;
+  }
+  return { options, changes };
+}

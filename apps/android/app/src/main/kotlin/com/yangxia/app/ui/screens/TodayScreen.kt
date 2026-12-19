@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,12 +104,17 @@ fun TodayScreen(
 ) {
     val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
     val invalidatedCourses = courses.filter { it.profileId == activeProfile?.profileId && it.status != "active" }
+    val day = dayActions?.screen?.view?.takeIf { it.profileId == activeProfile?.profileId }
+    // 从网页回来先看到核对结果。只切换滚动位置，保留回答、待写记录和前后台监听。
+    val scroll = key(activeProfile?.profileId, day?.cache?.owner, day?.date, day?.state?.calendar?.pendingChange == true) {
+        rememberScrollState()
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(YangXiaColors.Ground)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

@@ -93,6 +93,12 @@ internal fun decisionOf(variant: String) = when (variant) {
     else -> error("课程版本不兼容，请更新并刷新")
 }
 
+/** 仅在今天页等待本机写入。重试沿用同一编号，原题答案不写入事件。 */
+data class DaySelection(
+    val yes: Set<String>, val fall: String?, val day: String,
+    val id: String = UUID.randomUUID().toString(),
+)
+
 @Serializable
 data class Decision(
     val decision: String, val symptoms: Symptoms, val recovery: String? = null, val variants: List<String>,
@@ -118,7 +124,7 @@ data class DayState(
     val calendar: PlanCalendar? = null,
 ) {
     val requiresReview get() = medicalIds.isNotEmpty() || fallIds.isNotEmpty() || recoveries.any { it.kind == "senior" }
-    val needsSync get() = calendar?.awaitingWeek == true || recheckOn == null || runCatching { java.time.LocalDate.parse(recheckOn).toString() <= date }.getOrDefault(true)
+    val needsSync get() = calendar?.pendingChange == true || calendar?.awaitingWeek == true || recheckOn == null || runCatching { java.time.LocalDate.parse(recheckOn).toString() <= date }.getOrDefault(true)
     val cannotStart get() = paused || needsSync || blocked || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.any { it.date >= date }
     val cannotRelax get() = paused || needsSync || conflict || conflictIds.isNotEmpty() || symptoms.any || requiresReview || recoveries.isNotEmpty() ||
         pendingIds.isNotEmpty() || decision in setOf("今天不练","生病停练")
@@ -173,10 +179,17 @@ data class DayView(
     val state: DayState,
     val queued: Int,
     val restoreReview: Boolean = false,
+    val retryStartId: String? = null,
+    val localActivities: List<PersonalActivity> = emptyList(),
 ) {
     val profileId get() = cache.profileId
     val date get() = state.date
     val identity get() = listOf(cache.owner, profileId, date, cache.timezone, cache.spec)
+    /** 已交给播放器（或从他处同步来）但尚未保存结束记录的开练；尚在 start_ticket 里的未开播预约仍允许核对重试。 */
+    val hasConsumedUnclosedStart: Boolean
+        get() = state.starts.any {
+            it.id !in state.closedStartIds && it.id !in state.completedStartIds && it.id != retryStartId
+        }
     fun permitsRelax(id: String) = spec.age != "a65" && !state.cannotRelax && spec.relax.any { it.id == id } &&
         (state.allowedRelax?.contains(id) ?: (state.decision != "按非训练日过" &&
             (spec.schedule == null || id in spec.schedule.recoveries && state.starts.isEmpty())))
@@ -262,6 +275,17 @@ class DayRules(private val js: QuickJsTimelineProvider) {
     suspend fun decide(spec: String, yes: Set<String>, day: String): Decision =
         dayJson.decodeFromJsonElement(call("decideReadiness", dayJson.parseToJsonElement(spec), dayJson.encodeToJsonElement(yes), JsonPrimitive(day)))
 
+    /** 本人点选的原题只在设备上参与判定。事件编号由本次操作分配，供同一页面的补答核对。 */
+    internal suspend fun answerEvent(view: DayView, yes: Set<String>, fall: String?, day: String, id: String): DayEvent {
+        val result = decide(view.cache.spec, yes, day)
+        val decision = if (fall != null) "今天不练" else result.decision
+        val stop = decision == "今天不练" || decision == "生病停练"
+        return DayEvent(view.date, result.symptoms, id = id, decision = decision, fall = fall,
+            recovery = result.recovery, medical = true.takeIf { result.medical }, pending = true.takeIf { stop },
+            allowedRelax = result.relax.takeIf { decision != "照常" },
+            allowedVariants = result.variants.takeIf { decision == "精简版" || decision == "最低可行" })
+    }
+
     suspend fun check(state: DayState, event: DayEvent) {
         val raw = event.wire()
         check(call("validateDayEvent", raw).jsonArray.isEmpty()) { "这条记录不符合当天规则，请重新核对" }
@@ -301,7 +325,9 @@ class DayRules(private val js: QuickJsTimelineProvider) {
             closedStartIds = (s.closedStartIds + base.closedStartIds + mine.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
             completedStartIds = (s.completedStartIds + base.completedStartIds + mine.filter { it.completed == true }.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
         )
-        return DayView(cache, spec, state, rows.size, review)
+        return DayView(cache, spec, state, rows.size, review, localActivities =
+            if (spec.age in setOf("a18", "a40") && spec.venue in setOf("home", "bw"))
+                rows.mapNotNull { it.personalActivity(cache, date) } else emptyList())
     }
 }
 
@@ -313,7 +339,13 @@ internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
     if (before.paused && before.calendar?.pauseId != now.calendar?.pauseId &&
         now.calendar?.resumedPauseIds?.contains(before.calendar?.pauseId) != true) return false
     if (!now.calendar?.resumedPauseIds.orEmpty().containsAll(before.calendar?.resumedPauseIds.orEmpty())) return false
-    if (before.appointments.any { a -> a.completed && now.appointments.any { it.id == a.id && !it.completed } }) return false
+    // 旧备份不可把同一编号的跳过、计时或完成退回待开始。计时只能转为完成或结束。
+    for (prior in before.appointments) {
+        val current = now.appointments.find { it.id == prior.id } ?: continue
+        if (prior.completed && !current.completed) return false
+        if (prior.activityState == "skipped" && current.activityState != "skipped") return false
+        if (prior.activityState == "started" && !current.completed && current.activityState == null) return false
+    }
     val active = now.medicalIds + now.fallIds + now.pendingIds + now.recoveries.map { it.id }
     val required = before.medicalIds + before.fallIds + before.pendingIds + before.recoveries.map { it.id }
     if (!(active + now.proofIds).containsAll(required)) return false

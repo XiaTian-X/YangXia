@@ -6,6 +6,7 @@ import com.yangxia.app.network.HttpTrust
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.security.CredentialState
 import com.yangxia.app.security.MobileIdentity
+import com.yangxia.app.storage.WorkoutSymptomInbox
 import org.json.JSONObject
 
 internal fun AuthCredentials.verified(vararg ids: String, principal: String = boundProfileId ?: "a") =
@@ -52,9 +53,12 @@ internal class FixtureIdentity {
 }
 
 /** 读取受阻时也会返回空令牌。只在确实空白的隔离包上写入合成数据。 */
+private fun fixtureInbox() = InstrumentationRegistry.getInstrumentation().targetContext
+    .getSharedPreferences(WorkoutSymptomInbox.NAME, android.content.Context.MODE_PRIVATE)
+
 internal fun YangXiaRepository.isEmptyFixture(): Boolean {
     if (InstrumentationRegistry.getInstrumentation().targetContext.packageName == "com.yangxia.app" ||
-        tokenStore.readState() !is CredentialState.Empty) return false
+        tokenStore.readState() !is CredentialState.Empty || fixtureInbox().all.isNotEmpty()) return false
     val data = db.openHelper.readableDatabase
     return listOf("cached_profiles", "cached_courses", "pending_sessions", "pending_day", "day_cache", "day_holds", "start_ticket")
         .none { table -> data.query("SELECT 1 FROM $table LIMIT 1").use { it.moveToFirst() } }
@@ -66,6 +70,7 @@ internal suspend fun YangXiaRepository.clearFixture() {
     tokenStore.clearToken()
     logout()
     check(httpTrust.forget())
+    check(fixtureInbox().edit().clear().commit())
     db.pendingSessionDao().clearAll()
     db.dayDao().apply { clearAll(); clearHolds(); clearTickets() }
 }

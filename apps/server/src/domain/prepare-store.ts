@@ -13,6 +13,7 @@ import { requireLiveSession } from "../auth/middleware.ts";
 import { isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
+import { hasCalendarHistory } from "../db/calendar.ts";
 import { scrub } from "../db/database.ts";
 import { AppError, withTransaction, type ProfileRowMeta } from "../db/lock.ts";
 import { withRevocationReceipt } from "./ownership-ledger.ts";
@@ -613,10 +614,12 @@ export function assertRepairable(
       "documents",
       "day_events",
       "day_conflicts",
-      "calendar_entries",
-      "plan_pauses",
       "day_clearances",
     ].some((table) => db.prepare(`SELECT 1 FROM ${table} WHERE profile_id=? LIMIT 1`).get(meta.id)) ||
+    hasCalendarHistory(db, meta.id) ||
+    // 只允许原始首周上未恢复的空暂停。补办不改暂停、更不会自动启用旧安排。
+    db.prepare(`SELECT 1 FROM plan_pauses WHERE profile_id=? AND
+      (week_start IS NOT ? OR resumed_at IS NOT NULL OR resumed_on IS NOT NULL)`).get(meta.id, first.start) ||
     db.prepare("SELECT 1 FROM agent_pending_confirmations WHERE profile_id=? AND status IN ('pending','processing')").get(meta.id)
   )
     fail("档案已有课程、记录、文档、进度或待确认操作，不能移动首次开始日。请核对原档案。");

@@ -63,6 +63,30 @@ async function evaluate(page: Page) {
   await button(page, "下一步").click();
   await expect(page.getByText("这次将保存两份记录")).toBeVisible();
 }
+for (const action of ["save", "publish", "pause"] as const) test(`旧档入门前误操作 ${action} 后刷新仍能补办，保留暂停`, async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await original(page, srv);
+    await rescreen(page);
+    await page.reload();
+    await expect(button(page, annual)).toBeVisible();
+    await expect(page.getByRole("region", { name: "按日期安排课程" })).toHaveCount(0);
+    srv.priorEmptyCalendar(path.split("/").at(-1)!, action, "2027-11-03");
+    await page.reload();
+    await expect(page.getByText("完成入门评估后再排课")).toBeVisible();
+    for (const name of ["暂停计划", "恢复计划", "本周留空", "保存本周草稿", "发布本周安排"])
+      await expect(button(page, name)).toHaveCount(0);
+    expect((await api(page, path + "/entry-preparation")).eligible).toBe(true);
+    await button(page, annual).click();
+    await begin(page);
+    await evaluate(page);
+    await submit(page).click();
+    await button(page, "去排课").click();
+    await expect(page.getByRole("region", { name: "按日期安排课程" })).toBeVisible();
+    await expect(button(page, action === "pause" ? "恢复计划" : "暂停计划")).toBeVisible();
+    expect((await api(page, path + "/schedule")).calendar.paused).toBe(action === "pause");
+  } finally { await srv.close(); }
+});
 test("Android 通用入口在核实浏览器账号前不读档案。选对代号后可完成两份记录，提交失联仅核对回执", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {

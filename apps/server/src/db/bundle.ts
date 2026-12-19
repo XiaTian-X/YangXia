@@ -227,7 +227,16 @@ export function loadProfileState(
     .prepare("SELECT * FROM assessments WHERE profile_id = ? ORDER BY assess_date ASC, created_at ASC")
     .all(profileId) as unknown as AssessmentDbRow[];
   // 只认服务端保存时刻，不能用客户端回填的评估日期延长培训截止日。
-  const inPause=db.prepare(`SELECT 1 FROM plan_pauses WHERE profile_id=? AND week_start=?
+  // 未开始的旧档补办后，原来的空暂停仍有效。只在读入时按已确认的首次开始日计算，
+  // 原暂停日期、原周起日、补办凭据都保留。已经恢复的历史暂停不挪动。
+  const pauseWeeks = `WITH pauses AS (
+    SELECT p.profile_id,p.local_day,p.started_at,p.resumed_at,p.resumed_on,
+      coalesce(c.new_start,p.week_start) AS week_start
+    FROM plan_pauses p LEFT JOIN entry_start_changes c ON c.profile_id=p.profile_id
+      AND c.original_start=p.week_start AND p.started_at<=c.confirmed_at
+      AND (p.resumed_at IS NULL OR p.resumed_at>=c.confirmed_at)
+  )`;
+  const inPause=db.prepare(`${pauseWeeks} SELECT 1 FROM pauses WHERE profile_id=? AND week_start=?
     AND started_at<=? AND (resumed_at IS NULL OR resumed_at>=?)`);
   const assessments: AssessFile[] = assessRows.map((r) => ({
     ...(r.kind==="培训" && inPause.get(profileId,JSON.parse(r.assessment_json).start??null,r.created_at,r.created_at)
@@ -298,7 +307,7 @@ export function loadProfileState(
   const calendar=plan.managed ? {paused:plan.paused,entries:appointments.filter(r=>!invalidDays.has(r.entry.date))
     .map(r=>({...r.entry,templateHash:String(r.templateHash)}))} : undefined;
   // 周末后才暂停也要分开核对间隔期间的事实，只有在原周内暂停才可能保留培训次数。
-  const pauses = db.prepare(`SELECT week_start, min(local_day) AS first_pause FROM plan_pauses
+  const pauses = db.prepare(`${pauseWeeks} SELECT week_start, min(local_day) AS first_pause FROM pauses
     WHERE profile_id=? AND week_start IS NOT NULL AND (resumed_on>=date(week_start,'+7 days') OR resumed_on IS NULL)
     GROUP BY week_start`).all(profileId);
   const pausedWeekStarts = pauses.map(r => String(r.week_start));

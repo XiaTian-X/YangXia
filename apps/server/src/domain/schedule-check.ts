@@ -40,6 +40,7 @@ import { assertProfileAccess, minorAge, type AuthActor } from "../auth/permissio
 import { loadProfileState } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { entryRequiredForCalendar } from "./calendar.ts";
 import { assertNotWithdrawn, consentActor, consentContext, consentRecords } from "./consent-ops.ts";
 import { dayConflicts } from "./day-ops.ts";
 import { management } from "./management.ts";
@@ -213,7 +214,7 @@ export function checkSchedule(
 
   const state = loadProfileState(db, id);
   const { bundle } = state;
-  if (bundle.calendar?.paused) {
+  if (bundle.calendar?.paused && !entryRequiredForCalendar(db, state)) {
     block("PLAN_PAUSED",null,"计划已暂停，请先到周课表核对恢复条件。");
     return result;
   }

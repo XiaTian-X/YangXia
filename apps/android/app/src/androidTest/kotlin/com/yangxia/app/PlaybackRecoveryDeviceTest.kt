@@ -17,6 +17,7 @@ import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.player.*
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.security.CredentialState
+import com.yangxia.app.service.finishedIndices
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutPlaybackService
@@ -50,7 +51,7 @@ class PlaybackRecoveryDeviceTest {
     private val b = "00000000-0000-4000-8000-00000000000b"
     private val fixtureToken = "playback-fixture-"
     private val bus = WorkoutPlaybackBus
-    private enum class Interruption { LOCK, LOCK_WITH_SYMPTOMS, LEAVE_SUMMARY }
+    private enum class Interruption { LOCK, LOCK_WITH_SYMPTOMS, LEAVE_SUMMARY, REOPEN_AND_PROCESS_CLEAR, AFTER_ACK }
 
     @Test fun syncedPartContinues() = runBlocking { exercise(201) }
     @Test fun invalidatedDayStopsNextPartAfterSuccessfulRetry() = runBlocking { exercise(200) }
@@ -64,6 +65,12 @@ class PlaybackRecoveryDeviceTest {
     }
     @Test fun laterCredentialFailureCannotReopenAnotherProfilesOldSummary() = runBlocking {
         exercise(201, interruption = Interruption.LEAVE_SUMMARY)
+    }
+    @Test fun reopeningActivityAndClearedProcessRestoresWorkoutAndUnsavedSummary() = runBlocking {
+        exercise(201, interruption = Interruption.REOPEN_AND_PROCESS_CLEAR)
+    }
+    @Test fun savedWorkoutAndConcurrentStopSurviveExitBeforeClosingSummary() = runBlocking {
+        exercise(201, interruption = Interruption.AFTER_ACK)
     }
     @Test fun queuedPartContinues() = runBlocking { exercise(503) }
     @Test fun withdrawalStopsNextPart() = runBlocking {
@@ -165,11 +172,28 @@ class PlaybackRecoveryDeviceTest {
                 }
             }
             if (interruption != null) {
-                if (interruption == Interruption.LEAVE_SUMMARY) reopenAndSwitchBeforeLock()
-                else saveInterruptedSummary(interruption == Interruption.LOCK_WITH_SYMPTOMS)
                 val requests = checkNotNull(server).log
-                assertEquals(1, requests.count { it.path == "/api/mobile/day-events" })
-                assertTrue(requests.none { it.path == "/api/mobile/sessions" })
+                when (interruption) {
+                    Interruption.AFTER_ACK -> {
+                        reopenAfterAck(repo, checkNotNull(server))
+                        assertEquals(1, requests.count { it.path == "/api/mobile/sessions" })
+                    }
+                    Interruption.LEAVE_SUMMARY -> {
+                        reopenAndSwitchBeforeLock()
+                        assertEquals(1, requests.count { it.path == "/api/mobile/day-events" })
+                        assertTrue(requests.none { it.path == "/api/mobile/sessions" })
+                    }
+                    Interruption.REOPEN_AND_PROCESS_CLEAR -> {
+                        recoverAcrossActivityAndProcessClear(repo)
+                        assertEquals(1, requests.count { it.path == "/api/mobile/day-events" })
+                        assertEquals(1, requests.count { it.path == "/api/mobile/sessions" })
+                    }
+                    else -> {
+                        saveInterruptedSummary(interruption == Interruption.LOCK_WITH_SYMPTOMS)
+                        assertEquals(1, requests.count { it.path == "/api/mobile/day-events" })
+                        assertTrue(requests.none { it.path == "/api/mobile/sessions" })
+                    }
+                }
             }
             if (code == 409 && phase == null) {
                 // 常规套件也检查离线重建。先看撤回卡，避免开练检查主动恢复锁而掩盖缺失。
@@ -234,9 +258,17 @@ class PlaybackRecoveryDeviceTest {
         val active = bus.state.value
         assertEquals(v.creds.value!!.owner(a), active.originalOwner)
         assertTrue(active.startEventId.isNotBlank())
+        if (interruption == Interruption.REOPEN_AND_PROCESS_CLEAR) return
+        if (interruption == Interruption.AFTER_ACK) {
+            inst.runOnMainSync { v.finishWorkoutEarly() }
+            await(v, "已停播并进入总结") { v.screen.value == AppScreen.SUMMARY && !foreground() }
+            return
+        }
         if (interruption == Interruption.LEAVE_SUMMARY) {
             inst.runOnMainSync { v.finishWorkoutEarly() }
-            await(v, "正常结束后离开总结") { v.screen.value == AppScreen.SUMMARY && !foreground() }
+            await(v, "正常结束后显示总结") { v.screen.value == AppScreen.SUMMARY && !foreground() && !v.busy.value }
+            inst.runOnMainSync { v.discardSummary(checkNotNull(v.summaryFor(bus.state.value))) }
+            await(v, "主动放弃总结返回今天页") { v.screen.value == AppScreen.TODAY && bus.state.value.status == WorkoutPhaseStatus.IDLE }
             return
         }
         lockLogin(v)
@@ -256,6 +288,150 @@ class PlaybackRecoveryDeviceTest {
             draft.note.value = "不可带回的样例备注"
             repeat(2) { v.recordSymptom(draft, "头晕") }
             // 不等本机写入完成就销毁 Activity，下一次打开仍必须能看到停止信号。
+        }
+    }
+
+    /** 真实写入和回执出队后，故意不走界面的清除回调。模拟次日已无昨天的 closedStartIds。 */
+    private suspend fun reopenAfterAck(repo: YangXiaRepository, server: FakeServer) {
+        val stopped = bus.state.value
+        val owner = checkNotNull(stopped.originalOwner)
+        repo.enqueueAndSyncSession(stopped.profileId, stopped.courseRecordId, stopped.courseSnapshotHash,
+            stopped.courseJson, repo.json.encodeToString(stopped.plan!!.timeline), stopped.finishedIndices(),
+            stopped.startedAtIso, checkNotNull(stopped.endedAtIso), emptyList(), "正好", "",
+            startEventId = stopped.startEventId, originalOwner = owner)
+        assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+        assertTrue(checkNotNull(repo.checkpointStore.load()).progress.sessionQueued)
+        assertTrue(repo.savedWorkout(a, owner, stopped.startEventId))
+        assertFalse(repo.savedWorkout(b, owner, stopped.startEventId))
+        assertFalse(repo.savedWorkout(a, "another-grant", stopped.startEventId))
+        server.close()
+        val days = repo.db.dayDao()
+        // 第一项已按原编号进入 Room、尚未来得及清理收件箱。第二项只来得及同步写入停止信号。
+        val first = repo.symptomInbox.prepare(stopped, "疼痛").also(repo.symptomInbox::capture)
+        days.add(checkNotNull(first.pending(days.cache(a))))
+        val second = repo.symptomInbox.prepare(stopped, "头晕").also(repo.symptomInbox::capture)
+        days.store(dayFixture(a, "a18", owner).cache)
+        bus.resetToIdle()
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "已保存的总结不能因跨日重开") { v.screen.value == AppScreen.TODAY && !v.busy.value }
+            assertNull(repo.checkpointStore.load())
+            assertEquals(WorkoutPhaseStatus.IDLE, bus.state.value.status)
+            repo.persistWorkoutSymptoms()
+            val reports = days.list(owner)
+            assertEquals(2, reports.size)
+            assertEquals(setOf(first.id, second.id), reports.map { it.id }.toSet())
+            assertTrue(reports.all { it.profileId == a && it.offline })
+            assertEquals(setOf(Symptoms(pain = true), Symptoms(dizzy = true)),
+                reports.map { dayJson.decodeFromString<DayEvent>(it.event).symptoms }.toSet())
+            assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+        }
+    }
+
+    private fun launchFromDesktop() {
+        val cmd = "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${app.packageName}/${MainActivity::class.java.name}"
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(cmd)).use { it.readBytes() }
+    }
+
+    private suspend fun recoverAcrossActivityAndProcessClear(repo: YangXiaRepository) = withTimeout(45_000) {
+        val originalStartId = bus.state.value.startEventId
+        assertTrue(originalStartId.isNotBlank() && foreground())
+
+        // 1. 真实 MainActivity 重开与系统返回手势：回到进行中课程，侧滑返回只退桌面不销毁 Activity
+        ActivityScenario.launch(MainActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "重开回到进行中的跟练页") {
+                v.screen.value == AppScreen.WORKOUT &&
+                    bus.state.value.startEventId == originalStartId &&
+                    bus.state.value.status == WorkoutPhaseStatus.PLAYING
+            }
+            host.onActivity {
+                it.onBackPressedDispatcher.onBackPressed()
+                assertFalse("跟练页返回手势不应 finish MainActivity", it.isFinishing)
+            }
+            repeat(100) {
+                if (host.state == androidx.lifecycle.Lifecycle.State.CREATED) return@repeat
+                delay(30)
+            }
+            assertEquals(androidx.lifecycle.Lifecycle.State.CREATED, host.state)
+            assertEquals(AppScreen.WORKOUT, v.screen.value)
+            assertEquals(WorkoutPhaseStatus.PLAYING, bus.state.value.status)
+            assertTrue(foreground())
+
+            launchFromDesktop()
+            repeat(100) {
+                if (host.state == androidx.lifecycle.Lifecycle.State.RESUMED) return@repeat
+                delay(30)
+            }
+            assertEquals(androidx.lifecycle.Lifecycle.State.RESUMED, host.state)
+            assertEquals(AppScreen.WORKOUT, v.screen.value)
+            assertEquals(originalStartId, bus.state.value.startEventId)
+
+            WorkoutPlaybackBus.togglePause(app)
+            await(v, "暂停并刷新本机断点") { bus.state.value.status == WorkoutPhaseStatus.PAUSED }
+        }
+
+        // 2. 模拟后台进程被系统回收（停掉服务并重置内存总线，仅保留本机断点文件）
+        app.stopService(android.content.Intent(app, WorkoutPlaybackService::class.java))
+        repeat(100) {
+            if (!foreground()) return@repeat
+            delay(30)
+        }
+        assertFalse(foreground())
+        bus.resetToIdle()
+        assertNotNull(repo.checkpointStore.load())
+
+        ActivityScenario.launch(MainActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "跨进程重开以暂停态恢复原课程") {
+                v.screen.value == AppScreen.WORKOUT &&
+                    bus.state.value.status == WorkoutPhaseStatus.PAUSED &&
+                    bus.state.value.startEventId == originalStartId &&
+                    foreground()
+            }
+            assertTrue(bus.state.value.elapsedSec > 0.15)
+            v.finishWorkoutEarly()
+            await(v, "结束跟练进入总结页") {
+                v.screen.value == AppScreen.SUMMARY && !foreground() && !v.busy.value
+            }
+            host.onActivity {
+                it.onBackPressedDispatcher.onBackPressed()
+                assertFalse("总结页返回手势不应 finish MainActivity", it.isFinishing)
+            }
+            repeat(100) {
+                if (host.state == androidx.lifecycle.Lifecycle.State.CREATED) return@repeat
+                delay(30)
+            }
+            assertEquals(androidx.lifecycle.Lifecycle.State.CREATED, host.state)
+            launchFromDesktop()
+            repeat(100) {
+                if (host.state == androidx.lifecycle.Lifecycle.State.RESUMED) return@repeat
+                delay(30)
+            }
+            assertEquals(androidx.lifecycle.Lifecycle.State.RESUMED, host.state)
+            assertEquals(AppScreen.SUMMARY, v.screen.value)
+        }
+
+        // 3. 未保存总结在进程回收后再次打开仍回到总结页，保存后才清理断点
+        bus.resetToIdle()
+        val endedAt = checkNotNull(repo.checkpointStore.load()?.progress?.endedAtIso)
+        ActivityScenario.launch(MainActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "未保存总结重开继续显示") {
+                v.screen.value == AppScreen.SUMMARY && !v.busy.value &&
+                    bus.state.value.startEventId == originalStartId
+            }
+            assertEquals(endedAt, bus.state.value.endedAtIso)
+            host.onActivity { v.submitSummary(emptyList(), "正好", "", emptyMap()) }
+            await(v, "保存记录后返回今天页并清理断点") {
+                v.screen.value == AppScreen.TODAY && !v.busy.value &&
+                    bus.state.value.status == WorkoutPhaseStatus.IDLE
+            }
+            assertNull(repo.checkpointStore.load())
         }
     }
 
@@ -340,6 +516,8 @@ class PlaybackRecoveryDeviceTest {
         playing(v, "$a-1")
         await(v, "第一部分自然播完") { v.screen.value == AppScreen.SUMMARY && bus.state.value.status == WorkoutPhaseStatus.COMPLETED }
         assertEquals(bus.state.value.plan!!.timeline.events.indices.toList(), bus.state.value.playedEventIndices)
+        val endedAt = checkNotNull(bus.state.value.endedAtIso)
+        assertEquals(endedAt, v.repo.checkpointStore.load()?.progress?.endedAtIso)
         val originalOwner = v.creds.value!!.owner(a)
         if (lostProfile != null) {
             val sets = sample.plannedPerItem().map { it.first }
@@ -385,6 +563,7 @@ class PlaybackRecoveryDeviceTest {
             } else {
                 assertTrue(v.message.value.orEmpty().contains("第 1 部分记录留在本机，还没同步"))
                 assertEquals("$a-1", queue.single().courseRecordId)
+                assertEquals(endedAt, org.json.JSONObject(queue.single().sessionJson).getString("endedAt"))
             }
             val next = v.repo.db.courseDao().getByRecordId("$a-2")!!
             inst.runOnMainSync { v.startCourse(next,answers) }

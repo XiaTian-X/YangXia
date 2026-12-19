@@ -250,7 +250,7 @@ export interface Week1Decision {
 }
 
 /** 只有服务端核实的暂停区间和已保存的零练复盘才能豁免。迟到的练习记录立即使豁免失效。 */
-function pausedWithoutTraining(ctx: AssessContext, week: SegmentEntry): boolean {
+export function pausedWithoutTraining(ctx: AssessContext, week: SegmentEntry): boolean {
   if (!ctx.pausedWithinWeek?.includes(week.start) || ctx.reviewData[reviewDataName(week)]?.trainings !== 0) return false;
   const zone = resolveTimeZone(ctx.timeZone, ctx.profile);
   const end = addDays(week.start, 6);

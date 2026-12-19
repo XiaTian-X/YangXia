@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,12 +28,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.yangxia.app.day.SeniorPolicy
+import com.yangxia.app.storage.strictestSupervision
 import com.yangxia.app.ui.theme.YangXiaColors
 import java.util.concurrent.atomic.AtomicLong
 
 /** 只把这一次的陪护方式传给开练。等回执时改答再改回，也必须重新发起。 */
-internal class SeniorCheck(val policy: SeniorPolicy?) {
+internal class SeniorCheck(policy: SeniorPolicy?) {
     private val revision = AtomicLong()
+    var policy by mutableStateOf(policy)
+        private set
     var choice by mutableStateOf<String?>(null)
         private set
     var confirmed by mutableStateOf(emptySet<Int>())
@@ -54,6 +58,14 @@ internal class SeniorCheck(val policy: SeniorPolicy?) {
         val selected = mode
         return { selected.takeIf { token == revision.get() } }
     }
+
+    /** 只有这一轮明确提交的有效选择才可加严。失败时保持原下限，仍可重试或改选。 */
+    fun retain(captured: () -> String?, save: (String) -> Boolean): Boolean {
+        val selected = captured() ?: return false
+        if (selected != mode || !save(selected)) return false
+        policy = policy?.retaining(selected)
+        return true
+    }
 }
 
 private val soloChecks = listOf(
@@ -66,9 +78,45 @@ private val soloChecks = listOf(
 @Composable
 internal fun rememberSeniorCheck(policy: SeniorPolicy?): SeniorCheck {
     val check = remember(policy) { SeniorCheck(policy) }
+    ClearSeniorCheckOnLeave(check)
+    return check
+}
+
+@Composable
+private fun ClearSeniorCheckOnLeave(check: SeniorCheck) {
     DisposableEffect(check) { onDispose { check.choose(null) } }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { check.choose(null) }
-    return check
+}
+
+/** 手动步骤没有播放按钮。加严前可改选，明确提交并持久化之后才显示动作。 */
+@Composable
+internal fun ManualSeniorFields(
+    policy: SeniorPolicy, retained: String?, dark: Boolean = false, enabled: Boolean = true,
+    save: (String) -> Boolean,
+): SeniorCheck? {
+    var committed by remember { mutableStateOf<String?>(null) }
+    val floor = committed?.let { strictestSupervision(retained, it) } ?: retained ?: "family"
+    val current = policy.retaining(floor)
+    var check by remember { mutableStateOf(SeniorCheck(current)) }
+    ClearSeniorCheckOnLeave(check)
+    if (check.policy != current) {
+        // 外部限制发生变化，旧选项失效。本人刚确认加严的这一笔无需再确认一次。
+        LaunchedEffect(current) { check = SeniorCheck(current) }
+        return null
+    }
+    SeniorFields(check, dark)
+    val selected = check.mode ?: return null
+    if (selected == floor) return check
+    val captured = check.capture()
+    var failed by remember(selected) { mutableStateOf(false) }
+    Text("确认后，本次练习后续都要保留这项陪护。", color = if (dark) YangXiaColors.WorkoutInk else YangXiaColors.Ink)
+    Button(onClick = {
+        if (check.retain(captured, save)) committed = selected else failed = true
+    }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("senior-confirm")) {
+        Text("确认本次陪护并继续")
+    }
+    if (failed) Text("无法保存本次陪护。请先停下，核对后重试。", color = if (dark) YangXiaColors.WorkoutDanger else YangXiaColors.Danger)
+    return null
 }
 
 @Composable

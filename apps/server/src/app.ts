@@ -15,6 +15,7 @@ import { registerHandoverRoutes } from "./routes/handover.ts";
 import { registerAgentRoutes } from "./routes/agent.ts";
 import { registerProtectedAuthRoutes, registerPublicAuthRoutes } from "./routes/auth.ts";
 import { registerMobileRoutes } from "./routes/mobile.ts";
+import { registerModelSchedule } from "./routes/model-schedule.ts";
 import { isFileUpload, registerOpsRoutes } from "./routes/ops.ts";
 import { registerProfileRoutes } from "./routes/profiles.ts";
 import { registerTemplateRoutes } from "./routes/templates.ts";
@@ -142,6 +143,7 @@ export function createApp(ctx: ServerContext): Hono {
 
   registerProtectedAuthRoutes(dynamicAuthed, ctx);
   registerProfileRoutes(dynamicAuthed, ctx);
+  registerModelSchedule(dynamicAuthed, ctx);
   registerHandoverRoutes(dynamicAuthed, ctx);
   registerMobileRoutes(dynamicAuthed, ctx);
   registerTemplateRoutes(dynamicAuthed, ctx);

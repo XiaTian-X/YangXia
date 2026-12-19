@@ -77,6 +77,78 @@ class DayFlowDeviceTest {
         return actual
     }
 
+    @Test fun finishOnlyTheStartedWalkAndKeepBothTheMainLessonAndEveningWalk() = runBlocking {
+        val base = blankDay()
+        val lunch = Assignment("noon", base.date, "recovery", relaxId="lunch", start="12:00", end="12:30")
+        val main = Assignment("class", base.date, "formal", "A", "batch", start="17:00", end="18:00")
+        val late = Assignment("evening", base.date, "recovery", relaxId="walk", start="20:00", end="20:30")
+        val plan = PlanCalendar(true, false, listOf(lunch, main, late), templateHash="sample", pilot=true)
+        val options = listOf(Relax("lunch","午餐后散步","样例",900), Relax("walk","晚餐后散步","样例",900))
+        val spec = dayFixture(id,"a18","sample").spec.copy(relax=options, schedule=CalendarRules("样例",
+            listOf("lunch", "walk"), listOf("lunch", "walk"), options, guideVariants=listOf("")))
+        setup { req ->
+            if (req.path != "/api/mobile/day-events") 200 to "{}" else {
+                val command = org.json.JSONObject(req.body).getJSONObject("activityAction")
+                val start = command.getString("action") == "start"
+                val updated = lunch.copy(activityState=if (start) "started" else "skipped")
+                val state = base.copy(calendar=plan.copy(assignments=listOf(updated, main, late)))
+                200 to """{"ok":true,"status":"accepted","profileVersion":${if (start) 2 else 3},
+                    "activeCourseRecordIds":["row"],"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(state)}}"""
+            }
+        }
+        val cache = repo.requireDay(id).cache
+        repo.db.dayDao().store(cache.copy(spec=dayJson.encodeToString(spec), state=dayJson.encodeToString(base.copy(calendar=plan))))
+        val before = repo.requireDay(id)
+        val started = repo.activityAction(before, lunch, "start")
+        Assert.assertNull(started.recoveryLesson(late.id))
+        Assert.assertTrue(runCatching { repo.activityAction(before, lunch, "skip") }.isFailure)
+        repo.activityAction(started, started.state.appointments.first(), "skip")
+        val fresh = repo.requireDay(id)
+        Assert.assertEquals(listOf(lunch.copy(activityState="skipped"), main, late), fresh.state.appointments)
+        Assert.assertNull(fresh.recoveryLesson(lunch.id))
+        Assert.assertNotNull(fresh.recoveryLesson(late.id))
+        Assert.assertTrue(fresh.state.starts.isEmpty() && fresh.state.appointments.none { it.completed })
+        val calls = server!!.log.filter { it.path == "/api/mobile/day-events" }.map {
+            val cmd = org.json.JSONObject(it.body).getJSONObject("activityAction")
+            Triple(cmd.getString("assignmentId"), cmd.getString("action"), cmd.getInt("expectedVersion"))
+        }
+        Assert.assertEquals(listOf(Triple("noon", "start", 1), Triple("noon", "skip", 2)), calls)
+    }
+
+    @Test fun handoffLocksCachedLessonUntilFullCalendarReadBack() = runBlocking {
+        val base = blankDay()
+        val lesson = Assignment("original", base.date, "formal", "A", "batch", start="17:00", end="18:00")
+        val plan = PlanCalendar(true, false, listOf(lesson), templateHash="sample", pilot=true)
+        val before = base.copy(calendar=plan)
+        val after = base.copy(calendar=plan.copy(assignments=emptyList()))
+        val spec = dayFixture(id,"a18","sample").spec
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/day-events" -> 200 to """{"ok":true,"status":"accepted","profileVersion":1,
+                    "activeCourseRecordIds":["row"],"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(before)}}"""
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(after)}}"""
+                else -> 200 to "{}"
+            }
+        }
+        val cache = repo.requireDay(id).cache
+        repo.db.dayDao().store(cache.copy(state=dayJson.encodeToString(before)))
+        repo.activityAction(repo.requireDay(id), lesson, "handoff")
+        val waiting = repo.requireDay(id)
+        Assert.assertTrue(waiting.state.cannotStart && waiting.state.calendar?.pendingChange == true)
+        Assert.assertFalse(repo.checkCalendar(id))
+        val request = server!!.log.single { it.path == "/api/mobile/day-events" }
+        Assert.assertEquals("grant-$id", request.grant)
+        Assert.assertTrue(request.body.contains("handoff") && request.body.contains("original"))
+        repo.refreshTodayForProfile(id)
+        val fresh = repo.requireDay(id)
+        Assert.assertFalse(fresh.state.needsSync)
+        Assert.assertTrue(fresh.state.appointments.isEmpty())
+    }
+
     @Test fun pollPauseKeepsQueuedWarmupAndRecoveryButRejectsOldStart() = runBlocking {
         val profile = blankDay()
         val lesson = Assignment("formal",profile.date,"formal","A","batch",start="08:00",end="08:30")
@@ -408,6 +480,50 @@ class DayFlowDeviceTest {
         Assert.assertTrue(runCatching { repo.recordDay(old,DayEvent(old.date,decision="照常")) }.isFailure)
         Assert.assertTrue(runCatching { start() }.isFailure)
         Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+    }
+
+    @Test fun interruptedSupplementKeepsOriginalGrantAndIdAcrossRetry() = runBlocking {
+        val received = java.util.concurrent.CopyOnWriteArrayList<DayEvent>()
+        val lost = java.util.concurrent.atomic.AtomicBoolean(true)
+        setup { req ->
+            check(req.path == "/api/mobile/day-events" && req.grant == "grant-$id")
+            val event = dayJson.decodeFromJsonElement(DayEvent.serializer(), dayJson.parseToJsonElement(req.body).jsonObject.getValue("event"))
+            received += event
+            if (lost.get()) error("模拟服务端已收到但回执中断")
+            val state = blankDay().copy(blocked = true, decision = "今天不练", symptoms = event.symptoms)
+            200 to """{"ok":true,"status":"duplicate","activeCourseRecordIds":["row"],"canCollectDayEvents":true,"profileVersion":3,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(state)}}"""
+        }
+        val credentials = checkNotNull(repo.tokenStore.loadCredentials())
+        val report = repo.symptomInbox.prepare(com.yangxia.app.service.WorkoutSessionState(
+            status = com.yangxia.app.service.WorkoutPhaseStatus.COMPLETED, originalOwner = owner,
+            profileId = id, originalTimezone = "", courseRecordId = "row", startEventId = "finished"), "胸闷")
+        repo.symptomInbox.capture(report)
+        repo.quickJsProvider.close()
+        repo = YangXiaRepository(app)
+        val srv = checkNotNull(server)
+        val other = AuthCredentials(srv.url, "other", "mobile_account", null, null, "other").verified(id, principal = "other")
+        srv.identity.bound = null
+        srv.identity.principal = "other"
+        repo.tokenStore.saveCredentials(other)
+        repo.db.dayDao().store(dayFixture(id, "a18", other.owner(id)).cache)
+        repo.restoreCredentials()
+        val reason = runCatching { repo.requireDay(id) }.exceptionOrNull()?.message.orEmpty()
+        Assert.assertTrue(reason, reason.contains("原身份") && !reason.contains("胸"))
+        Assert.assertEquals(0, repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(srv.log.none { it.path == "/api/mobile/day-events" })
+        srv.identity.bound = id
+        repo.tokenStore.saveCredentials(credentials)
+        repo.db.dayDao().store(dayFixture(id, "a18", owner).cache)
+        repo.restoreCredentials()
+        Assert.assertEquals(0, repo.flushPendingSessions().syncedCount)
+        Assert.assertEquals(report.id, repo.db.dayDao().list(owner).single().id)
+        Assert.assertTrue(received.isNotEmpty())
+        lost.set(false)
+        Assert.assertEquals(1, repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(received.size >= 2 && received.distinct().size == 1)
+        Assert.assertEquals(report.id, received.first().id)
+        Assert.assertEquals(Symptoms(chest = true), received.first().symptoms)
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty() && repo.requireDay(id).state.blocked)
     }
 
     @Test fun sameProfileIdOnAnotherServerNeverReceivesQueue() = runBlocking {

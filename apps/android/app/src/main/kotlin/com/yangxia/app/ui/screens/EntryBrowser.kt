@@ -25,7 +25,7 @@ internal fun entryBrowserUrl(address: String): String? =
     serverBase(address)?.takeIf { it.startsWith("https://") }?.let { "$it/#/open" }
 
 /** 只让可处理普通 HTTPS 网页的浏览器打开，不把站点交给仅声明该域名的应用。 */
-private fun installedBrowser(context: Context): ((String) -> Boolean)? = runCatching {
+internal fun installedBrowser(context: Context): ((String) -> Boolean)? = runCatching {
     val pm = context.packageManager
     val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://")).addCategory(Intent.CATEGORY_BROWSABLE)
     val browsers = pm.queryIntentActivities(web, PackageManager.MATCH_DEFAULT_ONLY)

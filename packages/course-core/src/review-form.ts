@@ -10,8 +10,8 @@ import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./e
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
 import { hasTraining, maxWeek, ordinaryChoice, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
-import { localDate, pauseGapEvidence, REVIEW_FORMAT } from "./progress.ts";
-import { trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
+import { localDate, pauseGapBlocksAdvance, pauseGapEvidence, REVIEW_FORMAT } from "./progress.ts";
+import { pausedWithoutTraining, trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
 
 type Obj = Record<string, any>;
 
@@ -69,6 +69,8 @@ export interface ReviewForm {
   /** 记录里有疼痛、头晕、胸闷：复盘的"有不适"锁定为是。 */
   symptomsLocked: boolean;
   pauseGap?: ReturnType<typeof pauseGapEvidence>;
+  /** 历史原周内已暂停，已存零练复盘且无正式练习，按规则应保留培训尝试。 */
+  retainedAttempt?: boolean;
   half: boolean;
   sections: FormSection[];
   /** 下一周怎么走（allowed 为 false 的给出原因；有不适不能推到下一周）。 */
@@ -240,9 +242,13 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   const d0 = tw.training ? week1Decision(tctx, idx) : null;
   // 放行表照存下的复盘算；这一周的复盘还没存，表单上答的不适（本人答有、练习记录锁定的、65 岁以上的摔倒头晕由网页带上）
   // 也照"有不适一律重来"——不然第 3 遍没掌握又有不适时，推不了第 2 周、又因为用完次数不能重来，复盘存不了
-  const d = d0 && symptoms && d0.next !== "repeat"
-    ? { ...d0, symptoms: true, next: "repeat" as const, reason: WEEK1_SYMPTOM_REASON, refer: undefined }
-    : d0;
+  let d = d0;
+  if (d && symptoms && d.next !== "repeat") {
+    d = { ...d, symptoms: true, next: "repeat", reason: WEEK1_SYMPTOM_REASON, refer: undefined };
+  } else if (d && !d.symptoms && pauseGap && pausedWithoutTraining(tctx, tctx.profile.segments[idx])) {
+    // 间隔练习不能消耗原周暂停所保留的培训尝试。
+    d = { ...d, next: "repeat", reason: "原周暂停且没有正式训练，恢复后保留本次培训尝试", refer: undefined };
+  }
   const tbp = trainingRules(rules)?.byProduct[code];
   const training: ReviewForm["training"] = d
     ? { attempt: d.attempt, maxRepeats: d.maxRepeats, mastery: d.mastery, next: d.next, reason: d.reason, ...(d.refer ? { refer: d.refer } : {}), passes: week1Passes(tctx, idx) }
@@ -265,9 +271,11 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   }
   if (pauseGap?.restricted || pauseGap?.trained) {
     for (const choice of next) {
-      if (choice.value === "advance") {
+      if (choice.value === "advance" && pauseGapBlocksAdvance(pauseGap, d)) {
         choice.allowed = false;
         choice.reason = "暂停跨周后另有记录，保留原周复盘，不直接推周";
+      } else if (choice.value === "advance" && choice.allowed) {
+        choice.label = "核对间隔练习后进第 2 周，保留培训提示";
       }
       if (choice.value === "repeat" && pauseGap.restricted) {
         choice.allowed = true;

@@ -318,6 +318,7 @@ class YangXiaApiClient internal constructor(
         val reqBuilder = Request.Builder().url(url).header("X-YangXia-Client", "android/$versionCode").header("X-YangXia-Course", "4")
             .header("X-YangXia-Identity", "1")
             .header("X-YangXia-Calendar", "1")
+            .header("X-YangXia-Activities", "1")
         if (!url.isHttps) reqBuilder.tag(HttpRequestApproval::class.java, HttpRequestApproval(url, httpTrust, approval))
         if (grant != null) reqBuilder.header("X-YangXia-Grant", grant)
         if (!token.isNullOrBlank()) {
@@ -494,6 +495,24 @@ class YangXiaApiClient internal constructor(
         }.toString()
         val raw = executeJson(serverUrl, listOf("api", "mobile", "motions", "batch"), method = "POST", token = token, bodyJson = body)
         return json.decodeFromString(MotionsBatchResponse.serializer(), raw)
+    }
+
+    suspend fun activityAction(
+        serverUrl: String, token: String, profileId: String, grant: String,
+        date: String, version: Int, assignmentId: String, action: String,
+    ): SessionSyncResponse {
+        val body = buildJsonObject {
+            put("profileId", profileId)
+            put("activityAction", buildJsonObject {
+                put("date", date)
+                put("expectedVersion", version)
+                put("assignmentId", assignmentId)
+                put("action", action)
+            })
+        }
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "day-events"),
+            method = "POST", token = token, bodyJson = body.toString(), grant = grant)
+        return json.decodeFromString(SessionSyncResponse.serializer(), raw)
     }
 
     suspend fun syncDay(serverUrl: String, token: String, profileId: String, event: JsonObject, offline: Boolean, grant: String): SessionSyncResponse {

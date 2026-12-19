@@ -46,7 +46,10 @@ internal fun StretchGuide(
         return relaxId == null || day.permitsTimer(relaxId, assignmentId)
     }
     if (otherTimer != null || !permits(v)) return
-    OutlinedButton({ open = true }, Modifier.testTag(if (warmup) "warmup-open" else "stretch-open")) { Text(label) }
+    val slot = assignmentId?.let { id -> v.state.appointments.singleOrNull { it.id == id } }
+    if (slot != null && v.state.calendar?.pilot == true) {
+        ScheduledTimer(v, slot, a, label, true, Modifier.testTag("stretch-open")) { open = true }
+    } else OutlinedButton({ open = true }, Modifier.testTag(if (warmup) "warmup-open" else "stretch-open")) { Text(label) }
     if (!open) return
     // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。
     if (v.spec.age == "a65" && policy == null && !warmup && checkedSupervision == null) return

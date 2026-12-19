@@ -173,3 +173,32 @@ test("手机的排课阻断同时在首屏和发布按钮旁显示，能直达�
     await srv.close();
   }
 });
+
+test("手机首屏可直达整周时段，填好后定位预览并给出发布入口", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    await createProfileByWizard(page, younger);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await btn(page, "去排课").click();
+    const start = btn(page, "安排整周");
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await start.click();
+    await expect(page.getByLabel("正式课统一开始时间")).toBeInViewport({ ratio: 1 });
+    await page.getByLabel("正式课统一开始时间").fill("14:00");
+    await page.getByLabel("正式课统一结束时间").fill("16:30");
+    await btn(page, "按建议安排").click();
+    const heading = page.getByRole("heading", { name: "本周预览" });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    // 同时检查吸顶导航没有挡住预览标题。
+    await expect.poll(() => heading.evaluate(el => {
+      const b = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+    })).toBe(true);
+    await expect(page.getByText(/核对后可直接发布/)).toBeInViewport();
+    await expect(btn(page, "发布本周安排")).toBeEnabled();
+    await page.getByRole("button", { name: /^2026-11-02 / }).click();
+    await btn(page, "返回整周预览").click();
+    await expect(heading).toBeInViewport({ ratio: 1 });
+  } finally { await srv.close(); }
+});
