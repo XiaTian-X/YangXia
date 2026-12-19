@@ -51,7 +51,7 @@ import { conflictStart } from "./review-history.ts";
 type Input = Partial<PublishCourseInput> & { expectedVersion: number; templateHash?: string; date?: string };
 const both: Item["affects"] = ["plan", "publish"];
 const manager = "档案管理人";
-const verify = "核对未完成。请刷新后重试，仍有问题请部署者核对档案、配套模板和服务。";
+const verify = "核对未完成，请点排课中心的“刷新”重试。仍有问题，请部署者检查档案、配套模板和服务。";
 
 function gapText(interruption: NonNullable<ReturnType<typeof gap>>) {
   // 起算日可能来自首段开始日期，也可能只有周复盘，不能将它当成一次真实练习的日期。
@@ -88,7 +88,7 @@ function cardioNotices(ctx: AssessContext, date: string, items: Item[]) {
       code: "STEADY_CHECK",
       target: "review",
       start: choice.reviewStart,
-      message: `本轮 ${choice.reviewStart} 起的第 2 周复盘还没记录稳态自查。核对前继续按稳态安排。`,
+      message: `本轮第 2 周（${choice.reviewStart} 起）的复盘缺稳态自查。核对前仍按稳态安排。`,
     });
   } else if (choice?.condition === "hypertension" || choice?.condition === "severe") {
     items.push({
@@ -128,7 +128,7 @@ function reviewNotices(ctx: AssessContext, date: string, items: Item[], getNext:
       code: "MASTERY",
       target: "assess",
       kind: "培训",
-      message: `${start} 起的培训周还没有掌握评估。未做按没掌握算，请按实际情况核对。`,
+      message: `${start} 起的培训周未见掌握评估。请据实核对，未做按未掌握处理。`,
     });
   }
   const next = saved && (current.week === maxWeek(current.phase, ctx.rules) || ctx.profile.age === "a06") ? getNext() : null;

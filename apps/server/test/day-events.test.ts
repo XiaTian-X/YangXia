@@ -517,6 +517,10 @@ it("老年病后隔天报告，显式关联真实评估，不按填报日伪造�
   const before = await f.request(path + "/schedule/check", check);
   expect(before).toMatchObject({ publish: "blocked", plan: "checked" });
   expect(before.items).toContainEqual(expect.objectContaining({ code: "CONFIRM_NO_FALL_REQUIRED", target: "noFall" }));
+  expect(await f.request(path + "/courses/publish", check, 400)).toMatchObject({
+    code: "CONFIRM_NO_FALL_REQUIRED",
+    message: expect.stringMatching(/本人或家人.*发布跟练课程到手机.*65 岁以上发课前必确认.*上次练完后.*摔倒、差点摔倒或头晕.*不能勾选继续/),
+  });
   expect((await f.request(path + "/schedule/check", { ...check, confirmedNoFall: true })).publish).toBe("checked");
   expect(await f.request(path+"/courses/publish",{...check,confirmedNoFall:true,date:"2026-11-01"},409)).toMatchObject({code:"DAY_CHANGED"});
   expect(await f.request(path+"/courses/publish",{...check,confirmedNoFall:true,date,templateHash:"old"},409)).toMatchObject({code:"VERSION_CONFLICT"});
@@ -590,8 +594,14 @@ it("旧库只有练习记了头晕，启动重核撤课并要求更正，不能�
   const form = await f.request(path + "/reviews/form", {});
   expect(form.evidence.dizzy).toBe(1);
   const old = { ...review, expectedVersion: form.version };
-  expect((await f.request(path + "/reviews", old, 422)).code).toBe("REVIEW_EVIDENCE");
+  expect(await f.request(path + "/reviews", old, 422)).toMatchObject({
+    code: "REVIEW_EVIDENCE", message: expect.stringMatching(/摔倒、差点摔倒或头晕.*次数不能少于已有记录.*核对原记录/),
+  });
   const corrected = { ...old, reviewJson: { ...old.reviewJson, dizzy: 1 } };
+  expect(await f.request(path + "/reviews", corrected, 409)).toMatchObject({
+    code: "REVIEW_CONFIRM_REQUIRED", message: expect.stringMatching(/预览更正.*修改前后.*后续影响.*单独确认/),
+  });
+  expect((await f.request(path + "/reviews/form", {})).saved.record.dizzy).toBe(0);
   const { preview } = await f.request(path + "/reviews", { ...corrected, preview: true });
   await f.request(path + "/reviews", { ...corrected, confirmation: preview.confirmation }, 201);
   expect((await f.request(path + "/reviews/form", {})).saved.record.dizzy).toBe(1);
@@ -927,6 +937,8 @@ describe("当地时间线和分次发布",()=>{
     const schedule=await read();
     expect(schedule.calendar.published.map((e:any)=>e.date)).toEqual([other]);
     expect(schedule.calendar.staleDates).toContain(later);
+    expect(schedule.calendar.notes.join()).toMatch(/部分安排已失效.*原意向仍保留.*当前模板和实际周次重新核对/);
+    expect(schedule.calendar.drafts).toContainEqual(expect.objectContaining({ date: later, day: "A" }));
     expect(schedule.calendar.completed).toBe(1);
   });
 
@@ -972,6 +984,7 @@ describe("当地时间线和分次发布",()=>{
     const {read,edit}=calendar(f,id);
     const original = await read();
     expect(original.calendar.notes.join()).toContain("上午");
+    expect(original.calendar.notes.join()).not.toContain("周一");
     const first = original.dayPreview.A;
     const half = (await f.request("/api/profiles/"+id+"/schedule/preview",{day:"A",half:true})).preview;
     expect(first.balanceMinutes).toBe(8);
@@ -979,9 +992,21 @@ describe("当地时间线和分次发布",()=>{
     expect(half.balanceMinutes).toBe(0);
     expect(half.stretch.join(" ")).not.toContain("做平衡");
     const days=[date,"2026-11-04","2026-11-06"];
+    const verifyMissing = async (dates: string[]) => {
+      const result = await edit("publish", dates.map(d => formal(d, "A")), 400, { confirmReplace: true });
+      expect(result).toMatchObject({
+        code: "CONFIRM_NO_FALL_REQUIRED",
+        message: expect.stringMatching(/本人或家人.*发布本周安排.*发布下周安排.*按日发布.*正式课.*上次练完后.*摔倒、差点摔倒或头晕.*不能勾选继续/),
+      });
+      expect(result.message).not.toContain("发布跟练课程到手机");
+    };
+    await verifyMissing(days);
+    expect(await read()).toMatchObject({ version: original.version, calendar: { managed: false, published: [] } });
     await edit("publish",days.map(d=>formal(d,"A")),200,{confirmedNoFall:true});
     const before=(await read()).calendar.published;
     expect(new Set(before.map((e:any)=>e.batchId)).size).toBe(3);
+    await verifyMissing([days[1]]);
+    expect((await read()).calendar.published).toEqual(before);
     await edit("publish",[{date:days[1],kind:"empty"}],200,{confirmReplace:true});
     const after=await read();
     expect(after.calendar.published).toEqual([before[0],before[2]]);

@@ -52,11 +52,13 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
     await date(page, "2026-11-09").click();
     await expect(button(page, "按日发布")).toBeDisabled();
     await button(page, "当天留空").click();
+    await expect(calendar(page)).toContainText("当天留空可先存草稿");
     await expect(button(page, "发布下周安排")).toBeDisabled();
     await expect(button(page, "按日发布")).toBeDisabled();
     await expect(button(page, "保存下周草稿")).toBeEnabled();
     expect((await api<ScheduleResponse>(page, path + "/schedule")).calendar?.managed).toBe(false);
     await formal(page).selectOption("A");
+    await expect(calendar(page)).toContainText("这一天所在的训练周尚未放行。可先存草稿");
     await reserve(page, "A 日", "15:00", "16:45");
     await expect(button(page, "发布下周安排")).toBeDisabled();
     await expect(button(page, "按日发布")).toBeDisabled();
@@ -84,6 +86,42 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
   } finally { await srv.close(); }
 });
 
+test("缺训练周边界时，留空不承诺保存或撤回，保留锁定和已发布事实并指向真实入口", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await setup(page, srv);
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      delete json.calendar.weekEnd;
+      json.calendar.locked = ["2026-11-03"];
+      json.calendar.clearedDates = ["2026-11-04"];
+      json.calendar.withdrawableDates = ["2026-11-05"];
+      await route.fulfill({ response, json });
+    });
+    await page.reload();
+    const preview = calendar(page).getByRole("region", { name: "手机跟练预览" });
+    await date(page, "2026-11-02").click();
+    await button(page, "当天留空").click();
+    await expect(preview).toContainText("请先点周课表上方的“核对档案与成品”");
+    await expect(calendar(page)).not.toContainText(/留空可先存草稿|仅存草稿|含未放行日期|尚未放行/);
+    await date(page, "2026-11-03").click();
+    await expect(preview).toContainText("当天已锁定");
+    await date(page, "2026-11-04").click();
+    await expect(preview).toContainText("当天已发布留空");
+    await date(page, "2026-11-05").click();
+    await button(page, "当天留空").click();
+    await expect(preview).toContainText("暂时无法核对训练周");
+    for (const label of ["按日发布", "保存本周草稿", "发布本周安排"]) await expect(button(page,label)).toBeDisabled();
+    await expect(button(page, "暂停计划")).toBeEnabled();
+    await expect(calendar(page)).toContainText("当前无法保存或发布");
+    await expect(calendar(page)).not.toContainText("离开前请先保存");
+    await expect(calendar(page)).not.toContainText(/可留空撤回旧安排|发布留空后才撤回/);
+    await button(page, "核对档案与成品").click();
+    await expect(page.getByRole("heading", { name: "家庭与档案", exact: true })).toBeVisible();
+  } finally { await srv.close(); }
+});
+
 test("同日正式课、午餐和晚餐后散步按预留时间排序，原子发布，暂停与恢复保留进度", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
@@ -99,6 +137,7 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     await reserve(page, "晚餐后散步", "19:00", "19:30");
     await reserve(page, "午餐后散步", "12:30", "13:00");
     await reserve(page, "A 日", "12:45", "15:00");
+    await expect(calendar(page)).toContainText("时段不可重叠。到点不自动播放");
     await button(page, "保存本周草稿").click();
     await expect(button(page, "确认保存草稿")).toBeDisabled();
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("重叠");
@@ -115,6 +154,7 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     expect(draft.published).toEqual([]);
     await date(page, "2026-11-02").click();
     await button(page, "按日发布").click();
+    await expect(page.getByRole("region", { name: "核对调整" })).toContainText("不能再直接发布无日期的课程。请将手机端更新到支持周课表的版本");
     await button(page, "确认发布").click();
     await expect(page.getByText(/已发布日期安排/)).toBeVisible();
     const original = await read();
@@ -123,6 +163,8 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     await expect(page.getByRole("button", { name: /发布第 1 周 .* 日课程/ })).toHaveCount(0);
     await button(page, "暂停计划").click();
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("19:00–19:30");
+    await expect(page.getByRole("region", { name: "核对调整" })).toContainText("保留进度、记录及安全限制");
+    await expect(page.getByRole("region", { name: "核对调整" })).toContainText("离线的手机无法立即收到暂停通知");
     await button(page, "确认暂停").click();
     await expect(page.getByRole("heading", { name: "计划已暂停" })).toBeVisible();
     await expect(button(page, "发布本周安排")).toHaveCount(0);
@@ -186,9 +228,12 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
       await route.abort();
     }, { times: 1 });
     await button(page, "发布本周安排").click();
+    await expect(page.getByRole("region", { name: "核对调整" })).toContainText("其他日期不变。任一项未通过，本次全部不发布");
     await button(page, "确认发布").click();
     await expect(page.getByText("尚未确认操作结果")).toBeVisible();
-    // 回执丢失后自动读取新版档案，等待这次服务端回读，页面不会自动重发。
+    await expect(page.getByRole("alert").filter({ hasText: "尚未确认操作结果" }))
+      .toContainText("请勿重复提交。联网后点“重新读取并检查”，核对计划状态、草稿和已发布的日期");
+    // 回执丢失后等待使用者主动重读，页面不会自动重发。
     await expect(button(page, "发布本周安排")).toBeDisabled({ timeout: 15000 });
     await button(page, "重新读取并检查").click();
     await date(page, "2026-11-02").click();
@@ -198,7 +243,12 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
     expect(published).toHaveLength(7 + count);
     expect(submitted).toEqual(1);
     await date(page, "2026-11-08").click();
+    await calendar(page).getByRole("region", { name: "当天时间线" }).getByRole("button", { name: "午餐后散步" }).click();
+    await calendar(page).getByRole("button", { name: "完成记录", exact: true }).click();
+    await expect(calendar(page)).toContainText("恢复课单独记录，不计正式训练次数，不重置中断。有不适先停下并记录。");
     await button(page, "当天留空").click();
+    await expect(calendar(page)).toContainText("只存草稿不会撤回原安排。发布留空后才撤回");
+    expect((await read()).calendar!.published).toEqual(published);
     await button(page, "按日发布").click();
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("撤回原安排及同批版本");
     await button(page, "确认发布").click();
@@ -301,6 +351,13 @@ test("开练回执后未播放，先同步核实未练再恢复，保留回执�
     await expect(button(page, "恢复计划")).toBeDisabled();
     const day = page.locator("#day-conflict-2026-11-02");
     await expect(day).toContainText("尚未收到练习记录");
+    await expect(day).toContainText("原手机查找这次练习记录");
+    await expect(day).toContainText("到“今天”点“立即同步”");
+    await expect(day).toContainText("原手机或记录丢失、无法核实时，请保持暂停，不要勾选“当天没有实际训练”");
+    await expect(day.getByRole("checkbox")).not.toBeChecked();
+    await calendar(page).getByRole("button", { name: "核对当天记录", exact: true }).click();
+    await expect(page.locator("#day-overview")).toBeFocused();
+    await expect(page.locator("#day-overview")).toBeInViewport();
     const confirm = button(page, "确认当天未练");
     await expect(confirm).toBeDisabled();
     await day.getByRole("checkbox", { name: /已同步所有设备并和本人核实/ }).check();
@@ -430,6 +487,8 @@ test("周中保留已发布留空和手选训练日，先提示重复与间隔�
     await button(page, "按日发布").click();
     await button(page, "确认发布").click();
     await expect(date(page, "2026-11-08")).toContainText("已发留空");
+    await date(page, "2026-11-08").click();
+    await expect(calendar(page)).toContainText("当天已发布留空，不发课，也不提醒缺课。计划照常进行");
     await date(page, "2026-11-04").click();
     await formal(page).selectOption(first.day!);
     await reserve(page, first.day + " 日", "14:10", "16:45");
@@ -608,6 +667,7 @@ test("未放行日期可撤回旧模板的已发布活动，不能连带发布�
     await expect(button(page, "按日发布")).toBeDisabled();
     await expect(calendar(page)).toContainText("可留空撤回旧安排");
     await button(page, "当天留空").click();
+    await expect(calendar(page)).toContainText("只存草稿不会撤回原安排。发布留空后才撤回");
     await expect(button(page, "发布下周安排")).toBeEnabled();
     await date(page, "2026-11-10").click();
     await button(page, "当天留空").click();

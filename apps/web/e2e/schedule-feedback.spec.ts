@@ -65,10 +65,12 @@ test("手机窄屏下读失败可恢复，发布响应丢失先核对，计划�
     await publish.click();
     await expect(page.getByText("尚未确认操作结果")).toBeInViewport();
     await expect(publish).toBeDisabled();
-    await page.route("**/documents", (route) => route.abort(), { times: 1 });
+    // 主动重读和档案版本更新都可能触发请求，在用户点“重新读取计划单”前维持故障。
+    await page.route("**/documents", (route) => route.abort());
     await btn(page, "重新读取并检查").click();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
     await expect(btn(page, "重新读取计划单")).toBeVisible();
+    await page.unroute("**/documents");
     await btn(page, "重新读取计划单").click();
     await expect(page.getByText(/暂无适用的本周计划单/)).toBeVisible();
     expect(published).toBe(1);
@@ -200,5 +202,155 @@ test("手机首屏可直达整周时段，填好后定位预览并给出发布�
     await page.getByRole("button", { name: /^2026-11-02 / }).click();
     await btn(page, "返回整周预览").click();
     await expect(heading).toBeInViewport({ ratio: 1 });
+  } finally { await srv.close(); }
+});
+
+test("同一条训练须知只解释一次，按日期发布只保留实际可用的入口", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page,srv);
+    await createProfileByWizard(page,younger);
+    let weekly = false;
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.calendar.managed = weekly;
+      await route.fulfill({response,json});
+    });
+    await page.route("**/schedule/check", async route => {
+      const response = await route.fetch();
+      const blocked = {code:"CONSENT_REQUIRED", level:"block", kind:"风险告知", by:"本人", role:"本人",
+        message:"请本人亲自阅读并确认《训练安全须知》。", target:"consent", affects:["plan","publish"]};
+      await route.fulfill({response,json:{...await response.json(), plan:"blocked",publish:"blocked",items:[blocked]}});
+    });
+    for (weekly of [false,true]) {
+      await page.reload();
+      await expect(page.getByText("请本人亲自阅读并确认《训练安全须知》。")).toHaveCount(1);
+      await expect(page.getByText("生成前需本人确认训练安全须知。")).toBeVisible();
+      await expect(page.getByText("发布前需本人确认训练安全须知。")).toHaveCount(weekly?0:1);
+      await expect(btn(page,"核对训练须知")).toHaveCount(weekly?1:2);
+      await expect(page.locator(".publish-card")).toHaveCount(weekly?0:1);
+      await expect(page.getByText(/办完后点“返回排课重新检查”/)).toBeVisible();
+    }
+    await btn(page,"核对训练须知").click();
+    await expect(page.locator('[data-consent="风险告知-本人-训练"]')).toBeFocused();
+    await expect(btn(page,"返回排课重新检查")).toBeVisible();
+  } finally { await srv.close(); }
+});
+
+test("点单份作废要先看清同批所有版本，回执不全先重读而不报成功", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page,srv);
+    await createProfileByWizard(page,younger);
+    await btn(page,"去排课").click();
+    await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
+    await expect(page.getByText("已发布课程（1）")).toBeVisible();
+    let ids: string[] = [];
+    let requests = 0;
+    // 用独立响应模拟“同批另一个可选版本”，不实际作废测试资料。
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const course = json.activeCourses[0];
+      ids = [course.id, "short-fixture"];
+      if (requests < 2) json.activeCourses.push({...course, id: ids[1], variant:"short"});
+      else json.activeCourses = [];
+      await route.fulfill({response,json});
+    });
+    await page.route("**/courses/*/invalidate", route => route.fulfill({json:{ids:++requests===1 ? ids.slice(0,1) : ids}}));
+    await page.reload();
+    const button = btn(page,"作废").first();
+    const messages: string[] = [];
+    page.on("dialog", async d => { messages.push(d.message()); await d.accept("合成样例"); });
+    await button.click();
+    expect(messages[0]).toMatch(/全部版本和各部分（共 2 份）.*不能恢复/);
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await expect(page.getByText(/核对已发布课程和作废了的课/)).toBeVisible();
+    await expect(button).toBeDisabled();
+    await btn(page,"重新读取并检查").click();
+    await button.click();
+    await expect(page.getByText(/已作废同批全部版本和各部分，共 2 份/)).toBeVisible();
+    await expect(page.getByText("已发布课程（0）")).toBeVisible();
+    await expect(button).toHaveCount(0);
+    expect(requests).toBe(2);
+  } finally { await srv.close(); }
+});
+
+test("作废后断网不自动刷新档案，周课表保留未保存的编辑，重读后再核对", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    await createProfileByWizard(page, younger);
+    await btn(page, "去排课").click();
+    await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
+    await expect(page.getByText("已发布课程（1）")).toBeVisible();
+    const sunday = page.getByRole("button", { name: /^2026-11-08 / });
+    await sunday.click();
+    await btn(page, "当天留空").click();
+    await expect(sunday).toContainText("未保存");
+    let offline = false;
+    let writes = 0;
+    let offlineReads = 0;
+    await page.route("**/api/**", async route => {
+      if (route.request().url().endsWith("/invalidate")) {
+        writes++;
+        expect((await route.fetch()).ok()).toBe(true);
+        offline = true;
+      } else if (offline) {
+        offlineReads++;
+      }
+      if (offline) await route.abort("internetdisconnected");
+      else await route.continue();
+    });
+    page.once("dialog", d => d.accept("合成样例"));
+    const invalidate = btn(page, "作废").first();
+    await invalidate.click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await expect(page.getByText(/联网后点“重新读取并检查”，核对已发布课程和作废了的课/)).toBeVisible();
+    await expect(invalidate).toBeDisabled();
+    await expect(sunday).toContainText("未保存");
+    expect(offlineReads).toBe(0);
+    offline = false;
+    await btn(page, "重新读取并检查").click();
+    await expect(page.getByText("已发布课程（0）")).toBeVisible();
+    await expect(page.locator("#history-invalidated")).toBeVisible();
+    await expect(sunday).toContainText("未保存");
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+test("计划单收到空白或残缺的成功响应时提示核对，权限失效仍关闭页面", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    await createProfileByWizard(page, younger);
+    await btn(page, "去排课").click();
+    const plan = btn(page, "生成 / 更新本周计划单");
+    let writes = 0;
+    await page.route("**/plan-sheet", async route => {
+      writes++;
+      if (writes === 1) return route.fulfill({ status: 200, body: "" });
+      if (writes === 2) {
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        return route.fulfill({ response, json: { ...await response.json(), contentMd: " " } });
+      }
+      return route.fulfill({ status: 401, json: { code: "UNAUTHORIZED" } });
+    });
+    for (const attempt of [1, 2]) {
+      await plan.click();
+      await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+      await expect(page.getByText("未能核实本周个人计划单的生成结果。")).toBeVisible();
+      await expect(page.getByText(/本周个人计划单已生成/)).toHaveCount(0);
+      await expect(plan).toBeDisabled();
+      await btn(page, "重新读取并检查").click();
+      await expect(plan).toBeEnabled();
+      expect(writes).toBe(attempt);
+    }
+    await expect(page.locator(".schedule-page .md-view")).toBeVisible();
+    await plan.click();
+    await expect(page.getByText(/登录或档案权限已变化，旧页面已关闭/)).toBeVisible();
+    await expect(plan).toHaveCount(0);
   } finally { await srv.close(); }
 });

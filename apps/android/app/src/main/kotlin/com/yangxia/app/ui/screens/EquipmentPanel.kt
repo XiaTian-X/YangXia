@@ -77,7 +77,7 @@ internal fun Places(v: DayView, selected: String, onChange: (String) -> Unit) {
     TextButton(onClick = { edit = !edit }) { Text(if (edit) "收起" else "保存或修改常用场地") }
     if (edit) {
         OutlinedTextField(alias, { alias = it; onChange(selected) }, singleLine = true, label = { Text("场地代号") })
-        Text("只在本机保存代号和杠型。可用 1–12 个汉字、字母、数字、短横线或下划线。不要填姓名、地址或身体数据。同名会更新。")
+        Text("只在本机保存代号和杠型。代号限 1–12 个汉字、字母、数字、短横线或下划线。别填姓名、地址或身体数据。同名会更新。")
         Button(enabled = alias.matches(Regex("[\\p{L}0-9_-]{1,12}")), onClick = {
             val name = alias
             val kind = selected
@@ -121,7 +121,7 @@ internal fun FieldQuestions(questions: List<String>, state: FieldChecks, isBar: 
         if (isBar && view != null) {
             Places(view, state.kind) { state.clear(); state.kind = it }
             if (state.kind !in setOf("low", "both")) {
-                Text("这里没有合适的低杠，请返回选择符合条件的无杠安排。高杠动作暂只供查阅。", fontSize = 14.sp, lineHeight = 20.sp, color = YangXiaColors.WarnInk)
+                Text("这里没有合适的低杠。上方如有符合条件的无杠版本，可改选。没有就先不练，高杠动作仅供查阅。", fontSize = 14.sp, lineHeight = 20.sp, color = YangXiaColors.WarnInk)
                 return@Column
             }
         }

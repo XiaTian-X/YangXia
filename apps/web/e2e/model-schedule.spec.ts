@@ -60,6 +60,15 @@ test("网页只在本人允许后请求排序，模型方案进入预览并由�
     await area.getByRole("checkbox",{name:/2026-11-04 · 全身拉伸/}).check();
     await area.getByRole("checkbox",{name:/2026-11-08 · 正念散步/}).check();
     await area.getByRole("checkbox",{name:/希望周日少外出/}).check();
+    await page.route("**/schedule/model/prepare", route => route.fulfill({json:{ruleOnly:true}}), {times:1});
+    await button("核对候选与拟发送内容").click();
+    await expect(area.getByText("本次未请求模型，已保留规则方案。")).toBeVisible();
+    expect(received).toEqual([]);
+    await page.route("**/schedule/model/rank", route => route.fulfill({json:{ruleOnly:true}}), {times:1});
+    await button("核对候选与拟发送内容").click();
+    await button("仅本次同意发送并比较").click();
+    await expect(area.getByText("本次未采用模型结果，已保留规则方案。")).toBeVisible();
+    await expect(area.getByText(/未请求模型/)).toHaveCount(0);
     await button("核对候选与拟发送内容").click();
     await button("继续用规则").click();
     expect(received).toEqual([]);
@@ -68,7 +77,7 @@ test("网页只在本人允许后请求排序，模型方案进入预览并由�
     await button("核对候选与拟发送内容").click();
     const revoked = page.waitForRequest("**/schedule/model/cancel");
     await button("仅本次同意发送并比较").click();
-    await expect(area.getByText("模型本次未能推荐，已保留规则方案。")).toBeVisible({ timeout: 10000 });
+    await expect(area.getByText("未能核实比较结果，内容可能已发送。已保留规则方案。")).toBeVisible({ timeout: 10000 });
     await revoked;
     expect(received).toEqual([]);
     expect(await read()).toEqual([]);

@@ -19,7 +19,8 @@ import {
 } from "../agent/store/threads.ts";
 import { AppError } from "../db/lock.ts";
 import { channelName } from "@yangxia/course-core";
-import { consentChannel } from "../db/settings.ts";
+import { consentChannel, readSetting } from "../db/settings.ts";
+import { sha256Hex } from "../crypto/tokens.ts";
 
 const CreateThreadSchema = z.object({
   profileId: z.string().uuid().nullable().optional(),
@@ -29,8 +30,20 @@ const CreateThreadSchema = z.object({
 
 const SendMessageSchema = z.object({
   text: z.string().trim().min(1).max(8000),
+  expectedRecipient: z.string().length(64).optional(),
   skill: z.enum(["general", "onboard", "course-export", "weekly-review", "assess", "meal-plan"]).optional(),
 });
+
+// 仅用于比对发送前看到的接收方。保留旧客户端，不回传密钥或自定义服务的完整路径。
+function recipient(ctx: ServerContext) {
+  const db = ctx.getDb();
+  const channel = consentChannel(db);
+  return {
+    providerRegion: channel.region,
+    providerName: channelName(channel),
+    recipientVersion: sha256Hex(JSON.stringify([channel, readSetting(db, "agent.baseUrl")])),
+  };
+}
 
 const ConfirmActionSchema = z.object({
   confirmationId: z.string().uuid(),
@@ -71,10 +84,8 @@ export function registerAgentRoutes(
     } catch {
       configured = false;
     }
-    const ch = consentChannel(db);
     return c.json({
-      providerRegion: ch.region,
-      providerName: channelName(ch),
+      ...recipient(ctx),
       configured: configured || !!ctx.agentRuntimeFactory,
       provider,
       model,
@@ -169,6 +180,10 @@ export function registerAgentRoutes(
     // 前置鉴权、档案权限、频控与模型配置校验，防止非法/未配置请求建立空 200 SSE
     const db = ctx.getDb();
     const thread = getOwnedThread(db, threadId, actor);
+    // 在同一同步调用中检查并取得本轮固定的 runtime，涉及未关联档案的对话也要核对。
+    if (body.expectedRecipient && body.expectedRecipient !== recipient(ctx).recipientVersion) {
+      throw new AppError(409, "AGENT_RECIPIENT_CHANGED", "接收方已变化，消息未发送。请重新核对。");
+    }
     if (thread.profile_id) {
       const meta = assertProfileAccess(db, actor, thread.profile_id, "read_basic");
       if (!isTeenMemberAccount(db, actor) && !canPerformOnProfile(actor, meta, "read_basic")) {

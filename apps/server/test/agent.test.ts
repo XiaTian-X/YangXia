@@ -143,6 +143,16 @@ describe("阶段 3：SDK 隔离与 Agent 元信息/加密配置", () => {
     expect(msgFail.status).toBe(400);
     expect((await msgFail.json()).code).toBe("AGENT_NOT_CONFIGURED");
 
+    // 未关联的对话也须在创建后核对。测试只模拟过期请求，不访问真实模型。
+    const stale = await srv.req(`/api/agent/threads/${threadId}/messages`, {
+      method: "POST", cookie, csrf: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "旧接收方草稿", expectedRecipient: "0".repeat(64) }),
+    });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).code).toBe("AGENT_RECIPIENT_CHANGED");
+    const detail = await srv.req(`/api/agent/threads/${threadId}`, { cookie });
+    expect((await detail.json()).messages).toHaveLength(0);
+
     // 写入外部模型配置（使用拼接字符串避免触发密钥泄露钩子误报）
     const dummyApiKey = ["fake", "deepseek", "secret", "key", "9876543210abcdef"].join("-");
     const patchRes = await srv.req("/api/admin/settings", {
@@ -171,7 +181,7 @@ describe("阶段 3：SDK 隔离与 Agent 元信息/加密配置", () => {
     expect(j2.provider).toBe("deepseek");
     expect(j2.model).toBe("deepseek-chat");
     expect(JSON.stringify(j2)).not.toContain(dummyApiKey);
-
+    expect(j2.recipientVersion).not.toBe(j1.recipientVersion);
     // 后端可通过宿主机 masterKey 正常解密
     const cfg = loadAgentLlmConfig(srv.ctx.getDb(), srv.ctx.masterKey);
     expect(cfg?.apiKey).toBe(dummyApiKey);

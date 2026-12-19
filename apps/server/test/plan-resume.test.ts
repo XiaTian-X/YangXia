@@ -317,9 +317,19 @@ describe("暂停与恢复按档案当地的实际周核对", () => {
         entries:[{ date, kind:"formal", day:"A", start:"14:00", end:"17:00" }],
       }, status);
     };
-    expect((await publishA(422)).message).toContain("先暂停");
+    expect((await publishA(422)).message).toMatch(/开练记录未匹配到练习记录.*先暂停计划.*同步所有设备.*每周状态与其他运动.*本人/);
     await f.change("pause");
-    expect((await f.schedule()).calendar.resumeIssues.join()).toContain("开练记录未配对");
+    const issues = (await f.schedule()).calendar.resumeIssues.join();
+    expect(issues).toMatch(/开练记录未匹配到练习记录.*同步所有设备.*每周状态与其他运动.*本人/);
+    expect(issues.match(/每周状态与其他运动/g)).toHaveLength(1);
+    expect(issues).not.toMatch(/先暂停|在.*复盘中核对/);
+    // 同时有独立的复盘冲突时仍要分开提示和拦截。
+    f.db.prepare("UPDATE profiles SET has_conflict=1 WHERE id=?").run(f.id);
+    const both = (await f.schedule()).calendar.resumeIssues.join();
+    expect(both).toContain("周复盘中核对冲突");
+    expect(both).toContain("每周状态与其他运动");
+    await f.change("resume", undefined, 409);
+    f.db.prepare("UPDATE profiles SET has_conflict=0 WHERE id=?").run(f.id);
     await f.change("resume", undefined, 409);
     const overview = () => f.request(f.path + "/day-overview");
     const first = await overview();

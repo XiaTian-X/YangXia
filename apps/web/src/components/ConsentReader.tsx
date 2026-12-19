@@ -73,13 +73,13 @@ export function ConsentReader({ notice, checked, onChange, label, hint, big, rea
           <NoticeText notice={notice} />
           <span ref={tail} class="consent-tail">（告知到这里结束）</span>
         </div>
-        {!end && !readOnly && <div class="consent-more" id={helpId}>往下看完，才能确认</div>}
+        {!end && !readOnly && <div class="consent-more" id={helpId}>请读到末尾，再亲自确认</div>}
       </div>
       {!readOnly && <label class={`consent-check ${end ? (checked ? "on" : "") : "off"}`}>
         <input type="checkbox" checked={checked && end} disabled={!end || disabled} aria-describedby={end ? undefined : helpId} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />
         <span class="stack" style={{ gap: "2px" }}>
           <strong>{label}</strong>
-          <span class="muted">{end ? hint : "先往下看完"}</span>
+          {end && <span class="muted">{hint}</span>}
         </span>
       </label>}
     </div>

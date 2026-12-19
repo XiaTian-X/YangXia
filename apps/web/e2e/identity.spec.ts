@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { api } from "./api.ts";
+import { api, mockRecipient } from "./api.ts";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi, readNotice } from "./wizard.ts";
 
@@ -214,6 +214,7 @@ test("建档换关联人须重答，切档后丢弃迟到配对码、助手草�
     release();
     await done;
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    await mockRecipient(page);
     await button(page, "养夏助手").click();
     await expect(button(page, "乙的对话")).toBeVisible();
     await page.locator(".chat-layout input").fill("乙的草稿");
@@ -335,4 +336,190 @@ test("历史资料可查原菜单和月度总结，不提供写入、开练或�
     await expect(button(page,"保留的独立对话")).toBeVisible();
     await expect(button(page,"回到当前档案对话")).toHaveCount(0);
   } finally { await srv.close(); }
+});
+
+test("发送前能核对接收方，渠道变化或核对失败保留草稿，不新建空对话", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    await user(page, "reader");
+    await api(page, "/api/auth/login", { username:"reader", password, kind:"web" });
+    await page.reload();
+    await expect(button(page, "养夏助手")).toBeVisible();
+    let mode = "failed";
+    const writes: string[] = [];
+    page.on("request", req => {
+      if (req.method() === "POST" && req.url().includes("/api/agent/threads")) writes.push(req.url());
+    });
+    await page.route("**/api/agent/info", async route => {
+      if (mode === "failed") return route.abort();
+      const res = await route.fetch();
+      const json = { ...await res.json(), configured: mode === "ready" || mode === "changed",
+        providerName: mode === "empty" ? null : mode === "changed" ? "新服务" : "模拟服务", providerRegion:"本机" };
+      await route.fulfill({response:res,json});
+    });
+    await button(page, "养夏助手").click();
+    const recipient = page.locator("#agent-recipient");
+    const input = page.getByRole("textbox", {name: "消息"});
+    const retry = button(page, "重新核对接收方");
+    await expect(recipient).toContainText("暂时无法核对接收方");
+    await expect(recipient).not.toContainText(/尚未设置|未发送/);
+    await input.fill("合成草稿");
+    for (const [state, message] of [["empty", "尚未设置助手服务"], ["offline", "助手暂不可用"]]) {
+      mode = state;
+      await retry.click();
+      await expect(recipient).toContainText(message);
+      await expect(button(page, "到系统管理核对模型")).toHaveCount(0);
+      await expect(button(page, "发送")).toBeDisabled();
+    }
+    mode = "ready";
+    await retry.click();
+    await expect(recipient).toContainText("当前对话未关联档案");
+    for (const width of [390,679,680,1440]) {
+      await page.setViewportSize({width,height:840});
+      await button(page,"发送").scrollIntoViewIfNeeded();
+      await expect(recipient).toContainText("模拟服务」（本机）");
+      await expect(recipient).toBeInViewport({ratio:1});
+      await expect(button(page, "发送")).toHaveAccessibleDescription(/模拟服务.*本机/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
+    mode = "changed";
+    await button(page, "发送").click();
+    await expect(recipient).toContainText("接收方已变化，消息未发送");
+    await expect(input).toHaveValue("合成草稿");
+    mode = "failed";
+    await input.press("Enter");
+    await expect(recipient).toContainText("暂时无法核对");
+    await expect(input).toHaveValue("合成草稿");
+    expect(writes).toEqual([]);
+  } finally { await srv.close(); }
+});
+
+test("本人在另一台设备确认后，回到助手重核同一份档案并保留草稿，训练须知独立处理", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page,srv);
+    const p = await profile(page, "切换确认", {isManaged:false});
+    let missing = true;
+    // 模拟另一设备完成健康信息确认。两次都还缺训练须知，不能据此拦截助手。
+    await page.route("**/api/profiles", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const record = data.profiles.find((r:{id:string})=>r.id===p.id);
+      Object.assign(record, {consentMissing:missing?2:1, consentBlocked:true, healthBlocked:false});
+      await route.fulfill({response,json:data});
+    });
+    await page.route("**/consents", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const item of data.status.items) {
+        if (item.kind === "健康信息") item.status = missing ? "过期" : "齐";
+        if (item.kind === "风险告知" && item.scope === "训练") item.status = "缺";
+      }
+      await route.fulfill({response,json:data});
+    });
+    await mockRecipient(page);
+    await page.reload();
+    await button(page,"养夏助手").click();
+    const input = page.getByRole("textbox",{name:"消息"});
+    const status = page.locator("#agent-recipient");
+    await expect(status).toContainText("这份档案的助手先停用");
+    await input.fill("保留这段草稿");
+    for (const label of ["去家庭与档案核对", '去"家庭与档案"看']) {
+      const leaving = page.waitForEvent("dialog");
+      const navigate = button(page,label).click();
+      const prompt = await leaving;
+      expect(prompt.message()).toContain("清空未发送的草稿");
+      await prompt.dismiss();
+      await navigate;
+      await expect(input).toHaveValue("保留这段草稿");
+    }
+    await expect(button(page,"发送")).toBeDisabled();
+    missing = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(button(page,"发送")).toBeEnabled();
+    await expect(status).not.toContainText("助手先停用");
+    await expect(input).toHaveValue("保留这段草稿");
+    await expect(page.getByText(/还有告知没确认/)).toBeVisible();
+    await page.route("**/consents", route => route.abort(), { times:1 });
+    await button(page,"发送").click();
+    await expect(status).toContainText("暂时无法核对健康信息确认");
+    await expect(status).not.toContainText("未发送");
+    missing = true;
+    await button(page,"重新核对接收方").click();
+    await expect(status).toContainText("这份档案的助手先停用");
+    await expect(button(page,"发送")).toBeDisabled();
+    await expect(input).toHaveValue("保留这段草稿");
+  } finally { await srv.close(); }
+});
+
+test("空对话创建期间接收方改变，服务端拒绝旧请求并保留草稿，不发送历史", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page,srv);
+    const set = (value:string) => api(page,"/api/admin/settings",{items:[{key:"agent.provider",value}]},"PATCH");
+    await set("deepseek");
+    await button(page,"养夏助手").click();
+    const recipient=page.locator("#agent-recipient");
+    await expect(recipient).toContainText("DeepSeek");
+    const input=page.getByRole("textbox",{name:"消息"});
+    const message="只给原接收方的草稿";
+    await input.fill(message);
+    await page.route("**/api/agent/threads", async route => {
+      const response = await route.fetch();
+      await set("openai");
+      await route.fulfill({response});
+    }, {times:1});
+    const refused = page.waitForResponse("**/messages");
+    await button(page,"发送").click();
+    const res = await refused;
+    expect(res.status()).toBe(409);
+    expect((await res.json()).code).toBe("AGENT_RECIPIENT_CHANGED");
+    await expect(input).toHaveValue(message);
+    await expect(page.locator(".bubble.user")).toHaveCount(0);
+    await expect(recipient).toContainText("接收方已变化，消息未发送");
+    await expect(recipient).toContainText("OpenAI");
+    const path=new URL(res.url()).pathname.replace(/\/messages$/,"");
+    expect((await api(page,path)).messages).toHaveLength(0);
+    await button(page,"家庭与档案").click();
+    await expect(page.locator(".declbar")).toContainText("OpenAI");
+    await expect(page.locator(".declbar")).not.toContainText("DeepSeek");
+  } finally {await srv.close();}
+});
+
+test("另一设备更换接收方，已确认列表和页眉在前台同步，迟到的旧来源不能覆盖",async({page})=>{
+  const srv=await startLiveTestServer();
+  try {
+    await init(page,srv);
+    await profile(page,"接收方",{isManaged:false});
+    await page.reload();
+    await button(page,"家庭与档案").click();
+    const row=page.locator('[data-consent="健康信息-本人-训练"]');
+    await expect(row).toContainText("已确认");
+    let release!:()=>void;
+    const wait=new Promise<void>(done=>{release=done});
+    let started!:()=>void;
+    const reading=new Promise<void>(done=>{started=done});
+    const set=async(value:string)=>{
+      await api(page,"/api/admin/settings",{items:[{key:"agent.provider",value}]},"PATCH");
+      await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    };
+    await page.route("**/api/agent/info",async route=>{
+      const response=await route.fetch();
+      started(); await wait;
+      await route.fulfill({response});
+    },{times:1});
+    await set("deepseek");
+    await reading;
+    await expect(row).toContainText("要重新确认");
+    await set("openai");
+    await expect(page.locator(".declbar")).toContainText("OpenAI");
+    const delayed=page.waitForResponse("**/api/agent/info");
+    release();
+    await delayed;
+    await row.getByRole("button",{name:"看完、重新确认"}).click();
+    await expect(page.getByRole("region",{name:"健康信息告知全文"})).toContainText("OpenAI");
+    await expect(page.locator(".declbar")).toContainText("OpenAI");
+    await expect(page.getByRole("dialog").getByRole("button",{name:"确认",exact:true})).toBeDisabled();
+  } finally {await srv.close();}
 });

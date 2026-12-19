@@ -17,7 +17,9 @@ import com.yangxia.app.player.*
 import com.yangxia.app.storage.*
 import com.yangxia.app.ui.screens.DayActions
 import com.yangxia.app.ui.screens.DayPanel
+import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.ui.screens.CompletedPart
+import com.yangxia.app.ui.screens.ChecksCard
 import com.yangxia.app.ui.screens.TodayScreen
 import com.yangxia.app.ui.theme.YangXiaTheme
 import java.time.LocalDate
@@ -50,14 +52,31 @@ class CalendarDeviceTest {
     private var current by mutableStateOf(fixture.copy(spec = spec, state = fixture.state.copy(calendar = plan),
         cache = fixture.cache.copy(spec = dayJson.encodeToString(spec))))
     private val saved = mutableListOf<DayEvent>()
+    private val stopAttempts = mutableListOf<DayEvent>()
+    private val writes = DayWrites()
+    private var visible by mutableStateOf(true)
     private var opened: Pair<CachedCourseEntity, DayAnswers>? = null
 
-    private fun show() {
+    private fun show(failFirstStop: Boolean = false) {
         rule.setContent {
             val fixture = fixtureActions(profile.profileId, profile.age)
             val a = DayActions(DayScreen(current), fixture.rules, { _, e -> saved += e },
-                { _,_,_ -> error("不应自动回答") }, { c, answers -> opened = c to answers }, {}, freshDay = { current })
-            YangXiaTheme {
+                { _,_,_ -> error("不应自动回答") }, { c, answers -> opened = c to answers }, {}, freshDay = { current },
+                writes = writes, append = { v, event, done ->
+                    if (event.symptoms.any) stopAttempts += event
+                    if (!event.symptoms.any || !failFirstStop || stopAttempts.size > 1) {
+                        saved += event
+                        if (event.symptoms.any) {
+                            val state = if (event.date == v.date) v.state.copy(blocked = true,
+                                decision = "今天不练", symptoms = event.symptoms) else v.state
+                            current = v.copy(state = state.copy(pendingIds = listOf(event.id),
+                                pendingDates = mapOf(event.id to event.date),
+                                medicalIds = if (event.symptoms.chest) listOf(event.id) else emptyList()))
+                        }
+                        done()
+                    }
+                })
+            if (visible) YangXiaTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     DayPanel(a,profile,listOf(row, row.copy(courseRecordId = "tomorrow", batchId = "later", day = "B")), "tomorrow", false)
                 }
@@ -189,6 +208,7 @@ class CalendarDeviceTest {
         }
         rule.onNodeWithTag("calendar-recovery-save").assertDoesNotExist()
         rule.onNodeWithTag("day-start").assertIsNotEnabled()
+        rule.onNodeWithText("只热身不算正式训练。请另留时间做手动项目，做过的不用重复。").assertExists()
         click("warmup-open")
         click("stretch-next")
         click("warmup-confirm")
@@ -209,6 +229,95 @@ class CalendarDeviceTest {
         rule.onNodeWithTag("calendar-paused").assertExists()
         rule.onNodeWithTag("day-start").assertDoesNotExist()
         rule.runOnIdle { assertFalse(proof()) }
+    }
+
+    private fun expectGuideRetry() {
+        rule.onNodeWithTag("guide-stop-retry").assertIsEnabled()
+        rule.onNodeWithText("先别开练", substring = true).assertExists()
+        for (tag in listOf("day-start", "day-safe", "warmup-open", "warmup-confirm", "stretch-open",
+            "stretch-next", "guide-manual-complete", "calendar-recovery-save")) {
+            rule.onNodeWithTag(tag).assertDoesNotExist()
+        }
+        assertNull(opened)
+    }
+
+    @Test fun warmupDialogStopRetainsItsNumberThroughRecreationAndOnlyRetriesForItsOwner() {
+        show(failFirstStop = true)
+        rule.answerSafety()
+        click("warmup-open")
+        rule.onNode(hasText("头晕") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        expectGuideRetry()
+        val original = stopAttempts.single()
+        assertTrue(original.pending == true && original.symptoms.dizzy)
+        assertTrue(saved.isEmpty())
+        rule.runOnIdle { visible = false }
+        rule.onNodeWithTag("guide-stop-retry").assertDoesNotExist()
+        rule.runOnIdle { visible = true }
+        expectGuideRetry()
+        updateToday(plan, owner = "different-grant")
+        rule.onNodeWithTag("guide-stop-retry").assertDoesNotExist()
+        rule.onNodeWithText("不适还没有存好", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        updateToday(plan)
+        expectGuideRetry()
+        rule.runOnIdle {
+            val changed = spec.copy(week = 2)
+            current = current.copy(spec = changed, cache = current.cache.copy(spec = dayJson.encodeToString(changed)))
+        }
+        expectGuideRetry()
+        click("guide-stop-retry")
+        rule.onNodeWithTag("guide-stop-retry").assertDoesNotExist()
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        assertEquals(listOf(original, original), stopAttempts)
+        assertEquals(listOf(original), saved)
+    }
+
+    @Test fun failedActivityStopInvalidatesWarmupAndCannotTurnIntoTodaysReportAfterMidnight() {
+        show(failFirstStop = true)
+        rule.answerSafety()
+        click("warmup-confirm")
+        rule.onNodeWithTag("day-start").assertIsEnabled()
+        // 已确认热身后只剩独立活动的不适按钮。
+        rule.onNodeWithText("疼痛").performScrollTo().performClick()
+        expectGuideRetry()
+        val original = stopAttempts.single()
+        assertTrue(original.symptoms.pain)
+        updateToday(plan, day = later.date)
+        expectGuideRetry()
+        rule.onNodeWithText("${original.date} 的不适还没有存好", substring = true).assertExists()
+        assertEquals("warmup", saved.single().guide)
+        click("guide-stop-retry")
+        rule.onNodeWithTag("guide-stop-retry").assertDoesNotExist()
+        rule.onNodeWithTag("day-safe").assertDoesNotExist()
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        rule.onNodeWithText("只回想 ${original.date}", substring = true).assertExists()
+        assertEquals(listOf(original, original), stopAttempts)
+        assertEquals(original, saved.last())
+        assertFalse(current.state.symptoms.any)
+    }
+
+    @Test fun failedPostPracticeStopCannotReopenStretchOrRecordCompletion() {
+        val start = Start("one", row.courseRecordId, row.batchId, "", false, 1, 1)
+        current = current.copy(state = current.state.copy(starts = listOf(start),
+            completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
+        show(failFirstStop = true)
+        rule.onNodeWithText("胸闷").performScrollTo().performClick()
+        expectGuideRetry()
+        val original = stopAttempts.single()
+        assertTrue(original.symptoms.chest)
+        rule.runOnIdle {
+            current = current.copy(cache = current.cache.copy(timezone = "Pacific/Kiritimati"),
+                state = blankDay().copy(date = later.date, calendar = plan))
+        }
+        expectGuideRetry()
+        click("guide-stop-retry")
+        rule.onNodeWithTag("stretch-open").assertDoesNotExist()
+        rule.onNodeWithTag("day-safe").assertDoesNotExist()
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        rule.onNodeWithText("先问医生", substring = true).assertExists()
+        assertEquals(listOf(original, original), stopAttempts)
+        assertEquals(listOf(original), saved)
     }
 
     @Test fun seniorStretchChecksStrictestVerifiedModeAndDoesNotReuseAnotherStart() {
@@ -246,6 +355,7 @@ class CalendarDeviceTest {
                 }
             }
             rule.waitUntil(5_000) { rule.onAllNodesWithTag("senior-solo").fetchSemanticsNodes().size == 1 }
+            rule.onNodeWithText("出现不适先停。退出整理不会丢失已保存的记录。", substring = true).assertExists()
             click("senior-accompanied")
             rule.onNodeWithTag("stretch-open").assertDoesNotExist()
             click("senior-confirm")
@@ -259,6 +369,18 @@ class CalendarDeviceTest {
                 rule.onNodeWithTag("stretch-open").assertDoesNotExist()
             }
         } finally { store.clear() }
+    }
+
+    @Test fun mismatchedConditionsGiveDirectionsOnlyWhenTheCourseProvidesNoSpecificStop() {
+        val condition = PreSessionCheckDto(ask = "样例", recorded = true, conservative = false)
+        var check by mutableStateOf(condition)
+        rule.setContent {
+            YangXiaTheme { ChecksCard(listOf(check), mapOf(0 to false)) { _,_ -> } }
+        }
+        rule.onNodeWithText("网页「家庭与档案」更新训练条件，再到「排课中心」重新发课", substring = true).assertExists()
+        rule.runOnIdle { check = condition.copy(stop = "保留原课的专门提示") }
+        rule.onNodeWithText("保留原课的专门提示").assertExists()
+        rule.onNodeWithText("重新发课", substring = true).assertDoesNotExist()
     }
 
     @Test fun completedPartOffersStretchAndPausingStopsIt() {

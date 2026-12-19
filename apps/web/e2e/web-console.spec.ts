@@ -4,6 +4,7 @@
 import { existsSync, statSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
+import { mockRecipient } from "./api.ts";
 import { createProfileByWizard, readNotice } from "./wizard.ts";
 
 test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE 确认卡 + 0 外部请求", async ({ page }) => {
@@ -68,7 +69,7 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     // 4. 排课中心：生成本周计划单 + 发布第 1 周 A 日课程
     await page.getByRole("button", { name: "排课中心" }).click();
     await page.getByRole("button", { name: "生成 / 更新本周计划单" }).click();
-    await expect(page.getByText(/已生成本周个人计划单/)).toBeVisible();
+    await expect(page.getByText(/本周个人计划单已生成。课程需另行发布/)).toBeVisible();
     await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
     await expect(page.getByText(/已发布跟练课程/)).toBeVisible();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
@@ -98,7 +99,7 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await page.locator('[data-consent="风险告知-本人-菜单"]').getByRole("button", { name: "看完、确认" }).click();
     await readNotice(page, /菜单的安全须知全文/);
     await page.getByRole("button", { name: "确认", exact: true }).click();
-    await expect(page.locator('[data-consent="风险告知-本人-菜单"]')).toContainText("齐了");
+    await expect(page.locator('[data-consent="风险告知-本人-菜单"]')).toContainText("已确认");
     await page.getByRole("button", { name: "饮食与模板" }).click();
     await menu.fill("第一份合成菜单");
     await save.click();
@@ -132,6 +133,7 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await expect(page.getByText("本月作息记录",{exact:true})).toBeVisible();
 
     // 6. 养夏助手：SSE 流式输出 + 高危两阶段确认卡
+    await mockRecipient(page);
     await page.getByRole("button", { name: "养夏助手" }).click();
     await expect(page.getByText("隐私披露与模型说明")).toBeVisible();
     await page.getByPlaceholder(/输入问题或指令/).fill("请登记医生同意有氧加量");
@@ -142,6 +144,7 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await confirmCard.getByRole("button", { name: "确认并保存" }).click();
     await expect(confirmCard).toBeHidden();
     await expect(page.getByText(/用户已确认并完成写入/)).toBeVisible();
+    await page.unroute("**/api/agent/info");
 
     // 7. 系统管理：加密存 API Key（永不明文回显）+ 模板热重载 + 导出加密备份
     await page.getByRole("button", { name: "系统管理" }).click();

@@ -304,9 +304,9 @@ export function OnboardWizard({ seniorSource, username, isAdmin, members, sendsT
     !who ? "请先选这份档案给谁" : !code ? "请填档案代号" : !validCode || checked?.error ? "" :
       memberUserId && !memberVerified ? "请当面核对关联账号" : "正在核对账号和代号…",
     memberUserId && age === "a06" ? "6–12 岁不能关联本人账号，请回第一步改为不关联" : form?.blocked ?? (form?.age && (who === "minor") !== minor ? "和第 1 步选的对不上：重新选阶段，或者回第 1 步改" : form?.venueAsk && !answers.venue ? "选能用的场地" : "选阶段"),
-    health ? "看完，勾上才能往下" : noticeError ? "告知没取到" : "正在取告知…",
+    health ? "请核对健康信息告知" : noticeError ? "告知没取到" : "正在取告知…",
     adult && !birth ? "请填写出生年月" : adult && !isValidTimeZone(timezone) ? "请核对时区" : "选一份计划成品",
-    !risk ? (noticeError ? "告知没取到" : "正在取告知…") : canLater ? "本人看完并确认，或选择稍后确认" : "看完，勾上才能往下",
+    !risk ? (noticeError ? "告知没取到" : "正在取告知…") : canLater ? "请选择什么时候看安全须知" : "请核对安全须知",
     form?.blocked ?? (!form?.screeningOutcome ? "逐项答完筛查" : "记下医生同意没有"),
     uncovered.length ? `器材每组至少选一个：${uncovered.map((g) => g.options.map((o) => o.name).join(" / ")).join("；")}` : "",
     direct && !focus.includes("训练") ? "直接进稳定期的方向要含\"训练\"" : "把这一页的必填项填上",
@@ -317,7 +317,11 @@ export function OnboardWizard({ seniorSource, username, isAdmin, members, sendsT
   // 走到这一步，前面的每一步（含这一步）都要完成；回头改了哪一步、那一步没完成的，写清楚是哪一步
   const firstOpen = canNext.slice(0, step + 1).findIndex((ok) => !ok);
   const canGo = !formStale && firstOpen < 0;
-  const blockedWhy = formStale ? (formError ? "没算出要问什么：检查网络，点上面的再试一次" : "正在照回答算要问什么…") : firstOpen < 0 ? "" : firstOpen === step ? reason[step] : `第 ${firstOpen + 1} 步「${STEPS[firstOpen][0]}」还没完成：${reason[firstOpen]}`;
+  // 阅读框已经提示如何确认。取不到原文、尚未选择办理时间和返回补办时仍需指路。
+  const reading = (step === 2 && health) || (step === 4 && risk && (!canLater || riskLater === "now"));
+  const blockedWhy = formStale ? (formError ? "没算出要问什么：检查网络，点上面的再试一次" : "正在照回答算要问什么…")
+    : firstOpen < 0 || (firstOpen === step && reading) ? ""
+    : firstOpen === step ? reason[step] : `第 ${firstOpen + 1} 步「${STEPS[firstOpen][0]}」还没完成：${reason[firstOpen]}`;
   // 代管成年人由本人当面阅读确认
   const inPerson = who === "managed" && isManaged;
   const consent = (kind: ConsentSeen["kind"], seenVersion: string): ConsentSeen =>
@@ -527,7 +531,7 @@ export function OnboardWizard({ seniorSource, username, isAdmin, members, sendsT
                   <summary>会记下哪些信息，谁能看到</summary>
                   <p>筛查只记是或否，不记诊断和用药。出生只记到月。18–64 岁本人选择记录后才保存身体数据。</p>
                   <p>档案保存在这台服务器上，自动备份、手机缓存也可能保留。只交给可信的人部署和备份。独立档案仅由持有人管理，代管档案由家庭管理员共同管理。</p>
-                  {sendsTo !== undefined && <p>{sendsTo ? `和助手对话时，档案摘要会发给${sendsTo}。` : "当前没有配置大模型。"}</p>}
+                  {sendsTo !== undefined && <p>{sendsTo ? `助手接收方为${sendsTo}。关联档案时可能发送档案摘要。` : "尚未设置助手服务。"}</p>}
                 </details>
               </>
             )}
@@ -567,7 +571,7 @@ export function OnboardWizard({ seniorSource, username, isAdmin, members, sendsT
 
             {step === 2 && form && (
               <>
-                <div><h2>{minor ? "要记下孩子的这些健康信息" : who === "managed" ? "要记下本人的这些健康信息" : "要记下你的这些健康信息"}</h2><div class="muted">请{audience}读完后亲自确认，再回答身体情况。</div></div>
+                <div><h2>{minor ? "要记下孩子的这些健康信息" : who === "managed" ? "要记下本人的这些健康信息" : "要记下你的这些健康信息"}</h2><div class="muted">{audience}确认后，才能填写身体情况。</div></div>
                 {health && (
                   <ConsentReader notice={health} checked={healthOk === health.version} disabled={busy} onChange={(v) => void confirmNotice(health, v)} big={age === "a65"}
                     label={minor ? "我是监护人，看完了，同意记这些" : inPerson ? "本人在场，已经自己看完，同意记这些" : "我看完了，同意记这些"}

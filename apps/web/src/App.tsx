@@ -58,6 +58,7 @@ export function App() {
   const shell = useRef<HTMLDivElement>(null);
   const suspended = useRef(false);
   const requests = useRef(0);
+  const recipientRequest = useRef(0);
   const latest = useRef<ProfileSummary[]>([]);
   const hide = () => { if (shell.current) shell.current.hidden = true; };
   const close = (message: string) => {
@@ -87,11 +88,13 @@ export function App() {
   };
 
   const loadSendsTo = async () => {
+    const ticket = ++recipientRequest.current;
     try {
       const r = await apiRequest<{ providerName: string | null; providerRegion: string | null }>("/api/agent/info");
+      if (closed.current || ticket !== recipientRequest.current) return;
       setSendsTo(r.providerName ? `「${r.providerName}」（${r.providerRegion ?? "在哪没有声明"}）` : null);
     } catch {
-      setSendsTo(undefined);
+      if (!closed.current && ticket === recipientRequest.current) setSendsTo(undefined);
     }
   };
 
@@ -191,6 +194,7 @@ export function App() {
         } else if (shell.current) {
           // 相同权限下仍可能有异地补答、确认或撤回。使用新摘要，保留正在填写的表单。
           if (result && JSON.stringify(result.profiles)!==JSON.stringify(latest.current)) showProfiles(result.profiles);
+          if (result) void loadSendsTo();
           suspended.current=false;
           shell.current.hidden = false;
           // 撤回或缺健康确认时，不再唤醒旧排课页的读取动作。
@@ -299,6 +303,10 @@ export function App() {
   const leaveWizard=()=>!wizardActive || window.confirm("离开会丢失还没保存的填写内容。要留下进度，请先在准备页保存。确定离开？");
   const handleNavigate = (nextTab: TabId, nextDocHint?: string) => {
     if(tab!==nextTab && tab==="profiles" && !leaveWizard()) return;
+    if (tab === "agent" && nextTab !== tab) {
+      setSendsTo(undefined);
+      void loadSendsTo();
+    }
     if(tab!==nextTab) window.scrollTo({top:0});
     setTask(undefined);
     setResumeId(undefined);
@@ -370,7 +378,7 @@ export function App() {
         <div class="declbar" role="note">
           <div class="declbar-in">
             <strong>{DECLARATION_TEXT}</strong>
-            {sendsTo !== undefined && <span>{sendsTo ? `和助手对话会把档案摘要发给${sendsTo}` : "没有配置大模型：档案只存在这台服务器上，不发往别处"}</span>}
+            {tab !== "agent" && sendsTo !== undefined && <span>{sendsTo ? `助手接收方为${sendsTo}。关联档案时可能发送档案摘要。` : "尚未设置助手服务。"}</span>}
           </div>
         </div>
       </header>

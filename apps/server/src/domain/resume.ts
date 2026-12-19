@@ -48,7 +48,12 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
     issues.add("未找到有效的计划暂停记录，请刷新后核对。");
     return result();
   }
-  if (meta.has_conflict || bundle.dayConflict) issues.add("请先同步所有设备，在周复盘中核对冲突。");
+  // 暂停时未收到练习记录的开练也记成当天冲突。三处核对共用同一入口，另有复盘冲突时仍单列。
+  const unmatched = unsettledStarts(db, meta.id).length > 0;
+  const dayIssue = (unmatched ? "有开练记录未匹配到练习记录。" : "开练记录有冲突。") +
+    "请先同步所有设备，再到“每周状态与其他运动”和本人逐日核对实际练习。";
+  if (meta.has_conflict) issues.add("请先同步所有设备，在周复盘中核对冲突。");
+  if (bundle.dayConflict) issues.add(dayIssue);
   try {
     assertConsent(db, t, meta, "出课");
   } catch (err) {
@@ -66,9 +71,9 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
   if (missingScreening(t.manifest, bundle.profile).length) issues.add("请在家庭与档案中补齐安全筛查。");
   if (!doctorNeed(ctx).ok) issues.add("请先核对本次所需的医生同意。");
   if (day.blocked) issues.add("今天仍有开练限制，请按当天要求处理后再核对。");
-  if (unsettledStarts(db, meta.id).length)
-    issues.add("还有开练记录未配对。请先同步所有设备，再到“每周状态与其他运动”与本人核对实际练习。");
-  for (const issue of preExportErrors(bundle, t, { now })) issues.add(presentIssue(issue).message);
+  if (unmatched) issues.add(dayIssue);
+  for (const issue of preExportErrors(bundle, t, { now }))
+    issues.add(issue.code === "DAY_CONFLICT" ? dayIssue : presentIssue(issue).message);
   const interruption = gap(ctx, info.code, today);
   if (interruption) resumeNotes.push(`按${interruption.fromStart ? "起始日期" : "练习或复盘"} ${interruption.last} 核对，已间隔 ${interruption.days} 天。`);
   if (day.recoveries.length || (interruption && interruption.days > interruption.remindDays))

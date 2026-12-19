@@ -177,7 +177,7 @@ test("减量段无建议日时可按日期选择正式课，不把可手选的�
     expect(days).toContain("B+C");
     await page.reload();
     const week = page.getByRole("region", { name: "按日期安排课程" });
-    await expect(week).toContainText("本周成品没有指定建议日");
+    await expect(week).toContainText("本周未指定建议日。请点日期，在“正式课”中按本周训练单逐日选择。");
     await expect(week).not.toContainText("已有安排和留空日期均已保留");
     await expect(week.getByRole("button", { name: "按建议安排" })).toHaveCount(0);
     await week.getByRole("button", { name: new RegExp("^" + day(28)) }).click();

@@ -21,6 +21,7 @@ import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.ConsentMode
 import com.yangxia.app.ui.screens.DayWrites
+import com.yangxia.app.ui.screens.guideIdentity
 import com.yangxia.app.ui.screens.SummaryDraft
 import com.yangxia.app.deeplink.DeepLinkParseResult
 import com.yangxia.app.deeplink.DeepLinkResolution
@@ -264,21 +265,41 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     internal val dayWrites = DayWrites()
     private val dayWrite = Mutex()
+    // 有重试入口的用原编号；普通按钮每次点选都会生成新编号，按同一档案日和同一操作认领错误。
+    private data class DayWriteKey(val identity: List<String>, val id: String? = null, val action: DayEvent? = null)
+    private val writing = mutableSetOf<DayWriteKey>()
+    private var failedDayWrite: Pair<DayWriteKey, String>? = null
 
-    private fun record(v: DayView, saved: () -> Unit = {}, make: suspend () -> DayEvent) {
+    private fun record(v: DayView, key: DayWriteKey, saved: () -> Unit = {}, make: suspend () -> DayEvent) {
         if (activePid != v.profileId) return
         viewModelScope.launch {
+            if (!writing.add(key)) return@launch
             _busy.value = true
             try {
-                dayWrite.withLock { repo.recordDay(v, make()) }
+                dayWrite.withLock {
+                    val event = make()
+                    val stop = dayWrites.guideStops[v.guideIdentity]
+                    if (stop != null && event === stop.event && event.date < v.date) {
+                        repo.recordHeldGuideStop(v, stop) { dayWrites.guideStops[v.guideIdentity] === stop }
+                    } else repo.recordDay(v, event)
+                }
                 saved()
+                failedDayWrite?.takeIf { it.first == key }?.let { (_, previous) ->
+                    _error.compareAndSet(previous, null)
+                    failedDayWrite = null
+                }
                 if (activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
             } catch (e: Exception) {
                 if (e is com.yangxia.app.data.SportSafetySaved) dayWrites.sportStops.remove(v.identity,e.report)
-                if (activePid == v.profileId) _error.value = readable(e) ?: "没有记好，请核对后重试"
+                if (activePid == v.profileId) {
+                    val reason = readable(e) ?: "没有记好，请核对后重试"
+                    failedDayWrite = key to reason
+                    _error.value = reason
+                }
                 return@launch
             } finally {
-                _busy.value = false
+                writing.remove(key)
+                _busy.value = writing.isNotEmpty()
             }
             runCatching { repo.flushPendingSessions() }.onSuccess { report ->
                 if (activePid != v.profileId) return@onSuccess
@@ -312,7 +333,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 result?.complete(true)
             } catch (e: Exception) {
                 result?.complete(false)
-                if (isActive && draft === summaryFor(workoutState.value)) {
+                // 提交后新增的补报由 awaitSupplements 单独提示，不能再要求保存已入队的总结。
+                if (result == null && !draft.submitting && isActive && draft === summaryFor(workoutState.value)) {
                     _error.value = "未能单独记下不适，请先停练并保存本次记录。"
                 }
                 return@launch
@@ -323,11 +345,18 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         }
     }
 
-    fun appendSafety(v: DayView, event: DayEvent, saved: () -> Unit) = record(v, saved) { event }
+    fun appendSafety(v: DayView, event: DayEvent, saved: () -> Unit) {
+        val key = when {
+            dayWrites.guideStops[v.guideIdentity]?.event === event -> DayWriteKey(v.guideIdentity, event.id)
+            event.guide != null -> DayWriteKey(v.identity, action = event.copy(id = ""))
+            else -> DayWriteKey(v.identity, event.id)
+        }
+        record(v, key, saved) { event }
+    }
 
-    fun saveDay(v: DayView, event: DayEvent) = record(v) { event }
+    fun saveDay(v: DayView, event: DayEvent) = record(v, DayWriteKey(v.identity, action = event.copy(id = ""))) { event }
 
-    fun answerDay(v: DayView, choice: DaySelection, saved: () -> Unit) = record(v, saved) {
+    fun answerDay(v: DayView, choice: DaySelection, saved: () -> Unit) = record(v, DayWriteKey(v.identity, choice.id), saved) {
         repo.dayRules.answerEvent(v, choice.yes, choice.fall, choice.day, choice.id).also {
             if (it.pending == true) RelaxTimerService.stop(getApplication())
         }
@@ -959,6 +988,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun clearBanner() {
+        failedDayWrite = null
         _error.value = null
         _message.value = null
     }

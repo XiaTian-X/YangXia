@@ -58,6 +58,82 @@ class SummaryFlowDeviceTest {
         assertTrue("$tag 未完整显示", node.size.height > 0 && node.boundsInRoot.height >= node.size.height - 1f)
     }
 
+    private fun requestDiscard() {
+        val choice = rule.onNodeWithText("不保存")
+        if (!choice.isDisplayed()) choice.performScrollTo()
+        choice.assertIsEnabled().performClick()
+        rule.onNodeWithText("确认不保存").assertIsDisplayed()
+    }
+
+    @Test fun returningFromDiscardKeepsTheAnswersAndAllowsOneRealSave() {
+        var saves = 0
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split, listOf(1), false, endedEarly = true,
+                    onSubmit = { _, feel, note, _ ->
+                        assertEquals("吃力", feel)
+                        assertEquals("样例备注", note)
+                        saves++
+                    },
+                    onDiscard = { error("返回总结不能丢掉记录") })
+            }
+        }
+        rule.onNodeWithText("吃力").performScrollTo().performClick()
+        rule.onNodeWithTag("summary-note").performScrollTo().performTextReplacement("样例备注")
+        requestDiscard()
+        rule.onNodeWithText("不保存第 1 部分的练习记录？").assertIsDisplayed()
+        rule.onNodeWithText("开练记录会保留", substring = true)
+            .assertTextContains("无法恢复或补传", substring = true)
+            .assertTextContains("即使只练了一部分，也请返回总结按实际情况保存", substring = true)
+        rule.onNodeWithText("返回总结").performClick()
+        rule.onNodeWithText("确认不保存").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(0, saves) }
+        val submit = rule.onNodeWithTag("summary-save")
+        if (!submit.isDisplayed()) submit.performScrollTo()
+        submit.assertIsEnabled().performClick()
+        rule.runOnIdle { assertEquals(1, saves) }
+    }
+
+    @Test fun discardingAfterMidnightNamesTheOriginalDayAndRequiresFreshConfirmation() {
+        var discarded = 0
+        val date = androidx.compose.runtime.mutableStateOf<String?>(null)
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split, listOf(1), false, trainingDate = date.value,
+                    onSubmit = { _, _, _, _ -> error("不应保存") }, onDiscard = { discarded++ })
+            }
+        }
+        requestDiscard()
+        rule.runOnIdle { date.value = "2026-11-02" }
+        rule.onNodeWithText("确认不保存").assertDoesNotExist()
+        requestDiscard()
+        rule.onNodeWithText("原训练日 2026-11-02。开练记录会保留", substring = true).assertIsDisplayed()
+        rule.runOnIdle { assertEquals(0, discarded) }
+        rule.onNodeWithText("确认不保存").performClick()
+        rule.runOnIdle { assertEquals(1, discarded) }
+        rule.onNodeWithText("确认不保存").assertDoesNotExist()
+    }
+
+    @Test fun savingOrANewSymptomCancelsAnyPendingDiscard() {
+        val draft = SummaryDraft()
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split, listOf(1), false, draft = draft,
+                    onSubmit = { _, _, _, _ -> error("未点保存") }, onDiscard = { error("不应丢弃") })
+            }
+        }
+        requestDiscard()
+        rule.runOnIdle { draft.submitting = true }
+        rule.onNodeWithText("确认不保存").assertDoesNotExist()
+        rule.onNodeWithText("不保存").assertIsNotEnabled()
+        rule.runOnIdle { draft.submissionFailed() }
+        rule.onNodeWithText("确认不保存").assertDoesNotExist()
+        requestDiscard()
+        rule.runOnIdle { draft.symptoms.add("头晕") }
+        rule.onNodeWithText("确认不保存").assertDoesNotExist()
+        rule.onNodeWithText("不保存").assertDoesNotExist()
+    }
+
     @Test fun splitSummaryAtDoubleFontShowsNoteAndBothActionsWithoutClipping() {
         var saved = false
         rule.setContent {
@@ -84,8 +160,73 @@ class SummaryFlowDeviceTest {
             out.single().assertFullText()
         }
         fullyVisible("summary-later")
+        rule.onNodeWithText("每部分各存一条练习记录。离线时先存到手机，联网后自动尝试同步。").assertExists()
         rule.onNodeWithTag("summary-later").performClick()
         rule.runOnIdle { assertTrue(saved) }
+    }
+
+    private fun beginSummary(state: WorkoutSessionState): AppViewModel {
+        lateinit var vm: AppViewModel
+        rule.activityRule.scenario.onActivity { activity ->
+            vm = ViewModelProvider(activity)[AppViewModel::class.java]
+            activity.setContent { Box(Modifier.size(1.dp)) {} }
+        }
+        rule.waitUntil(10_000) { vm.screen.value != AppScreen.CHECKING && !vm.busy.value }
+        rule.runOnIdle {
+            // 只模拟进入跟练，不播放、不联网。完成事件之后走真实的总结准备流程。
+            val field = AppViewModel::class.java.getDeclaredField("_screen").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            (field.get(vm) as MutableStateFlow<AppScreen>).value = AppScreen.WORKOUT
+            WorkoutPlaybackBus.update { state }
+        }
+        rule.waitUntil(10_000) { vm.screen.value == AppScreen.SUMMARY }
+        return vm
+    }
+
+    @Test fun savedSessionWithFailedSupplementDoesNotAskToSaveAgainAfterAcknowledgement() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(app.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(app)
+        try { assumeTrue(repo.isEmptyFixture()) } finally { repo.quickJsProvider.close() }
+        val bus = WorkoutPlaybackBus
+        assumeTrue(bus.state.value.status == WorkoutPhaseStatus.IDLE)
+        val state = WorkoutSessionState(
+            profileId = "fixture", originalOwner = "fixture-owner", originalTimezone = "Asia/Shanghai",
+            courseRecordId = "record", startEventId = "start", status = WorkoutPhaseStatus.COMPLETED,
+            course = split, plan = PlayerPlanResultDto(split, PlaybackSettingsDto(), timeline = TimelineDto()),
+        )
+        try {
+            val vm = beginSummary(state)
+            val draft = checkNotNull(vm.summaryFor(state))
+            rule.activityRule.scenario.onActivity { activity ->
+                activity.setContent {
+                    YangXiaTheme {
+                        SummaryScreen("样例", split, listOf(0), vm.busy.collectAsState().value, draft = draft,
+                            error = vm.error.collectAsState().value, onDiscard = { error("不能丢弃") },
+                            onSubmit = { _, _, _, _ -> error("不能重复提交") })
+                    }
+                }
+            }
+            // 隔离包中故意放入一个不支持的合成信号，只让不适转交失败。练习仍按原身份离线入队。
+            repo.symptomInbox.capture(repo.symptomInbox.prepare(state, "疼痛").copy(label = "无效样例"))
+            rule.runOnIdle {
+                vm.submitSummary(emptyList(), "正好", "", emptyMap(), draft = draft)
+                assertTrue(draft.submitting)
+                vm.recordSymptom(draft, "头晕")
+            }
+            rule.waitUntil(10_000) { draft.warning != null || !vm.busy.value }
+            assertNotNull("练习应已保存，补报尚未确认", draft.warning)
+            rule.onNodeWithText("练习记录已保存，不用重记", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("知道了，返回").performClick()
+            rule.waitUntil(10_000) { !vm.busy.value && vm.screen.value != AppScreen.SUMMARY }
+            assertNull("不应残留要求重新保存的提示", vm.error.value)
+            val queued = runBlocking { repo.db.pendingSessionDao().listAll().single() }
+            assertEquals(state.originalOwner, queued.owner)
+            assertEquals(state.startEventId, queued.startEventId)
+        } finally {
+            rule.activityRule.scenario.onActivity { bus.resetToIdle() }
+            runBlocking { repo.clearFixture() }
+        }
     }
 
     @Test fun activityRecreationKeepsOnlyThisSessionsAnswersAndDoesNotReopenContinuation() {
@@ -123,19 +264,7 @@ class SummaryFlowDeviceTest {
             }
         }
         try {
-            scenario.onActivity { activity ->
-                vm = ViewModelProvider(activity)[AppViewModel::class.java]
-                activity.setContent { Box(Modifier.size(1.dp)) {} }
-            }
-            rule.waitUntil(10_000) { vm.screen.value != AppScreen.CHECKING && !vm.busy.value }
-            rule.runOnIdle {
-                // 只模拟进入跟练，不播放、不联网。完成事件之后走真实的总结准备流程。
-                val field = AppViewModel::class.java.getDeclaredField("_screen").apply { isAccessible = true }
-                @Suppress("UNCHECKED_CAST")
-                (field.get(vm) as MutableStateFlow<AppScreen>).value = AppScreen.WORKOUT
-                bus.update { state }
-            }
-            rule.waitUntil(10_000) { vm.screen.value == AppScreen.SUMMARY }
+            vm = beginSummary(state)
             show()
             rule.onNodeWithText("吃力").performScrollTo().performClick()
             rule.onNodeWithText(ITEM_FEELS.first()).performScrollTo().performClick()
@@ -219,6 +348,22 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithTag("summary-save").assertExists()
     }
 
+    @Test fun endingASplitEarlyDoesNotOfferAnotherSessionOrClaimItWasUploaded() {
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split, listOf(1), false, endedEarly = true,
+                    onSubmit = { _, _, _, _ -> error("未提交") }, onDiscard = {},
+                    onSubmitAndContinue = { _, _, _, _ -> error("不能续练") })
+            }
+        }
+        rule.onNodeWithTag("summary-early").assertTextEquals("本部分已提前结束，今天不再开练。")
+        rule.onNodeWithTag("summary-continue").assertDoesNotExist()
+        rule.onNodeWithTag("summary-later").assertDoesNotExist()
+        rule.onNodeWithText("正好").performScrollTo().performClick()
+        rule.onNodeWithTag("summary-save").assertTextEquals("保存本次练习记录").assertIsEnabled()
+        rule.onNodeWithText("已同步", substring = true).assertDoesNotExist()
+    }
+
     @Test fun submittingLocksAnswersButStillWaitsForLateSymptoms() = runBlocking {
         val draft = SummaryDraft()
         draft.feeling.value = "吃力"
@@ -244,6 +389,10 @@ class SummaryFlowDeviceTest {
         assertFalse(pending.isCompleted)
         first.complete(true)
         rule.waitUntil(5_000) { draft.warning != null }
+        rule.onNodeWithText("练习记录已保存，不用重记", substring = true).assertIsDisplayed()
+            .assertTextContains("未能确认补报的不适是否都已保存", substring = true)
+            .assertTextContains("今天先停练，回原设备的原档案核对", substring = true)
+            .assertTextContains("往日情况到网页「评估与复盘 → 周复盘与个人进度」核对原周", substring = true)
         rule.onNodeWithText("知道了，返回").performClick()
         withTimeout(5_000) { pending.join() }
         assertTrue(draft.submitting)
