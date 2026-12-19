@@ -37,14 +37,14 @@ export function clockMinutes(value: string) {
 }
 
 /** 从当前处方周及适用规则取出活动时长。 */
-export function timelineProblem(items: TimedEntry[], spec: ReadinessSpec, week: number) {
+export function timelineProblem(items: TimedEntry[], spec: ReadinessSpec, week: number, protectedIds?: ReadonlySet<string>) {
   const schedule = spec.schedule;
   const options = schedule && (items.some(e => e.kind === "formal") ? schedule.trainingOptions :
     spec.relax.filter(o => schedule.recoveries.includes(o.id)));
   return timelineIssue(items, options?.map(option => ({
     id: option.id, label: option.label,
     seconds: week >= 3 && option.week3Seconds ? option.week3Seconds : option.seconds,
-  })), schedule?.exclusiveGroups ?? []);
+  })), schedule?.exclusiveGroups ?? [], protectedIds);
 }
 
 /** 一天按 [开始,结束) 占用。网页预览和服务端同样核对，预留时段不代替实际练习时长。 */
@@ -52,6 +52,8 @@ export function timelineIssue(
   items: TimedEntry[],
   options: { id: string; label: string; seconds?: number }[] | undefined,
   exclusiveGroups: string[][],
+  // 调整只重算尚未发生的项目。调用方须先按原安排编号核实事实和预留时段。
+  protectedIds?: ReadonlySet<string>,
 ) {
   if (!items.length || items.some(x => x.kind === "empty")) return items.length === 1 ? null : "留空不能与其他安排并存";
   if (items.filter(e => e.kind === "formal").length > 1) return "一天只能选一节正式课";
@@ -68,6 +70,7 @@ export function timelineIssue(
     if (!option) return "本人成品未开放该活动，或不能与正式训练同日安排";
     if (ids.has(option.id)) return "同一活动不重复安排";
     ids.add(option.id);
+    if (protectedIds?.has(option.id)) continue;
     const seconds = option.seconds;
     if (seconds && (clockMinutes(end) - clockMinutes(item.start)) * 60 < seconds)
       return `${option.label}至少预留 ${Math.ceil(seconds / 60)} 分钟`;

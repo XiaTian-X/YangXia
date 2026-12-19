@@ -67,7 +67,7 @@ import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
-import { historicalPauseGap, repeatBlocked, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
+import { historicalRepeat, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
@@ -1130,10 +1130,11 @@ export function submitReviewOp(
     const current = loadProfileState(db, profileId).bundle;
     keepWeekHistory(beforeProfile, candidateProfile);
     if (input.repeatInstead) {
-      const reason = repeatBlocked(current, index);
-      const facts = historicalPauseGap(current,index);
-      if (reason || !existing || !(advanceBlockedBy(input.reviewJson) || facts?.restricted || facts?.trained))
-        throw new AppError(422, "REVIEW_REPEAT_UNAVAILABLE", reason || "只对因不适不能推周的既有安排办理重练");
+      const symptoms = !!advanceBlockedBy(input.reviewJson);
+      const { reason, gap, retainedAttempt } = historicalRepeat(current, index, templates, now, symptoms);
+      const pausedRepeat = retainedAttempt ? input.reviewJson.trainings === 0 : gap?.restricted || gap?.trained;
+      if (reason || !existing || !(symptoms || pausedRepeat))
+        throw new AppError(422, "REVIEW_REPEAT_UNAVAILABLE", reason || "请先核对原周不适、暂停期间的记录或已保存的零练复盘");
       // 保留后续已经生效的减量、退回保持等限制。只改未练的错误周次。
       candidateProfile.segments = [...beforeSegs.slice(0, -1), { ...last, week: segMatch.week }];
     }

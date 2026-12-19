@@ -5,6 +5,7 @@ import { DECLARATION_TEXT } from "../types.ts";
 
 export function OpenOriginal({
   me,
+  rescheduling = false,
   profiles,
   opening,
   onConfirm,
@@ -13,6 +14,7 @@ export function OpenOriginal({
   onSelect,
 }: {
   me: AuthMe;
+  rescheduling?: boolean;
   profiles: ProfileSummary[];
   opening: "account" | "loading" | "choose";
   onConfirm: () => void;
@@ -23,16 +25,17 @@ export function OpenOriginal({
   const choosing = opening === "choose";
   return (
     <main class="card auth-card open-original">
-      <span class="eyebrow">养夏 · 原档办理</span>
+      <span class="eyebrow">养夏 · {rescheduling ? "核对改课日期" : "原档办理"}</span>
       <h1 class="h1">{choosing ? "选择要核对的原档案" : "先核对网页账号"}</h1>
       <p>
         网页当前登录的是 <strong>{me.user.username}</strong>
       </p>
       {choosing ? (
         <>
+          {rescheduling && <p>核对手机上显示的档案代号。进入“排课中心”后选择原日期查看可改日期，发布后回手机“今天”刷新。</p>}
           <div class="stack" role="group" aria-label="选择原档案">
             {profiles.map((p) => (
-              <button type="button" class="btn original-option" key={p.id} onClick={() => onSelect(p)}>
+              <button type="button" class="btn original-option" key={p.id} disabled={rescheduling && (!p.canManage || p.identityState !== "active")} onClick={() => onSelect(p)}>
                 <strong>{p.code}</strong>
                 <span>
                   {relationship(p, me.user.id)}
@@ -41,7 +44,7 @@ export function OpenOriginal({
               </button>
             ))}
           </div>
-          {!me.isTeen && (
+          {!me.isTeen && !rescheduling && (
             <div class="notice plain stack">
               <span>{!profiles.length && "还没有正式档案。"}若上次只保存了准备资料，请到“家庭与档案 → 待开始 → 继续准备”。</span>
               <button class="btn primary" type="button" onClick={onPending}>
@@ -56,7 +59,7 @@ export function OpenOriginal({
         </>
       ) : (
         <>
-          <p class="muted">浏览器和手机 App 可能登录了不同账号。请用原账号继续。补办前请先不要登录 App 或扫码绑定。</p>
+          <p class="muted">浏览器和手机 App 可能登录了不同账号。请用原账号继续。{rescheduling ? "代管档案请由有排课权限的家人办理。" : "补办前请先不要登录 App 或扫码绑定。"}</p>
           <button type="button" class="btn primary" disabled={opening === "loading"} onClick={onConfirm}>
             {opening === "loading" ? "正在读取可选档案…" : "用此账号继续"}
           </button>

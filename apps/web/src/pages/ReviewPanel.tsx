@@ -54,7 +54,6 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
   const paused = !!calendar?.paused;
   // 暂停中第八天以后的记录单列。保留原周真实回答，只处理仍未开始的后续安排。
   const gapEvidence = !!(form?.pauseGap?.restricted || form?.pauseGap?.trained);
-  const canRepeatInstead = !(paused && profile.adultPending) && data?.historical && !!data.saved && !data.repeatBlocked && (noAdvance || gapEvidence);
   const [repeatInstead, setRepeatInstead] = useState(false);
   type Preview = { changes: string[]; unresolved: { path: string; message: string }[]; confirmation: string; requiresConfirmation: boolean; retired: number };
   const [pending, setPending] = useState<{ key: string; preview: Preview } | null>(null);
@@ -118,6 +117,9 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
   }, [selfSymptoms, eventSym]);
 
   const trainings = typeof values.trainings === "number" ? values.trainings : form?.minTrainings;
+  const retained = form?.retainedAttempt && trainings === 0;
+  const canRepeatInstead = !(paused && profile.adultPending) && data?.historical && !!data.saved && !data.repeatBlocked &&
+    (noAdvance || (form?.retainedAttempt ? retained : gapEvidence));
   const missing = [
     ...(form?.sections ?? []).flatMap((s) => s.fields)
       .filter((f) => f.required && !f.readonly && f.key !== "trainings" && f.key !== "symptoms" && (values[f.key] === undefined || values[f.key] === "")),
@@ -329,7 +331,14 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
               </div>
             )}
             {tr && tr.next === "week2" && <div class="notice ok">{tr.reason}</div>}
-            {tr && tr.next === "afterMax" && !form.symptomsLocked && (
+            {paused && !data?.historical && tr?.next === "afterMax" && !noAdvance && form.pauseGap?.trained &&
+              !form.pauseGap.restricted && form.next.some(o => o.value === "advance" && o.allowed) && (
+              <div class="notice info">
+                {data?.saved ? "已保存前七天的复盘。" : "请先保存前七天的复盘。"}
+                到“排课中心 → 恢复计划”核对之后的练习。确认后进入第 2 周，保留培训提示。
+              </div>
+            )}
+            {tr && tr.next === "afterMax" && !noAdvance && !form.pauseGap?.restricted && (
               <div class="tr-refer" role="note">
                 <strong>{tr.reason}</strong>
                 {tr.refer && <span>建议{tr.refer.startsWith("告诉") ? "" : "找"}{tr.refer}。计划单上也写这一句。</span>}
@@ -351,6 +360,9 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
                 </button>
               ))}
             </div>
+            {canRepeatInstead && retained && <div class="notice warn" role="status">
+              原周内已暂停，正式训练为零次，应保留本次培训机会。请核对所有设备，确认后续尚未开练后，在下方预览撤回未练的安排。
+            </div>}
             {canRepeatInstead && <label class="check">
               <input type="checkbox" checked={repeatInstead} onChange={e => setRepeatInstead(e.currentTarget.checked)} />
               已核对所有设备和未记录练习，后续尚未开练。预览撤回错误安排并重练

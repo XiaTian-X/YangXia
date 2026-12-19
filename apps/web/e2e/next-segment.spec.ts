@@ -99,6 +99,18 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
       "fallRisk.askedOn": day(0), "fallRisk.general.fell": false, "fallRisk.general.unsteady": false, "fallRisk.general.fear": false, "fallRisk.needsSupport": false, "fallRisk.hardToStand": false, "fallRisk.dizzy": false,
       "fallRisk.walk4m": { seconds: 3.5, cane: false, siteOk: true, testedOn: day(0) }, "fallRisk.tug": { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: day(0) },
     });
+    // 长者固定日上午的提示靠近时段，预留时段本身不作新的开练限制。
+    await page.reload();
+    await page.getByLabel("切换当前档案").selectOption(sp);
+    const week = page.getByRole("region", { name: "按日期安排课程" });
+    const morning = "请按成品在指定日上午训练。时段仅用于预留。";
+    await expect(week.getByRole("region", { name: "按建议安排" })).toContainText(morning);
+    await week.getByLabel("正式课统一开始时间").fill("13:00");
+    await week.getByLabel("正式课统一结束时间").fill("16:00");
+    await week.getByRole("button", { name: "按建议安排" }).click();
+    await week.getByRole("button", { name: /^2026-11-02 / }).click();
+    await expect(week.getByRole("region", { name: "当天时间线" })).toContainText(morning);
+    await expect(week.getByLabel("A 日开始时间")).toHaveValue("13:00");
     await at(page, srv, `${day(6)}T10:00:00.000Z`);
     await assess(page, sp, "培训", day(6), { companion: true, "tests.covered.value": true, "tests.breath.value": true, "tests.form.value": true, "tests.force.value": true });
     for (let w = 1; w <= 4; w++) {
@@ -123,7 +135,7 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
   }
 });
 
-async function homeThroughEnd(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
+async function homeThroughEnd(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>, trainings = 4) {
   await page.goto(srv.baseUrl);
   await page.locator('input[name="setupCode"]').fill(srv.setupCode);
   await page.locator('input[name="password"]').fill(PASS);
@@ -133,7 +145,7 @@ async function homeThroughEnd(page: Page, srv: Awaited<ReturnType<typeof startLi
   const rules = await api(page, "/api/intake/form", { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" });
   expect(rules.form.training).toBeTruthy();
 
-  // 居家版、有基础（入门评估 base 2）：第 1 段没问培训期、按不要；4 周每周练 4 次
+  // 居家版、有基础（入门评估 base 2）。用每周实际次数走到不同的段末结论。
   const home = await intakeInput(page, { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版", conditions: { 高血压: false } },
     { code: "开段甲", birth: "1995-05", body: "不记", choices: ["table-row"] });
   const created = await createByApi(page, api, "/api/profiles/from-intake", {
@@ -143,12 +155,41 @@ async function homeThroughEnd(page: Page, srv: Awaited<ReturnType<typeof startLi
   const pid = created.id as string;
   for (let w = 1; w <= 4; w++) {
     await at(page, srv, `${day(7 * w)}T02:00:00.000Z`);
-    await review(page, pid, w, w < 4 ? "advance" : "end", { trainings: 4 });
+    await review(page, pid, w, w < 4 ? "advance" : "end", { trainings });
   }
   await assess(page, pid, "段末", day(28));
 
   return pid;
 }
+
+test("减量段无建议日时可按日期选择正式课，不把可手选的日期说成已有安排", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = "/api/profiles/" + await homeThroughEnd(page, srv, 1);
+    const { version } = await api(page, path + "/next-segment");
+    await api(page, path + "/next-segment", {
+      expectedVersion: version, optionId: "repeat-reduced", start: day(28), trainingChoice: false,
+    });
+    const { calendar, days } = await api(page, path + "/schedule");
+    expect(calendar.policy.reduced).toBe(true);
+    expect(calendar.policy.schedule.reduced).toEqual([]);
+    expect(calendar.suggestions).toEqual([]);
+    expect(days).toContain("B+C");
+    await page.reload();
+    const week = page.getByRole("region", { name: "按日期安排课程" });
+    await expect(week).toContainText("本周成品没有指定建议日");
+    await expect(week).not.toContainText("已有安排和留空日期均已保留");
+    await expect(week.getByRole("button", { name: "按建议安排" })).toHaveCount(0);
+    await week.getByRole("button", { name: new RegExp("^" + day(28)) }).click();
+    await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("B+C");
+    await week.getByLabel("B+C 日开始时间").fill("14:00");
+    await week.getByLabel("B+C 日结束时间").fill("17:00");
+    await week.getByRole("button", { name: "按日发布" }).click();
+    await week.getByRole("button", { name: "确认发布" }).click();
+    await expect(page.getByText(/已发布日期安排/)).toBeVisible();
+    expect((await api(page, path + "/schedule")).calendar.published).toMatchObject([{ date: day(28), day: "B+C" }]);
+  } finally { await srv.close(); }
+});
 
 test("窄屏可登记减重同意，查看段末目标并换场地", async ({ page }) => {
   const srv = await startLiveTestServer();

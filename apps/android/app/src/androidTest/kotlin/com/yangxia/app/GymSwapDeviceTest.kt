@@ -61,7 +61,7 @@ class GymSwapDeviceTest {
             val actions = DayActions(DayScreen(view), repo.dayRules, { _, event ->
                 check(event.guide == "warmup" && event.courseRecordId == null && event.guideCourseRecordId != null)
             },
-                { _,_,_,_ -> error("不应触发停练") }, { c,a -> captured = c to a }, {})
+                { _,_,_ -> error("不应触发停练") }, { c,a -> captured = c to a }, {})
             rule.setContent {
                 YangXiaTheme {
                     if (resume) {

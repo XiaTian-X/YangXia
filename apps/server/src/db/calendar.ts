@@ -11,7 +11,25 @@ import type { CalendarEntry } from "../api/contracts.ts";
 import { AppError } from "./lock.ts";
 import { newId } from "../crypto/tokens.ts";
 
-export type Assignment = CalendarEntry & { id: string; batchId?: string; completed?: boolean };
+export type ActivityState = "started" | "skipped";
+export type Assignment = CalendarEntry & { id: string; batchId?: string; completed?: boolean; activityState?: ActivityState };
+
+export function pilotProduct(spec?: {age: string; venue: string} | null) {
+  return !!spec && ["a18","a40"].includes(spec.age) && ["home","bw"].includes(spec.venue);
+}
+
+// 旧版允许首次入门前存意向和发布留空。只忽略能识别的草稿和留空，
+// 已发布过的活动即使后来撤回也有 week_start，不能把它当成草稿。
+export function hasCalendarHistory(db: DatabaseSync, id: string) {
+  return !!db.prepare(`SELECT 1 FROM calendar_entries WHERE profile_id=? AND (
+    batch_id IS NOT NULL OR completed_event_id IS NOT NULL OR json_extract(intent,'$.date') IS NOT local_day OR
+    NOT (
+      (week_start IS NULL AND status IN ('draft','retired') AND coalesce(json_extract(intent,'$.kind'),'') IN ('formal','recovery','empty'))
+      OR (week_start IS NOT NULL AND status IN ('published','retired') AND slot='empty' AND json_extract(intent,'$.kind') IS 'empty')
+    )
+  ) LIMIT 1`).get(id);
+}
+
 export function planState(db: DatabaseSync, profileId: string) {
   const pauses = db.prepare("SELECT id,local_day,resumed_at,week_start FROM plan_pauses WHERE profile_id=? ORDER BY rowid")
     .all(profileId);
@@ -30,11 +48,14 @@ export function requireRunning(db: DatabaseSync, profileId: string) {
 export function intents(db: DatabaseSync, id: string, status: "draft" | "published", from: string, through: string) {
   return db.prepare(`SELECT id,intent,batch_id,week_start,template_hash,product FROM calendar_entries
     WHERE profile_id=? AND status=? AND local_day BETWEEN ? AND ? ORDER BY local_day,json_extract(intent,'$.start')`)
-    .all(id, status, from, through).map(row => ({
-      entry: JSON.parse(String(row.intent)) as CalendarEntry, id: String(row.id),
+    .all(id, status, from, through).map(row => {
+      const { activityState, _activityOwner, ...entry } = JSON.parse(String(row.intent)) as CalendarEntry & {activityState?: ActivityState; _activityOwner?: string};
+      return {
+      entry, id: String(row.id), activityState,
       weekStart: row.week_start, templateHash: row.template_hash, product: row.product,
       batchId: row.batch_id ? String(row.batch_id) : undefined,
-    }));
+      };
+    });
 }
 
 export function putEntry(db: DatabaseSync, profileId: string, item: CalendarEntry, product: string, hash: string, weekStart?: string) {
@@ -99,7 +120,8 @@ export function actualAssignments(db: DatabaseSync, id: string, bundle: ProfileB
     if (expired.has(row.entry.date)) continue;
     const completed = row.batchId ? bundle.dayEvents?.some(e => e.schema === DAY_FORMAT && e.batchId === row.batchId && e.part === e.parts &&
       bundle.sessions.some(s => s.completed && s.startEventId === e.id)) : facts.recoveries.has(row.id);
-    assignments.push({ ...row.entry, id: row.id, batchId: row.batchId, completed: !!completed });
+    assignments.push({ ...row.entry, id: row.id, batchId: row.batchId, completed: !!completed,
+      ...(!completed && row.activityState ? {activityState: row.activityState} : {}) });
   }
   return assignments;
 }
@@ -160,4 +182,8 @@ export function recheckFormal(db: DatabaseSync, state: LoadedProfileState, t: Te
     }
   }
   return rejected;
+}
+
+export function finishedActivities(entries:Assignment[]) {
+  return new Set(entries.filter(a=>a.kind==="recovery" && (a.completed || a.activityState==="skipped")).map(a=>a.relaxId!));
 }

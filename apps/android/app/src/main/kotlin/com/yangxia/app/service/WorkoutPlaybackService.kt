@@ -1,6 +1,10 @@
 package com.yangxia.app.service
 
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.storage.WorkoutCheckpointStore
+import com.yangxia.app.storage.WorkoutProgressCheckpoint
+import com.yangxia.app.storage.WorkoutSessionRecord
+import com.yangxia.app.storage.strictestSupervision
 import com.yangxia.app.day.isGripRow
 import com.yangxia.app.day.currentGymChecks
 import com.yangxia.app.day.SeniorPolicy
@@ -81,7 +85,52 @@ data class WorkoutSessionState(
     val originalTimezone: String = "",
     // 只随这次播放保留停止信号，不把感受或备注留在播放服务里。
     val reportedSymptoms: Set<String> = emptySet(),
+    val revertible: Set<Int>? = null,
+    val gripStopped: Boolean = false,
+    val manualSets: Int = 0,
+    val endedAtIso: String? = null,
+    val standBreathingDone: Boolean = false,
+    val standSets: Int = 0,
 ) {
+    /** 只在实际停止播放时调用。进程重建直接读断点，不重算结束时刻。 */
+    internal fun finished(early: Boolean, at: Instant = Instant.now()): WorkoutSessionState =
+        if (status == WorkoutPhaseStatus.COMPLETED) this else copy(
+            status = WorkoutPhaseStatus.COMPLETED,
+            early = early,
+            endedAtIso = at.toString(),
+        )
+
+    internal fun saveFinish(store: WorkoutCheckpointStore, nextEventIdx: Int? = null): WorkoutSessionState =
+        if (store.finish(this, nextEventIdx)) this else copy(
+            early = true,
+            stopReason = listOfNotNull(stopReason,
+                "已停播，未能完整保存进度。请勿继续原课或手动项目，先保存实际已练部分。").joinToString("\n"),
+        )
+
+    internal fun checkpoint(nextEventIdx: Int) = WorkoutProgressCheckpoint(
+        startEventId = startEventId,
+        status = if (status == WorkoutPhaseStatus.COMPLETED) WorkoutProgressCheckpoint.STATUS_COMPLETED
+            else WorkoutProgressCheckpoint.STATUS_PAUSED,
+        elapsedSec = elapsedSec,
+        nextEventIdx = nextEventIdx,
+        lastEventIndex = lastEventIndex,
+        playedEventIndices = playedEventIndices,
+        early = early,
+        gripStopped = gripStopped,
+        specific = specific,
+        specificPending = specificPending,
+        standPending = standPending,
+        stopReason = stopReason,
+        jumped = jumped,
+        sets = sets,
+        reportedSymptoms = reportedSymptoms,
+        manualSets = manualSets,
+        supervision = supervision,
+        endedAtIso = endedAtIso,
+        standBreathingDone = standBreathingDone,
+        standSets = standSets,
+    )
+
     /** 已播过的划船不能再换。循环中只要还有未播的一轮，就保留暂停时的手动替换入口。 */
     fun remainingGripText(): String? {
         val text = gripText ?: return null
@@ -118,6 +167,25 @@ object WorkoutPlaybackBus {
 
     @Volatile internal var pendingStartPayload: StartPayload? = null
 
+    data class ResumePayload(
+        val startedAtIso: String,
+        val enforcedSettings: PlaybackSettingsDto,
+        val elapsedSec: Double,
+        val nextEventIdx: Int,
+        val lastEventIndex: Int,
+        val playedEventIndices: List<Int>,
+        val early: Boolean = false,
+        val gripStopped: Boolean = false,
+        val specificPending: Int? = null,
+        val standPending: Boolean = false,
+        val jumped: Boolean = false,
+        val sets: PlayedSets = PlayedSets(),
+        val reportedSymptoms: Set<String> = emptySet(),
+        val manualSets: Int = 0,
+        val standBreathingDone: Boolean = false,
+        val standSets: Int = 0,
+    )
+
     data class StartPayload(
         val profileId: String,
         val profileCode: String,
@@ -139,6 +207,8 @@ object WorkoutPlaybackBus {
         val supervision: String? = null,
         val originalTimezone: String = "",
         val specific: Map<Int, String> = emptyMap(),
+        val revertible: Set<Int>? = null,
+        val resume: ResumePayload? = null,
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -151,9 +221,58 @@ object WorkoutPlaybackBus {
     }
 
     fun startWorkout(context: Context, payload: StartPayload) {
+        val previous = _state.value
+        val resume = payload.resume
+        if (resume != null) {
+            check(!resume.gripStopped && !resume.early && resume.reportedSymptoms.isEmpty()) {
+                "本次跟练已提前结束，不能继续播放。"
+            }
+            _state.value = WorkoutSessionState(
+                status = WorkoutPhaseStatus.PAUSED,
+                profileId = payload.profileId,
+                profileCode = payload.profileCode,
+                courseRecordId = payload.courseRecordId,
+                courseSnapshotHash = payload.courseSnapshotHash,
+                course = payload.course,
+                courseJson = payload.courseJson,
+                plan = payload.plan,
+                settings = resume.enforcedSettings,
+                startedAtIso = resume.startedAtIso,
+                elapsedSec = resume.elapsedSec,
+                lastEventIndex = resume.lastEventIndex,
+                playedEventIndices = resume.playedEventIndices,
+                startEventId = payload.startEventId,
+                originalOwner = payload.originalOwner,
+                early = resume.early,
+                gripText = payload.gripText,
+                gear = payload.gear,
+                specific = payload.specific,
+                specificPending = resume.specificPending,
+                standPending = resume.standPending,
+                standRecheck = if (resume.standPending) 1L else 0L,
+                supervision = payload.supervision,
+                jumped = resume.jumped,
+                sets = resume.sets,
+                originalTimezone = payload.originalTimezone,
+                reportedSymptoms = resume.reportedSymptoms,
+                revertible = payload.revertible,
+                gripStopped = resume.gripStopped,
+                manualSets = resume.manualSets,
+                standBreathingDone = resume.standBreathingDone,
+                standSets = resume.standSets,
+            )
+        }
         pendingStartPayload = payload
-        val intent = Intent(context, WorkoutPlaybackService::class.java).apply { action = ACTION_START }
-        context.startForegroundService(intent)
+        try {
+            val intent = Intent(context, WorkoutPlaybackService::class.java).apply { action = ACTION_START }
+            checkNotNull(context.startForegroundService(intent)) { "跟练服务暂时无法启动，请重试。" }
+        } catch (e: Exception) {
+            if (pendingStartPayload === payload) {
+                pendingStartPayload = null
+                _state.value = previous
+            }
+            throw e
+        }
     }
 
     fun togglePause(context: Context, checkedStart: String? = null, supervision: String? = null,
@@ -181,9 +300,74 @@ object WorkoutPlaybackBus {
         context.startService(intent)
     }
 
+    fun restoreCompleted(state: WorkoutSessionState) {
+        _state.value = state.copy(status = WorkoutPhaseStatus.COMPLETED)
+    }
+
+    fun markGripStopped(context: Context, startEventId: String) {
+        val st = _state.value
+        if (startEventId.isBlank() || st.startEventId != startEventId || st.status != WorkoutPhaseStatus.PAUSED) return
+        // 暂停时游标已落盘。结案和握力停止共用一次原子替换，不等第二个服务命令。
+        val stopped = st.finished(early = true).copy(gripStopped = true)
+        resumeChecks.cancel()
+        if (pendingStartPayload?.startEventId == startEventId) pendingStartPayload = null
+        _state.value = stopped.saveFinish(WorkoutCheckpointStore(context))
+        runCatching { context.stopService(Intent(context, WorkoutPlaybackService::class.java)) }
+    }
+
+    /** 用户确认后在主线程串行落盘和更新界面，旧页面或失效的确认不能放行动作。 */
+    internal fun retainSupervision(context: Context, expected: WorkoutSessionState, mode: String): Boolean {
+        val st = _state.value
+        if (st != expected || st.reportedSymptoms.isNotEmpty() || st.stopReason != null ||
+            strictestSupervision(st.supervision, mode) != mode) return false
+        when (st.status) {
+            WorkoutPhaseStatus.PAUSED -> if (!st.standPending || st.seniorPolicy?.allows(mode) != true) return false
+            WorkoutPhaseStatus.COMPLETED -> if (st.early || st.endedAtIso == null) return false
+            else -> return false
+        }
+        if (!WorkoutCheckpointStore(context).retainSupervision(st, mode)) return false
+        _state.value = st.copy(supervision = mode, seniorPolicy = st.seniorPolicy?.retaining(mode))
+        return true
+    }
+
+    fun updateStandProgress(context: Context, startEventId: String, prepared: Boolean, count: Int) {
+        val st = _state.value
+        if (startEventId.isBlank() || st.startEventId != startEventId || !st.standPending ||
+            st.status != WorkoutPhaseStatus.PAUSED) return
+        val stand = st.course?.coaching?.manualStand ?: return
+        if (count !in 0..stand.sets) return
+        val updated = st.copy(standBreathingDone = st.standBreathingDone || prepared, standSets = count)
+        WorkoutCheckpointStore(context).updateProgressField(startEventId) {
+            it.copy(standBreathingDone = updated.standBreathingDone, standSets = count)
+        }
+        _state.value = updated
+    }
+
+    fun updateManualSets(context: Context, startEventId: String, count: Int) {
+        if (startEventId.isBlank()) return
+        update { if (it.startEventId == startEventId && it.manualSets != count) it.copy(manualSets = count) else it }
+        WorkoutCheckpointStore(context).updateProgressField(startEventId) {
+            if (it.manualSets == count) it else it.copy(manualSets = count)
+        }
+    }
+
+    fun recordReportedSymptom(context: Context, startEventId: String, label: String) {
+        update { if (it.startEventId == startEventId) it.copy(reportedSymptoms = it.reportedSymptoms + label) else it }
+        if (startEventId.isNotBlank()) {
+            WorkoutCheckpointStore(context).updateProgressField(startEventId) {
+                it.copy(reportedSymptoms = it.reportedSymptoms + label)
+            }
+        }
+    }
+
+    fun clearSession(context: Context? = null, startEventId: String? = null) {
+        if (context != null) WorkoutCheckpointStore(context).clear(startEventId)
+        resetToIdle()
+    }
+
     fun abortAndStop(context: Context) {
         pendingStartPayload = null
-        resetToIdle()
+        clearSession(context)
         runCatching { context.stopService(Intent(context, WorkoutPlaybackService::class.java)) }
     }
 
@@ -207,6 +391,7 @@ object WorkoutPlaybackBus {
 class WorkoutPlaybackService : Service() {
 
     private val repo by lazy { YangXiaRepository(this) }
+    private val checkpointStore by lazy { WorkoutCheckpointStore(this) }
     private var permissionJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var tickerJob: Job? = null
@@ -218,6 +403,7 @@ class WorkoutPlaybackService : Service() {
     private var forceOfflineVoice: Boolean = false
     private var vibrateEnabled: Boolean = true
     private var baseElapsedRealtimeMs: Long = 0L
+    private var lastCheckpointRealtimeMs: Long = 0L
     private var accumulatedSec: Double = 0.0
     private var nextEventIdx: Int = 0
     private val playedIndices = linkedSetOf<Int>()
@@ -261,6 +447,13 @@ class WorkoutPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun persistProgress(st: WorkoutSessionState = WorkoutPlaybackBus.state.value): Boolean {
+        if (st.startEventId.isBlank() || st.originalOwner.isNullOrBlank()) return false
+        val saved = checkpointStore.updateProgress(st.checkpoint(nextEventIdx))
+        lastCheckpointRealtimeMs = SystemClock.elapsedRealtime()
+        return saved
+    }
+
     private fun startSession(payload: WorkoutPlaybackBus.StartPayload) {
         tickerJob?.cancel()
         audioEngine.stopAllPlayback()
@@ -268,25 +461,39 @@ class WorkoutPlaybackService : Service() {
         vibrateEnabled = payload.vibrate
         playedIndices.clear()
 
+        val resume = payload.resume
         // 融合本机设备音量与音色偏好，再经安全下限硬覆盖（floor == "pluck" 时 breathVolume 恒 >= 15）
-        val mergedSettings = payload.plan.effectiveSettings.copy(
-            sound = payload.deviceSoundStyle.ifBlank { payload.plan.effectiveSettings.sound },
-            voiceVolume = payload.deviceVoiceVol.coerceIn(0, 100),
-            soundVolume = payload.deviceCueVol.coerceIn(0, 100),
-            breathVolume = payload.deviceBreathVol.coerceIn(0, 100),
-        )
-        val enforcedSettings = LiveViewMath.enforceSafetyFloor(mergedSettings, payload.plan.floor)
-        accumulatedSec = 0.0
+        val enforcedSettings = resume?.enforcedSettings ?: run {
+            val mergedSettings = payload.plan.effectiveSettings.copy(
+                sound = payload.deviceSoundStyle.ifBlank { payload.plan.effectiveSettings.sound },
+                voiceVolume = payload.deviceVoiceVol.coerceIn(0, 100),
+                soundVolume = payload.deviceCueVol.coerceIn(0, 100),
+                breathVolume = payload.deviceBreathVol.coerceIn(0, 100),
+            )
+            LiveViewMath.enforceSafetyFloor(mergedSettings, payload.plan.floor)
+        }
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
-        nextEventIdx = 0
 
         // 先登记本次开练并核对可练范围。坐站起只显示原文，不启动计时、语音或自动记组。
-        val manual = payload.course.coaching?.manualStand != null
+        // 跨进程恢复统一进暂停态，需本人点击继续并完成适用复核后才恢复出声。
+        val manual = resume?.standPending ?: (payload.course.coaching?.manualStand != null)
+        val startedIso = resume?.startedAtIso ?: Instant.now().toString()
+        if (resume != null) {
+            accumulatedSec = resume.elapsedSec
+            nextEventIdx = resume.nextEventIdx
+            playedIndices.addAll(resume.playedEventIndices)
+        } else {
+            accumulatedSec = 0.0
+            nextEventIdx = 0
+        }
+        val initialStatus = if (resume != null || manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING
         WorkoutPlaybackBus.update {
             WorkoutSessionState(
                 specific = payload.specific,
+                specificPending = resume?.specificPending,
                 standPending = manual,
-                status = if (manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING,
+                standRecheck = if (resume != null && manual) 1L else 0L,
+                status = initialStatus,
                 startEventId = payload.startEventId,
                 originalOwner = payload.originalOwner,
                 originalTimezone = payload.originalTimezone,
@@ -301,20 +508,73 @@ class WorkoutPlaybackService : Service() {
                 courseJson = payload.courseJson,
                 plan = payload.plan,
                 settings = enforcedSettings,
-                startedAtIso = Instant.now().toString(),
-                elapsedSec = 0.0,
-                lastEventIndex = -1,
-                playedEventIndices = emptyList(),
+                startedAtIso = startedIso,
+                elapsedSec = accumulatedSec,
+                lastEventIndex = resume?.lastEventIndex ?: -1,
+                playedEventIndices = playedIndices.toList(),
                 ttsChineseAvailable = audioEngine.ttsChineseAvailable,
+                early = resume?.early ?: false,
+                gripStopped = resume?.gripStopped ?: false,
+                jumped = resume?.jumped ?: false,
+                sets = resume?.sets ?: PlayedSets(),
+                reportedSymptoms = resume?.reportedSymptoms ?: emptySet(),
+                revertible = payload.revertible,
+                manualSets = resume?.manualSets ?: 0,
+                standBreathingDone = resume?.standBreathingDone ?: false,
+                standSets = resume?.standSets ?: 0,
             )
         }
+        if (payload.startEventId.isNotBlank() && !payload.originalOwner.isNullOrBlank()) {
+            if (resume == null) {
+                checkpointStore.saveSession(
+                    WorkoutSessionRecord(
+                        startEventId = payload.startEventId,
+                        profileId = payload.profileId,
+                        profileCode = payload.profileCode,
+                        originalOwner = payload.originalOwner,
+                        originalTimezone = payload.originalTimezone,
+                        courseRecordId = payload.courseRecordId,
+                        courseSnapshotHash = payload.courseSnapshotHash,
+                        course = payload.course,
+                        courseJson = payload.courseJson,
+                        plan = payload.plan,
+                        settings = enforcedSettings,
+                        startedAtIso = startedIso,
+                        gripText = payload.gripText,
+                        gear = payload.gear,
+                        initialSupervision = payload.supervision,
+                        revertible = payload.revertible,
+                        forceOfflineVoice = payload.forceOfflineVoice,
+                        vibrate = payload.vibrate,
+                    ),
+                    WorkoutPlaybackBus.state.value.checkpoint(nextEventIdx),
+                )
+                lastCheckpointRealtimeMs = SystemClock.elapsedRealtime()
+            } else {
+                persistProgress()
+            }
+        }
 
-        val notification = buildNotification(
-            title = "${payload.profileCode} · ${payload.course.name}",
-            text = if (manual) "坐站起请看手机提示，坐稳后再开始播放" else "正在跟练（息屏持续语音播报中）",
-        )
+        val notification = when {
+            manual -> buildNotification(
+                title = "${payload.profileCode} · ${payload.course.name}",
+                text = "坐站起请看手机提示，坐稳后再开始播放",
+            )
+            resume?.specificPending != null -> buildNotification(
+                title = "专项热身",
+                text = "请回到养夏核对本项后再继续",
+            )
+            initialStatus == WorkoutPhaseStatus.PAUSED -> buildNotification(
+                title = "已暂停 · ${payload.course.name}",
+                text = "点击返回继续跟练",
+            )
+            else -> buildNotification(
+                title = "${payload.profileCode} · ${payload.course.name}",
+                text = "正在跟练（息屏持续语音播报中）",
+            )
+        }
         startMediaPlaybackForeground(NOTIFICATION_ID, notification)
-        if (!manual) acquireWakeLock()
+        if (initialStatus == WorkoutPhaseStatus.PLAYING) acquireWakeLock()
         permissionJob?.cancel()
         permissionJob = scope.launch {
             launch { repo.watchCalendar(payload.profileId) }
@@ -344,7 +604,7 @@ class WorkoutPlaybackService : Service() {
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         // 阶段 9：课里有要念的原文（呼吸练习、讲解）、本机用系统语音的，先等系统语音初始化（最多 2.5 秒）再开始计时，
         // 不然开头 0.08 秒那一拍的原文赶不上、整段只显示
-        val needVoice = plan.timeline.events.any { !it.narration.isNullOrBlank() } &&
+        val needVoice = plan.timeline.events.drop(nextEventIdx).any { !it.narration.isNullOrBlank() } &&
             !forceOfflineVoice && enforcedSettings.voiceEngine != "embedded" && enforcedSettings.voiceVolume > 0
         if (needVoice && !audioEngine.ttsInitDone) {
             waitingForVoice = true
@@ -374,6 +634,7 @@ class WorkoutPlaybackService : Service() {
             WorkoutPlaybackBus.update {
                 it.copy(status = WorkoutPhaseStatus.PAUSED, elapsedSec = accumulatedSec, playedEventIndices = playedIndices.toList())
             }
+            persistProgress()
             updateNotification("已暂停 · ${st.course?.name.orEmpty()}", "点击返回继续跟练")
         } else if (st.status == WorkoutPhaseStatus.PAUSED) {
             if (st.specificPending != null && checkedStart != st.startEventId) {
@@ -403,16 +664,21 @@ class WorkoutPlaybackService : Service() {
                     checks.cancel()
                 }
                 if (!allowed) { finishSession("当前不能继续，请重新核对今天的课。"); return@launch }
-                baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
                 if (senior && current.seniorPolicy?.allows(supervision) != true) return@launch
-                WorkoutPlaybackBus.update {
-                    it.copy(status = WorkoutPhaseStatus.PLAYING, supervision = supervision,
-                        seniorPolicy = it.seniorPolicy?.retaining(supervision), standPending = false,
-                        specific = if (it.specificPending != null) it.specific - it.specificPending else it.specific,
-                        specificPending = null)
+                val nextSupervision = if (senior) supervision else (supervision ?: current.supervision)
+                val playing = current.copy(status = WorkoutPhaseStatus.PLAYING, supervision = nextSupervision,
+                    seniorPolicy = current.seniorPolicy?.retaining(nextSupervision), standPending = false,
+                    specific = if (current.specificPending != null) current.specific - current.specificPending else current.specific,
+                    specificPending = null)
+                // 新陪护要求必须先写入，避免刚恢复就退出时按开练时较宽的条件续播。
+                if (!persistProgress(playing) && senior) {
+                    finishSession("本机未能保存本次陪护核对，已停止播放。请保存实际已练部分。")
+                    return@launch
                 }
+                baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                WorkoutPlaybackBus.update { playing }
                 acquireWakeLock()
-                if (current.standPending) beginAudio(requireNotNull(current.plan), requireNotNull(current.settings)) else startTicker()
+                beginAudio(requireNotNull(current.plan), requireNotNull(current.settings))
                 updateNotification("${st.profileCode} · ${st.course?.name.orEmpty()}", "正在跟练（息屏持续语音播报中）")
             }
         }
@@ -421,7 +687,7 @@ class WorkoutPlaybackService : Service() {
     /** 按段精准跳转（上一段 / 下一段）：落点对齐整段起点，不破坏呼吸节拍，暂停中跳段只刷新画面不播报。 */
     private fun jumpStage(delta: Int) {
         val st = WorkoutPlaybackBus.state.value
-        if (st.standPending || st.specificPending != null) return
+        if (!WorkoutPlaybackBus.isActiveWorkout() || st.standPending || st.specificPending != null) return
         val tl = st.plan?.timeline ?: return
         val cur = if (st.status == WorkoutPhaseStatus.PLAYING) currentElapsedSec() else accumulatedSec
         val (targetEvIdx, targetSec) = LiveViewMath.adjacentStageTarget(tl, cur, delta) ?: return
@@ -433,24 +699,22 @@ class WorkoutPlaybackService : Service() {
             it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx, jumped = true,
                 sets = it.sets.jump(tl.events, cur, targetEvIdx))
         }
+        persistProgress()
     }
 
     private fun finishSession(reason: String? = null) {
         permissionJob?.cancel()
         val st = WorkoutPlaybackBus.state.value
-        val finalElapsed = if (st.status == WorkoutPhaseStatus.PLAYING) currentElapsedSec() else st.elapsedSec
+        if (st.status == WorkoutPhaseStatus.COMPLETED || st.status == WorkoutPhaseStatus.IDLE) return
+        val completed = st.finished(early = true).copy(
+            elapsedSec = if (st.status == WorkoutPhaseStatus.PLAYING) currentElapsedSec() else st.elapsedSec,
+            stopReason = reason,
+            playedEventIndices = playedIndices.toList(),
+        )
         tickerJob?.cancel()
         audioEngine.stopAllPlayback()
         releaseWakeLock()
-        WorkoutPlaybackBus.update {
-            it.copy(
-                status = WorkoutPhaseStatus.COMPLETED,
-                elapsedSec = finalElapsed,
-                early = true,
-                stopReason = reason,
-                playedEventIndices = playedIndices.toList(),
-            )
-        }
+        WorkoutPlaybackBus.update { completed.saveFinish(checkpointStore, nextEventIdx) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -470,11 +734,13 @@ class WorkoutPlaybackService : Service() {
             try {
                 while (isActive) {
                     val st = WorkoutPlaybackBus.state.value
+                    if (st.status != WorkoutPhaseStatus.PLAYING) break
                     val plan = st.plan ?: break
                     val settings = st.settings ?: plan.effectiveSettings
                     val tl = plan.timeline
                     val nowSec = currentElapsedSec()
 
+                    var emittedNewEvent = false
                     while (nextEventIdx < tl.events.size && tl.events[nextEventIdx].time <= nowSec) {
                         val ev = tl.events[nextEventIdx]
                         // 不消耗当前事件。本人核对后从本拍继续，不把手动热身算成正式组。
@@ -484,24 +750,24 @@ class WorkoutPlaybackService : Service() {
                             WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PAUSED,
                                 specificPending = ev.itemIndex, elapsedSec = accumulatedSec,
                                 playedEventIndices = playedIndices.toList()) }
+                            persistProgress()
                             updateNotification("专项热身", "请回到养夏核对本项后再继续")
                             return@launch
                         }
                         playedIndices.add(nextEventIdx)
                         dispatchEventAudio(ev, settings)
                         nextEventIdx++
+                        emittedNewEvent = true
                     }
 
                     if (nowSec >= tl.totalDuration) {
                         accumulatedSec = tl.totalDuration
-                        WorkoutPlaybackBus.update {
-                            it.copy(
-                                status = WorkoutPhaseStatus.COMPLETED,
-                                elapsedSec = tl.totalDuration,
-                                lastEventIndex = tl.events.lastIndex,
-                                playedEventIndices = playedIndices.toList(),
-                            )
-                        }
+                        val completed = st.finished(early = false).copy(
+                            elapsedSec = tl.totalDuration,
+                            lastEventIndex = tl.events.lastIndex,
+                            playedEventIndices = playedIndices.toList(),
+                        )
+                        WorkoutPlaybackBus.update { completed.saveFinish(checkpointStore, nextEventIdx) }
                         releaseWakeLock()
                         ServiceCompat.stopForeground(this@WorkoutPlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -517,6 +783,9 @@ class WorkoutPlaybackService : Service() {
                             narrationOn = narrationOn(settings),
                             narrating = audioEngine.narrating,
                         )
+                    }
+                    if (emittedNewEvent || SystemClock.elapsedRealtime() - lastCheckpointRealtimeMs >= 1_000L) {
+                        persistProgress()
                     }
                     delay(33L)
                 }
@@ -627,6 +896,8 @@ class WorkoutPlaybackService : Service() {
                     addAction(0, "回到养夏核对陪护", openIntent)
                 else if (st.gear.isNotEmpty() && st.status == WorkoutPhaseStatus.PAUSED)
                     addAction(0, "回到养夏核对器材", openIntent)
+                else if (st.specificPending != null && st.status == WorkoutPhaseStatus.PAUSED)
+                    addAction(0, "回到养夏核对热身", openIntent)
                 else addAction(0, "暂停 / 继续", pauseIntent)
             }
             .build()

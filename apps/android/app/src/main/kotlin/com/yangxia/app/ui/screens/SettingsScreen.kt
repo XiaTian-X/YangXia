@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +93,7 @@ internal fun SettingsScreen(
         mutableStateOf(parsedPb?.get("breathLead")?.jsonPrimitive?.content == "all")
     }
     var confirmLogoutOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = withdrawLeft == null && !confirmLogoutOpen, onBack = onBack)
 
     Column(
         modifier = Modifier

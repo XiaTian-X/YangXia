@@ -5,6 +5,7 @@ import {
   assessmentForm,
   buildAssessContext,
   checkRecord,
+  collectProgressIssues,
   reviewForm,
   intakeForm,
   masteryConclusion,
@@ -17,6 +18,7 @@ import {
   trainingExportFor,
   week1Decision,
   week1Passes,
+  type ProfileBundle,
   type TemplateBundle,
 } from "../src/index.ts";
 import { loadTemplates, templatesDir } from "../src/node.ts";
@@ -43,7 +45,7 @@ function ctxOf(t: TemplateBundle, p: Obj, o: { assessments?: Obj[]; reviewData?:
   return buildAssessContext({ profile: p, timeZone: "Asia/Shanghai", sessions: (o.sessions ?? []) as never, reviewData: o.reviewData ?? {}, courses: [], assessments: (o.assessments ?? []) as never, docs: [] }, t, { now: new Date("2027-03-01T08:00:00Z") });
 }
 /** 掌握评估的结论照命令重算后写进去（像服务端那样）。 */
-function concluded(ctx: ReturnType<typeof ctxOf>, a: Obj) {
+function concluded<T extends Obj>(ctx: ReturnType<typeof ctxOf>, a: T) {
   return { ...a, raw: { ...a.raw, conclusion: masteryConclusion(ctx, a as never) } };
 }
 
@@ -107,6 +109,42 @@ describe("快照之外的互斥档案反例", () => {
 });
 
 describe("第 1 周放行表（方案 4.2）", () => {
+  it("暂停间隔的无不适训练只在用尽次数时按模板进入第 2 周，正式核对与表单一致", () => {
+    const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules(), readProduct: fixtureReadProduct };
+    const now = new Date(day(22) + "T02:00Z");
+    const w1 = [0, 7, 14].map(n => ({ n: 1, type: "标准", week: 1, start: day(n), product: HOME,
+      ...(n === 0 ? { training: true } : {}) }));
+    const w2 = { ...w1[2], week: 2, start: day(22) };
+    const bundle = {
+      profile: profile(w1), timeZone: "Asia/Shanghai", assessments: [entry(0)], courses: [], docs: [],
+      reviews: w1.map(w => w.start + "-第1周.md"),
+      reviewData: Object.fromEntries(w1.map(w => [w.start + "-第1周.json",
+        { schema: REVIEW_FORMAT, start: w.start, week: 1, trainings: 1, symptoms: false, moves: [] }])),
+      pausedWeekStarts: [day(14)], calendar: { paused: true, entries: [] },
+      // 当地时间刚过第八天零点。不得挪入前七天的次数或替代原周评估。
+      sessions: [{ name: "打卡/间隔.json", raw: { startedAt: day(20) + "T16:01Z", items: [{ setsDone: 1 }] } }],
+    };
+    const evidence = reviewForm(bundle, t, { now });
+    if ("error" in evidence) throw Error(evidence.error);
+    expect(evidence).toMatchObject({ minTrainings: 0, pauseGap: { trained: true, restricted: false } });
+    expect(evidence.next.filter(o => o.allowed)).toMatchObject([{ value: "advance" }]);
+    const last = day(14) + "-第1周.json";
+    const retained = reviewForm({ ...bundle, pausedWithinWeek: [day(14)], reviewData: {
+      ...bundle.reviewData, [last]: { ...bundle.reviewData[last], trainings: 0 },
+    } }, t, { now });
+    if ("error" in retained) throw Error(retained.error);
+    expect(retained.training).toMatchObject({ attempt: 3, next: "repeat" });
+    expect(retained.next.filter(o => o.allowed)).toMatchObject([{ value: "repeat" }]);
+    const resumed = { ...bundle, calendar: { paused: false, entries: [] }, profile: profile([...w1, w2]) };
+    const gapErrors = (b: ProfileBundle) => collectProgressIssues(b, t, { now }).filter(i => i.message.includes("暂停跨周"));
+    expect(gapErrors(resumed)).toHaveLength(0);
+    // 不能凭间隔中的练习把其他周也放行。
+    const mastered = concluded(buildAssessContext(bundle, t, { now }),
+      mastery(1, day(20), ["covered", "breath", "form", "force"], { start: day(14) }));
+    expect(gapErrors({ ...resumed, assessments: [...resumed.assessments, mastered] })).toHaveLength(1);
+    expect(gapErrors({ ...resumed, profile: profile(w1.concat(w2), { trainingSince: undefined }) })).toHaveLength(1);
+  });
+
   it("真实模板：掌握进第 2 周；没掌握 / 没做重来；第 3 遍没掌握照 afterMax；有不适一律重来", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();

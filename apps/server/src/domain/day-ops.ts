@@ -7,7 +7,8 @@ import {
 } from "@yangxia/course-core";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
-import { actualAssignments, planState } from "../db/calendar.ts";
+import { activityOwner, sameActivityDevice } from "./activity-device.ts";
+import { actualAssignments, finishedActivities, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
 import { isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
@@ -84,7 +85,7 @@ function invalid(message: string): never {
 }
 
 export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
-  raw: unknown, offline: boolean, now: Date) {
+  raw: unknown, offline: boolean, now: Date, supportsSingleActivity = false) {
   assertProfileAccess(db, actor, profileId, "submit_session");
   return withProfileLock(db, profileId, undefined, meta => {
     assertConsent(db, t, meta, "收记录");
@@ -113,6 +114,8 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
         const plan=planState(db,profileId);
         const assignments=actualAssignments(db,profileId,bundle,t.templateHash,e.date,e.date);
         const events=(bundle.dayEvents??[]).filter(x=>x.schema==="yangxia.day/1" && x.date===e.date);
+        if(assignments.some(a=>a.activityState==="started" && a.id!==e.recoveryAssignmentId))
+          reason="请先结束正在进行的活动。";
         if(plan.paused || meta.has_conflict) reason="计划暂停或有冲突，请先同步并核对";
         if(e.guide || e.recoveryAssignmentId) {
           if(!offline) assertConsent(db,t,meta,"出课");
@@ -121,12 +124,14 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
         }
         if(e.recoveryAssignmentId) {
           const item=assignments.find(a=>a.id===e.recoveryAssignmentId && a.kind==="recovery");
+          if(item?.activityState==="started" && !sameActivityDevice(db,profileId,e.date,item.id,actor))
+            reason="请回到原设备完成这次活动。";
           const restricted=state.decision==="按非训练日过" || e.decision==="按非训练日过";
           // 当天本人改答后，原训练日的活动时长不再适用。只重核这次实际选择的项目。
           const checkItems=restricted && item ? [item] : assignments;
-          if(!spec || timelineProblem(checkItems,spec,bundle.profile.segments.at(-1)?.week??1) ||
+          if(!spec || timelineProblem(checkItems,spec,bundle.profile.segments.at(-1)?.week??1,finishedActivities(assignments)) ||
               (state.starts.length && (state.starts.length!==state.starts[0].parts || state.starts.some(s=>!state.completedStartIds.includes(s.id)))) ||
-              !item || item.completed || (state.allowedRelax && !state.allowedRelax.includes(item.relaxId!)) || (restricted && (!state.allowedRelax?.includes(item.relaxId!) || e.decision!=="按非训练日过")) ||
+              !item || item.completed || item.activityState==="skipped" || (state.allowedRelax && !state.allowedRelax.includes(item.relaxId!)) || (restricted && (state.starts.length || !state.allowedRelax?.includes(item.relaxId!) || e.decision!=="按非训练日过")) ||
               (!restricted && (state.decision!=="照常" || e.decision!=="照常"))) reason="请核对今天尚未完成且允许的独立活动";
         } else {
           const row=activeCourseRows.find(r=>r.id===(e.courseRecordId??e.guideCourseRecordId));
@@ -185,8 +190,11 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       .run(profileId, e.id, e.date, JSON.stringify(reason && e.schema === "yangxia.activity/1" ? safetyOnly(e) : e));
     // 离线实际记录和不适照收，失效或不匹配的记录不能把新安排标为完成。
     if (!reason && e.schema==="yangxia.day/1" && e.recoveryAssignmentId) {
-      db.prepare(`UPDATE calendar_entries SET completed_event_id=? WHERE profile_id=? AND id=?
-        AND local_day=? AND status='published' AND completed_event_id IS NULL`).run(e.id,profileId,e.recoveryAssignmentId,e.date);
+      const owner = supportsSingleActivity && actor.sessionKind !== "web" ? activityOwner(e.recoveryAssignmentId,actor) : null;
+      db.prepare(`UPDATE calendar_entries SET completed_event_id=?,
+          intent=CASE WHEN ? IS NULL THEN intent ELSE json_set(intent,'$._activityOwner',?) END
+          WHERE profile_id=? AND id=? AND local_day=? AND status='published' AND completed_event_id IS NULL`)
+        .run(e.id,owner,owner,profileId,e.recoveryAssignmentId,e.date);
     }
     if (symptoms || (e.schema === "yangxia.day/1" && (e.medical || e.fall || e.recovery === "senior"))) {
       for (const row of activeCourseRows) invalidateCourseDayInTx(db, profileId, row.id, "新记录需要重新核对训练安排", now.toISOString());

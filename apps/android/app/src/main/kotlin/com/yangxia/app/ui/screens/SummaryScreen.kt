@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +50,7 @@ import com.yangxia.app.player.CourseDto
 import com.yangxia.app.day.GripPrompt
 import com.yangxia.app.day.SeniorPolicy
 import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.coroutines.CompletableDeferred
@@ -71,6 +74,7 @@ class SummaryDraft internal constructor(session: WorkoutSessionState? = null) {
     private val record = session?.courseRecordId
     private val start = session?.startEventId
     private val snapshot = session?.courseSnapshotHash
+    internal var supervision by mutableStateOf(session?.supervision)
     internal fun matches(s: WorkoutSessionState) =
         profile == s.profileId && owner == s.originalOwner && record == s.courseRecordId &&
             start == s.startEventId && snapshot == s.courseSnapshotHash
@@ -154,10 +158,11 @@ fun SummaryScreen(
     balancePolicy: SeniorPolicy? = null,
     draft: SummaryDraft = remember(profileCode, course.id) { SummaryDraft() },
     error: String? = null,
+    trainingDate: String? = null,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
-    val canContinue = more && !endedEarly
+    val canContinue = more && !endedEarly && trainingDate == null
     val items = remember(course.id) { course.allItems() }
     val planned = remember(course.id) { course.plannedPerItem() }
     val gym = course.source.product.contains("健身房")
@@ -194,6 +199,7 @@ fun SummaryScreen(
                         else -> "练完了"
                     }
                     Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
+                    if (trainingDate != null) Text("原训练日 $trainingDate", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
                     Text(
                         if (part != null) "第 ${course.source.week} 周 · ${course.source.day} 日 · 一共 ${part.of} 部分" else "$profileCode · ${course.name}",
                         fontSize = 14.sp,
@@ -224,7 +230,7 @@ fun SummaryScreen(
                 }
                 if (symptoms.isNotEmpty()) {
                     Text(
-                        (if (more) "今天先停下，第 ${part.n + 1} 部分不练。" else "") + "下次先不加量，照成品\"疼了怎么办\"处理；头晕站不稳、胸闷胸痛，去看医生。",
+                        (if (trainingDate != null) "请先停练，原课不再继续。" else if (more) "今天先停下，第 ${part.n + 1} 部分不练。" else "") + "下次先不加量，照成品\"疼了怎么办\"处理；头晕站不稳、胸闷胸痛，去看医生。",
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(YangXiaColors.DangerSoft).padding(12.dp),
                         color = Color(0xFF7A2416),
                         fontSize = 14.sp,
@@ -233,29 +239,38 @@ fun SummaryScreen(
                 }
             }
 
-            if (!endedEarly && stopReason == null && symptoms.isEmpty()) {
+            if (trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty()) {
                 Text("先按实际完成情况保存。保存后可核对练后整理，每部分只做一次。", color = YangXiaColors.Ink2)
             }
             if (course.coaching?.manualStand != null) Text("这里只统计自动跟练部分。坐站起按实际情况复盘，已做过的不用重复。")
             val balance = course.coaching?.seniorGuide?.balance.orEmpty()
             if (balance.isNotEmpty()) {
                 when {
+                    trainingDate != null -> Text("原训练日已过，不再继续平衡练习。")
                     endedEarly || stopReason != null || symptoms.isNotEmpty() ->
                         Text("已提前结束或有停练情况，不继续平衡练习。请照实保存记录。")
                     balancePolicy == null ->
                         Text("日期、课程或当前限制无法核准，已收起平衡练习。仍可保存本次记录。")
                     else -> {
                         Text("平衡练习只做一次。继续前重新核对陪护和扶法，已做过的不用重复。")
-                        val check = rememberSeniorCheck(balancePolicy)
-                        SeniorFields(check)
-                        if (check.ready) {
+                        val context = LocalContext.current
+                        val check = key(draft) {
+                            ManualSeniorFields(balancePolicy, draft.supervision, enabled = !blocked) { mode ->
+                                val st = WorkoutPlaybackBus.state.value
+                                val saved = draft.matches(st) && !draft.submitting && draft.symptoms.isEmpty() &&
+                                    WorkoutPlaybackBus.retainSupervision(context, st, mode)
+                                if (saved) draft.supervision = mode
+                                saved
+                            }
+                        }
+                        if (check != null) {
                             if (check.mode != "family") Text("若有上下台阶，这次跳过。")
                             balance.forEach { Text(it) }
                         }
                     }
                 }
             }
-            if (course.coaching?.manualAlternate?.at == items.size && manualSets != null &&
+            if (trainingDate == null && course.coaching?.manualAlternate?.at == items.size && manualSets != null &&
                 !endedEarly && stopReason == null && symptoms.isEmpty()) {
                     val show = manualAlternateAction(course, course.id, !blocked, manualSets, atEnd = true)
                 OutlinedButton(onClick = { show?.invoke() }, enabled = show != null,
@@ -264,7 +279,7 @@ fun SummaryScreen(
                 }
             }
 
-            if (endedEarly && gripText != null && symptoms.isEmpty() && stopReason == null) {
+            if (trainingDate == null && endedEarly && gripText != null && symptoms.isEmpty() && stopReason == null) {
                 if (gripPrompt != null) GripCard(gripPrompt, blocked, onAdvanceGrip, onCloseGrip)
                 else Text("当前无法确认剩余整组，先停下。仅握力累时可核对成品 D 日说明和本次安排，不沿用划船报数。")
             }
@@ -376,7 +391,11 @@ fun SummaryScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (error != null && editable) Text(error, color = YangXiaColors.Danger, fontSize = 14.sp)
-                if (part != null && endedEarly && symptoms.isEmpty()) {
+                if (trainingDate != null && part != null && symptoms.isEmpty()) {
+                    Text((if (endedEarly) "这次提前结束，" else "") + "原课不再继续。保存后回到今天页核对新安排。",
+                        fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2,
+                        modifier = Modifier.testTag(if (endedEarly) "summary-early" else "summary-previous"))
+                } else if (part != null && endedEarly && symptoms.isEmpty()) {
                     Text("这一部分提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
                 }
                 if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
@@ -411,6 +430,7 @@ fun SummaryScreen(
                             when {
                                 blocked -> "正在保存…"
                                 feeling == null -> "先选整体感受"
+                                trainingDate != null -> "保存本次练习记录"
                                 more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part.n + 1} 部分"
                                 else -> "保存并传回服务器"
                             },

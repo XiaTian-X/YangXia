@@ -3,21 +3,22 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { stepCountIs, streamText, tool, type LanguageModel, type ToolSet } from "ai";
+import { generateText, stepCountIs, streamText, tool, type LanguageModel, type ToolSet } from "ai";
 import type { AgentLlmConfig } from "./config.ts";
 import type { AgentEvent, AgentRuntime, AgentTurnRequest } from "./interface.ts";
 
-function buildLanguageModel(cfg: AgentLlmConfig): LanguageModel {
+function buildLanguageModel(cfg: AgentLlmConfig, fetch?: typeof globalThis.fetch): LanguageModel {
   if (cfg.provider === "openai") {
-    const provider = createOpenAI({ apiKey: cfg.apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
+    const provider = createOpenAI({ fetch, apiKey: cfg.apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
     return provider(cfg.model);
   }
   if (cfg.provider === "anthropic") {
-    const provider = createAnthropic({ apiKey: cfg.apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
+    const provider = createAnthropic({ fetch, apiKey: cfg.apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
     return provider(cfg.model);
   }
   if (cfg.provider === "deepseek") {
     const provider = createOpenAICompatible({
+      fetch,
       name: "deepseek",
       baseURL: cfg.baseUrl || "https://api.deepseek.com/v1",
       apiKey: cfg.apiKey,
@@ -25,11 +26,32 @@ function buildLanguageModel(cfg: AgentLlmConfig): LanguageModel {
     return provider(cfg.model);
   }
   const provider = createOpenAICompatible({
+    fetch,
     name: "openai-compatible",
     baseURL: cfg.baseUrl || "http://127.0.0.1:11434/v1",
     apiKey: cfg.apiKey,
   });
   return provider(cfg.model);
+}
+
+/** 排课用途隔离于对话、历史和工具。即使底层提供方自行重试，也只准一次实际发送。 */
+export async function rankScheduleOnce(
+  cfg: AgentLlmConfig, system: string, prompt: string, signal: AbortSignal, beforeSend: () => void,
+): Promise<string> {
+  let sent = false;
+  const model = buildLanguageModel(cfg, (url, init) => {
+    signal.throwIfAborted();
+    if (sent) throw new Error("本次模型请求已发出");
+    sent = true;
+    beforeSend();
+    return globalThis.fetch(url, { ...init, signal, redirect: "error" });
+  });
+  const response = await generateText({
+    model, system, prompt, abortSignal: signal, maxRetries: 0, maxOutputTokens: 256,
+  });
+  if (response.finishReason !== "stop" || response.toolCalls.length || response.text.length > 2048)
+    throw new Error("模型未返回完整排序");
+  return response.text;
 }
 
 /** 绝不向客户端透传上游 SDK 原始异常文本（避免泄露 API Key 片段、私网 baseUrl 或内网 IP）。 */

@@ -8,25 +8,69 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.yangxia.app.day.*
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.storage.WorkoutCheckpointStore
 import com.yangxia.app.ui.theme.YangXiaColors as C
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal val Assignment.period get() = if (start.isBlank() || end.isBlank()) "" else "$start–$end · "
 
+/** 只比较本次办理前后的可见时段。重发相同内容不会显示第二项。 */
+private fun Assignment.sameSlot(other: Assignment) =
+    date == other.date && start == other.start && end == other.end && kind == other.kind &&
+        day == other.day && relaxId == other.relaxId && half == other.half
+
 @Composable
-internal fun SchedulePreview(v: DayView, plan: PlanCalendar) {
+private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, title: (Assignment) -> String) {
+    if (!plan.pilot || plan.hintDate != v.date) return
+    var before by remember(v.identity) { mutableStateOf<List<Assignment>?>(null) }
+    var changes by remember(v.identity, plan.pendingChange, plan.assignments) {
+        mutableStateOf<List<Assignment>?>(null)
+    }
+    // 上传回执不能解除 pendingChange。只有完整取回当天安排后才给结果，不推断是谁改了课。
+    LaunchedEffect(v.identity, plan.pendingChange, plan.assignments) {
+        if (plan.pendingChange) {
+            if (before == null) before = plan.assignments
+        } else {
+            val original = before ?: return@LaunchedEffect
+            before = null
+            changes = plan.assignments.filter { a -> a.date > v.date && original.none(a::sameSlot) }
+                .sortedWith(compareBy({ it.date }, { it.start }))
+        }
+    }
+    val added = changes ?: return
+    if (offline || v.state.needsSync || v.state.conflict || v.restoreReview) return
+    Text(buildString {
+        append("已刷新安排")
+        for (a in added.take(2)) append("\n${a.date}  ${title(a)}")
+        if (added.size > 2) append("\n还有 ${added.size - 2} 项，点“查看后续安排”核对。")
+    }, color = C.AccentStrong, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("calendar-readback-result"))
+}
+
+@Composable
+internal fun SchedulePreview(
+    v: DayView, plan: PlanCalendar, actions: DayActions, busy: Boolean,
+    onRecordSport: (String, (String) -> Unit) -> Unit,
+) {
     if (plan.paused) {
         Text("训练计划已暂停" + (plan.pauseDate?.let { " · $it 起" } ?: ""), fontWeight = FontWeight.Bold, color = C.WarnInk, modifier = Modifier.testTag("calendar-paused"))
         Text("已保留进度和练习记录。请先同步所有设备，在网页核对恢复条件，再确认新的安排。")
+        PersonalAgenda(v, busy, onRecordSport)
         return
     }
-    if (!plan.managed) return
+    if (!plan.managed) {
+        PersonalAgenda(v,busy,onRecordSport)
+        return
+    }
     fun title(a: Assignment): String {
-        val label = if (a.kind == "formal") "正式课 · ${a.day} 日" else
+        val label = if (a.kind == "formal" && plan.pilot) v.mainTitle(a.day, a.half) + if (a.half) " · 半量" else ""
+            else if (a.kind == "formal") "正式课 · ${a.day} 日" else
             "独立恢复 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
         val opened = v.state.starts.filter { it.batchId == a.batchId }
         val status = when {
@@ -36,18 +80,28 @@ internal fun SchedulePreview(v: DayView, plan: PlanCalendar) {
                 else -> " · 已开练"
             }
             a.completed -> " · 已完成"
+            a.activityState == "skipped" -> " · 已跳过"
+            a.activityState == "started" -> " · 待结束"
             else -> ""
         }
         return a.period + label + status
     }
+    ReadbackResult(v, plan, actions.offline, ::title)
     val today = v.state.appointments
-    if (today.isEmpty()) Text("今天没有排课", modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
-    if (today.isNotEmpty()) Text("正式课 ${today.count { it.kind == "formal" }} · 独立恢复 ${today.count { it.kind == "recovery" }}")
-    for (a in today) {
-        Text(title(a), fontWeight = FontWeight.Bold, color = if (a.completed) C.Muted else C.AccentStrong)
-        if (a.kind == "formal") Text("热身 → 正式训练 → 练后整理")
+    if (today.isEmpty()) Text(when (plan.todayHint.takeIf { !actions.offline && plan.hintDate == v.date }) {
+        "rest" -> "今天计划休息"
+        "draft" -> "今天的草稿尚未发布。请在网页排课中心核对后发布。"
+        "expired" -> "今天的安排已失效，请到网页排课中心核对。"
+        else -> "今天没有排课"
+    }, modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
+    PersonalAgenda(v,busy,onRecordSport) { a ->
+        Text(title(a), fontWeight = FontWeight.Bold,
+            color = if (a.completed || a.activityState == "skipped") C.Muted else C.AccentStrong)
+        if (plan.pilot && !plan.pendingChange && a.kind == "recovery" && !a.completed && a.activityState != "skipped")
+            SkipActivity(v, a, actions, busy)
     }
-    if (today.isNotEmpty()) Text("时间为预留时段。按实际情况逐项核对，不会自动开练。")
+    if (today.isNotEmpty()) Text(if (today.any { it.kind == "formal" }) "预留时段 · 热身 → 正式训练 → 练后整理"
+        else "时间为预留时段，不会自动开练。", color = C.Ink2, fontSize = 14.sp)
     val future = plan.assignments.filter { it.date > v.date }.sortedWith(compareBy({ it.date }, { it.start }))
     if (future.isNotEmpty()) {
         var show by remember(v.identity) { mutableStateOf(false) }
@@ -145,16 +199,34 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
         return
     }
     val env = remember(row, rows, v.spec) { runCatching { checkEnvelope(row,rows,v.spec) }.getOrNull() } ?: return
-    val policy = v.seniorPolicy(env.course)?.retaining(s.starts.maxBy { it.part }.supervision)
-    if (v.spec.age == "a65" && policy == null) return
+    val start = s.starts.singleOrNull { it.courseRecordId == row.courseRecordId } ?: return
+    val context = LocalContext.current
+    val retained = if (v.spec.age == "a65") {
+        // 服务端回执只含开练时的陪护。还要核对本机恢复播放时加严的要求，缺证明时须家人在旁。
+        key(v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash) {
+            val mode by produceState<String?>(initialValue = null) {
+                value = withContext(Dispatchers.IO) {
+                    WorkoutCheckpointStore(context).completedSupervision(
+                        v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash,
+                    )
+                } ?: "family"
+            }
+            mode
+        } ?: return
+    } else null
+    val policy = if (v.spec.age == "a65") v.seniorPolicy(env.course)?.retaining(start.supervision) ?: return else null
     val guide = v.afterPractice(rows)?.takeIf { runCatching { it.ordered() }.isSuccess }
     val manual = v.spec.manualAfter(row, env.followItems())
     val label = if (row.parts > 1) "跟做第 ${row.part} 部分练后整理" else "跟做本次练后整理"
     Panel(if (row.parts > 1) "已保存第 ${row.part} 部分" else "已保存本次训练") {
         Text("核对是否仍适合练后整理，出现不适先停。退出整理不会丢失已存记录。")
-        val supervision = rememberSeniorCheck(policy)
-        SeniorFields(supervision)
-        if (!supervision.ready) return@Panel
+        val supervision = if (policy != null) key(v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash) {
+            ManualSeniorFields(policy, retained, enabled = !busy) { selected ->
+                WorkoutCheckpointStore(context).retainCompletedSupervision(
+                    v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash, selected,
+                )
+            }
+        }?.mode ?: return@Panel else null
         var checked by remember(row.courseRecordId, manual) { mutableStateOf(false) }
         if (manual != null) {
             Text(manual, fontWeight = FontWeight.Bold)
@@ -166,7 +238,7 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
                 Text("本版本缺少对应整理。请核对《${env.course.source.product}》与本次实际动作，按适用原文整理，无法确定时先不做。", color = C.WarnInk)
             } else {
                 Text(guide.durationHint())
-                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision.mode) {
+                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision) {
                     if (s.calendar != null) a.save(v, v.guideEvent(row, "stretch"))
                 }
             }

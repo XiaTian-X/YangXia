@@ -72,7 +72,7 @@ export {
   type ProfileDocItem,
   type TemplateBundle,
 } from "./engine.ts";
-export { masteryConclusion, masteryIssues, masteryItems, masteryLocked, masteryRules, segmentsOf, trainingApplies, trainingHistory, trainingIssues, trainingRule, trainingExportFor, trainingRules, trainingText, trainingWeekOf, week1Decision, week1Passes, type Mastery, type MasteryRules, type TrainingByProduct, type TrainingOutcome, type TrainingRuleId, type TrainingRules, type Week1Decision } from "./training.ts";
+export { masteryConclusion, masteryIssues, masteryItems, masteryLocked, masteryRules, pausedWithoutTraining, segmentsOf, trainingApplies, trainingHistory, trainingIssues, trainingRule, trainingExportFor, trainingRules, trainingText, trainingWeekOf, week1Decision, week1Passes, type Mastery, type MasteryRules, type TrainingByProduct, type TrainingOutcome, type TrainingRuleId, type TrainingRules, type Week1Decision } from "./training.ts";
 export { preserveSwitchScreening, advanceSchool, nextSegmentOptions, openNextSegment, type NextOptionId, type NextSegmentOption, type NextSegmentOptions, type NextSegmentOpts, type NextSegmentStatus, type OpenNextSegmentResult } from "./next-segment.ts";
 export { breathingSeconds, estimateCourseSeconds, EXPLAIN_MARGIN, explainedItems, explainSeconds, explainText, followOfPart, positionedFollow, splitUnits, trainingExtraSeconds } from "./split.ts";
 

@@ -41,8 +41,11 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         }
     }
 
-    suspend fun checkPending(id: String, owner: String) {
-        val other = dao.pendingOwners(id).filter { it != owner && sameOrUnknownInstance(it, owner) }
+    suspend fun checkPending(id: String, owner: String, waiting: Set<Pair<String, String>> = emptySet()) {
+        val unresolved = waiting.filter { it.first == id }.map { it.second }
+        if (owner in unresolved)
+            throw DayUnavailable("上次的不适已在本机保留，请联网刷新原档案的时区，再同步当天记录。")
+        val other = (dao.pendingOwners(id) + unresolved).filter { it != owner && sameOrUnknownInstance(it, owner) }
         if (other.isEmpty()) return
         val cannotRecover = other.any { !it.startsWith("v1|") || it.substringAfterLast('|') != owner.substringAfterLast('|') }
         throw DayUnavailable(if (cannotRecover)
@@ -55,7 +58,11 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         if (c.blocked != null) throw DayUnavailable(c.blocked)
         val foreign = dao.holds(id).any { it.owner.startsWith("v1|") && it.owner != owner && sameOrUnknownInstance(it.owner, owner) }
         if (foreign) throw DayUnavailable("这份档案有待核对的限制，请联网刷新并与档案持有人核对。")
-        return rules.view(c, c.today(), dao.list(owner), db.pendingSessionDao().listAll())
+        val view = rules.view(c, c.today(), dao.list(owner), db.pendingSessionDao().listAll())
+        val retryId = dao.ticket(id, owner)?.takeIf { it.owner == owner }?.let { raw ->
+            runCatching { dayJson.decodeFromString<DayEvent>(raw.event) }.getOrNull()
+        }?.takeIf { it.date == view.date }?.id
+        return view.copy(retryStartId = retryId)
     }
 
     suspend fun today(id: String, owner: String, r: MobileTodayResponse, canRebase: Boolean): Boolean {
@@ -157,9 +164,12 @@ data class DayAnswers(
     val equipment: (() -> List<String>)? = null,
     val supervision: (() -> String?)? = null,
     val warmup: (() -> Boolean)? = null,
+    val stillCurrent: () -> Boolean = { true },
 )
 
 internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
+    check(view.state.appointments.none { it.activityState == "started" && !it.completed }) { "请先结束这次独立活动并同步。" }
+    check(stillCurrent()) { "本次状态已变化，请回到今天页重新核对。" }
     check(if (view.state.calendar?.managed == true) warmup?.invoke() == true else warmup?.invoke() != false) {
         "请重新核对本次热身，完成后再开始正式训练"
     }

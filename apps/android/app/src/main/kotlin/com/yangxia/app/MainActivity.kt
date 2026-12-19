@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.HttpTrustDialog
 import com.yangxia.app.service.WorkoutPlaybackBus
+import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.day.canPlay
 import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
@@ -45,6 +47,14 @@ import com.yangxia.app.ui.screens.TodayScreen
 import com.yangxia.app.ui.screens.UpgradeScreen
 import com.yangxia.app.ui.screens.WorkoutScreen
 import com.yangxia.app.ui.theme.YangXiaTheme
+import java.time.Instant
+import java.time.ZoneId
+
+internal fun WorkoutSessionState.previousTrainingDate(now: Instant = Instant.now()): String? = runCatching {
+    val zone = ZoneId.of(originalTimezone)
+    val date = Instant.parse(startedAtIso).atZone(zone).toLocalDate()
+    date.takeIf { it != now.atZone(zone).toLocalDate() }?.toString()
+}.getOrNull()
 
 class MainActivity : ComponentActivity() {
 
@@ -74,7 +84,15 @@ class MainActivity : ComponentActivity() {
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
                 val workoutState by vm.workoutState.collectAsState()
-                val manualSets = rememberSaveable(workoutState.startEventId) { mutableIntStateOf(0) }
+                val manualSets = rememberSaveable(workoutState.startEventId) { mutableIntStateOf(workoutState.manualSets) }
+                LaunchedEffect(workoutState.startEventId, workoutState.manualSets) {
+                    if (workoutState.manualSets > manualSets.intValue) manualSets.intValue = workoutState.manualSets
+                }
+                LaunchedEffect(workoutState.startEventId, manualSets.intValue) {
+                    if (workoutState.startEventId.isNotBlank() && manualSets.intValue != workoutState.manualSets) {
+                        WorkoutPlaybackBus.updateManualSets(this@MainActivity, workoutState.startEventId, manualSets.intValue)
+                    }
+                }
                 val motionRawMap by vm.motionRawMap.collectAsState()
                 val motionMetaMap by vm.motionMetaMap.collectAsState()
                 val summarySets by vm.summarySetsDone.collectAsState()
@@ -110,6 +128,11 @@ class MainActivity : ComponentActivity() {
                 val toggleTailscale: (Boolean) -> Unit = {
                     vm.setAllowTailscale(it)
                     tailscale = vm.repo.tokenStore.isAllowTailscaleCleartext()
+                }
+
+                // 跟练页与未处理的练完总结页上侧滑返回只退回桌面，不销毁当前 Activity 或丢失未保存的总结。
+                BackHandler(enabled = screen == AppScreen.WORKOUT || screen == AppScreen.SUMMARY) {
+                    moveTaskToBack(true)
                 }
 
                 // 跟练界面保持屏幕常亮并切深色状态栏图标，离开后恢复浅色暖纸状态栏图标
@@ -193,7 +216,9 @@ class MainActivity : ComponentActivity() {
                                 if (entryForActive != null) day else day.copy(pendingDayCount = 0),
                                 vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
                                 activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true,
-                                vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar,
+                                vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar, writes = vm.dayWrites,
+                                activity = vm.repo::activityAction, webAddress = creds?.serverUrl.orEmpty(),
+                                reload = { vm.refreshAll() },
                             ),
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
@@ -238,6 +263,7 @@ class MainActivity : ComponentActivity() {
                                     draft = draft,
                                     error = error,
                                     profileCode = if (storageLocked) "本次练习" else workoutState.profileCode,
+                                    trainingDate = workoutState.previousTrainingDate(),
                                     course = c,
                                     initialSetsDone = summarySets,
                                     manualSets = manualSets.takeIf { current != null },

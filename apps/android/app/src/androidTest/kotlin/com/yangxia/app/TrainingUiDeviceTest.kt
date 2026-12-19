@@ -410,7 +410,7 @@ class TrainingUiDeviceTest {
         val events = mutableListOf<DayEvent>()
         safe {
             val base = fixtureActions("p","a18",state)
-            val actions = com.yangxia.app.ui.screens.DayActions(base.screen,base.rules,{ _,e -> events += e },{ _,_,_,_ -> },{ _,_ -> },{})
+            val actions = com.yangxia.app.ui.screens.DayActions(base.screen,base.rules,{ _,e -> events += e },{ _,_,_ -> },{ _,_ -> },{})
             TodayScreen(
                 profiles=listOf(profile),activeProfile=profile,isMobileBound=true,courses=emptyList(),
                 pendingSessions=emptyList(),clockSkewAlert=null,busy=false,error=null,message=null,
@@ -440,6 +440,7 @@ class TrainingUiDeviceTest {
         val p1 = CachedCourseEntity("r1", "p1", "c1", "第 1 部分", 1, week, "A", false, "h", envelope(f, 1, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 1, parts = 2, batchId = "batch")
         val p2 = CachedCourseEntity("r2", "p1", "c2", "第 2 部分", 1, week, "A", false, "h", envelope(f, 2, fall = true), null, "active", null, "2026-11-02T00:00:00Z", part = 2, parts = 2, batchId = "batch")
         var state by mutableStateOf(blankDay())
+        var retryStartId by mutableStateOf<String?>(null)
         var list by mutableStateOf(listOf(p2, p1))
         var started = ""
         safe {
@@ -447,7 +448,7 @@ class TrainingUiDeviceTest {
                 profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = list,
                 pendingSessions = emptyList(), clockSkewAlert = null, busy = false, error = null, message = null,
                 onSelectProfile = {}, onRefresh = {}, onSyncPending = {}, onOpenSettings = {},
-                dayActions = fixtureActions("p1","a18",state) { started = it.courseRecordId },
+                dayActions = fixtureActions("p1","a18",state,retryStartId=retryStartId) { started = it.courseRecordId },
             )
         }
         rule.answerSafety()
@@ -480,9 +481,23 @@ class TrainingUiDeviceTest {
         state = state.copy(starts=listOf(first,first.copy(id="two",courseRecordId="r2",part=2)),
             completedStartIds=listOf("one","two"),closedStartIds=listOf("one","two"))
         rule.waitForIdle()
-        rule.answerSafety()
+        rule.onNodeWithTag("day-safe").assertDoesNotExist()
+        rule.onNodeWithTag("day-report").assertIsEnabled()
         rule.onNodeWithText("今天已练完",substring=true).assertExists()
         rule.onNodeWithTag("day-start").assertDoesNotExist()
+        state = blankDay().copy(starts=listOf(first))
+        retryStartId = null
+        rule.waitForIdle()
+        rule.onNodeWithText("今天这一部分已开练").assertExists()
+        rule.onNodeWithTag("day-safe").assertDoesNotExist()
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+        rule.onNodeWithTag("today-unclosed-start").assertExists()
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+        retryStartId = first.id
+        rule.waitForIdle()
+        rule.onNodeWithText("今天这一部分已开练").assertDoesNotExist()
+        rule.answerSafety()
+        rule.onNodeWithTag("day-start").assertIsEnabled()
     }
 
     @Test

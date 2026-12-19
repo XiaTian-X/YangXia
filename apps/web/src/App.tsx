@@ -25,9 +25,13 @@ const NAV_ITEMS: { id: TabId; label: string; adminOnly?: boolean }[] = [
 
 const OPEN_ORIGINAL = "#/open";
 const CHOOSE_ORIGINAL = "#/open/choose";
-const originalRoute = () => [OPEN_ORIGINAL, CHOOSE_ORIGINAL].includes(window.location.hash);
+const MOVE_ORIGINAL = "#/reschedule";
+const CHOOSE_MOVE = "#/reschedule/choose";
+const originalRoute = () => [OPEN_ORIGINAL, CHOOSE_ORIGINAL, MOVE_ORIGINAL, CHOOSE_MOVE].includes(window.location.hash);
 
 export function App() {
+  const [rescheduling] = useState(() => [MOVE_ORIGINAL, CHOOSE_MOVE].includes(window.location.hash));
+  const chooseRoute = rescheduling ? CHOOSE_MOVE : CHOOSE_ORIGINAL;
   const [opening, setOpening] = useState<"account" | "loading" | "choose" | null>(
     () => originalRoute() ? "account" : null,
   );
@@ -169,7 +173,7 @@ export function App() {
     const verify = async () => {
       suspend();
       // 浏览器可能先恢复焦点，稍后才派发 hashchange。不要用上次的确认重读档案。
-      const reopening = () => !opening ? originalRoute() : opening !== "account" && window.location.hash === OPEN_ORIGINAL;
+      const reopening = () => !opening ? originalRoute() : opening !== "account" && [OPEN_ORIGINAL,MOVE_ORIGINAL].includes(window.location.hash);
       if (document.hidden || closed.current || reopening()) return;
       const ticket = round;
       // 回到页面先核对权限。没有变化时保留正在填写的内容。
@@ -237,21 +241,21 @@ export function App() {
   if (!me) {
     if (opening && !initialized) return <div class="auth-wrap"><main class="card auth-card">
       <h1 class="h1">请核对原站点</h1>
-      <p>当前站点尚未初始化。请打开原来建档的养夏网页，不要为补办新建管理员。</p>
+      <p>当前站点尚未初始化。请打开原来建档的养夏网页，不要为{rescheduling ? "改课" : "补办"}新建管理员。</p>
       <button type="button" class="btn" onClick={()=>window.location.reload()}>重新检查站点</button>
     </main></div>;
-    return <SetupLoginView notice={loginNotice || (opening ? "请登录原来的网页账号。补办前请先不要登录手机 App 或扫码绑定。" : "")} initialized={initialized} onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
+    return <SetupLoginView notice={loginNotice || (opening && rescheduling ? "请用有排课权限的原账号登录，再核对档案和日期。" : opening ? "请登录原来的网页账号。补办前请先不要登录手机 App 或扫码绑定。" : "")} initialized={initialized} onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
   }
 
   if (opening) return <div class="auth-wrap" ref={shell}>
-    <OpenOriginal me={me} profiles={profiles} opening={opening}
+    <OpenOriginal me={me} profiles={profiles} opening={opening} rescheduling={rescheduling}
       onConfirm={async () => {
         if (opening!=="account" || closed.current) return;
         // 相同的片段不会触发 hashchange。读取列表前就换成通用标记，刷新或换账号仍从核对开始。
-        window.history.replaceState(null, "", CHOOSE_ORIGINAL);
+        window.history.replaceState(null, "", chooseRoute);
         setOpening("loading");
         await loadProfiles();
-        if (!closed.current && window.location.hash === CHOOSE_ORIGINAL) setOpening("choose");
+        if (!closed.current && window.location.hash === chooseRoute) setOpening("choose");
       }}
       onSwitch={()=>void logout()}
       onPending={()=>{
@@ -266,6 +270,16 @@ export function App() {
       }}
       onSelect={p=>{
         if (opening!=="choose" || closed.current) return;
+        if (rescheduling) {
+          if (!p.canManage || p.identityState !== "active") return;
+          setSelectedProfileId(p.id);
+          setTab("schedule");
+          setTask(undefined);
+          window.history.replaceState(null,"",window.location.pathname+window.location.search);
+          setOpening(null);
+          void loadSendsTo();
+          return;
+        }
         setSelectedProfileId(p.id);
         setTab("profiles");
         setTask({scope:p.id+":"+p.grantId,item:{

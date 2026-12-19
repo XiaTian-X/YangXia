@@ -13,6 +13,7 @@ import { createApp } from "../../server/src/app.ts";
 import { fileSetupCode } from "../../server/src/auth/setup-code.ts";
 import { createTrustedProxyMatcher, type ServerConfig } from "../../server/src/config.ts";
 import { createServerContext } from "../../server/src/context.ts";
+import { putEntry } from "../../server/src/db/calendar.ts";
 import { openServerDatabase } from "../../server/src/db/open.ts";
 import { TemplatesManager } from "../../server/src/templates/manager.ts";
 
@@ -79,6 +80,27 @@ export async function startLiveTestServer() {
     /** 拨服务端的时钟（周复盘要在这一周结束以后做）。 */
     setNow(d: Date) {
       clock = d;
+    },
+    // 旧版可能在尚未办理入门时写下空草稿、空白发布或暂停。只在本例的一次性数据库还原。
+    priorEmptyCalendar(id: string, action: "save" | "publish" | "pause", date: string) {
+      const db = ctx.getDb();
+      const profile = JSON.parse(String(db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(id)?.profile_json));
+      const { product, start } = profile.segments.at(-1);
+      if (action === "pause") {
+        db.prepare("INSERT INTO plan_pauses(id,profile_id,local_day,started_at,week_start) VALUES(?,?,?,?,?)")
+          .run("pre-entry", id, date, clock.toISOString(), start);
+      } else {
+        putEntry(db, id, { date, kind: "empty" }, product, templates.current().templateHash, action === "publish" ? start : undefined);
+      }
+      db.prepare("UPDATE profiles SET version=version+1 WHERE id=?").run(id);
+    },
+    // 旧模板发布后换版，旧日期仍然可以明确撤回，不允许借机发出新安排。
+    staleActivity(id: string, date: string) {
+      const db = ctx.getDb();
+      const profile = JSON.parse(String(db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(id)?.profile_json));
+      putEntry(db, id, { date, kind: "recovery", relaxId: "lunch", start: "12:15", end: "12:45" },
+        profile.segments.at(-1).product, "previous", date);
+      db.prepare("UPDATE profiles SET version=version+1 WHERE id=?").run(id);
     },
     // 模拟已核对后只读的旧档。服务端迁移另有整库测试，这里只验证查看入口。
     retainHistory(id: string) {

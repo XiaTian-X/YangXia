@@ -7,7 +7,8 @@ import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } 
 import { requireClientVersion, requireIdentityClient, supportsGymSwaps } from "../auth/client-version.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
-import { actualAssignments, performed, planState } from "../db/calendar.ts";
+import { ActivityAction, recordActivityAction } from "../domain/activity-window.ts";
+import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
 import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
 import { AppError } from "../db/lock.ts";
@@ -84,7 +85,17 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
   const today=dateInZone(now,bundle.timeZone);
   const plan=planState(db,id);
   const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31");
-  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:performed(db,id,bundle).stretched};
+  const pilot=pilotProduct(readiness);
+  const canManage=pilot && actor.sessionKind==="mobile_account" && manages(actor,meta) && !meta.adult_pending;
+  // 不把草稿内容下发给跟练账号，也不根据空列表推断本人选择了休息。
+  let todayHint:string|undefined;
+  if (canManage && !plan.paused && !assignments.some(a=>a.date===today)) {
+    const old=intents(db,id,"published",today,today);
+    todayHint=old.some(a=>a.entry.kind==="empty") ? "rest" : old.length ? "expired" :
+      intents(db,id,"draft",today,today).length ? "draft" : undefined;
+  }
+  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:performed(db,id,bundle).stretched,
+    ...(pilot ? {pilot,canManage,todayHint,hintDate:today} : {})};
   const available=activeCourseRows.filter(r=>r.batch_id && !plan.paused && (!plan.managed ||
     assignments.some(a=>a.id===r.assignment_id && a.batchId===r.batch_id)));
   return {
@@ -119,9 +130,22 @@ function requireCalendar(c:Context,managed?:boolean) {
     throw new AppError(426,"UPGRADE_REQUIRED","请升级至支持周课表和计划暂停的养夏。未传记录仍能补传。");
 }
 
+function unsupportedActivities(c:Context, snapshot:ReturnType<typeof daySnapshot>) {
+  return c.req.header("x-yangxia-activities")!=="1" &&
+    snapshot.dayState?.calendar.assignments.some(a=>a.activityState);
+}
+function requireActivitySupport(c:Context,snapshot:ReturnType<typeof daySnapshot>) {
+  if (unsupportedActivities(c,snapshot))
+    throw new AppError(426,"UPGRADE_REQUIRED","本次安排含单次活动状态，请更新养夏后刷新。待传记录仍可补传。");
+}
+
 function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string) {
   const snapshot = daySnapshot(ctx, actor, id);
   // 旧端仍需当天限制和版本才能确认补传并出队。不给新规则，也不保留旧缓存的开练资格。
+  if (unsupportedActivities(c, snapshot) && snapshot.dayState) return {
+    ...snapshot, readiness: null, activeCourseRecordIds: [],
+    dayState: { ...snapshot.dayState, recheckOn: snapshot.dayState.date },
+  };
   return needsUpgrade(c, snapshot.readiness) || (snapshot.dayState?.calendar.managed && c.req.header("x-yangxia-calendar")!=="1") ? { ...snapshot, readiness: null, activeCourseRecordIds: [] } : snapshot;
 }
 
@@ -261,6 +285,7 @@ export function registerMobileRoutes(
     }
     const daily = daySnapshot(ctx, actor, profileId);
     requireCalendar(c,daily.dayState?.calendar.managed);
+    requireActivitySupport(c,daily);
     requireReadable(c, daily.readiness);
     const activeRows = consent.blocked || !daily.readiness
       ? []
@@ -349,6 +374,7 @@ export function registerMobileRoutes(
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
     const daily = daySnapshot(ctx, actor, row.profile_id);
     requireCalendar(c,daily.dayState?.calendar.managed);
+    requireActivitySupport(c,daily);
     requireReadable(c, daily.readiness);
     if (!row.batch_id || !daily.activeCourseRecordIds.includes(id)) {
       throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
@@ -400,7 +426,21 @@ export function registerMobileRoutes(
 
   app.post("/api/mobile/day-events", async (c) => {
     const actor = c.get("actor");
-    const body = z.object({ profileId: z.string().uuid().optional(), event: z.unknown(), offline: z.boolean().default(false) }).strict().parse(await c.req.json());
+    const raw=await c.req.json();
+    if (raw && typeof raw==="object" && "activityAction" in raw) {
+      const request=z.object({profileId:z.string().uuid(),activityAction:ActivityAction}).strict().parse(raw);
+      requireIdentityClient(c);
+      requireCalendar(c,true);
+      if(c.req.header("x-yangxia-activities")!=="1") throw new AppError(426,"UPGRADE_REQUIRED","请更新手机后重试。");
+      const id=resolveTargetProfileId(actor,request.profileId);
+      const db=ctx.getDb();
+      const meta=assertProfileAccess(db,actor,id,"submit_session");
+      checkUploadGrant(c,ctx,actor,meta);
+      ctx.templates.recheckProfile(db,id,ctx.now());
+      recordActivityAction(db,ctx.templates.current(),actor,id,request.activityAction,ctx.now());
+      return c.json({ok:true,status:"accepted",...uploadReceipt(c,ctx,actor,id)});
+    }
+    const body = z.object({ profileId: z.string().uuid().optional(), event: z.unknown(), offline: z.boolean().default(false) }).strict().parse(raw);
     requireClientVersion(c, body.offline);
     const id = resolveTargetProfileId(actor, body.profileId);
     const db = ctx.getDb();
@@ -409,11 +449,12 @@ export function registerMobileRoutes(
     const submitted=body.event as {courseRecordId?:unknown;recoveryAssignmentId?:unknown;guide?:unknown}|null;
     if (!body.offline && (submitted?.courseRecordId || submitted?.guide || submitted?.recoveryAssignmentId)) {
       requireCalendar(c,planState(db,id).managed);
+      if (c.req.header("x-yangxia-activities")!=="1") requireActivitySupport(c,daySnapshot(ctx,actor,id));
       const product = currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
       requireReadable(c, readinessFor(ctx.templates.current(), product));
     }
     ctx.templates.recheckProfile(db, id, ctx.now());
-    const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now());
+    const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now(), c.req.header("x-yangxia-activities")==="1");
     return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id) }, result.status === "accepted" ? 201 : 200);
   });
 

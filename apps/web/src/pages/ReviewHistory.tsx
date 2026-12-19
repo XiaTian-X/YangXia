@@ -67,7 +67,7 @@ export function ReviewHistory({ data, select, busy, task }: {
         </button>
         <span> 练习记录 {s.sessions} 条。{s.assessments.length ? s.assessments.join("、") + "评估。" : ""}同段同周课程在用 {s.active}，作废 {s.retired}。{s.progress.length ? s.progress.join("、") : "未记进度调整"}</span>
       </div>)}
-      <p>{data.repeatBlocked ?? (data.calendar?.paused ? "当前计划已暂停" : "本周有不适或暂停跨周后另有记录时，若后续确实未练，可预览撤回错误安排并重练")}。更正不删除已发生的练习、评估或进度。规则无法确定下一步时继续停课。</p>
+      <p>{data.repeatBlocked ?? (form.retainedAttempt ? "已保存原周零练记录。请到“下一周怎么走”核对是否要撤回未练的推周安排" : data.calendar?.paused ? "当前计划已暂停" : "本周有不适或暂停跨周后另有记录时，若后续确实未练，可预览撤回错误安排并重练")}。更正不删除已发生的练习、评估或进度。规则无法确定下一步时继续停课。</p>
     </>}
   </section>;
 }

@@ -1,7 +1,8 @@
 // 跨日准备使用内存库、合成档案与可控时钟，故意在每个实际日期重新登录。
 import { afterEach, describe, expect, it } from "vitest";
-import { addDays, ASSESS_FORMAT, screeningFor, type EntryMatter } from "@yangxia/course-core";
+import { addDays, ASSESS_FORMAT, DECLARATION, screeningFor, type EntryMatter } from "@yangxia/course-core";
 import { createSession } from "../src/auth/middleware.ts";
+import { putEntry } from "../src/db/calendar.ts";
 import { decryptAndVerifyBackup, exportEncryptedBackup } from "../src/backup/backup.ts";
 import { revokeInTx } from "../src/domain/withdraw.ts";
 import { createTestServer, FAST_SCRYPT, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
@@ -938,6 +939,53 @@ async function annualFixture(
 }
 
 describe("只在能证实未开始的原档中补办年度复评及入门", () => {
+  it.each([0, 8])("旧空档保留草稿、已发布留空和暂停，先补办再由使用者于 %i 天后恢复", async (delay) => {
+    const f = await annualFixture({ older: true, managed: true, venue: "gym" });
+    const { db, id, path, call, info, detail } = f;
+    const hash = f.s.ctx.templates.current().templateHash;
+    const product = detail.input.answers.product;
+    putEntry(db, id, { kind: "empty", date: annualDay }, product, hash, monday);
+    const draft = { kind: "formal" as const, date: annualDay, day: "A", start: "08:00", end: "10:00" };
+    putEntry(db, id, draft, product, hash);
+    db.prepare("INSERT INTO plan_pauses(id,profile_id,local_day,started_at,week_start) VALUES(?,?,?,?,?)")
+      .run("before-entry", id, annualDay, clock(annualDay).toISOString(), monday);
+    const schedule = () => call(path + "/schedule");
+    const { calendar, version } = await schedule();
+    expect(calendar).toMatchObject({ entryRequired: true, paused: true });
+    const check = await call(path + "/schedule/check", { expectedVersion: version, day: "A" });
+    expect(check.items).toMatchObject([{ target: "entry", reason: "补办入门和年度复评" }]);
+    const old = await info();
+    expect(old).toMatchObject({ eligible: true, annual: true });
+    await call(root, await f.preview(f.request(old)));
+    const after = await schedule();
+    expect(after.calendar).toMatchObject({ paused: true, weekStart: annualDay, resumeIssues: [], drafts: [draft] });
+    expect(after.calendar.entryRequired).toBeFalsy();
+    const date = addDays(annualDay, delay);
+    if (delay) {
+      await f.enter(date);
+      await call(path + "/reviews", { startDate: annualDay, week: 1, reviewMd: DECLARATION,
+        reviewJson: { trainings: 0, symptoms: false, moves: [] } }, 201);
+    }
+    const expectedVersion = (await schedule()).version;
+    await call(path + "/calendar", { expectedVersion, templateHash: hash, date, action: "resume" });
+    expect(await schedule()).toMatchObject({ calendar: { paused: false, weekStart: date, published: [] }, activeCourses: [] });
+    expect(db.prepare("SELECT count(*) AS n FROM calendar_entries WHERE profile_id=?").get(id)?.n).toBe(2);
+    expect(db.prepare("SELECT week_start,resumed_on FROM plan_pauses WHERE profile_id=?").get(id))
+      .toMatchObject({ week_start: monday, resumed_on: date });
+  });
+
+  it("独立活动已发布或已撤回也算真实历史，拒绝补办但仍可暂停", async () => {
+    const { s, id, call, path, info } = await oldProfile();
+    const db = s.ctx.getDb();
+    const { templateHash, version, date } = await call(path + "/schedule");
+    const activity = putEntry(db, id, { kind: "recovery", date, relaxId: "lunch", start: "12:00", end: "12:30" },
+      "40-64岁-健身房版", templateHash, monday);
+    expect(await info()).toMatchObject({ eligible: false, blockedReason: "history" });
+    await call(path + "/calendar", { expectedVersion: version, templateHash, date, action: "pause", confirmReplace: true });
+    expect(db.prepare("SELECT status FROM calendar_entries WHERE id=?").get(activity)?.status).toBe("retired");
+    expect(await info()).toMatchObject({ eligible: false, blockedReason: "history" });
+  });
+
   const adults = [false, true].flatMap((older) =>
     (["bw", "home", "gym"] as const).flatMap((venue) => [false, true].map((body) => ({ older, venue, body }))),
   );

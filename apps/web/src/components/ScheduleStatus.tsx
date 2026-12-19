@@ -19,7 +19,7 @@ const labels = {
   noFall: "查看本次确认",
 };
 
-function location(item: ScheduleCheckItem, code: string) {
+function location(item: ScheduleCheckItem, code: string, weekly?: boolean) {
   const settings = "家庭与档案 → " + code + " 的设置 → ";
   switch (item.target) {
     case "screening":
@@ -61,19 +61,22 @@ function location(item: ScheduleCheckItem, code: string) {
     case "phone":
       return "手机 → 今天 → 补完之前的安全核对 → 同步";
     case "half":
+      if (weekly) return "整周预览 → 点要调整的日期 → 正式课 → 半量安排 → 核对预览后发布";
       return "发布跟练课程到手机 → 训练日 → 半量课 → 核对预览后发布";
     case "noFall":
+      if (weekly) return "整周预览 → 发布整周或按日发布 → 核对调整时由本人或家人确认";
       return "发布跟练课程到手机 → 65 岁以上发课前必确认";
   }
 }
-function Task({ item, open, inline, code }: { item: ScheduleCheckItem; open: Action; inline?: boolean; code: string }) {
+function Task({ item, open, inline, code, weekly }: { item: ScheduleCheckItem; open: Action; inline?: boolean; code: string; weekly?: boolean }) {
   const { target, message, role } = item;
+  const path = !inline && location(item, code, weekly);
   return (
     <div class="schedule-task">
       <div>
         <span class="task-who">{role}</span>
         <span>{message}</span>
-        {!inline && location(item, code) && <div class="task-location">{location(item, code)}</div>}
+        {path && <div class="task-location">{path}</div>}
       </div>
       {target && target !== "phone" && (
         <button class="btn small" type="button" onClick={() => open(item)}>
@@ -99,11 +102,13 @@ export function ScheduleStatus({
   open,
   action,
   code,
+  weekly,
 }: {
   check: ScheduleCheckResponse;
   open: Action;
   code: string;
   action?: "plan" | "publish";
+  weekly?: boolean;
 }) {
   const items = check.items.filter((i) => !action || i.affects.includes(action));
   if (!items.length) return null;
@@ -133,13 +138,13 @@ export function ScheduleStatus({
     >
       <strong>{heading}</strong>
       {visible.map((item, i) => (
-        <Task key={i} code={code} item={item} open={open} inline={!!action} />
+        <Task key={i} code={code} item={item} open={open} inline={!!action} weekly={weekly} />
       ))}
       {others.length > 0 && (
         <details>
           <summary>其他待办与提醒（{others.length}）</summary>
           {others.map((item, i) => (
-            <Task key={i} code={code} item={item} open={open} />
+            <Task key={i} code={code} item={item} open={open} weekly={weekly} />
           ))}
         </details>
       )}

@@ -1,11 +1,13 @@
 package com.yangxia.app.service
 
 import com.yangxia.app.player.TimelineEventDto
+import kotlinx.serialization.Serializable
 
 /** 计时和左右交替另有结束提示。普通计次要等最后一拍做完。 */
 internal fun TimelineEventDto.completionTime() = time + if (isTimedMode || view.done) 0.0 else beatDur
 
 /** 只在跳段和结束时结算。回看保留已完成的组，向前跳不补算。 */
+@Serializable
 data class PlayedSets(
     val from: Int = 0,
     val earned: Set<Int> = emptySet(),

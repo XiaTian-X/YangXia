@@ -26,6 +26,8 @@ data class Assignment(
     val day: String? = null, val batchId: String? = null, val relaxId: String? = null,
     val completed: Boolean = false,
     val start: String = "", val end: String = "",
+    val activityState: String? = null,
+    val half: Boolean = false,
 )
 
 @Serializable
@@ -41,6 +43,12 @@ data class PlanCalendar(
     // 本地核对用。只由已核验的回执或今日详情写入，不接受周历内同名字段。
     val expectedRows: List<String> = emptyList(),
     val awaitingWeek: Boolean = false,
+    val pilot: Boolean = false,
+    val canManage: Boolean = false,
+    val todayHint: String? = null,
+    val hintDate: String? = null,
+    // 离开原安排办理改课后，只有完整的当天回读能解除本机等待。
+    val pendingChange: Boolean = false,
 ) {
     internal fun missingRows(active: List<CachedCourseEntity>): Boolean {
         if (paused) return false
@@ -59,7 +67,7 @@ data class PlanCalendar(
             previous.templateHash != templateHash ||
             assignments.any { slot -> previous.assignments.none { it.id == slot.id } } &&
             assignments.none { slot -> slot.kind == "formal" && previous.assignments.any { it.id == slot.id } })
-        return copy(expectedRows = ids, awaitingWeek = needWeek)
+        return copy(expectedRows = ids, awaitingWeek = needWeek, pendingChange = !fresh && previous?.pendingChange == true)
     }
 
     internal fun checkSupported() {
@@ -73,6 +81,7 @@ data class PlanCalendar(
             require(slots.sortedBy { it.start }.zipWithNext().all { (a, b) -> a.end <= b.start })
         }
         for (a in assignments) {
+            require(a.activityState == null || pilot && a.kind == "recovery" && a.activityState in setOf("started", "skipped"))
             require(a.start.length == 5 && a.end.length == 5 && a.start < a.end && LocalTime.parse(a.start).toString() == a.start && LocalTime.parse(a.end).toString() == a.end)
             require(a.id.isNotBlank() && LocalDate.parse(a.date).toString() == a.date)
             require(when (a.kind) {
@@ -123,10 +132,11 @@ internal fun DayView.scheduledOption(a: Assignment): Relax? {
 }
 
 private fun DayView.permittedRecovery(a: Assignment): Relax? {
+    if (state.appointments.any { it.id != a.id && it.activityState == "started" && !it.completed }) return null
     val starts = state.starts
     if (starts.isNotEmpty() && (starts.any { it.id !in state.completedStartIds || !state.allowsBatch(it.batchId) } ||
         starts.size != starts.first().parts)) return null
-    if (state.calendar?.managed != true || a.kind != "recovery" || a.completed ||
+    if (state.calendar?.managed != true || a.kind != "recovery" || a.completed || a.activityState == "skipped" ||
         state.cannotRelax || spec.age == "a65") return null
     if (state.allowedRelax?.contains(a.relaxId) == false) return null
     when (state.decision) {
@@ -154,7 +164,7 @@ internal fun DayView.needsMoreTime(slot: Assignment): Boolean =
 internal fun DayView.permitsTemporary(id: String): Boolean {
     if (state.decision != "按非训练日过" || !permitsRelax(id)) return false
     val slot = state.appointments.singleOrNull { it.relaxId == id } ?: return true
-    return needsMoreTime(slot)
+    return slot.activityState != "skipped" && needsMoreTime(slot)
 }
 
 /** 计时器可属于独立课或个人临时放松。换课和撤课后不得退回普通计时器继续。 */

@@ -95,7 +95,7 @@ class ExpansionDeviceTest {
         var current by mutableStateOf(v)
         rule.setContent {
             val a = fixtureActions(id,"a18")
-            val guarded = DayActions(DayScreen(current),a.rules,{_,_->error("不应写入")},{_,_,_,_->},{_,_->},{},
+            val guarded = DayActions(DayScreen(current),a.rules,{_,_->error("不应写入")},{_,_,_->},{_,_->},{},
                 freshDay = { current })
             YangXiaTheme { StretchGuide(current,sequence,"拉伸",guarded) }
         }

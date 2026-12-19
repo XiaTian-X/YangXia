@@ -9,6 +9,7 @@ import { assertProfileAccess, canPerformOnProfile, isTeenMemberAccount, type Aut
 import type { ServerContext } from "../context.ts";
 import { AppError } from "../db/lock.ts";
 import { consentChannel } from "../db/settings.ts";
+import { cancelScheduleRequests, hasScheduleRequest } from "./schedule-jobs.ts";
 import { assertConsent } from "../domain/consent-ops.ts";
 import { buildSystemPrompt, type SkillName } from "./prompts/skills.ts";
 import { loadAgentLlmConfig } from "./runtime/config.ts";
@@ -47,13 +48,13 @@ const turnAborts = new Map<string, AbortController>();
 
 export function hasActiveProfileTurn(db: DatabaseSync, id: string) {
   const rows = db.prepare("SELECT id FROM agent_threads WHERE profile_id=?").all(id) as {id:string}[];
-  return rows.some(row=>activeThreadTurns.has(row.id));
+  return hasScheduleRequest(db, id) || rows.some(row=>activeThreadTurns.has(row.id));
 }
 
 /** 中止绑着这份档案、正在生成回复的对话（撤回、删档案时用），返回中止了几个。 */
 export function abortTurnsForProfile(db: DatabaseSync, profileId: string): number {
   const ids = (db.prepare("SELECT id FROM agent_threads WHERE profile_id = ?").all(profileId) as { id: string }[]).map((r) => r.id);
-  let n = 0;
+  let n = cancelScheduleRequests(db, profileId);
   for (const id of ids) {
     const ac = turnAborts.get(id);
     if (!ac) continue;
