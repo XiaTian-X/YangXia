@@ -1,13 +1,14 @@
 // 更多：不常用的功能收在这里，一行一个，点进去是子页（左上角返回）。子页内容由 App 传进来。
 import type { ComponentChildren, JSX } from "preact";
-import { Back, Chevron, Download, File, Info, ListCheck, Wind } from "./icons.tsx";
+import { Back, Chevron, Download, File, Info, ListCheck, Play, Wind } from "./icons.tsx";
 
-export type MoreSub = "export" | "editor" | "library" | "voice" | "notices";
+export type MoreSub = "export" | "editor" | "library" | "studio" | "voice" | "notices";
 
 const ROWS: { id: MoreSub; title: string; desc: string; icon: (p: { size?: number; color?: string }) => JSX.Element; needCourse?: boolean }[] = [
   { id: "export", title: "导出视频、音频、字幕", desc: "给剪辑软件用，或者拷到别的设备上跟练", icon: Download, needCourse: true },
   { id: "editor", title: "编辑课程", desc: "改了就不再保证和成品原文一致", icon: ListCheck, needCourse: true },
   { id: "library", title: "方案库", desc: "存在这台设备上的课程和设置", icon: File },
+  { id: "studio", title: "声音与节奏", desc: "对比口令疏密，试录一段动作讲解", icon: Play },
   { id: "voice", title: "录报数声", desc: "用自己的声音报数、喊口令", icon: Wind },
   { id: "notices", title: "关于和第三方授权", desc: "声明、用到的开源软件和字体", icon: Info },
 ];
