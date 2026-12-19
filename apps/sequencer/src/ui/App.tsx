@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import sample from "../../../../contracts/fixtures/courses/ok-a18-home-w1-a.json";
 import { LivePlayer } from "../audio/live.ts";
 import { decodeAndResampleTo44100 } from "../audio/sounds.ts";
+import { newTrial } from "../audio/trial.ts";
 import { unlockTts } from "../audio/tts.ts";
 import { VoiceBank } from "../audio/voice-bank.ts";
 import { download, exportName, exportSrt, exportWav, exportWebm } from "../export/exporters.ts";
@@ -32,6 +33,7 @@ import { Recorder } from "./Recorder.tsx";
 import { Settings } from "./Settings.tsx";
 import { changedDay, OLD_SENIOR, outdated, SeniorCheck, SENIOR_MEDIA, type Supervision } from "./SeniorCheck.tsx";
 import { Today } from "./Today.tsx";
+import { VoiceStudio } from "./VoiceStudio.tsx";
 
 type View = "today" | "settings" | "more";
 const READY_TEXT = "点\"开始跟练\"，或导出音频、字幕、视频";
@@ -55,6 +57,7 @@ export function App() {
   const [moreSub, setMoreSub] = useState<MoreSub | null>(null);
   const [ttsVoice, setTtsVoice] = useState<string | null>(null);
   const [music, setMusic] = useState<{ name: string; buffer: AudioBuffer } | null>(null);
+  const [trial, setTrial] = useState(newTrial); // 试录只存在此页，切换导航或音色仍保留
   const [voiceVersion, setVoiceVersion] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -638,6 +641,9 @@ export function App() {
               { type: "application/json" }), exportName(course, "json"))} />
         </div>
       );
+      case "studio": return busy
+        ? <p class="card">正在导出，结束后可以试听和录音。</p>
+        : <VoiceStudio parts={trial} onChange={setTrial} />;
       case "voice": return <div class="card"><Recorder bank={bank} phrases={spoken} onChanged={() => setVoiceVersion((v) => v + 1)} /></div>;
       case "notices": return (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }} data-notices>
