@@ -148,6 +148,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val stateLock = Mutex()
         val syncLock = Mutex()
         val directoryLock = Mutex()
+        // 偏好和今天清单可并发读取。保存后迟到的旧清单仍可收紧限制，不能覆盖新偏好。
+        val playbackLock = Mutex()
+        val playbackWrites = mutableMapOf<String, Any>()
         var loginGeneration = 0L
         val orders = mutableMapOf<String, ProfileResponseOrder>()
         fun order(id: String) = orders.getOrPut(id) { ProfileResponseOrder() }
@@ -287,6 +290,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         voices.forgetExcept(if (keep.isEmpty()) null else tokenStore.loadCredentials(), keep)
         val removed = db.profileDao().listAll().map { it.profileId }.filterNot { it in keep }.toSet()
         orders.keys.filter { it !in keep }.forEach { orders.remove(it)?.forget() }
+        playbackWrites.keys.retainAll(keep.toSet())
         val courses = db.courseDao().idsNotIn(keep).toSet()
         if (all) prefsStore.forgetAll() else prefsStore.forget(courses, removed)
         if (prefsStore.prefsFlow.first().activeProfileId !in keep) prefsStore.setActiveProfileId("")
@@ -402,6 +406,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (!newLogin) invalidateSession(candidate.serverUrl, candidate.token)
             error(VERIFY_IDENTITY)
         }
+        val beforeRead = stateLock.withLock { playbackWrites.toMap() }
         val profiles = api.listProfiles(candidate.serverUrl, candidate.token)
         val next = candidate.copy(identity = me.mobileIdentity, grants = profiles.associate { it.id to it.grantId },
             sessionId = me.session.id?.takeIf(::validId)?.takeIf { candidate.sessionId == null || candidate.sessionId == it })
@@ -456,7 +461,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         profileId = p.id, code = p.code, age = p.age, product = p.product,
                         supportedForWorkout = p.hasWorkoutCourses && p.age != "a06",
                         hasConflict = p.hasConflict, conflictMessage = old?.conflictMessage,
-                        playbackJson = p.playback?.toString() ?: old?.playbackJson, updatedAt = now,
+                        playbackJson = if (old != null && playbackWrites[p.id] !== beforeRead[p.id]) old.playbackJson
+                            else p.playback?.toString() ?: old?.playbackJson, updatedAt = now,
                         trainingSegment = old?.trainingSegment, trainingWeek = old?.trainingWeek,
                         trainingAttempt = old?.trainingAttempt, trainingAfterMax = old?.trainingAfterMax ?: false,
                     )
@@ -1082,6 +1088,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     suspend fun refreshTodayForProfile(profileId: String, expected: AuthCredentials? = tokenStore.loadCredentials()) {
         val creds = expected ?: return
         check(currentAccess(creds, profileId) != null) { VERIFY_IDENTITY }
+        val beforeRead = stateLock.withLock { playbackWrites[profileId] }
         val request = begin(profileId, today = true)
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val today = try {
@@ -1160,7 +1167,10 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         )
         stateLock.withLock {
             if (!request.current() || currentAccess(creds, profileId) == null) return
-            db.profileDao().upsert(cachedProfile)
+            val current = db.profileDao().getById(profileId)
+            val updated = if (playbackWrites[profileId] !== beforeRead && current != null)
+                cachedProfile.copy(playbackJson = current.playbackJson) else cachedProfile
+            db.profileDao().upsert(updated)
         }
 
         val prefs = prefsStore.prefsFlow.first()
@@ -1261,7 +1271,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (!request.current()) return
             val allowed = _consents.value[profileId]?.required == null && profileId !in prefsStore.withdrawnFlow.first()
             val active = if (allowed) activeEntities.filter { request.stillActive(it.courseRecordId) } else emptyList()
-            db.courseDao().upsertAll(active + invalidatedEntities)
+            // 在逐节取预计算的过程中，设置页可能已经收到新的偏好回执。
+            val rows = if (playbackWrites[profileId] === beforeRead) active else active.map { it.copy(precomputedPlanJson = null) }
+            db.courseDao().upsertAll(rows + invalidatedEntities)
             if (allowed && active.isNotEmpty()) voices.request(this@YangXiaRepository, creds, profileId, replace = true)
         }
 
@@ -1296,16 +1308,23 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             json.parseToJsonElement(courseEntity.envelopeJson).jsonObject["course"]?.toString()
         }.getOrNull() ?: json.encodeToString(CourseDto.serializer(), envelope.course)
         val devicePrefsDto = buildDevicePrefsDto(devicePrefs)
-        val provider: TimelineProvider = if (devicePrefs.useServerPrecomputed && !courseEntity.precomputedPlanJson.isNullOrBlank()) {
-            val cached = json.decodeFromString(PlayerPlanResultDto.serializer(), courseEntity.precomputedPlanJson)
-            ServerPrecomputedTimelineProvider({ cached }, json)
-        } else {
-            quickJsProvider
-        }
+        // 即使保存偏好时关闭了服务端预计算，再开启也不能取旧口令。已开练的断点不走这里。
+        val cached = courseEntity.precomputedPlanJson?.takeIf { devicePrefs.useServerPrecomputed && it.isNotBlank() }
+            ?.let { runCatching { json.decodeFromString(PlayerPlanResultDto.serializer(), it) }.getOrNull() }
+            ?.takeIf { it.course == envelope.course && it.effectiveSettings.matchesPlayback(envelope.course, profilePlaybackJson) }
+        val provider: TimelineProvider = if (cached != null) ServerPrecomputedTimelineProvider({ cached }, json)
+            else quickJsProvider
         val devicePrefsJson = json.encodeToString(PlaybackSettingsDto.serializer(), devicePrefsDto)
         // profilePlaybackJson 作为 userPatch 传入核心库，再经课程 coaching.floor 强制安全下限
         val userPatchJson = profilePlaybackJson?.takeIf { it.isNotBlank() && it != "{}" }
-        val plan = provider.buildPlayerPlan(rawCourseJson, devicePrefsJson, userPatchJson)
+        val plan = try {
+            provider.buildPlayerPlan(rawCourseJson, devicePrefsJson, userPatchJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!devicePrefs.useServerPrecomputed) throw e
+            throw IllegalStateException("无法按当前播报设置准备课程。请联网回到「今天」点「刷新」。", e)
+        }
         return Triple(envelope, rawCourseJson, plan)
     }
 
@@ -1613,14 +1632,60 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         return SyncReport(synced, clockSkew, lastError, authLost, current)
     }
 
-    suspend fun updateProfilePlayback(
-        profileId: String,
-        breathLead: JsonElement?,
-        breathAfter: String?,
-        countTiming: String?,
-    ) {
-        val creds = tokenStore.loadCredentials() ?: return
-        profileCall(creds, profileId) { api.patchPlayback(creds.serverUrl, creds.token, profileId, breathLead, breathAfter, countTiming) }
-        refreshTodayForProfile(profileId, creds)
+    internal suspend fun readPlayback(
+        creds: AuthCredentials, id: String, current: () -> Boolean,
+    ): PlaybackSnapshot = playbackLock.withLock {
+        check(current()) { VERIFY_IDENTITY }
+        val profiles = profileCall(creds, id) { api.listProfiles(creds.serverUrl, creds.token) }
+        val profile = profiles.singleOrNull { it.id == id }
+        if (profile == null || profile.grantId != creds.grants[id]) {
+            stateLock.withLock { dropGrant(creds, id) }
+            error(VERIFY_IDENTITY)
+        }
+        val result = PlaybackSnapshot(id, profile.grantId, checkNotNull(profile.version),
+            PlaybackPreferences.parse(checkNotNull(profile.playback)))
+        check(current()) { VERIFY_IDENTITY }
+        cachePlayback(creds, result)
+        result
+    }
+
+    internal suspend fun updateProfilePlayback(
+        creds: AuthCredentials, base: PlaybackSnapshot, changes: PlaybackPreferences, current: () -> Boolean,
+    ): SavedPlayback = playbackLock.withLock {
+        check(creds.grants[base.id] == base.grantId && current()) { VERIFY_IDENTITY }
+        val saved = profileCall(creds, base.id) { api.patchPlayback(creds.serverUrl, creds.token, base, changes) }
+        // 页面已退出也要兑现原授权的成功回执。同一身份再次进设置必须等落地完毕才读。
+        // 网络期间不持 stateLock。回执不属于新登录或新授权时，也不能把旧值带过去。
+        val cached = withContext(NonCancellable) {
+            try {
+                cachePlayback(creds, saved, base)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        SavedPlayback(saved, cached)
+    }
+
+    private suspend fun cachePlayback(creds: AuthCredentials, value: PlaybackSnapshot, base: PlaybackSnapshot? = null) {
+        val id = value.id
+        stateLock.withLock {
+            check(currentAccess(creds, id)?.grants?.get(id) == value.grantId) { VERIFY_IDENTITY }
+            val profile = checkNotNull(db.profileDao().getById(id)) { VERIFY_IDENTITY }
+            val playback = value.values.wire.toString()
+            if (base == null && samePlayback(profile.playbackJson, playback)) return
+            if (base != null) {
+                check(value.id == base.id && value.grantId == base.grantId && value.version == base.version + 1)
+                // 写入在途时，另一份清单可能已取回更晚的选择。不能以旧回执覆盖，留给重新核对。
+                check(samePlayback(profile.playbackJson, base.values.wire.toString()) ||
+                    samePlayback(profile.playbackJson, playback))
+            }
+            playbackWrites[id] = Any()
+            db.withTransaction {
+                db.profileDao().upsert(profile.copy(playbackJson = playback))
+                val stale = db.courseDao().listByProfile(id).filter { it.status == "active" && it.precomputedPlanJson != null }
+                if (stale.isNotEmpty()) db.courseDao().upsertAll(stale.map { it.copy(precomputedPlanJson = null) })
+            }
+        }
     }
 }

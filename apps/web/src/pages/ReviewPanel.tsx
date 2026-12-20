@@ -6,12 +6,21 @@ import { DayPanel } from "./DayPanel.tsx";
 import { dateInZone, advanceBlockedBy, buildReviewRecord, reviewValues, partialMoveFields, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
+import { DocumentPreview } from "../components/DocumentPreview.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
-import { DECLARATION_TEXT, type ProfileSummary, type ProgressFormResponse, type ReviewFormResponse } from "../types.ts";
+import { newDocumentDraft, savedDocument } from "../lib/document-draft.ts";
+import type { ProfileSummary, ProgressFormResponse, ReviewFormResponse } from "../types.ts";
 
 const FIELD_NAME: Record<string, string> = { level: "难度级", reps: "次数", weight: "重量（公斤）" };
+
+type Preview = { changes: string[]; unresolved: { path: string; message: string }[]; confirmation: string; requiresConfirmation: boolean; retired: number };
+function validPreview(p: Preview | undefined): p is Preview {
+  return !!p && Array.isArray(p.changes) && p.changes.every(c => typeof c === "string") &&
+    Array.isArray(p.unresolved) && p.unresolved.every(i => typeof i?.path === "string" && typeof i?.message === "string") &&
+    typeof p.confirmation === "string" && !!p.confirmation.trim() && typeof p.requiresConfirmation === "boolean" && Number.isInteger(p.retired);
+}
 
 export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }: {
   profile: ProfileSummary;
@@ -24,7 +33,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
   const [formError, setFormError] = useState<string | null>(null);
   const [values, setValues] = useState<FormValues>({});
   const [selfSymptoms, setSelfSymptoms] = useState<"" | "有" | "没有">("");
-  const [md, setMd] = useState(`${DECLARATION_TEXT}\n\n`);
+  const [md, setMd] = useState("");
   const [next, setNext] = useState<NextChoice | "save" | "">("");
   const [version, setVersion] = useState<number | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -55,11 +64,11 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
   // 暂停中第八天以后的记录单列。保留原周真实回答，只处理仍未开始的后续安排。
   const gapEvidence = !!(form?.pauseGap?.restricted || form?.pauseGap?.trained);
   const [repeatInstead, setRepeatInstead] = useState(false);
-  type Preview = { changes: string[]; unresolved: { path: string; message: string }[]; confirmation: string; requiresConfirmation: boolean; retired: number };
+  const [uncertain, setUncertain] = useState(false);
   const [pending, setPending] = useState<{ key: string; preview: Preview } | null>(null);
   const [reviewVersion,setReviewVersion] = useState<number>();
   const request=useRef(0);
-  const loadForm = async (sym?: boolean, startDate = data?.form.start, reset = false, savedVersion?: number) => {
+  const loadForm = async (sym?: boolean, startDate = data?.form.start, reset = false, savedVersion?: number, recheck = false) => {
     const token = ++request.current;
     setReviewVersion(undefined);
     setPending(null);
@@ -76,11 +85,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
         const saved = r.saved?.record;
         setValues(reviewValues(r.form, saved));
         setSelfSymptoms(saved ? saved.symptoms ? "有" : "没有" : "");
-        setMd(r.saved?.md ?? `${DECLARATION_TEXT}\n\n`);
+        setMd(r.saved?.md ?? "");
         setNext(r.historical || r.form.seniorSwitch || r.calendar?.paused ? "save" : "");
         setRepeatInstead(false);
         setError(null);
       }
+      if (reset || recheck) setUncertain(false);
       setReviewVersion(r.version);
       setData(r);
       setForm(r.form);
@@ -126,32 +136,41 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
     // 动作表现填了一部分的：每组都做到上限、最后一组余力都要补上，不然这个动作不记
     ...(form ? partialMoveFields(form, values) : []),
   ];
-  const ready = !stale && reviewVersion!==undefined && !!form && !!next && (form.symptomsLocked || selfSymptoms !== "") && missing.length === 0 && typeof trainings === "number" && trainings >= form.minTrainings;
+  const newReview = data?.saved ? null : newDocumentDraft(md);
+  const ready = !uncertain && !newReview?.error && !stale && reviewVersion!==undefined && !!form && !!next && (form.symptomsLocked || selfSymptoms !== "") && missing.length === 0 && typeof trainings === "number" && trainings >= form.minTrainings;
 
   const draft = form ? {
     expectedVersion: reviewVersion, startDate: form.start, week: form.week,
-    reviewJson: buildReviewRecord(form, { ...values, trainings, symptoms }, data?.saved?.record), reviewMd: md,
+    reviewJson: buildReviewRecord(form, { ...values, trainings, symptoms }, data?.saved?.record), reviewMd: newReview?.content ?? md,
     next: next === "save" || paused ? undefined : next, repeatInstead: !!canRepeatInstead && repeatInstead,
   } : null;
   const key = JSON.stringify(draft);
   const preview = pending?.key === key ? pending.preview : null;
   const save = async () => {
-    if (!form || !next || !ready) return;
+    if (!form || !next || !ready || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
+    let writing = false;
     try {
       const url = `/api/profiles/${profile.id}/reviews`;
       if (data?.saved && !preview) {
-        const result = await apiRequest<{ preview: Preview }>(url, { method: "POST", body: { ...draft, preview: true } });
+        const result = await apiRequest<{ ok: boolean; preview: Preview }>(url, { method: "POST", body: { ...draft, preview: true } });
+        if (result?.ok !== true || !validPreview(result.preview)) {
+          setError("无法核对更正预览，尚未保存。请重新预览。");
+          return;
+        }
         if (result.preview.requiresConfirmation) {
           setPending({ key, preview: result.preview });
           return;
         }
       }
+      writing = true;
       const res = await apiRequest<{ goalReverted?: string | null; preview: Preview }>(url, {
         method: "POST", body: { ...draft, confirmation: preview?.confirmation },
       });
+      if (!savedDocument(res, reviewVersion) || !validPreview(res.preview)) throw new Error("缺少有效保存回执");
+      writing = false;
       const done = paused ? "已保存复盘，计划仍在暂停。完成必要的评估后到排课中心核对恢复条件。"
         : next === "save" ? "已保存复盘，未推进周次。请继续完成换版或重开所需的评估。" : next === "advance" ? `已保存第 ${form.week} 周复盘，推到第 ${form.week + 1} 周。到"排课中心"发布这一周的课程。`
         : next === "repeat" ? `已保存第 ${form.week} 周复盘，第 ${form.week} 周重来一次。到"排课中心"重新发布课程。`
@@ -165,6 +184,10 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
       await loadProgress();
     } catch (e) {
       setPending(null);
+      if (writing && (!(e instanceof ApiError) || e.status >= 500 || e.status === 408)) {
+        setUncertain(true);
+        return;
+      }
       if (e instanceof ApiError && e.status === 409) {
         setReviewVersion(undefined);
         setFormError("保存条件已变化，请重新读取后核对。");
@@ -219,8 +242,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
   return (
     <div class="stack" style={{ gap: "18px" }}>
       {data && <ReviewHistory task={cardio ? undefined : target} data={data} busy={busy} select={start => { setNotice(null); void loadForm(undefined, start, true); }} />}
+      {uncertain && <div class="notice warn" role="alert">
+        还不能确认复盘是否已保存。草稿已保留，请先核对 {form.start} 起这一周，不要重复提交。
+        <button class="btn" disabled={busy} onClick={() => void loadForm(selfSymptoms === "有" || eventSym, form.start, false, undefined, true)}>重新核对原周</button>
+      </div>}
       {(formError || stale) && <div class="notice warn">{formError || "档案有新记录。请重新读取后核对本周内容。"}
-        <button class="btn" onClick={() => void loadForm(undefined, "", true)}>重新读取并放弃本地草稿</button>
+        <button class="btn" onClick={() => void loadForm(undefined, uncertain ? form.start : "", true)}>重新读取并放弃本地草稿</button>
       </div>}
       {form.seniorSwitch && <div class="notice warn">已满 65 岁，停止旧课。按实际完成情况保存本周复盘，然后在上方“换场地或年龄段”中办理跨龄。不要补测旧版项目。</div>}
       {!data?.historical && <DayPanel key={profile.id + ":" + profile.version} id={profile.id} onChanged={() => { onChanged(); void loadForm(selfSymptoms === "有" || eventSym); void loadProgress(); }} />}
@@ -317,8 +344,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
           <section class="section">
             <h2>复盘正文</h2>
             <label class="field2" for="rv-md">写给自己看的几句：这一周怎么样、下周注意什么
-              <textarea id="rv-md" rows={4} value={md} onInput={(e) => setMd((e.target as HTMLTextAreaElement).value)} />
+              <textarea id="rv-md" rows={4} value={md} disabled={busy} aria-describedby={newReview ? "rv-hint" : undefined} aria-invalid={!!newReview?.error} onInput={(e) => setMd((e.target as HTMLTextAreaElement).value)} />
             </label>
+            {newReview && <>
+              <div id="rv-hint" class="muted">可不填。保存时自动添加完整声明。</div>
+              <DocumentPreview key={form.start} draft={newReview} />
+            </>}
           </section>
 
           <section class="section">
@@ -377,7 +408,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, task }
             </div>}
             <div class="row">
               <button class="btn primary big" disabled={busy || !ready} onClick={() => void save()}>{busy ? "正在核对…" : preview ? "确认更正并保存" : data?.historical ? "预览更正" : "保存复盘"}</button>
-              {!ready && <span class="muted">{!next ? "选下一周怎么走" : !form.symptomsLocked && !selfSymptoms ? "答有没有不适" : missing.length ? `还有 ${missing.length} 项没填：${missing.slice(0, 3).map((f) => f.label).join("、")}` : ""}</span>}
+              {!ready && <span class="muted">{newReview?.error ? "请先核对复盘正文开头的声明" : !next ? "选下一周怎么走" : !form.symptomsLocked && !selfSymptoms ? "答有没有不适" : missing.length ? `还有 ${missing.length} 项没填：${missing.slice(0, 3).map((f) => f.label).join("、")}` : ""}</span>}
             </div>
           </section>
 

@@ -291,7 +291,8 @@ for (const paused of [false, true]) test(`跨周恢复不预选进度，迟到�
     const { form } = await api<{form: ReviewForm}>(page, path + "/reviews/form", { symptoms: false });
     const habits = Object.fromEntries(form.sections.flatMap(s => s.fields).filter(f => f.key.startsWith("habits.")).map(f => [f.key, 1]));
     const reviewJson = buildReviewRecord(form, { ...habits, trainings: 2, symptoms: false });
-    const reviewMd = DECLARATION + "\n\n按原周记录";
+    // 更正历史记录时保留旧标题、声明原文和空行。不能按新稿重排。
+    const reviewMd = "# 原周复盘\n\n" + DECLARATION + "\n\n按原周记录";
     await api(page, path + "/reviews", { startDate, week: 1, reviewJson, reviewMd });
     srv.setNow(new Date("2026-11-12T03:00:00Z"));
     await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });

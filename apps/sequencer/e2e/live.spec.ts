@@ -104,7 +104,7 @@ test("分享不行就改成下载练习记录", async ({ page }) => {
   const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("[data-share-record]").click()]);
   expect(dl.suggestedFilename()).toMatch(/^养夏_练习记录_\d{4}-\d{2}-\d{2}_\d{4}\.json$/);
   expect(JSON.parse(readFileSync((await dl.path())!, "utf8")).schema).toBe("yangxia.session/1");
-  await expect(page.getByText("这台设备不能直接分享，已改成下载练习记录。")).toBeVisible();
+  await expect(page.getByText(/无法直接分享，已改为下载。请在浏览器下载记录中核对/)).toBeVisible();
 });
 
 test("系统语音只有别的语言的发音人：设置里写明，跟练改用内置语音、不拿别的语言念", async ({ page }) => {

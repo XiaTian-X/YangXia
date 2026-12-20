@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { packageInfo, packCourse } from "../../../packages/course-core/src/package.ts";
-import { APP, endLive, openMore, startLive } from "./ui.ts";
+import { APP, endLive, finishRecord, openMore, startLive } from "./ui.ts";
 
 const COURSE: Course = {
   schema: "yangxia.course/1", id: "c_packagetest", name: "课程包测试 </script> 第 1 周", age: "a18",
@@ -66,10 +66,13 @@ test("课程包：断网打开就是这节课，能练、能保存记录、能�
   await page.waitForTimeout(500);
   await endLive(page);
   await expect(page.locator("[data-done]")).toBeVisible();
+  await expect(page.getByText(/发给自己，不要发到群里/)).toHaveCount(1);
   const [rec] = await Promise.all([page.waitForEvent("download"), page.locator("[data-save-record]").click()]);
   const session = JSON.parse(readFileSync((await rec.path())!, "utf8"));
   expect(session.course.id).toBe("c_packagetest");
-  await expect(page.getByText("发回电脑（发给自己，不要发到群里），交给 agent 导入").first()).toBeVisible();
+  await expect(page.getByText(/已发起下载。请在浏览器下载记录中核对，导入档案后可查看/)).toBeVisible();
+  await expect(page.getByText(/发给自己，不要发到群里/)).toHaveCount(0);
+  await finishRecord(page);
   await openMore(page, "export");
   const [srt] = await Promise.all([page.waitForEvent("download"), page.locator('[data-export="srt"]').click()]);
   expect(readFileSync((await srt.path())!, "utf8")).toMatch(/-->/);

@@ -72,6 +72,8 @@ class DayActions(
     val webAddress: String = "",
     val calendarBrowser: (android.content.Context) -> ((String) -> Boolean)? = ::installedBrowser,
     val reload: () -> Unit = {},
+    val lessonVolume: Int = 0,
+    val forceOfflineVoice: Boolean = false,
 )
 
 @Composable
@@ -737,6 +739,22 @@ private fun CourseChoice(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             )
         }
+        // 只在本次选择中有效，不把账号、日期或原文写进朗读标识。
+        val offer = remember(v.identity, c.courseRecordId, c.snapshotHash, c.part) {
+            OfferedLesson(v.identity, c.courseRecordId, c.snapshotHash, c.part)
+        }
+        val lessonKey = remember(offer) { java.util.UUID.randomUUID().toString() }
+        var provided by remember(offer) { mutableStateOf(false) }
+        var stopFailed by remember(offer) { mutableStateOf(false) }
+        BreathingLesson(env.course, a.lessonVolume, a.forceOfflineVoice, lessonKey, enabled = !busy && readyHere) { key, ready ->
+            if (key == lessonKey) provided = ready
+        }
+        if (stopFailed) {
+            Text("刚才没能确认朗读已停止。重试只停止朗读，不会开练。", color = C.Danger)
+            Action("重试停止朗读", !busy, "lesson-stop-retry") {
+                stopFailed = !stopBreathingLesson()
+            }
+        }
         Action(when {
             timer != null -> "先结束恢复计时"
             !supervision.ready || conflict -> "先核对这次陪护"
@@ -748,8 +766,10 @@ private fun CourseChoice(
             c.parts > 1 -> "开始第 1 部分"
             else -> "核对完毕，开始跟练"
         }, canStart, "day-start") {
-            a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof, supervision = supervision.capture(),
-                warmup = if (needsWarmup) confirmation.capture() else null))
+            stopFailed = !stopBreathingLesson()
+            if (!stopFailed) a.open(c, answers.copy(conditions = conditions.capture(), equipment = proof, supervision = supervision.capture(),
+                warmup = if (needsWarmup) confirmation.capture() else null,
+                offeredLesson = offer.takeIf { provided }))
         }
     }
 }

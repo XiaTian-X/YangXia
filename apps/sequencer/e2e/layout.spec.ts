@@ -3,7 +3,7 @@
 // 练完页、设置、更多也不横向滚动。另加几种手机浏览器带工具栏时的实际可视高度，只查跟练页。
 import { expect, test, type Page } from "@playwright/test";
 import type { Course } from "@yangxia/course-core";
-import { APP, endLive, liveButton, loadCourse, openMore, openSettings, startLive } from "./ui.ts";
+import { APP, discardRecord, endLive, liveButton, loadCourse, openMore, openSettings, startLive } from "./ui.ts";
 
 const COURSE: Course = {
   schema: "yangxia.course/1", id: "c_layouttest", name: "尺寸测试", age: "a18",
@@ -136,8 +136,8 @@ for (const size of SIZES) {
     await expect(page.locator("[data-done]")).toBeVisible();
     await noHScroll(page, "练完页");
     // 跟练页关掉的那一帧页面还锁着滚动，等它放开再量
-    await expect(async () => inView(page, page.locator("[data-save-record]"), "保存练习记录")).toPass({ timeout: 3_000 });
-    await page.getByRole("button", { name: "不记录" }).click();
+    await expect(async () => inView(page, page.locator("[data-save-record]"), "下载练习记录")).toPass({ timeout: 3_000 });
+    await discardRecord(page);
 
     await openSettings(page);
     await noHScroll(page, "设置");

@@ -1,9 +1,11 @@
 // 练完（或中途结束）：这次练了多久、几组，填整体感受、每个动作的感受、有没有不适，存成练习记录文件交给 agent。
 // 记录只存成使用者自己的文件；能分享的设备（手机）可以直接分享回电脑，不能就下载。
+import type { useRecordDelivery } from "./useRecordDelivery.ts";
+import { FollowItems } from "./FollowItems.tsx";
 import { FEELS, playbackText, type Course, type ItemNote } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { unitsOf } from "../live/view.ts";
-import { download, sessionRecord, type Feeling } from "../export/exporters.ts";
+import { sessionRecord, type Feeling } from "../export/exporters.ts";
 import { changedDay, hasBalance, SeniorCheck, type Supervision } from "./SeniorCheck.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
 import { Check, Share, Warn } from "./icons.tsx";
@@ -30,50 +32,31 @@ export const emptyDoneForm = (): DoneForm => ({ feeling: "正好", symptoms: { p
 
 interface Props {
   session: Session;
+  dayChanged: boolean;
   company: Supervision | null;
   onCompany: (mode: Supervision) => void;
   form: DoneForm;
   onForm: (f: DoneForm) => void;
   onDone: () => void;
-  onNotice: (s: string) => void;
-}
-
-/** 能把文件分享出去（手机系统的分享面板）就分享；不能、被拒就退回下载。用户自己取消分享不算失败。 */
-async function shareOrDownload(blob: Blob, name: string): Promise<"shared" | "downloaded" | "cancelled"> {
-  const file = new File([blob], name, { type: "application/json" });
-  const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-  if (nav.share && nav.canShare?.({ files: [file] })) {
-    try {
-      await nav.share({ files: [file], title: name });
-      return "shared";
-    } catch (e) {
-      if ((e as Error).name === "AbortError") return "cancelled";
-    }
-  }
-  download(blob, name);
-  return "downloaded";
+  delivery: ReturnType<typeof useRecordDelivery>;
+  loadBlocked: boolean;
 }
 
 /** 练后仍能随时记录不适。换页、离开前台或陪护变化后，不能沿用刚才的现场确认。 */
 function Balance({ session, company, onCompany }: Pick<Props, "session" | "company" | "onCompany">) {
   const [step, setStep] = useState<"closed" | "check" | "show">("closed");
-  const [expired, setExpired] = useState(() => changedDay(session.startedAt));
   const close = () => setStep("closed");
   useEffect(() => {
     const verify = () => {
-      if (changedDay(session.startedAt)) setExpired(true);
       if (document.hidden) close();
     };
-    const timer = setInterval(verify, 1000);
     document.addEventListener("visibilitychange", verify);
     window.addEventListener("pagehide", close);
     return () => {
-      clearInterval(timer);
       document.removeEventListener("visibilitychange", verify);
       window.removeEventListener("pagehide", close);
     };
   }, [session.startedAt]);
-  if (expired || changedDay(session.startedAt)) return <p>设备日期已变，本次不再继续平衡练习。仍可保存本次记录。</p>;
   if (step === "show") return <section class="card">
     <strong>平衡练习只做一次，做过的不用重复</strong>
     <p>不适立即停下并记录。陪护人离开或情况有变化时先停下，收起后重新核对。吃力按成品退回。</p>
@@ -92,7 +75,7 @@ function Balance({ session, company, onCompany }: Pick<Props, "session" | "compa
   </>;
 }
 
-export function DoneView({ session, company, onCompany, form, onForm, onDone, onNotice }: Props) {
+export function DoneView({ session, dayChanged, company, onCompany, form, onForm, onDone, delivery, loadBlocked }: Props) {
   const { feeling, symptoms, note, perItem } = form;
   const setFeeling = (f: Feeling) => onForm({ ...form, feeling: f });
   const setSymptoms = (x: DoneForm["symptoms"]) => onForm({ ...form, symptoms: x });
@@ -131,22 +114,51 @@ export function DoneView({ session, company, onCompany, form, onForm, onDone, on
   const pending = !!src.offlineId && hash === null;
   const blob = () => sessionRecord(session.course, { ...session, playbackHash: hash || undefined,
     edited: session.edited || hash === "", feeling, symptoms, note, perItem });
+  const part = session.course.coaching?.part;
+  const expired = dayChanged && session.course.age === "a65";
+  const allSets = !session.manualOnly && setsDone === setsPlanned;
+  const canReviewNext = session.completed && !anySymptom && !expired && !session.stopReason;
+  const follow = session.course.offlineFollow;
+  const manual = session.course.coaching?.manualAlternate || session.course.coaching?.manualStand || session.course.coaching?.seniorGuide;
+  const title = !session.completed ? "这次先练到这里"
+    : part && part.of > 1 ? `第 ${part.n}／${part.of} 部分播放结束`
+    : manual || follow?.length || (src.plan && !follow) ? "自动播放结束" : "播放结束，请核对本次练习";
+  const { sending, checking } = delivery;
+  const discard = useRef<HTMLDialogElement>(null);
+  const deliver = (share: boolean) => {
+    if (!pending) void delivery.send(share, blob, recordName(session));
+  };
 
   return (
     <div class="page with-dock" data-done>
+      {loadBlocked && <p role="alert" class="issue warning">请先处理本次练习记录，再载入其他课程。</p>}
       {hash === "" && <p class="issue warning">浏览器无法核对课程内容。仍可保存，不作加量依据。</p>}
       <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ width: 52, height: 52, borderRadius: 18, background: "var(--accent-soft)", display: "flex", alignItems: "center", justifyContent: "center" }}>
           <Check size={28} color="var(--accent)" />
         </div>
         <div>
-          <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{session.completed ? (session.course.coaching?.manualAlternate || session.course.coaching?.seniorGuide ? "自动跟练已结束" : "练完了") : "这次先练到这里"}</h1>
+          <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{title}</h1>
           {session.stopReason && <p class="issue warning" role="status">{session.stopReason}</p>}
-          {session.completed && !anySymptom && hasBalance(session.course) &&
+          {expired && !session.stopReason && <p class="issue warning" role="status">设备日期已变，原课不再继续。仍可下载本次记录。</p>}
+          {canReviewNext && !allSets && <p>还有未计入的组或轮，请按实际练习情况核对记录。</p>}
+          {canReviewNext && allSets && part && part.of > 1 &&
+            (part.n < part.of && dayChanged
+              ? <p class="issue warning">原训练日已过。请核对并下载本次记录，不再接着练前一天的课。</p>
+              : <p>各部分需当天按顺序练完，合计算一次训练。{part.n < part.of && "请先核对本部分记录和余项，再按原安排打开下一部分。"}</p>)}
+          {!!follow?.length && <>
+            <p>这里只统计自动跟练。另做项目已做过的不用重复。</p>
+            <details class="card" data-follow>
+              <summary>查看另做项目的顺序和用量（{follow.length} 项）</summary>
+              <FollowItems course={session.course} edited={session.edited} />
+            </details>
+          </>}
+          {src.plan && !follow && <p>旧课可能没有列全另做项目，请对照原计划核对。</p>}
+          {canReviewNext && hasBalance(session.course) &&
             <Balance session={session} company={company} onCompany={onCompany} />}
           {session.course.coaching?.manualStand && <p>这里只统计自动跟练。坐站起按实际情况告诉复盘的人，已做过的不用重复。</p>}
           {session.course.coaching?.manualAlternate && <p>这里只统计自动跟练部分。手动肩点不写进记录，做过的不用重复。</p>}
-          {session.completed && !anySymptom && session.course.coaching?.manualAlternate?.at === rows.length &&
+          {canReviewNext && session.course.coaching?.manualAlternate?.at === rows.length &&
             <ManualCounter course={session.course} paused={false} finished />}
           <div class="eyebrow" style={{ fontSize: 14, marginTop: 2 }}>{src.day ? `第 ${src.week} 周 · ${src.day} 日` : session.course.name}</div>
         </div>
@@ -216,20 +228,26 @@ export function DoneView({ session, company, onCompany, form, onForm, onDone, on
       </label>
 
       <div class="dock done-dock">
+        {delivery.message && <div role="status" class="note">{delivery.message}</div>}
         <div class="row" style={{ flexWrap: "nowrap", width: "100%" }}>
-          <button class="btn primary big" style={{ flex: 1 }} data-save-record disabled={pending} onClick={() => { download(blob(), recordName(session)); onNotice("练习记录已保存：发回电脑（发给自己，不要发到群里），交给 agent 导入。"); onDone(); }}>保存练习记录</button>
-          <button class="icon-btn big" aria-label="分享练习记录" data-share-record disabled={pending} onClick={async () => {
-            const r = await shareOrDownload(blob(), recordName(session));
-            if (r === "cancelled") return;
-            onNotice(r === "shared" ? "练习记录已分享：发给自己，交给 agent 导入。" : "这台设备不能直接分享，已改成下载练习记录。");
-            onDone();
-          }}><Share size={22} /></button>
+          <button class="btn primary big" data-save-record disabled={pending || sending} onClick={(e) => { if (e.detail < 2) deliver(false); }}>{checking ? "重新下载" : "下载练习记录"}</button>
+          <button class="icon-btn big" aria-label="分享练习记录" data-share-record disabled={pending || sending} onClick={(e) => { if (e.detail < 2) deliver(true); }}><Share size={22} /></button>
         </div>
         <div class="row" style={{ justifyContent: "space-between", width: "100%", flexWrap: "nowrap" }}>
-          <span class="note">记录发回电脑（发给自己，不要发到群里），交给 agent 导入。</span>
-          <button class="btn" style={{ border: 0, background: "none", color: "var(--accent)", flex: "none" }} onClick={onDone}>不记录</button>
+          {sending ? <button class="btn" onClick={delivery.stopWaiting}>停止等待</button> : checking
+            ? <button class="btn" data-close-record onClick={onDone}>已核对，返回今天</button>
+            : <span class="note">记录只发给自己，不要发到群里。关闭本页前请先下载或分享。</span>}
+          <button class="btn danger" style={{ flex: "none" }} disabled={sending} onClick={() => discard.current?.showModal()}>不记录</button>
         </div>
       </div>
+      <dialog class="discard-record" ref={discard} aria-labelledby="discard-title" aria-describedby="discard-warning">
+        <h2 class="h2" id="discard-title">放弃本次练习记录？</h2>
+        <p id="discard-warning">将清除本页的练习记录和填写内容，无法找回。已下载或分享的文件不受影响。</p>
+        <div class="row">
+          <button class="btn primary" onClick={() => discard.current?.close()}>继续填写</button>
+          <button class="btn danger" onClick={onDone}>确认放弃</button>
+        </div>
+      </dialog>
     </div>
   );
 }
