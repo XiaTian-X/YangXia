@@ -60,7 +60,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseDto
+import com.yangxia.app.player.CuesDto
 import com.yangxia.app.player.ExplainMath
+import com.yangxia.app.player.ExplainMath.Window
 import com.yangxia.app.player.FigureFrame
 import com.yangxia.app.player.LiveFrame
 import com.yangxia.app.ui.theme.TabularNumTextStyle
@@ -77,7 +79,7 @@ data class TrainingChrome(
     val leftText: String,
     val isPaused: Boolean,
     val canNextStage: Boolean,
-    /** 讲解、呼吸练习的原文念不念（本机有中文语音）；不念就只显示，时间照留。 */
+    /** 当前设置和设备是否允许系统朗读原文。仅凭此值不能判断缺少引擎或已播完。 */
     val narrationOn: Boolean,
     val onTogglePause: () -> Unit,
     val onPrevStage: () -> Unit,
@@ -173,12 +175,10 @@ private fun NextLine(next: String) {
 }
 
 @Composable
-private fun VoiceLine(narrationOn: Boolean, narrating: Boolean, onText: String, doneText: String, offText: String, trailing: (@Composable () -> Unit)? = null) {
-    // 三种：正在念（绿点）；本机能念、这会儿没在念（念完了、暂停过）；本机没有中文语音（只显示）
-    val live = narrationOn && narrating
+private fun VoiceLine(text: String, live: Boolean, trailing: (@Composable () -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("training-voice")) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (live) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted))
-        Text(if (live) onText else if (narrationOn) doneText else offText, color = if (live) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+        Text(text, color = if (live) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
@@ -268,7 +268,7 @@ private fun BreathCount(n: Int, of: Int, inhale: Boolean) {
 }
 
 @Composable
-private fun BreathTextCard(text: String, reminders: List<String>, narrationOn: Boolean, narrating: Boolean, modifier: Modifier) {
+private fun BreathTextCard(text: String, reminders: List<String>, chrome: TrainingChrome, modifier: Modifier) {
     Column(
         modifier = modifier
             .testTag("breath-text")
@@ -279,7 +279,8 @@ private fun BreathTextCard(text: String, reminders: List<String>, narrationOn: B
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        VoiceLine(narrationOn, narrating, onText = "正在念这段话", doneText = "这段话念过了，\"吸、呼\"照样念", offText = "本机没有中文语音：这段话只显示，\"吸、呼\"照样念")
+        val voice = ExplainMath.breathingVoice(chrome.isPaused, chrome.narrationOn, chrome.narrating)
+        VoiceLine(voice.text, voice.speaking)
         reminders.forEach { Text(it, color = YangXiaColors.WorkoutStop, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold) }
         Text(text, color = Color(0xFFE4EBE6), fontSize = 14.sp, lineHeight = 22.sp)
     }
@@ -311,7 +312,7 @@ fun BreathingPracticePanel(frame: LiveFrame, course: CourseDto, n: Int, of: Int,
                 Column(modifier = Modifier.weight(1.4f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SegmentBar(chrome.fills)
                     Text(b?.posture.orEmpty(), color = Color(0xFFC9D4CD), fontSize = 13.sp)
-                    BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, chrome.narrating, Modifier.weight(1f).fillMaxWidth())
+                    BreathTextCard(b?.text.orEmpty(), reminders, chrome, Modifier.weight(1f).fillMaxWidth())
                     if (!largeText) NextLine(frame.next)
                 }
             }
@@ -333,7 +334,7 @@ fun BreathingPracticePanel(frame: LiveFrame, course: CourseDto, n: Int, of: Int,
                             Column(Modifier.verticalScroll(rememberScrollState())) { instructions() }
                         }
                     }
-                    BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, chrome.narrating, Modifier.weight(1f).fillMaxWidth())
+                    BreathTextCard(b?.text.orEmpty(), reminders, chrome, Modifier.weight(1f).fillMaxWidth())
                 } else {
                     Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
                         BoxWithConstraints(Modifier.weight(1f, fill = false)) {
@@ -341,7 +342,7 @@ fun BreathingPracticePanel(frame: LiveFrame, course: CourseDto, n: Int, of: Int,
                         }
                         instructions()
                     }
-                    BreathTextCard(b?.text.orEmpty(), reminders, chrome.narrationOn, chrome.narrating, Modifier.fillMaxWidth().heightIn(max = if (compact) 150.dp else 200.dp))
+                    BreathTextCard(b?.text.orEmpty(), reminders, chrome, Modifier.fillMaxWidth().heightIn(max = if (compact) 150.dp else 200.dp))
                     NextLine(frame.next)
                 }
                 Controls(chrome, compact)
@@ -379,7 +380,7 @@ private fun ExplainTabs(active: Int, live: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-private fun ExplainBody(index: Int, cues: com.yangxia.app.player.CuesDto, senior: Boolean) {
+private fun ExplainBody(index: Int, cues: CuesDto, senior: Boolean) {
     when (index) {
         0 -> {
             val (steps, note) = ExplainMath.breathSteps(cues.breath.orEmpty())
@@ -431,8 +432,70 @@ private fun ExplainBody(index: Int, cues: com.yangxia.app.player.CuesDto, senior
     }
 }
 
+private const val ERROR_HEADING = "常见错误，请避免"
+
+/** 错误原文在滚动区内，读屏时仍带上固定在外面的提示。 */
 @Composable
-private fun ExplainCard(cues: com.yangxia.app.player.CuesDto, active: Int, live: Int, senior: Boolean, startReminders: List<String>, endReminders: List<String>, onBack: () -> Unit, modifier: Modifier) {
+private fun RecordedBody(index: Int, cues: CuesDto, window: Window) {
+    val original = ExplainMath.sections(cues)[index].text
+    if (index == 0) {
+        // 两个呼吸窗口仍在同一栏。小屏先显示对应的完整句子，保留另一段供翻看。
+        val cut = original.indexOf('。') + 1
+        if (cut in 1 until original.length) {
+            val standard = original.take(cut)
+            val other = original.drop(cut)
+            val otherFirst = window == Window.OTHER_LEVELS
+            val common = other.substringAfterLast('；', "").takeIf { it == "不憋气。" }.orEmpty()
+            val parts = if (otherFirst) listOf(true, false) else listOf(false, true)
+            parts.forEachIndexed { i, showOther ->
+                Text(buildAnnotatedString {
+                    withStyle(SpanStyle(color = if (i == 0) YangXiaColors.WorkoutAccent else YangXiaColors.WorkoutInkMuted, fontWeight = FontWeight.Bold)) {
+                        append(if (showOther) "其他级别说明" else "本次 · 标准版")
+                        append('\n')
+                    }
+                    append(if (showOther) other.removeSuffix(common) else standard)
+                }, color = YangXiaColors.WorkoutInk, fontSize = 16.sp, lineHeight = 23.sp)
+                if (showOther && common.isNotEmpty()) {
+                    Text(common, color = YangXiaColors.WorkoutAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            return
+        }
+    }
+    Text(
+        text = original,
+        modifier = if (index == 3) Modifier.semantics { contentDescription = "$ERROR_HEADING\n$original" } else Modifier,
+        color = YangXiaColors.WorkoutInk,
+        fontSize = 17.sp,
+        lineHeight = 25.sp,
+        fontWeight = if (index == 4) FontWeight.Bold else FontWeight.Medium,
+    )
+}
+
+/** 结束提醒固定在滚动正文之外。手动翻栏和末秒留白都不能盖住它。 */
+@Composable
+private fun RecordedReminder(window: Window, reminders: List<String>) {
+    if (reminders.isEmpty()) return
+    val highlight = window >= Window.REMINDER
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        Modifier.fillMaxWidth().testTag("explain-reminder")
+            .semantics { stateDescription = if (highlight) "当前结束提醒" else "结束提醒" }
+            .background(if (highlight) Color(0xFF432E1A) else YangXiaColors.WorkoutCard, shape)
+            .border(1.dp, if (highlight) YangXiaColors.WorkoutStop else YangXiaColors.WorkoutLine, shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        reminders.forEach {
+            Text(it, color = YangXiaColors.WorkoutStop, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = if (highlight) FontWeight.ExtraBold else FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun ExplainCard(
+    cues: CuesDto, active: Int, live: Int, senior: Boolean, window: Window?,
+    startReminders: List<String>, endReminders: List<String>, onBack: () -> Unit, modifier: Modifier,
+) {
     Column(
         modifier = modifier
             .testTag("explain-content")
@@ -441,15 +504,19 @@ private fun ExplainCard(cues: com.yangxia.app.player.CuesDto, active: Int, live:
             .background(YangXiaColors.WorkoutCard)
             .border(1.dp, YangXiaColors.WorkoutLine, RoundedCornerShape(16.dp))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = if (window == null) 14.dp else 10.dp, vertical = if (window == null) 12.dp else 7.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (active == 0) startReminders.forEach { Text(it, color = YangXiaColors.WorkoutStop, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
-        ExplainBody(active, cues, senior)
-        if (active == ExplainMath.LABELS.lastIndex) endReminders.forEach { Text(it, color = YangXiaColors.WorkoutStop, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+        if (window == null) {
+            ExplainBody(active, cues, senior)
+            if (active == ExplainMath.LABELS.lastIndex) endReminders.forEach { Text(it, color = YangXiaColors.WorkoutStop, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+        } else {
+            RecordedBody(active, cues, window)
+        }
         if (active != live) {
             Text(
-                "回到正在讲的「${ExplainMath.LABELS[live]}」",
+                "回到当前要领",
                 color = YangXiaColors.WorkoutAccent,
                 fontSize = 13.sp,
                 modifier = Modifier
@@ -465,39 +532,45 @@ private fun ExplainCard(cues: com.yangxia.app.player.CuesDto, active: Int, live:
 }
 
 @Composable
-private fun ExplainTimer(narrationOn: Boolean, narrating: Boolean, leftSec: Int, total: Int, progress: Float, stacked: Boolean = false) {
+private fun ExplainTimer(voice: ExplainMath.Voice, leftSec: Int, total: Int, progress: Float, stacked: Boolean = false) {
+    val recorded = voice.window != null
     val secText = buildAnnotatedString {
         withStyle(SpanStyle(color = YangXiaColors.WorkoutInk, fontWeight = FontWeight.SemiBold)) { append("还剩 $leftSec 秒") }
-        withStyle(SpanStyle(color = YangXiaColors.WorkoutInkMuted)) { append("，共 $total 秒") }
+        if (!recorded || !stacked) withStyle(SpanStyle(color = YangXiaColors.WorkoutInkMuted)) { append("，共 $total 秒") }
     }
     Column(
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (recorded) 3.dp else 6.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("explain-timer")
             .clip(RoundedCornerShape(12.dp))
             .background(YangXiaColors.WorkoutCard)
             .border(1.dp, YangXiaColors.WorkoutLine, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = if (recorded) 4.dp else 7.dp),
     ) {
         if (stacked) {
-            VoiceLine(narrationOn, narrating, onText = "正在念要领", doneText = "要领念过了，时间照留", offText = "本机没有中文语音：只显示，时间照留")
-            Text(secText, fontSize = 12.sp, maxLines = 1, softWrap = false, style = TabularNumTextStyle)
+            VoiceLine(voice.text, voice.speaking)
+            Text(secText, fontSize = 12.sp, lineHeight = 17.sp, style = TabularNumTextStyle)
         } else {
-            VoiceLine(narrationOn, narrating, onText = "正在念要领", doneText = "要领念过了，时间照留", offText = "本机没有中文语音：只显示，时间照留") {
-                // 一个 Text 里拼两种颜色：分成两个 Text 会被 Row 的间距隔开，逗号前多出一块空白
-                Text(secText, fontSize = 12.sp, maxLines = 1, softWrap = false, style = TabularNumTextStyle)
+            VoiceLine(voice.text, voice.speaking) {
+                Text(secText, fontSize = 12.sp, lineHeight = 17.sp, style = TabularNumTextStyle)
             }
         }
         Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(YangXiaColors.WorkoutTrack)) {
             Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight().background(YangXiaColors.WorkoutAccent))
+            if (recorded) Canvas(Modifier.fillMaxSize()) {
+                for (part in Window.entries) {
+                    if (part == Window.STANDARD || part == Window.END) continue
+                    val x = size.width * part.start / total
+                    drawLine(YangXiaColors.WorkoutCard, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+                }
+            }
         }
     }
 }
 
 /**
- * 讲解一屏：要领卡五项一次显示一项、大字，照讲解进度自动往下走（每项占的时间照念的字数分）；
- * 点别的项先看，点"回到正在讲的"跟上进度。`elapsed` 是这一段讲解走了几秒，`total` 是一共几秒。
+ * 手动翻栏只改变本地显示，不控制播放。`voiceState` 来自本段实际播放状态，旧调用保留原分栏算法。
  */
 @Composable
 fun ExplainPanel(
@@ -509,13 +582,16 @@ fun ExplainPanel(
     figure: FigureFrame?,
     motionRawMap: Map<String, String>,
     chrome: TrainingChrome,
+    voiceState: String? = null,
 ) {
     val items = course.allItems()
     val item = items.getOrNull(itemIndex)
-    val cues = item?.cues ?: com.yangxia.app.player.CuesDto()
+    val cues = item?.cues ?: CuesDto()
     val reminders = course.coaching?.explain?.reminders.orEmpty()
-    val live = ExplainMath.activeIndex(cues, reminders, elapsed, total)
-    var peek by remember(itemIndex) { mutableStateOf<Int?>(null) }
+    val voice = ExplainMath.voice(voiceState, elapsed, total, chrome.isPaused, chrome.narrationOn, chrome.narrating)
+    val window = voice.window
+    val live = window?.tab ?: ExplainMath.activeIndex(cues, reminders, elapsed, total)
+    var peek by remember(course.id, frame.stageIndex, itemIndex) { mutableStateOf<Int?>(null) }
     LaunchedEffect(live) { if (peek == live) peek = null }
     val active = peek ?: live
     val senior = course.age == "a65"
@@ -526,13 +602,30 @@ fun ExplainPanel(
     val head = frame.sub.removeSuffix(" · 讲解")
     val rawJson = figure?.let { motionRawMap[it.clip] }
     val motion: @Composable (Modifier) -> Unit = { modifier ->
-        MotionLottieCard(figure = figure, rawJson = rawJson, frame = frame, explainMode = true, modifier = modifier, paused = chrome.isPaused)
+        MotionLottieCard(
+            figure = figure, rawJson = rawJson, frame = frame, explainMode = true,
+            fallbackNote = if (voiceState != null) "先看要领" else "", modifier = modifier, paused = chrome.isPaused,
+        )
     }
     val content: @Composable (Modifier) -> Unit = { modifier ->
         // 切换动作或讲解项才从头读。倒计时更新不打断正在滚动的原文。
-        key(itemIndex, active) { ExplainCard(cues, active, live, senior, startR, endR, { peek = null }, modifier) }
+        key(course.id, frame.stageIndex, itemIndex, active, active == 0 && window == Window.OTHER_LEVELS) {
+            if (window != null && active == 3) {
+                // 窄屏动图旁只能放下几行字。固定错误提示，翻到最后一条时仍然能看到否定语境。
+                Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        ERROR_HEADING, color = YangXiaColors.WorkoutDanger, fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.testTag("explain-error-title"),
+                    )
+                    ExplainCard(cues, active, live, senior, window, startR, endR, { peek = null }, Modifier.weight(1f).fillMaxWidth())
+                }
+            } else {
+                ExplainCard(cues, active, live, senior, window, startR, endR, { peek = null }, modifier)
+            }
+        }
     }
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(YangXiaColors.WorkoutGround).padding(horizontal = 14.dp, vertical = 10.dp).testTag("explain-panel")) {
+    val padding = if (window == null) 10.dp else 6.dp
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(YangXiaColors.WorkoutGround).padding(horizontal = 14.dp, vertical = padding).testTag("explain-panel")) {
         val landscape = maxWidth > maxHeight
         val compact = !landscape && maxHeight < 640.dp
         if (landscape) {
@@ -546,19 +639,20 @@ fun ExplainPanel(
                         Text(item?.name.orEmpty(), color = YangXiaColors.WorkoutInk, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     motion(Modifier.weight(1f).fillMaxWidth())
-                    if (!largeText) ExplainTimer(chrome.narrationOn, chrome.narrating, leftSec, total, progress, stacked = true)
+                    if (!largeText || window != null) ExplainTimer(voice, leftSec, total, progress, stacked = true)
                 }
                 Column(modifier = Modifier.weight(1.42f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExplainTabs(active, live) { peek = if (it == live) null else it }
                     content(Modifier.weight(1f).fillMaxWidth())
-                    if (largeText) ExplainTimer(chrome.narrationOn, chrome.narrating, leftSec, total, progress, stacked = true)
-                    else NextLine(frame.next)
+                    if (window != null) RecordedReminder(window, endR)
+                    if (largeText && window == null) ExplainTimer(voice, leftSec, total, progress, stacked = true)
+                    if (!largeText) NextLine(frame.next)
                 }
             }
         } else {
             val short = maxHeight < 520.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
             val motionH = if (compact) 76.dp else (maxHeight.value * 0.25f).coerceIn(108f, 210f).dp
-            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (short) 5.dp else 8.dp)) {
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (short && window != null) 3.dp else if (short) 5.dp else 8.dp)) {
                 PanelHeader("讲解", "$head · 开练之前", item?.name.orEmpty(), chrome)
                 SegmentBar(chrome.fills)
                 if (!short) motion(Modifier.fillMaxWidth().height(motionH))
@@ -571,7 +665,8 @@ fun ExplainPanel(
                 } else {
                     content(Modifier.weight(1f).fillMaxWidth())
                 }
-                ExplainTimer(chrome.narrationOn, chrome.narrating, leftSec, total, progress, stacked = short)
+                if (window != null) RecordedReminder(window, endR)
+                ExplainTimer(voice, leftSec, total, progress, stacked = short)
                 if (!short) NextLine(frame.next)
                 Controls(chrome, compact)
                 TrainingSafety()

@@ -9,6 +9,7 @@ import { useAudition } from "./useAudition.ts";
 
 type Work = "等待麦克风" | "录音中" | "正在导入";
 export type TrialProps = { parts: TrialPart[]; onChange: Dispatch<StateUpdater<TrialPart[]>> };
+const mixName = SCRIPT + "-试听稿.wav";
 const seconds = (v: number) => (Math.ceil(v * 100) / 100).toString();
 const partStatus = (p: TrialPart, i: number) => p.pending ? "正在处理" : p.failure ? "录音失败" :
   p.take ? (fits(i, p.take) ? "待复听" : "超时") : p.saved ? "已采用" : "未录";
@@ -62,6 +63,7 @@ export function TrialRecorder({ parts, onChange, onBack }: TrialProps & { onBack
   const item = WINDOWS[index];
   const total = parts.filter(p => p.saved).length;
   const complete = total === WINDOWS.length;
+  const unadopted = parts.flatMap((p, i) => p.saved && p.take ? [i + 1] : []);
   const tooLong = take && !fits(index, take);
   const status = work ?? partStatus(parts[index], index);
   const mixing = player.key === "mix";
@@ -145,9 +147,9 @@ export function TrialRecorder({ parts, onChange, onBack }: TrialProps & { onBack
     setMessage("");
     try {
       const mix = kind === "mix";
-      const suffix = mix ? "试听稿" : partNumber(index);
-      download(trialWav(mix ? assemble(parts) : saved!, mix ? "mix" : index), SCRIPT + "-" + suffix + ".wav");
-      setMessage("已发起下载，请在浏览器下载记录中查看。" + (mix ? "试听稿不能恢复分段。" : ""));
+      const name = mix ? mixName : SCRIPT + "-" + partNumber(index) + ".wav";
+      download(trialWav(mix ? assemble(parts) : saved!, mix ? "mix" : index), name);
+      setMessage((mix ? "完整试听稿" : "本段录音") + "已发起下载，请在浏览器下载记录中查看。");
     } catch { setError("未能下载，录音仍在本页，请重试。"); }
   }
 
@@ -165,8 +167,8 @@ export function TrialRecorder({ parts, onChange, onBack }: TrialProps & { onBack
       <div><h2 class="h2">徒手深蹲</h2><small>讲解试录 · T022</small></div>
       <button class="btn" onClick={onBack}>返回节奏试听</button>
     </div>
-    <p class="note">只在本机试读，不会替换正式课的声音，也不会上传。</p>
-    <div class="studio-line"><b>已采用 {total} / 7</b><small>共 50 秒 · 可单独重录</small></div>
+    <p class="note">只在本机试读，不会替换正式课的声音，也不会上传。要发布讲解，请由管理员本人录制。</p>
+    <div class="studio-line"><b>已采用 {total} / 7</b><small>共 50 秒 · {complete ? "可单独重录" : "七段都采用后可下载试听稿"}</small></div>
     <div class="trial-parts" role="group" aria-label="讲解分段">
       {parts.map((p, i) => {
         const state = i === index ? status : partStatus(p, i);
@@ -186,8 +188,9 @@ export function TrialRecorder({ parts, onChange, onBack }: TrialProps & { onBack
         <span class="trial-status" data-state={status} role="status">{status}</span>
       </div>
       <p class="trial-text">{item.text}</p>
-      {index < 2 && <small>标准版和另外两个级别分开讲，不用一起做。</small>}
-      <small>{item.start}–{item.end} 秒　·　{WINDOWS[index + 1] ? "接下来 · " + WINDOWS[index + 1].label : "最后留白 1 秒"}</small>
+      {index < 2 && <small>第 1 段讲标准版，第 2 段讲其他级别。各级别的要求不叠加。</small>}
+      {index === 4 && <small>复听时，留意三个“别”字是否都能听清。</small>}
+      <small>{item.start}–{item.end} 秒　·　{WINDOWS[index + 1] ? "接下来 · " + WINDOWS[index + 1].label : "读完结束提醒，最后留白 1 秒"}</small>
       {pending ? <div class="trial-actions">
         <span role="status">第 {processing + 1} 段正在处理…</span>
         <button class="btn" onClick={() => {
@@ -243,14 +246,19 @@ export function TrialRecorder({ parts, onChange, onBack }: TrialProps & { onBack
     {index !== 6 && <p class="trial-warning"><Info size={18} />{WINDOWS[6].text}</p>}
     {complete && !work && !pending && <div class="trial-card">
       <div class="studio-line"><b>已采用的七段</b><small>{mixing ? Math.floor(player.position) + " / " : ""}{TRIAL_SECONDS} 秒</small></div>
+      <small>试着不看屏幕连听，核对级别条件、每个“别”字和完整的结束提醒。</small>
       {mixing && <p class="trial-text">{current >= 0 ? WINDOWS[current].text : "留白 1 秒"}</p>}
+      {unadopted.length > 0 && <p class="issue warning" role="status">第 {unadopted.join("、")} 段的新录音尚未采用。连听和下载试听稿仍用原段。</p>}
       <div class="trial-actions">
         {listen("mix", "连听 50 秒", () => assemble(parts))}
         <button class="btn" onClick={() => save("mix")}>下载试听稿</button>
       </div>
-      <small>试听稿仅供复听。下次要继续编辑，请分别下载七段。</small>
+      <small>管理员本人到网页「系统管理 → 跟练声音」校对时，只选自己录的完整试听稿 {mixName}（文件内标识 {SCRIPT}/00）。</small>
     </div>}
-    <p class="note">录音仅在本页，刷新或关闭前请下载已采用的分段。重开后可多选分段 WAV 导入。外录请先选段，再逐个导入 16 位 PCM WAV。</p>
+    <p class="note">
+      录音仅在本页。刷新或关闭前，请逐段下载并保留{complete ? "七段原件" : "已采用的录音"}。重开后可多选分段 WAV 导入，完整试听稿不能恢复分段。
+      外录请先选段，再逐个导入 16 位 PCM WAV。
+    </p>
     <p class="disclaimer">未经专业审核，不是医学建议，不能替代医生的判断。</p>
   </div>;
 }
