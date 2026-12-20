@@ -180,7 +180,7 @@ fun WorkoutScreen(
         }
         if (frame.mode == "explain" && explain != null) {
             val left = (explain.secLeft - (state.elapsedSec - evNow.time)).coerceAtLeast(0.0)
-            ExplainPanel(frame, course, explain.itemIndex, explain.total - left, explain.total, figure, motionRawMap, chrome)
+            ExplainPanel(frame, course, explain.itemIndex, explain.total - left, explain.total, figure, motionRawMap, chrome, voiceState = state.voiceState)
             return
         }
     }

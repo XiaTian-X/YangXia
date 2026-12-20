@@ -1,3 +1,4 @@
+import { VoiceAdmin } from "./VoiceAdmin.tsx";
 import { returnToLogin } from "../lib/logout.ts";
 import { useEffect, useState } from "preact/hooks";
 import { notifyOtherTabs, apiRequest, formatApiError } from "../lib/api.ts";
@@ -323,6 +324,8 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
       )}
       {notice && <div class="banner ok">{notice}</div>}
 
+      <VoiceAdmin />
+
       <div class="grid-2">
         {/* 外部模型与对话设置 */}
         <form class="card" onSubmit={saveAgentSettings}>
@@ -533,6 +536,7 @@ export function AdminOpsPage({ onRefreshProfiles }: { onRefreshProfiles: () => v
           <form class="stack" onSubmit={restoreBackup}>
             <label class="field">
               <span>从加密备份恢复（将覆盖当前数据库，并在失败时自动回滚）</span>
+              <span class="muted">备份不含自录讲解及授权。恢复后，录音者需重新校对和发布。</span>
               <input type="file" accept=".yxbackup" onChange={(e) => setRestoreFile((e.target as HTMLInputElement).files?.[0] ?? null)} />
             </label>
             <div class="row">

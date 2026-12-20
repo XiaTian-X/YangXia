@@ -154,6 +154,23 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     }
 
     private val appContext = context.applicationContext
+    internal val voices by lazy { VoiceSync.get(appContext, stateLock) }
+
+    internal suspend fun prepareVoice(
+        profileId: String, courseRecordId: String, snapshotHash: String, owner: String?,
+        plan: PlayerPlanResultDto, pin: String?,
+    ) = voices.prepare(this, profileId, courseRecordId, snapshotHash, owner, plan, pin)
+
+    internal fun voiceAllowed(pin: String) = tokenStore.problem.value == null && voices.allowed(pin)
+    internal fun voiceRevoked(pin: String) = voices.revoked(pin)
+
+    internal suspend fun refreshVoice(id: String) = withContext(Dispatchers.IO) {
+        stateLock.withLock {
+            val login = tokenStore.loadCredentials() ?: return@withLock
+            if (currentAccess(login, id) != null) voices.request(this@YangXiaRepository, login, id, replace = true)
+        }
+    }
+
     val prefsStore = DevicePrefsStore(appContext)
     val checkpointStore = WorkoutCheckpointStore(appContext)
     internal val symptomInbox = WorkoutSymptomInbox(appContext)
@@ -202,19 +219,22 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     suspend fun loginWithPassword(serverUrl: String, username: String, password: String): AuthCredentials =
         signIn(serverUrl) { url, approval ->
             val r = api.login(url, username, password, deviceDisplayName(), approval)
-            AuthCredentials(url, r.token, "mobile_account", null, null, username.trim(), r.mobileIdentity)
+            AuthCredentials(url, r.token, "mobile_account", null, null, username.trim(), r.mobileIdentity, sessionId = r.sessionId.takeIf(::validId))
         }
 
     suspend fun loginWithPairCode(serverUrl: String, pairCode: String): AuthCredentials =
         signIn(serverUrl) { url, approval ->
             val r = api.redeemPairCode(url, pairCode.trim(), deviceDisplayName(), approval)
-            AuthCredentials(url, r.token, "mobile_bound", r.profileId, r.profileCode, null, r.mobileIdentity)
+            AuthCredentials(url, r.token, "mobile_bound", r.profileId, r.profileCode, null, r.mobileIdentity, sessionId = r.sessionId.takeIf(::validId))
         }
 
     internal suspend fun restoreCredentials(retry: Boolean = false): CredentialState = withContext(Dispatchers.IO) {
         stateLock.withLock {
             // 先把已发生的停止信号交给原授权，再核对登录、恢复总结或清理旧断点。
             symptomInbox.transfer(days, checkpointStore)
+            // 在 IO 线程首次打开录音缓存，断网或登录锁定也要回收上次进程中断的暂存文件。
+            // 可选录音目录不可用时，仍继续原有的身份和待传记录核对。
+            runCatching { VoiceSync.get(appContext, stateLock) }
             val state = if (retry) tokenStore.retryRead() else tokenStore.readState()
             _access.value = (state as? CredentialState.Ready)?.takeUnless { it.needsVerification }?.credentials
             state
@@ -264,6 +284,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     /** 只清可读副本。不同授权的预约、未传事实和恢复限制分别保留。调用方持有 stateLock。 */
     private suspend fun forgetExcept(keep: List<String>, all: Boolean = false) {
+        voices.forgetExcept(if (keep.isEmpty()) null else tokenStore.loadCredentials(), keep)
         val removed = db.profileDao().listAll().map { it.profileId }.filterNot { it in keep }.toSet()
         orders.keys.filter { it !in keep }.forEach { orders.remove(it)?.forget() }
         val courses = db.courseDao().idsNotIn(keep).toSet()
@@ -309,6 +330,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     // 已核对的会话收到 401，即便当下无法解密，重启或重读也必须联网核实。
                     if (!tokenStore.matchesSession(server, token)) return@withLock false
                     loginGeneration++
+                    voices.forgetExcept(null, emptyList())
                     tokenStore.beginAccessChange()
                     _access.value = null
                 }
@@ -381,7 +403,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             error(VERIFY_IDENTITY)
         }
         val profiles = api.listProfiles(candidate.serverUrl, candidate.token)
-        val next = candidate.copy(identity = me.mobileIdentity, grants = profiles.associate { it.id to it.grantId })
+        val next = candidate.copy(identity = me.mobileIdentity, grants = profiles.associate { it.id to it.grantId },
+            sessionId = me.session.id?.takeIf(::validId)?.takeIf { candidate.sessionId == null || candidate.sessionId == it })
         if (bound != null && profiles.singleOrNull()?.id != bound) {
             if (!newLogin) invalidateSession(candidate.serverUrl, candidate.token)
             error(VERIFY_IDENTITY)
@@ -422,6 +445,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         days.migrateCache(id, old, owner, VERIFY_IDENTITY)
                     }
                 }
+                if (before?.sessionId != next.sessionId) voices.forgetExcept(null, emptyList())
                 if (newLogin || candidate.identity == null || existing.keys.any { it !in keep }) {
                     forgetExcept(keep, all = newLogin || candidate.identity == null)
                 }
@@ -577,6 +601,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     /** 在 stateLock 内调用。先持久锁课，再清这一份的可练课。其他设备撤回不丢本机待传。 */
     private suspend fun stopForWithdrawal(id: String, status: ConsentStatusDto? = null, request: ProfileResponseOrder.Request? = null) {
         if (request != null) request.withdraw() else order(id).invalidate()
+        voices.drop(tokenStore.loadCredentials(), id)
         tokenStore.loadCredentials()?.ownerOrNull(id)?.let { days.cancel(id, it) }
         days.block(id, REFRESH_DAY)
         prefsStore.setWithdrawn(id, true)
@@ -658,6 +683,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         if (required) days.block(profileId, REFRESH_DAY)
         if (required) {
             prefsStore.setLookOk(profileId, false)
+            voices.drop(tokenStore.loadCredentials(), profileId)
             db.courseDao().deleteAllActiveForProfile(profileId)
         }
         if (!menuOnly) resumeUploads(profileId, request)
@@ -1003,6 +1029,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     /** 今天和同步共用。先撤掉不再有效的课，不能等后续联网、预计算结束才阻止开练。 */
     private suspend fun retainActive(id: String, keep: Set<String>) {
+        voices.retain(tokenStore.loadCredentials(), id, keep)
         if (keep.isEmpty()) db.courseDao().deleteAllActiveForProfile(id)
         else db.courseDao().pruneMissingActive(id, keep.toList())
     }
@@ -1032,6 +1059,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             // 回执可能先更新周历版本，今日响应也可能在预计算或写入正文前中断。
             val incomplete = calendar.awaitingWeek || calendar.missingRows(db.courseDao().listByProfile(id))
             if ((changed || incomplete) && days.cache(id) == cache) refreshTodayForProfile(id, creds)
+            else stateLock.withLock {
+                if (currentAccess(creds, id) != null) voices.request(this@YangXiaRepository, creds, id)
+            }
             return true
         } catch (e: CancellationException) {
             throw e
@@ -1101,6 +1131,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (today.consentRequired?.withdrawRequestedAt == null && (today.consentRequired != null || !today.supported)) {
                 request.invalidateOthers()
                 prefsStore.setLookOk(resolvedPid, false)
+                voices.drop(creds, profileId)
                 db.courseDao().deleteAllActiveForProfile(profileId)
                 setConsent(resolvedPid) { ProfileConsent(today.consentRequired, today.consentSuggested, null) }
             }
@@ -1156,6 +1187,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                                 if (!request.current() || !acceptResponse(creds, profileId, request)) return
                                 request.invalidateOthers()
                                 prefsStore.setLookOk(profileId, false)
+                                voices.drop(creds, profileId)
                                 db.courseDao().deleteAllActiveForProfile(profileId)
                             }
                             throw e
@@ -1167,6 +1199,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                                     if (!acceptResponse(creds, profileId, request)) return@withLock false
                                     val ids = today.activeCourses.filter(c::samePublication).map { it.id }
                                     request.invalidateCourses(ids.toSet())
+                                    voices.retain(creds, profileId, today.activeCourses.map { it.id }.toSet() - ids.toSet())
                                     db.courseDao().markInvalidated(ids, e.message, nowIso)
                                     true
                                 }
@@ -1229,6 +1262,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             val allowed = _consents.value[profileId]?.required == null && profileId !in prefsStore.withdrawnFlow.first()
             val active = if (allowed) activeEntities.filter { request.stillActive(it.courseRecordId) } else emptyList()
             db.courseDao().upsertAll(active + invalidatedEntities)
+            if (allowed && active.isNotEmpty()) voices.request(this@YangXiaRepository, creds, profileId, replace = true)
         }
 
         if (neededHashes.isNotEmpty()) {

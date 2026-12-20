@@ -23,6 +23,8 @@ data class AuthCredentials(
     val username: String?,
     val identity: MobileIdentity? = null,
     val grants: Map<String, String> = emptyMap(),
+    /** 只用来隔离当前登录的私人声音，旧凭据在下次联网核对前没有此项。 */
+    val sessionId: String? = null,
 )
 
 internal data class CredentialProblem(val message: String, val retryable: Boolean = false)
@@ -109,6 +111,7 @@ class SecureTokenStore internal constructor(
             username = string(KEY_USERNAME),
             identity = identity,
             grants = Json.decodeFromString(grants ?: "{}"),
+            sessionId = string(KEY_SESSION_ID)?.takeIf(::validId),
         ).also { validate(it) }
     }
 
@@ -170,6 +173,7 @@ class SecureTokenStore internal constructor(
             putString(KEY_SERVER_URL, c.serverUrl)
             putString(KEY_TOKEN_ENC, prepared.encrypted)
             putString(KEY_SESSION_KIND, c.sessionKind)
+            putString(KEY_SESSION_ID, c.sessionId)
             putString(KEY_BOUND_PROFILE_ID, c.boundProfileId)
             putString(KEY_BOUND_PROFILE_CODE, c.boundProfileCode)
             putString(KEY_USERNAME, c.username)
@@ -248,6 +252,7 @@ class SecureTokenStore internal constructor(
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ALLOW_TAILSCALE = "allow_tailscale_cleartext"
         private const val KEY_TOKEN_ENC = "token_enc"
+        private const val KEY_SESSION_ID = "session_id"
         private const val KEY_SESSION_KIND = "session_kind"
         private const val KEY_BOUND_PROFILE_ID = "bound_profile_id"
         private const val KEY_BOUND_PROFILE_CODE = "bound_profile_code"
@@ -255,7 +260,7 @@ class SecureTokenStore internal constructor(
         private const val KEY_IDENTITY = "identity"
         private const val KEY_GRANTS = "grants"
         private const val KEY_USERNAME = "username"
-        private val sessionKeys = listOf(KEY_TOKEN_ENC, KEY_SESSION_KIND, KEY_BOUND_PROFILE_ID,
+        private val sessionKeys = listOf(KEY_TOKEN_ENC, KEY_SESSION_KIND, KEY_SESSION_ID, KEY_BOUND_PROFILE_ID,
             KEY_BOUND_PROFILE_CODE, KEY_USERNAME, KEY_IDENTITY, KEY_GRANTS)
     }
 }
