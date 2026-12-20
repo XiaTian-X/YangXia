@@ -12,6 +12,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+/** 只认自动呼吸练习的原始首拍，旧计划缺失视图数据时继续走原旁白。 */
+internal fun TimelineEventDto.isLessonHead(): Boolean {
+    val practice = view.practice ?: return false
+    return state == "breathing" && practice.n == 1 && practice.phase == "inhale" &&
+        practice.secLeft > 0 && cueType == "up" && !narration.isNullOrBlank()
+}
+
+/** 只消费原时间轴的第一拍。错过、跳走或恢复后即使调回起点，也不能沿用课前页的状态。 */
+internal class LessonIntro(first: TimelineEventDto?, restored: Boolean) {
+    private var head = first?.takeIf { !restored && it.isLessonHead() }
+
+    fun consume(event: TimelineEventDto, provided: Boolean): Boolean {
+        val suppress = provided && event === head
+        clear()
+        return suppress
+    }
+
+    fun clear() { head = null }
+}
+
 /** 每场至多一份已核准的 T022 音轨。除准备文件外，所有状态都与课程时钟在主线程串行推进。 */
 internal class WorkoutNarration(
     private val repo: YangXiaRepository,
@@ -22,6 +42,7 @@ internal class WorkoutNarration(
     events: List<TimelineEventDto>,
 ) : AutoCloseable {
     private var recording: RecordedExplanation? = null
+    private val lesson = LessonIntro(events.firstOrNull(), restored != null)
     private var group = restored?.let { events.getOrNull(it.nextEventIdx - 1) }
         ?.takeIf { it.state == "explain" || it.state == "breathing" }?.phaseGroup
     private var fallback: String? = when {
@@ -95,13 +116,19 @@ internal class WorkoutNarration(
         track.close()
     }
 
-    fun dispatch(event: TimelineEventDto, elapsed: Double) {
+    fun dispatch(event: TimelineEventDto, elapsed: Double, suppressBreathingNarration: Boolean = false) {
+        val skipIntro = lesson.consume(event, suppressBreathingNarration)
         val next = event.phaseGroup.takeIf { event.state == "explain" || event.state == "breathing" }
         if (next != group) {
             leave()
             group = next
         }
         val text = event.narration?.takeIf { it.isNotBlank() } ?: return
+        // 只分开长旁白。短词、方向提示和计时仍由服务按同一原事件派发。
+        if (skipIntro) {
+            fallback = "systemText"
+            return
+        }
         val volume = gain(event)
         fallback = when {
             volume <= 0 -> "muted"
@@ -135,6 +162,7 @@ internal class WorkoutNarration(
     }
 
     fun leave() {
+        lesson.clear()
         recording?.leave()
         engine.stopNarration()
         group = null
