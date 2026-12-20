@@ -1,0 +1,76 @@
+.card.breathing-lesson { display: grid; gap: 8px; padding-block: 10px 16px; overflow-wrap: anywhere; }
+.breathing-lesson p { margin: 0; white-space: pre-wrap; font-size: max(16px, 1rem); }
+.breathing-lesson .chev { display: flex; color: var(--accent); }
+.breathing-lesson details p { padding-bottom: 10px; border-bottom: 1px solid var(--line-2); }
+
+/* 只在原时间轴的两种教学段增加阅读区。动图与环并排，环继续按剩余空间缩放。 */
+.live[data-lesson] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(98px, 1fr) minmax(0, 1.35fr) auto auto auto;
+  grid-template-areas: "head head" "figure center" "lesson lesson" "next next" "controls controls" "foot foot";
+}
+.live[data-lesson][data-figure="0"] { grid-template-areas: "head head" "center center" "lesson lesson" "next next" "controls controls" "foot foot"; }
+.live[data-lesson] .live-figure { height: auto; min-width: 0; min-height: 0; }
+.live[data-lesson] .live-center .info { display: none; }
+.live[data-lesson] .ring .small { margin-top: 0; white-space: nowrap; }
+.live[data-lesson] .live-next { min-width: 0; overflow-wrap: anywhere; }
+
+.live-lesson {
+  grid-area: lesson; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+  font-size: max(16px, 1rem); line-height: 1.55; overflow-wrap: anywhere;
+}
+.live-lesson p { white-space: pre-wrap; margin: 0; }
+.lesson-text, .lesson-reminders { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.lesson-text { flex: 1; padding: 0 14px 10px; border-radius: 16px; }
+.lesson-text section + section { margin-top: 10px; border-top: 1px solid var(--line); }
+.lesson-text h3 {
+  margin: 0; padding: 7px 0 3px;
+  background: var(--surface); color: var(--accent); font-size: 1em;
+}
+.lesson-errors h3 { position: sticky; top: 0; color: var(--danger); }
+.lesson-reminders {
+  flex: none; max-height: 44%; border-top: 1px solid var(--line); border-radius: 0 0 16px 16px;
+  background: var(--exhale-soft); color: var(--exhale-ink); padding: 6px 14px; font-weight: 600;
+}
+.lesson-reminders p + p { margin-top: 6px; }
+
+/* 短窗口给原文留出独立滚动空间，仍保留动作、计时、控制和完整声明。 */
+@media (max-height: 660px) {
+  .live[data-lesson] { gap: 4px; padding: max(6px, env(safe-area-inset-top)) 12px max(6px, env(safe-area-inset-bottom)); }
+  .live[data-lesson] .live-next { display: none; }
+  .live-lesson { line-height: 1.4; }
+  .lesson-text h3 { padding-block: 3px; font-size: max(16px, .9em); line-height: 1.25; }
+  .lesson-reminders { padding-block: 4px; }
+}
+
+@media (orientation: landscape) and (max-height: 599px) {
+  .live[data-lesson] {
+    grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr) 210px;
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "head head head" "center lesson side" "figure lesson side";
+    gap: 5px 12px;
+  }
+  .live[data-lesson][data-figure="0"] {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr) 210px;
+    grid-template-areas: "head head head" "center lesson side" "center lesson side";
+  }
+  .live[data-lesson] .live-side { gap: 4px; }
+  .live[data-lesson] .live-figure .cap { left: 4px; bottom: 4px; }
+  .live[data-lesson] .live-center .ring { width: min(var(--ring-max), 100cqw, 100cqh); }
+}
+
+@media (min-width: 1024px) and (min-height: 600px), (orientation: landscape) and (min-width: 900px) and (min-height: 600px) {
+  .live[data-lesson] {
+    grid-template-columns: minmax(0, 1fr) minmax(276px, 1fr) minmax(210px, 22vw);
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+    grid-template-areas: "head head head" "figure center list" "lesson lesson list" "foot controls end";
+    gap: 12px 18px;
+  }
+  .live[data-lesson][data-figure="0"] {
+    grid-template-areas: "head head head" "center center list" "lesson lesson list" "foot controls end";
+  }
+  .live[data-lesson] > .controls { grid-template-columns: 1fr 1.5fr 1fr; }
+  .live[data-lesson] .live-list { min-width: 0; }
+  .live-lesson { font-size: max(18px, 1.1rem); }
+}

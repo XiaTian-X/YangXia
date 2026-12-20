@@ -19,9 +19,11 @@
   width: 50px; height: 50px; border-radius: 50%;
 }
 .studio-control button:focus-visible { outline-color: #fff; }
-.studio-position { flex: 1; font-size: 13px; }
+.studio-position { flex: 1; min-width: 0; font-size: 13px; }
+.studio .studio-length button { padding: 4px 2px; line-height: 1.35; }
 .studio-bars, .studio-bars span { height: 30px; display: flex; align-items: center; gap: 1px; }
 .studio-bars span { flex: 1; opacity: .7; }
+.studio-bars.long span { min-width: 0; }
 .studio-bars i { flex: 1; background: #fafff4; border-radius: 3px; }
 .studio-bars .heard { opacity: 1; }
 .studio-bars .heard i { background: #ffcf77; }

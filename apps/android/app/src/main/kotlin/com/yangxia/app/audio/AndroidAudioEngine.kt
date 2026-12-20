@@ -218,7 +218,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
             else -> return
         }
         val pcm = clips[key] ?: return
-        playShortPcmAsync(cueExecutor, pcm, sampleRate, volumePct / 100f, interruptVoice = false)
+        playShortPcmAsync(cueExecutor, pcm, sampleRate, volumePct / 100f)
     }
 
     fun playBreathPluck(direction: String, isRestPhase: Boolean, volumePct: Int) {
@@ -230,14 +230,16 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
             else -> "breath_action_exhale"
         }
         val pcm = clips[key] ?: return
-        playShortPcmAsync(cueExecutor, pcm, sampleRate, (volumePct / 100f).coerceIn(0f, 1f), interruptVoice = false)
+        playShortPcmAsync(cueExecutor, pcm, sampleRate, (volumePct / 100f).coerceIn(0f, 1f))
     }
 
     /** 正在用系统语音念讲解或呼吸练习的原文：这时短口令（吸、呼、数字）改走离线音频，不打断原文。 */
     @Volatile var narrating: Boolean = false
         private set
     @Volatile private var narrationId: String? = null
-    @Volatile private var shortSpeechId: String? = null
+    private val shortSpeech = ShortSpeechGate()
+    private val pcmGate = ShortPcmGate()
+    private val main = Handler(Looper.getMainLooper())
     @Volatile internal var narrationCompleted = false
         private set
 
@@ -258,7 +260,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         if (volumePct <= 0 || !ttsChineseAvailable || text.isBlank()) return false
         val engine = tts ?: return false
         val id = "narration-" + UUID.randomUUID().toString()
-        shortSpeechId = null
+        shortSpeech.clear()
+        pcmGate.clear()
         narrationCompleted = false
         narrationId = id
         narrating = true
@@ -286,6 +289,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     /** 讲解、呼吸练习那一段结束了，原文还没念完：停掉，不拖进下一组的准备和报数。 */
     @Synchronized
     fun stopNarration() {
+        shortSpeech.clear()
+        pcmGate.clear()
         narrationCompleted = false
         if (!narrating) return
         narrationId = null
@@ -293,6 +298,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         runCatching { tts?.stop() }
     }
 
+    /** 人声音量为零时不补播。调用方按原拍是否必须有换气提示决定是否传入兜底。 */
     @Synchronized
     fun speak(
         text: String?,
@@ -300,51 +306,77 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         bpm: Int,
         volumePct: Int,
         forceOffline: Boolean,
+        onUnavailable: (() -> Unit)? = null,
     ) {
+        shortSpeech.clear()
+        pcmGate.clear()
         if (volumePct <= 0) return
+        val since = SystemClock.elapsedRealtime()
+        fun offline() {
+            if (tokens.isNullOrEmpty() || !enqueuePhrase(tokens, bpm, volumePct, since, onUnavailable)) onUnavailable?.invoke()
+        }
         val cleanText = text?.replace("，", "")?.trim().orEmpty()
-        val useOffline = forceOffline || !ttsChineseAvailable || narrating
-        if (!useOffline && cleanText.isNotEmpty()) {
-            val engine = tts
-            if (engine != null) {
-                val utteranceId = UUID.randomUUID().toString()
-                shortSpeechId = utteranceId
-                fun fallback(id: String?): Unit = synchronized(this) {
-                    if (id == utteranceId && shortSpeechId == id) {
-                        shortSpeechId = null
-                        if (!tokens.isNullOrEmpty()) speakOfflineTokens(tokens, bpm, volumePct)
-                    }
-                }
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) {}
-                    @Deprecated("Deprecated in Android API")
-                    override fun onError(id: String?) = fallback(id)
-                    override fun onError(id: String?, errorCode: Int) = fallback(id)
-                })
-                val rate = (1.0 / OfflineAudioMixer.tempoScaleForBpm(bpm)).toFloat().coerceIn(0.95f, 1.35f)
-                engine.setSpeechRate(rate)
-                focusHelper.requestDuckFor(max(450L, cleanText.length * 160L))
-                val bundle = android.os.Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (volumePct / 100f).coerceIn(0f, 1f))
-                }
-                val r = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, bundle, utteranceId)
-                if (r == TextToSpeech.SUCCESS) return
-                shortSpeechId = null
+        val engine = tts
+        if (forceOffline || !ttsChineseAvailable || narrating || cleanText.isEmpty() || engine == null) {
+            offline()
+            return
+        }
+        val utteranceId = UUID.randomUUID().toString()
+        shortSpeech.begin(utteranceId, since)
+        fun rejected(synchronous: Boolean) = synchronized(this) {
+            when (shortSpeech.takeFailure(utteranceId, SystemClock.elapsedRealtime(), synchronous)) {
+                ShortSpeechGate.Failure.FALLBACK -> offline()
+                ShortSpeechGate.Failure.UNAVAILABLE -> onUnavailable?.invoke()
+                ShortSpeechGate.Failure.IGNORE -> Unit
             }
         }
-        if (!tokens.isNullOrEmpty()) {
-            speakOfflineTokens(tokens, bpm, volumePct)
-        }
+        val accepted = runCatching {
+            val listener = object : UtteranceProgressListener() {
+                override fun onStart(id: String?) = shortSpeech.consumed(id)
+                override fun onDone(id: String?) = shortSpeech.consumed(id)
+                override fun onStop(id: String?, interrupted: Boolean) = shortSpeech.consumed(id)
+                @Deprecated("Deprecated in Android API")
+                override fun onError(id: String?) = reject(id)
+                override fun onError(id: String?, errorCode: Int) = reject(id)
+                private fun reject(id: String?) {
+                    if (id == utteranceId) main.post { rejected(synchronous = false) }
+                }
+            }
+            check(engine.setOnUtteranceProgressListener(listener) == TextToSpeech.SUCCESS)
+            val rate = (1.0 / OfflineAudioMixer.tempoScaleForBpm(bpm)).toFloat().coerceIn(0.95f, 1.35f)
+            engine.setSpeechRate(rate)
+            focusHelper.requestDuckFor(max(450L, cleanText.length * 160L))
+            val bundle = android.os.Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (volumePct / 100f).coerceIn(0f, 1f))
+            }
+            engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, bundle, utteranceId) == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
+        if (!accepted) rejected(synchronous = true)
     }
 
-    fun speakOfflineTokens(tokens: List<String>, bpm: Int, volumePct: Int) {
-        if (volumePct <= 0 || tokens.isEmpty()) return
-        val segments = tokens.mapNotNull { clips["tok:$it"] }
-        if (segments.isEmpty()) return
-        val pcm = OfflineAudioMixer.crossfadeConcat(segments, sampleRate, OfflineAudioMixer.DEFAULT_OVERLAP_MS)
-        val playSr = OfflineAudioMixer.playbackSampleRateForBpm(sampleRate, bpm)
-        playShortPcmAsync(voiceExecutor, pcm, playSr, (volumePct / 100f).coerceIn(0f, 1f), interruptVoice = true)
+    /** true 仅表示整句已入队。停止与入队串行，停止前的异步准备不能跨过 generation 校验。 */
+    @Synchronized
+    fun speakOfflineTokens(
+        tokens: List<String>, bpm: Int, volumePct: Int, onFailure: (() -> Unit)? = null,
+    ): Boolean {
+        shortSpeech.clear()
+        pcmGate.clear()
+        return enqueuePhrase(tokens, bpm, volumePct, SystemClock.elapsedRealtime(), onFailure)
+    }
+
+    private fun enqueuePhrase(
+        tokens: List<String>, bpm: Int, volumePct: Int, since: Long, onFailure: (() -> Unit)?,
+    ): Boolean {
+        if (voiceExecutor.isShutdown) return false
+        val phrase = OfflinePhrase.prepare(clips, tokens, sampleRate, bpm, volumePct) ?: return false
+        return try {
+            val request = pcmGate.issue(generation, since)
+            playShortPcmAsync(voiceExecutor, phrase.pcm, phrase.rate, phrase.gain, request, onFailure)
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            pcmGate.clear()
+            false
+        }
     }
 
     fun vibrateTick(strong: Boolean = false) {
@@ -359,7 +391,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     @Synchronized
     fun stopAllPlayback() {
         generation++
-        shortSpeechId = null
+        shortSpeech.clear()
+        pcmGate.clear()
         narrationId = null
         narrating = false
         narrationCompleted = false
@@ -381,7 +414,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         pcm: ShortArray,
         playSampleRate: Int,
         gain: Float,
-        interruptVoice: Boolean,
+        voice: ShortPcmGate.Request? = null,
+        onFailure: (() -> Unit)? = null,
     ) {
         if (pcm.isEmpty()) return
         val durationMs = ((pcm.size.toDouble() / playSampleRate.toDouble()) * 1000.0).toLong()
@@ -400,7 +434,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                            .setContentType(if (interruptVoice) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .setContentType(if (voice != null) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build(),
                     )
                     .setAudioFormat(
@@ -414,19 +448,23 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
                     .setBufferSizeInBytes(max(byteSize, minBuf))
                     .build()
                 try {
-                    track.setVolume(min(1f, max(0f, gain)))
-                    track.write(pcm, 0, pcm.size)
+                    val adjusted = track.setVolume(min(1f, max(0f, gain)))
+                    if (voice != null) check(adjusted == AudioTrack.SUCCESS)
+                    val written = track.write(pcm, 0, pcm.size)
+                    voice?.verifyWrite(written, pcm.size, track.state == AudioTrack.STATE_INITIALIZED)
                     synchronized(this) {
                         // 预备短词元期间可能已暂停、跳段或切到真人录音。
-                        if (issued != generation) {
+                        if (issued != generation || (voice != null && !pcmGate.isCurrent(voice, generation))) {
                             track.release()
                             return@execute
                         }
-                        if (interruptVoice) {
+                        if (voice != null) {
                             activeVoiceTrack?.let { releaseTrack(it) }
                             activeVoiceTrack = track
                         }
                         playingTracks.add(track)
+                        // play 一旦被调用就不能确定未发声。即便此后抛错也不重播。
+                        if (voice != null) pcmGate.clear()
                         track.play()
                         releaseScheduler.schedule({ releaseTrack(track) }, durationMs + 45L, TimeUnit.MILLISECONDS)
                     }
@@ -434,11 +472,21 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
                     synchronized(this) {
                         if (track in playingTracks) releaseTrack(track) else track.release()
                     }
+                    throw e
+                }
+            }.onFailure {
+                if (voice != null && onFailure != null) {
+                    main.post {
+                        synchronized(this@AndroidAudioEngine) {
+                            if (pcmGate.takeFailure(voice, generation, SystemClock.elapsedRealtime())) onFailure()
+                        }
+                    }
                 }
             }
         }
     }
 
+    @Synchronized
     override fun close() {
         stopAllPlayback()
         runCatching { tts?.shutdown() }

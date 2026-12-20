@@ -2,10 +2,11 @@
 // 手机竖屏一栏；手机横屏三栏（示意、次数、按钮）；电脑上多一栏"整节课"（点一段就跳过去）。布局由 styles.css 切换。
 import type { Course, Timeline } from "@yangxia/course-core";
 import type { Ref } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { fmtClock, restPreviewLabel, segTitle, type LiveFrame } from "../live/view.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { fmtClock, lessonReading, restPreviewLabel, segTitle, type LiveFrame } from "../live/view.ts";
 import { Expand, Next, Pause, Play, Prev } from "./icons.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
+import "./lesson.css";
 
 interface Props {
   course: Course;
@@ -58,6 +59,7 @@ const DISCLAIMER = "未经专业审核，不是医学建议，不能替代医生
 export function LiveView(p: Props) {
   const f = p.frame;
   const rest = f.mode === "rest";
+  const lesson = useMemo(() => lessonReading(p.course, f), [p.course, f.mode, f.itemIndex]);
   // "结束"要点两次（3 秒内）：趴在地上做动作时容易误碰
   const [arm, setArm] = useState(false);
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -113,7 +115,8 @@ export function LiveView(p: Props) {
   );
 
   return (
-    <section ref={root} class="live" role="dialog" aria-modal="true" aria-label={`跟练：${f.title}`} data-live data-mode={f.mode} data-figure={p.hasFigure ? "1" : "0"}>
+    <section ref={root} class="live" role="dialog" aria-modal="true" aria-label={`跟练：${f.title}`} data-live data-mode={f.mode}
+      data-figure={p.hasFigure ? "1" : "0"} data-lesson={lesson ? f.mode : undefined}>
       <header class="live-head">
         <div class="top">
           <div>
@@ -155,7 +158,7 @@ export function LiveView(p: Props) {
               {nextCard && <div class="next-inline"><span>{nextLabel}</span> {nextCard}</div>}
             </>
           ) : (
-            f.phase && (
+            !lesson && f.phase && (
               <div class={`phase ${f.breath ?? ""}`} data-phase>
                 <i />
                 <b>{f.phase}</b>
@@ -165,6 +168,25 @@ export function LiveView(p: Props) {
           )}
         </div>
       </div>
+
+      {/* 段内滚动位置不随倒计时刷新，换到另一篇原文才回到开头。 */}
+      {lesson && (
+        <div class="live-lesson" key={f.stageIndex}>
+          <div class="lesson-text" role="region" aria-label={lesson.title} tabIndex={0}>
+            {lesson.rows.map(row => (
+              <section key={row.label} class={row.warning ? "lesson-errors" : undefined} aria-label={row.label}>
+                <h3>{row.label}</h3>
+                <p>{row.text}</p>
+              </section>
+            ))}
+          </div>
+          {lesson.reminders.length > 0 && (
+            <div class="lesson-reminders" role="region" aria-label="本段提醒" tabIndex={0}>
+              {lesson.reminders.map((text, i) => <p key={i}>{text}</p>)}
+            </div>
+          )}
+        </div>
+      )}
 
       {nextCard ? (
         <div class="live-next card-next">
