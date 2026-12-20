@@ -81,7 +81,7 @@ export function wavPart(bytes: ArrayBuffer): number | undefined {
     } else if (type === "yxsg") {
       if (index != null || length !== 10) throw invalid;
       const tag = ascii(p, length);
-      if (tag === SCRIPT + "/00") throw Error("试听稿只能复听。请导入分段 WAV 恢复录音。");
+      if (tag === SCRIPT + "/00") throw Error("在这里，完整试听稿只能复听。请导入分段 WAV 恢复录音。管理员可到网页「系统管理 → 跟练声音」核对完整试听稿。");
       index = WINDOWS.findIndex((_, i) => tag === SCRIPT + "/" + partNumber(i));
       if (index === -1) throw Error("稿本或段号不匹配，请选择当前讲解的分段文件。");
     } else if (type === "data") {

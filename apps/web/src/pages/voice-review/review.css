@@ -1,0 +1,45 @@
+.voice-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.voice-review p { margin: 0; }
+.voice-review .btn { min-height: 44px; white-space: normal; }
+.voice-review .vr-clock { font-family: var(--num); font-variant-numeric: tabular-nums; }
+.voice-review .vr-player {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  color: var(--accent-ink);
+  background: var(--accent-strong);
+  border-radius: 16px;
+}
+.voice-review .vr-player .btn { color: var(--accent-strong); background: var(--surface); }
+.voice-review .vr-player .btn:focus-visible { outline-color: var(--surface); }
+.voice-review .vr-peaks { display: flex; align-items: center; height: 56px; gap: 1px; }
+.voice-review .vr-peaks span { flex: 1; border-radius: 3px; background: var(--accent-soft); }
+.voice-review .vr-peaks .played { background: #ffd292; }
+.voice-review .vr-parts {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  margin: 0; padding: 0; gap: 10px;
+}
+.voice-review .vr-parts li, .voice-review .vr-blind {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+  border-radius: 14px; border: 1px solid var(--line); background: var(--surface);
+}
+.voice-review .vr-parts li[aria-current="step"] { border-color: var(--accent); background: var(--accent-soft); }
+.voice-review .vr-parts li > :last-child { margin-top: auto; }
+.voice-review .vr-parts strong { color: var(--accent-strong); }
+.voice-review .vr-focus { font-size: 14px; color: var(--warn-ink); }
+.voice-review .vr-blind { background: var(--ground); }
+.voice-review label { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.voice-review label input[type="checkbox"] { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent-strong); }
+.voice-review label:has(input:disabled) { color: var(--ink-2); }
+@media (max-width: 420px) {
+  .voice-review .vr-player, .voice-review .vr-parts li { padding: 12px; }
+  .voice-review .vr-parts .btn { padding: 0 10px; }
+  .voice-review .vr-parts .row-between { gap: 6px; }
+}

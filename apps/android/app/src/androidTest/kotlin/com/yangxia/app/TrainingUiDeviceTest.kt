@@ -44,15 +44,26 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.day.*
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.player.CoachingDto
+import com.yangxia.app.player.CourseBlockDto
+import com.yangxia.app.player.CourseDto
+import com.yangxia.app.player.CourseItemDto
+import com.yangxia.app.player.CuesDto
+import com.yangxia.app.player.ExplainDto
+import com.yangxia.app.player.FigureFrame
+import com.yangxia.app.player.LiveFrame
 import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.QuickJsTimelineProvider
+import com.yangxia.app.player.ReminderDto
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.YangXiaDatabase
+import com.yangxia.app.ui.screens.ExplainPanel
 import com.yangxia.app.ui.screens.TodayScreen
+import com.yangxia.app.ui.screens.TrainingChrome
 import com.yangxia.app.ui.screens.WORKOUT_SAFETY_TEXT
 import com.yangxia.app.ui.screens.WorkoutScreen
 import com.yangxia.app.ui.theme.YangXiaTheme
@@ -208,7 +219,7 @@ class TrainingUiDeviceTest {
         val count = f.plan.course.coaching?.breathing?.count
         assertNotNull(count)
         rule.onNodeWithText("第 1 / $count 次").assertExists()
-        rule.onNodeWithText("本机没有中文语音：这段话只显示，\"吸、呼\"照样念").assertExists()
+        assertTextFits("请看呼吸要领，跟随节拍练习")
         val ring = rule.onNodeWithTag("breath-ring").fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
         assertTrue("环上写的是呼气：$ring", ring?.startsWith("呼气") == true)
         // 呼吸练习原文整段在（只显示时照样能读全）
@@ -223,12 +234,15 @@ class TrainingUiDeviceTest {
         setOrientation(landscape = true)
         val t = eventTime(f, "breathing") + 1.0
         var finishes = 0
-        safe { WorkoutScreen(state(f, t, narration = true), emptyMap(), emptyMap(), {}, {}, {}, { finishes++ }) }
+        var reading by mutableStateOf(true)
+        safe { WorkoutScreen(state(f, t, narration = true).copy(narrating = reading), emptyMap(), emptyMap(), {}, {}, {}, { finishes++ }) }
         rule.waitForIdle()
         assertLayout("呼吸练习横屏", listOf("workout-segments", "breath-ring", "breath-count", "breath-text", "workout-next-card") + controls)
         assertTrue("横屏：环在原文左边", bounds("breath-ring").right <= bounds("breath-text").left)
         assertTrue("横屏：暂停在原文右边", bounds("workout-pause").left >= bounds("breath-text").right)
         rule.onNodeWithText("正在念这段话").assertExists()
+        reading = false
+        assertTextFits("请看呼吸要领，跟随节拍练习")
         rule.onNodeWithTag("workout-end").performClick()
         assertEquals(0, finishes)
         assertTextFits("确认结束")
@@ -349,6 +363,136 @@ class TrainingUiDeviceTest {
         assertEquals(scrolled, scrollY(), 1f)
         rule.onNodeWithTag("explain-tab-2").performClick()
         assertEquals(0f, scrollY(), 1f)
+    }
+
+    // 只给展示层输入合成状态。不使用录音、系统语音、授权或课程服务。
+    private val reminder = "觉得头晕、手麻，就停下来正常呼吸。"
+    private val squat = CuesDto(
+        breath = "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
+        how = "双脚比肩略宽、脚尖外展，屁股向后下坐，膝盖顺着脚尖推出去，蹲到大腿与地面平行再站起",
+        points = "膝盖和脚尖同一个方向；整只脚踩实；胸口朝前、背挺直",
+        errors = "膝盖往里扣；脚跟离地；蹲得太浅",
+        force = "脚跟发力站起",
+    )
+    private var explainAt by mutableStateOf(37.0)
+    private var explainVoice by mutableStateOf("playing")
+
+    private fun recordedPanel(landscape: Boolean, withMotion: Boolean = false) {
+        setOrientation(landscape)
+        val figure = if (withMotion) FigureFrame(
+            clip = "squat", frame = 12.0, lottieProgress = 0.25f, note = "explain",
+            perSide = false, itemIndex = 0, isAnimatedPreview = true,
+        ) else null
+        val raw = if (figure != null) {
+            val clips = json.parseToJsonElement(testAssets.open("data/motions.json").bufferedReader().use { it.readText() })
+                .jsonObject.getValue("clips").jsonObject
+            mapOf(figure.clip to clips.getValue(figure.clip).jsonObject.getValue("lottie").toString())
+        } else emptyMap()
+        val item = CourseItemDto(name = "徒手深蹲", exercise = "squat", cues = squat, figure = figure?.clip)
+        val course = CourseDto(
+            blocks = listOf(CourseBlockDto(items = listOf(item))),
+            coaching = CoachingDto(explain = ExplainDto(reminders = listOf(ReminderDto(at = "end", text = reminder)))),
+        )
+        val unexpected: () -> Unit = { error("翻栏不能触发课程控制") }
+        safe {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                val size = if (landscape) Modifier.size(640.dp, 320.dp) else Modifier.size(320.dp, 540.dp)
+                Box(size.testTag("recorded-window")) {
+                    val remaining = 50.0 - explainAt
+                    val frame = LiveFrame(
+                        mode = "explain", title = item.name, sub = "1 / 5 · 讲解", big = remaining.toInt().toString(),
+                        small = "", over = "讲解", ring = remaining / 50, breath = null, phase = "", phaseSec = "",
+                        next = "", nextItem = null, itemIndex = 0, stageIndex = 1, left = remaining,
+                    )
+                    val chrome = TrainingChrome(
+                        listOf(0.5f), "01:20", explainVoice == "paused", true, false,
+                        unexpected, unexpected, unexpected, unexpected,
+                    )
+                    ExplainPanel(frame, course, 0, explainAt, 50, figure, raw, chrome, voiceState = explainVoice)
+                }
+            }
+        }
+        if (withMotion) rule.waitUntil(8_000) { stateDesc("workout-motion-lottie")?.startsWith("动图已载入 squat ") == true }
+        val tags = listOf("explain-tabs", "explain-content", "explain-error-title", "explain-timer", "explain-reminder") + controls +
+            (if (landscape) listOf("workout-left", "workout-end") else listOf("training-header", "workout-segments")) +
+            if (landscape || withMotion) listOf("workout-motion") else emptyList()
+        val name = if (landscape) "离线讲解大字横屏" else if (withMotion) "离线讲解大字竖屏动图" else "离线讲解大字竖屏"
+        assertLayout(name, tags, "recorded-window")
+        assertTextFits(reminder)
+        assertTextFits("正在播放离线讲解")
+        assertEquals("讲解 错误", stateDesc("explain-content"))
+        assertTextFits("常见错误，请避免")
+        assertTextFits(squat.errors)
+        rule.onNode(hasContentDescription("常见错误，请避免\n${squat.errors}"), useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun recordedErrorsKeepWarningWhileScrollingBesideMotion() {
+        recordedPanel(landscape = false, withMotion = true)
+        assertTrue(bounds("workout-motion").right <= bounds("explain-content").left)
+        rule.onNodeWithText("动作示范 · 循环演示").assertIsDisplayed()
+        // 结束提醒已经开始，手动翻回错误栏并滚到最下方。
+        explainAt = 43.0
+        explainVoice = "waiting"
+        assertTextFits("本段看文字，时间照留")
+        assertEquals("当前结束提醒", stateDesc("explain-reminder"))
+        rule.onNodeWithTag("explain-tab-3").performClick()
+        val title = bounds("explain-error-title")
+        rule.onNodeWithTag("explain-back", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val scroll = rule.onNodeWithTag("explain-content", useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("窄屏确实滚动过错误正文", scroll.value() > 0f)
+        assertEquals(title, bounds("explain-error-title"))
+        assertTextFits("常见错误，请避免")
+        assertTextFits(reminder)
+        rule.onNodeWithTag("workout-motion-lottie").assertIsDisplayed()
+    }
+
+    @Test
+    fun recordedExplanationKeepsReminderDuringPeekAndTail() {
+        recordedPanel(landscape = false)
+        rule.onNodeWithTag("explain-tab-1").performClick()
+        assertEquals("讲解 做法", stateDesc("explain-content"))
+        assertEquals("结束提醒", stateDesc("explain-reminder"))
+        explainAt = 43.0
+        assertEquals("讲解 做法", stateDesc("explain-content"))
+        assertEquals("当前结束提醒", stateDesc("explain-reminder"))
+        assertTextFits("正在播放结束提醒")
+        rule.onNodeWithTag("explain-back", useUnmergedTree = true).performScrollTo().performClick()
+        assertTextFits(reminder)
+        assertEquals("讲解 发力", stateDesc("explain-content"))
+        explainAt = 49.0
+        assertTextFits("讲解末尾留白")
+        rule.onNodeWithText("讲解已播完").assertDoesNotExist()
+        explainVoice = "finished"
+        assertTextFits("讲解已播完")
+        assertTextFits("还剩 1 秒")
+        assertTextFits(reminder)
+    }
+
+    @Test
+    fun recordedExplanationKeepsConditionsAndUsesActualVoiceState() {
+        recordedPanel(landscape = true)
+        explainAt = 0.0
+        rule.onNodeWithText("本次 · 标准版", substring = true).assertIsDisplayed()
+        explainAt = 6.0
+        explainVoice = "waiting"
+        assertTextFits("先看文字，等下一句完整讲解")
+        rule.onNodeWithText("其他级别说明", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("不憋气。").performScrollTo().assertIsDisplayed()
+        assertTextFits(reminder)
+        explainAt = 37.0
+        explainVoice = "paused"
+        assertTextFits("讲解已暂停")
+        explainVoice = "revoked"
+        assertTextFits("录音已撤回，本段看文字")
+        assertEquals("讲解 错误", stateDesc("explain-content"))
+        explainVoice = "text"
+        assertTextFits("本段看文字，时间照留")
+        assertEquals("讲解 错误", stateDesc("explain-content"))
+        explainVoice = "systemText"
+        assertTextFits("本段看文字，时间照留")
+        assertEquals("讲解 要点", stateDesc("explain-content"))
     }
 
     // ---------- 今天页：一天拆成几部分 ----------
