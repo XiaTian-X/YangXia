@@ -6,7 +6,7 @@ import { expect, test, type Download, type Page } from "@playwright/test";
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 import { readFileSync } from "node:fs";
 import { VoiceBank } from "../src/audio/voice-bank.ts";
-import { APP, liveButton, loadCourse, openMore, openSettings, pressed, startLive } from "./ui.ts";
+import { APP, finishRecord, liveButton, loadCourse, openMore, openSettings, pressed, startLive } from "./ui.ts";
 
 const COURSE: Course = {
   schema: "yangxia.course/1", id: "c_smoketest1", name: "冒烟测试", age: "a18",
@@ -77,7 +77,8 @@ test("养夏跟练编排器：导入、跟练、导出", async ({ page }) => {
   // 从"这节课"列表直接跳到第二个动作（第一个动作整组跳过），练到结束 → 练完页
   await page.locator('[data-live] [data-stage="ex-1-set-1"]').click();
   await expect(page.locator("[data-done]")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("heading", { name: "练完了" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /播放结束/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "练完了" })).toHaveCount(0);
   // 每个动作的补充：找级的感受（照成品原话）、当场退回
   await page.locator('[data-item="1"] .options button', { hasText: "做到上限还很轻松" }).click();
   await page.locator('[data-item="0"] input[type="checkbox"]').check();
@@ -95,7 +96,8 @@ test("养夏跟练编排器：导入、跟练、导出", async ({ page }) => {
   expect(session.items[0].feel).toBeUndefined();
   expect(validateSession(session)).toEqual([]);
 
-  await expect(page.locator("[data-done]")).toHaveCount(0);
+  await expect(page.locator("[data-done]")).toBeVisible();
+  await finishRecord(page);
   const tl = expected();
   await openMore(page, "export");
 

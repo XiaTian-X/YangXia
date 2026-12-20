@@ -34,6 +34,8 @@ import com.yangxia.app.ui.screens.HttpTrustDialog
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.day.canPlay
+import com.yangxia.app.day.checkEnvelope
+import com.yangxia.app.day.sameGroup
 import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.data.voiceScope
@@ -85,6 +87,8 @@ class MainActivity : ComponentActivity() {
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
                 val voiceSetting by vm.voiceSetting.collectAsState()
+                val playbackEditor by vm.playbackEditor.collectAsState()
+                val sampleError by vm.sampleError.collectAsState()
                 val workoutState by vm.workoutState.collectAsState()
                 val manualSets = rememberSaveable(workoutState.startEventId) { mutableIntStateOf(workoutState.manualSets) }
                 LaunchedEffect(workoutState.startEventId, workoutState.manualSets) {
@@ -221,6 +225,7 @@ class MainActivity : ComponentActivity() {
                                 vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar, writes = vm.dayWrites,
                                 activity = vm.repo::activityAction, webAddress = creds?.serverUrl.orEmpty(),
                                 reload = { vm.refreshAll() },
+                                lessonVolume = devicePrefs.voiceVol, forceOfflineVoice = devicePrefs.forceOfflineVoice,
                             ),
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
@@ -261,11 +266,36 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+                                // 进入总结后仍可能跨日。定期按开练时区核对，首次跨日后不因回拨恢复继续按钮。
+                                val previousDate by androidx.compose.runtime.produceState(
+                                    workoutState.previousTrainingDate(), workoutState.startEventId, workoutState.startedAtIso,
+                                ) {
+                                    value = workoutState.previousTrainingDate()
+                                    while (value == null) {
+                                        kotlinx.coroutines.delay(1000)
+                                        value = workoutState.previousTrainingDate()
+                                    }
+                                }
+                                val (envelope, next) = remember(current, courses, workoutState.courseRecordId, workoutState.courseSnapshotHash) {
+                                    val row = courses.firstOrNull {
+                                        it.profileId == current?.profileId && it.courseRecordId == workoutState.courseRecordId &&
+                                            it.snapshotHash == workoutState.courseSnapshotHash && it.status == "active"
+                                    }
+                                    if (row == null || current == null) null to null
+                                    else {
+                                        val here = runCatching { checkEnvelope(row, courses, current.spec) }.getOrNull()
+                                        val later = if (here == null || row.part >= row.parts) null else courses.singleOrNull {
+                                            it.status == "active" && it.sameGroup(row) && it.part == row.part + 1
+                                        }?.let { runCatching { checkEnvelope(it, courses, current.spec) }.getOrNull() }
+                                        here to later
+                                    }
+                                }
                                 SummaryScreen(
                                     draft = draft,
                                     error = error,
                                     profileCode = if (storageLocked) "本次练习" else workoutState.profileCode,
-                                    trainingDate = workoutState.previousTrainingDate(),
+                                    trainingDate = previousDate,
+                                    followItems = envelope?.followItems().orEmpty(),
                                     course = c,
                                     initialSetsDone = summarySets,
                                     manualSets = manualSets.takeIf { current != null },
@@ -282,10 +312,11 @@ class MainActivity : ComponentActivity() {
                                     revertible = revertibleItems,
                                     onSubmit = { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, draft = draft) },
                                     onDiscard = { vm.discardSummary(draft) },
-                                    nextPartMinutes = if (current == null) null else androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartMinutes(workoutState.courseRecordId) },
+                                    nextPartMinutes = next?.minutes,
                                     endedEarly = workoutState.plan?.timeline?.let { workoutState.early || workoutState.elapsedSec < it.totalDuration - 0.5 } ?: false,
-                                    nextPartAsks = current != null && androidx.compose.runtime.remember(workoutState.courseRecordId) { vm.nextPartAsks(workoutState.courseRecordId) },
-                                    onSubmitAndContinue = if (current == null) null else { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
+                                    nextPartAsks = next != null,
+                                    onSubmitAndContinue = if (next == null || workoutState.gripStopped || workoutState.endedAtIso == null) null
+                                        else { syms, feel, note, perItem -> vm.submitSummary(syms, feel, note, perItem, continueNextPart = true, draft = draft) },
                                 )
                             } else {
                                 LaunchedEffect(workoutState.startEventId) {
@@ -304,7 +335,8 @@ class MainActivity : ComponentActivity() {
                             trust = httpTrust,
                             onReviewHttp = vm::reviewHttp,
                             profileCode = activeProfile?.code,
-                            profilePlaybackJson = activeProfile?.playbackJson,
+                            playbackEditor = playbackEditor?.takeIf { it.profileId == activeProfile?.profileId },
+                            sampleError = sampleError,
                             pendingSessionCount = pendingSessions.size + (day.view?.takeIf { it.profileId == activeProfile?.profileId }?.queued ?: 0),
                             allowTailscale = tailscale,
                             devicePrefs = devicePrefs,
@@ -314,7 +346,7 @@ class MainActivity : ComponentActivity() {
                             onBack = { vm.backToToday() },
                             onToggleTailscale = toggleTailscale,
                             onUpdateDevicePrefs = { vm.updateDevicePrefs(it) },
-                            onSyncProfilePlayback = { lead, after, timing -> vm.updateProfilePlayback(lead, after, timing) },
+                            onStopSample = vm::stopVoiceSample,
                             onTestOfflineVoice = { vm.testOfflineVoiceSample() },
                             onOpenReminders = { openReminders = true },
                             onLogout = { vm.logout() },
@@ -408,6 +440,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         connectivity.registerDefaultNetworkCallback(network)
+    }
+
+    override fun onPause() {
+        vm.stopVoiceSample()
+        super.onPause()
     }
 
     override fun onStop() {

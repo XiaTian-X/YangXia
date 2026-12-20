@@ -153,6 +153,17 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .drop { border: 2px dashed var(--line); border-radius: 22px; padding: 28px 18px; text-align: center; color: var(--ink-2); display: flex; flex-direction: column; gap: 12px; align-items: center; background: var(--surface); }
 .drop.over { border-color: var(--accent); color: var(--ink); }
 .export-menu { display: flex; flex-direction: column; gap: 10px; }
+details[data-follow] summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+details[data-follow] p { margin-top: 8px; }
+html.pending-record, html.pending-record body { overscroll-behavior-y: contain; }
+.discard-record { width: min(90vw, 410px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 20px; padding: 20px; }
+.discard-record::backdrop { background: rgb(0 0 0 / 38%); }
+.discard-record p { margin: 14px 0; }
+.discard-record .row { justify-content: flex-end; }
+@media (max-width: 599px) {
+  .page[data-done] { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
+  .dock.done-dock { position: sticky; margin: 0 -20px; }
+}
 .dock.done-dock { flex-direction: column; gap: 6px; padding-bottom: 10px; }
 /* 平板、电脑上练完页的保存按钮贴在窗口底部，填完不用往下找 */
 @media (min-width: 600px) {

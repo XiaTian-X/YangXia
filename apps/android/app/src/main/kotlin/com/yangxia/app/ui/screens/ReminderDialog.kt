@@ -78,7 +78,8 @@ internal fun ReminderDialog(askedNotifications: Boolean, onAsk: () -> Unit, onCl
             ) {
                 Text("可以先跳过，以后在连接页或设置里调整。")
                 Text(if (notifications) "应用通知已开启" else "应用通知未开启", fontWeight = FontWeight.Bold)
-                Text("可在通知栏控制播放或结束计时。跟练通知可能显示档案代号和课程名，请留意锁屏通知设置。")
+                Text("展开跟练通知可暂停或继续，部分小米手机需长按通知。也可点通知回养夏操作。散步计时可在通知栏结束。")
+                Text("跟练通知可能显示档案代号和课程名，请留意锁屏通知设置。")
                 if (Build.VERSION.SDK_INT >= 33 && !notifications && !askedNotifications) {
                     Button(onClick = {
                         onAsk()

@@ -331,6 +331,23 @@ class SummaryFlowDeviceTest {
         }
     }
 
+    @Test fun finalBeatDoesNotAllowContinuingWhenASetWasSkippedOrNextPartIsMissing() {
+        val done = androidx.compose.runtime.mutableStateOf(0)
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split, listOf(done.value), false,
+                    onSubmit = { _, _, _, _ -> }, onDiscard = {},
+                    onSubmitAndContinue = if (done.value == 0) { _, _, _, _ -> error("不能续练") } else null)
+            }
+        }
+        rule.onNodeWithText("有未计入的组或轮", substring = true).assertExists()
+        rule.onNodeWithTag("summary-continue").assertDoesNotExist()
+        rule.runOnIdle { done.value = 1 }
+        rule.onNodeWithText("暂时无法核对下一部分", substring = true).assertExists()
+        rule.onNodeWithTag("summary-continue").assertDoesNotExist()
+        rule.onNodeWithTag("summary-save").assertExists()
+    }
+
     @Test fun previousDaySummaryNeverOffersToContinueYesterday() {
         val early = androidx.compose.runtime.mutableStateOf(true)
         rule.setContent {

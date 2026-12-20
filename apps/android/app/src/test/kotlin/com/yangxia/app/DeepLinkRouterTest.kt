@@ -45,6 +45,19 @@ class DeepLinkRouterTest {
         assertTrue(DeepLinkRouter.parse("https://yangxia.local/today") is DeepLinkParseResult.Rejected)
     }
 
+    @Test fun unavailableLinkPointsToTheVisibleRefreshButton() {
+        val unknown = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val invalid = DeepLinkRouter.resolve(DeepLinkTarget.Course(cidInvalid), baseCtx()) as DeepLinkResolution.CourseUnavailableOrInvalidated
+        val missing = DeepLinkRouter.resolve(DeepLinkTarget.Course(unknown), baseCtx()) as DeepLinkResolution.CourseUnavailableOrInvalidated
+        val denied = DeepLinkRouter.resolve(DeepLinkTarget.Profile(unknown), baseCtx()) as DeepLinkResolution.AccessDenied
+        for (message in listOf(invalid.reason, missing.reason, denied.message)) {
+            assertTrue(message, message.contains("「今天」页首点「刷新」") && !message.contains("下拉"))
+        }
+        assertTrue(invalid.reason.contains("已作废") && invalid.reason.contains("无法继续"))
+        assertTrue(missing.reason.contains("再打开链接"))
+        assertTrue(denied.message.contains("核对账号"))
+    }
+
     @Test
     fun resolvesAllSixSafetyBoundaryCasesProperly() {
         // 边界 ①：尚未配置服务器地址 -> 暂存路由

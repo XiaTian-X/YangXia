@@ -1,5 +1,7 @@
 package com.yangxia.app.network
 
+import com.yangxia.app.data.PlaybackPreferences
+import com.yangxia.app.data.PlaybackSnapshot
 import com.yangxia.app.security.MobileIdentity
 
 import com.yangxia.app.BuildConfig
@@ -201,6 +203,7 @@ data class MobileProfileListItem(
     val age: String,
     val stage: String = "",
     val product: String,
+    val version: Int? = null,
     val hasWorkoutCourses: Boolean = true,
     val hasConflict: Boolean = false,
     val playback: JsonObject? = null,
@@ -288,7 +291,7 @@ class YangXiaApiClient internal constructor(
     private val UUID_RE = Regex("^[0-9a-fA-F-]{36}$")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    // 登录与配对每次只发送一次。即使收到 408 或要求立即重试的 503，也交给本人决定。
+    // 登录、配对与偏好保存每次只发送一次。即使收到 408 或要求立即重试的 503，也交给本人决定。
     private class SingleUseBody(private val body: RequestBody) : RequestBody() {
         override fun contentType() = body.contentType()
         override fun contentLength() = body.contentLength()
@@ -316,11 +319,10 @@ class YangXiaApiClient internal constructor(
         val reqBuilder = requestBuilder(serverUrl, pathSegments, query, grant, token, approval)
         when (method.uppercase()) {
             "GET" -> reqBuilder.get()
-            "POST" -> {
+            "POST", "PATCH" -> {
                 val body = (bodyJson ?: "{}").toRequestBody(jsonMedia)
-                reqBuilder.post(if (singleUse) SingleUseBody(body) else body)
+                reqBuilder.method(method.uppercase(), if (singleUse) SingleUseBody(body) else body)
             }
-            "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(jsonMedia))
             "DELETE" -> reqBuilder.delete(bodyJson?.toRequestBody(jsonMedia))
         }
         val request = reqBuilder.build()
@@ -605,25 +607,23 @@ class YangXiaApiClient internal constructor(
         return json.decodeFromString(SessionSyncResponse.serializer(), raw)
     }
 
-    suspend fun patchPlayback(
-        serverUrl: String,
-        token: String,
-        profileId: String,
-        breathLead: JsonElement?,
-        breathAfter: String?,
-        countTiming: String?,
-    ) {
+    internal suspend fun patchPlayback(
+        serverUrl: String, token: String, base: PlaybackSnapshot, changes: PlaybackPreferences,
+    ): PlaybackSnapshot {
+        changes.requireWritable()
+        val desired = base.values.applying(changes)
+        require(desired.changesFrom(base.values) == changes)
         val body = buildJsonObject {
-            put("profileId", profileId)
-            put(
-                "playback",
-                buildJsonObject {
-                    if (breathLead != null) put("breathLead", breathLead)
-                    if (breathAfter != null) put("breathAfter", breathAfter)
-                    if (countTiming != null) put("countTiming", countTiming)
-                },
-            )
-        }.toString()
-        executeJson(serverUrl, listOf("api", "mobile", "playback"), method = "PATCH", token = token, bodyJson = body)
+            put("profileId", base.id)
+            put("expectedVersion", base.version)
+            put("playback", changes.wire)
+        }
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "playback"), method = "PATCH",
+            token = token, bodyJson = body.toString(), grant = base.grantId, singleUse = true)
+        val receipt = json.parseToJsonElement(raw).jsonObject
+        // 服务端返回合并后的完整值。残缺或与本次请求不符的回执必须重新读取。
+        check(receipt["ok"] == JsonPrimitive(true) && receipt["version"] == JsonPrimitive(base.version + 1) &&
+            receipt["playback"] == desired.wire) { "暂时无法核对保存结果" }
+        return base.copy(version = base.version + 1, values = desired)
     }
 }

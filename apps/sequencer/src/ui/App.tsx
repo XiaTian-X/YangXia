@@ -22,6 +22,7 @@ import { applyEvent, drawHud, HUD_HEIGHT, HUD_WIDTH, initialHud, stepHud } from 
 import { embeddedCourse } from "../live/embedded.ts";
 import { KeepAwake } from "../live/keepAwake.ts";
 import { liveFrame } from "../live/view.ts";
+import { useRecordDelivery } from "./useRecordDelivery.ts";
 import { DoneView, emptyDoneForm, type DoneForm, type Session } from "./DoneView.tsx";
 import { Editor } from "./Editor.tsx";
 import { Dots, Gear, Leaf } from "./icons.tsx";
@@ -69,7 +70,43 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
+  const [loadBlocked, setLoadBlocked] = useState(false);
   const [doneForm, setDoneForm] = useState<DoneForm>(emptyDoneForm);
+  const delivery = useRecordDelivery(session ? doneForm : null, view === "today");
+  // 文件可能在选课后才读完。旧的读取回调也须看见刚结束的练习。
+  const pendingRecord = useRef(false);
+  const finishPractice = (record: Session) => {
+    pendingRecord.current = true;
+    setDoneForm(emptyDoneForm());
+    setSession(record);
+    setView("today");
+  };
+  const closeRecord = () => {
+    if (delivery.sending) return;
+    pendingRecord.current = false;
+    setSession(null);
+    setDoneForm(emptyDoneForm());
+    setLoadBlocked(false);
+    setNotice("");
+    window.scrollTo({ top: 0 });
+  };
+  // 跨日只收起过期的练后指引。原有长者核对继续生效，其他年龄的播放和计组不变。
+  const part = session?.course.coaching?.part;
+  const watchSummaryDay = session?.course.age === "a65" || !!(part && part.n < part.of);
+  const [expiredStart, setExpiredStart] = useState<Date | null>(null);
+  useEffect(() => {
+    if (!session || !watchSummaryDay) return;
+    const verify = () => { if (changedDay(session.startedAt)) setExpiredStart(session.startedAt); };
+    verify();
+    const timer = setInterval(verify, 1000);
+    document.addEventListener("visibilitychange", verify);
+    window.addEventListener("pageshow", verify);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", verify);
+      window.removeEventListener("pageshow", verify);
+    };
+  }, [session, watchSummaryDay]);
   const [pauseWhy, setPauseWhy] = useState("");   // 自动暂停的原因（切到后台），显示在跟练页上
   const [clips, setClips] = useState<Record<string, MotionClip>>({});
   const [figuresReady, setFiguresReady] = useState(0);
@@ -109,6 +146,20 @@ export function App() {
     [course, eff, bank, voiceVersion],
   );
   const input = () => ({ timeline: timeline!, settings: eff, bank, music: music?.buffer ?? null });
+  // 按生成结果提示缺口。只看换气拍，不能把普通打点当成方向提示。
+  const breathWarning = useMemo(() => {
+    if (!course || !timeline) return "";
+    const floor = breathFloor(course) === "pluck";
+    const missing = timeline.events.some(e => {
+      const practice = e.state === "breathing" && !!e.view.practice && e.isCountJumpBeat;
+      if (!practice && !floor && !(e.isTimedMode && course.coaching?.timedFloor === "pluck")) return false;
+      if (e.breathPluck && eff.breathVolume > 0) return false;
+      if (!(practice || e.view.lead || e.breathPluck)) return false;
+      return !eff.voiceBake || !eff.voiceVolume || !e.voice || !e.voiceVolScale;
+    });
+    if (!missing) return "";
+    return "当前跟练和导出媒体可能缺少换气提示。请先到「设置 → 语音」开启语音报数并调高语音音量，核对「呼吸提示」的提示音音量。";
+  }, [course, timeline, eff]);
   const spoken = useMemo(() => timeline?.events.map((e) => e.voice) ?? [], [timeline]);   // 录报数声列这节课要说的话
   const figureState = useRef({ course, clips, on: true });
   figureState.current = { course, clips, on: eff.motionFigure !== false };
@@ -220,7 +271,12 @@ export function App() {
 
   /** 载入课程；载入成功返回 true。 */
   const load = (raw: unknown, from: string): boolean => {
-    if (player.current?.running || manualStart.current) {
+    if (pendingRecord.current) {
+      setLoadBlocked(true);
+      go("today");
+      return false;
+    }
+    if (liveRun.current || player.current?.running || manualStart.current) {
       setNotice("跟练中不能换课程：先结束跟练（练习记录按这次练的课程记）。");
       return false;
     }
@@ -244,7 +300,6 @@ export function App() {
     setSettings(mergeSettings(c, { ...loadPrefs(), ...normalizeSettings(c.coaching?.prefs) }));
     figureAnchor.current = { kind: "start" };
     setActiveStage(null);
-    setSession(null);
     setPackaged(null);
     setNotice(`已载入：${c.name}`);
     const h = hud.current;
@@ -316,11 +371,9 @@ export function App() {
     manualStart.current = null;
     void keepAwake.current.stop();
     const end = new Date();
-    setDoneForm(emptyDoneForm());
-    setSession({ course, edited, startedAt: start, endedAt: end < start ? start : end, completed: false, setsDone: {}, manualOnly: true,
+    finishPractice({ course, edited, startedAt: start, endedAt: end < start ? start : end, completed: false, setsDone: {}, manualOnly: true,
       stopReason: changedDay(start, end) ? DAY_CHANGED : reason ?? "在手动练习时结束，后续播放尚未开始。请如实记录不适。"
     });
-    setView("today");
   };
   const beginPlayback = async () => {
     if (course && outdated(course)) { setNotice(OLD_SENIOR); return; }
@@ -329,7 +382,7 @@ export function App() {
       if (document.hidden || changedDay(manualStart.current)) return leaveCheck();
     }
     // 跟练中不能再开一次（会把这次结束掉、记录作废）
-    if (!timeline || !course || busy || player.current?.running) return;
+    if (pendingRecord.current || !timeline || !course || busy || player.current?.running) return;
     if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
     // 在点按钮的这一刻解锁系统语音、屏幕常亮（有的浏览器只在用户操作里放行）
     unlockTts();
@@ -339,7 +392,6 @@ export function App() {
     curIdx.current = -1;
     startedAt.current = manualStart.current ?? new Date();
     manualStart.current = null;
-    setSession(null);
     liveRun.current = { course, timeline: tl };
     liveStage.current = tl.stages[0]?.id ?? null;
     figureTime.current = 0;
@@ -365,17 +417,15 @@ export function App() {
         setPauseWhy("");
         void keepAwake.current.stop();
         exitFullscreen();
-        setDoneForm(emptyDoneForm());
         const start = startedAt.current;
         const end = new Date();
         const crossed = course.age === "a65" && changedDay(start, end);
-        setSession({ ...snapshot, startedAt: start, endedAt: end < start ? start : end, completed: completed && !crossed,
+        finishPractice({ ...snapshot, startedAt: start, endedAt: end < start ? start : end, completed: completed && !crossed,
           setsDone: setsDoneFromPlayed(tl.events, earned),
           manualOnly: startFailed && !!course.coaching?.manualStand,
           stopReason: crossed ? DAY_CHANGED : startFailed ? "播放未能启动。已做过的不用重复，请按实际情况记录。" : undefined });
-        setView("today");
-        hud.current.repText = completed ? "完成" : "已停止";
-        hud.current.phaseText = completed ? "整套课程完成了" : "已停止，可以继续调整或重新开始";
+        hud.current.repText = completed && !crossed ? "播放结束" : "已停止";
+        hud.current.phaseText = crossed ? DAY_CHANGED : completed ? "请核对本次练习" : "已停止，请按实际情况记录";
       },
     }, ttsVoice);
     player.current = p;
@@ -444,11 +494,12 @@ export function App() {
   // 跟练中：页面不跟着手指下拉刷新（安卓上一划就会重载，这次跟练和记录都没了）；关页面、刷新先问一句
   useEffect(() => {
     document.documentElement.classList.toggle("living", playing || !!check);
-    if (!playing && !check && !session?.stopReason) return;
+    document.documentElement.classList.toggle("pending-record", !!session);
+    if (!playing && !check && !session) return;
     const ask = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
-  }, [playing, check, session?.stopReason]);
+  }, [playing, check, session]);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
@@ -467,7 +518,7 @@ export function App() {
     await stop();
     setBusy(kind);
     setProgress(0);
-    let done = `已导出 ${kind.toUpperCase()}`;
+    let done = `已发起 ${kind.toUpperCase()} 下载，请在浏览器下载记录中核对。`;
     // 导出用自己的动图播放器：中途换课程、改动作不影响正在导出的视频
     const exportFigures = kind === "webm" && eff.motionFigure !== false ? new FigurePlayer() : null;
     try {
@@ -589,8 +640,14 @@ export function App() {
       </div>
       {course.blocks.flatMap(b => b.items).filter(it => it.alternate).map(it =>
         <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。语音报总数，不念左右。</p>)}
-      {course.coaching?.manualAlternate && <p class="note">音频、视频和字幕只含自动播放部分。平板肩点请按手动卡另做。</p>}
-      {!!course.offlineFollow?.length && <p class="issue warning">导出的媒体不含另做项目。请保留课程，先看今天页的顺序和本次用量。</p>}
+      {(course.coaching?.part || course.coaching?.manualAlternate || course.offlineFollow?.length || (course.source.plan && !course.offlineFollow)) ?
+        <div class="issue warning" data-media-scope>
+          <div>音频、视频和字幕只含本部分自动跟练。“全部完成”只指自动播放结束。</div>
+          {course.coaching?.manualAlternate && <div>平板肩点请到「今天」看手动卡和顺序。</div>}
+          {!!course.offlineFollow?.length && <div>请保留原课，到「今天 → 照成品另做」核对顺序和本次用量。</div>}
+          {course.source.plan && !course.offlineFollow && <div>旧课可能缺少另做项目，请重新导出课程。</div>}
+        </div> : null}
+      {breathWarning && <p class="issue warning" data-breath-warning>{breathWarning}</p>}
       <div class="export-menu">
         <button class="btn" disabled={!!busy} onClick={() => void runExport("webm")} data-export="webm">导出视频 WebM（带画面和声音）</button>
         <button class="btn" disabled={!!busy} onClick={() => void runExport("wav")} data-export="wav">导出音频 WAV</button>
@@ -613,8 +670,8 @@ export function App() {
       case "export": return course?.age === "a65" ? <p class="card">{SENIOR_MEDIA}</p> : exportPanel;
       case "editor": return course && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <p class="note" style={{ margin: 0 }}>课程一般由 agent 从养夏计划模板导出（npm run course -- check 检查过）。在这里改过之后，就不再保证和成品原文一致。</p>
-          {edited && <p class="issue warning">已手动修改：和成品原文可能不一致，交给 agent 前请重新检查。</p>}
+          {edited ? <p class="issue warning">已手动修改，可能与原课不一致。记录不作加量依据，交回前请重新检查。</p>
+            : <p class="note" style={{ margin: 0 }}>手动编辑可能改变原课内容。</p>}
           {issues.map((i, k) => <p key={k} class={`issue ${i.level}`}>{i.path || "课程"}：{i.message}</p>)}
           <Editor course={course} playingItem={-1} onChange={(c) => {
             const r = validateCourse(c);
@@ -674,15 +731,18 @@ export function App() {
 
       <main inert={playing}>
         {view === "today" && (session
-          ? <DoneView session={session} company={company} onCompany={setCompany} form={doneForm} onForm={setDoneForm} onNotice={setNotice} onDone={() => setSession(null)} />
+          ? <DoneView session={session} dayChanged={expiredStart === session.startedAt || (watchSummaryDay && changedDay(session.startedAt))}
+              company={company} onCompany={setCompany} form={doneForm} onForm={setDoneForm}
+              delivery={delivery} loadBlocked={loadBlocked} onDone={closeRecord} />
           : <Today course={course} timeline={timeline} clips={clips} figures={figures.current} figuresReady={figuresReady}
-              issues={issues} notice={notice} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
+              issues={issues} notice={notice} breathWarning={breathWarning} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
               packagedOn={packaged ? packaged.exported ?? "" : null}
               onStart={() => void start()} onExport={() => openMore("export")} onReadFile={(f) => void readFile(f)}
               onSample={() => load(sample, "样例")} onLibrary={() => openMore("library")} />)}
         {view === "settings" && (
           <div class="page">
             <h1 class="h1" style={{ fontSize: 30 }}>设置</h1>
+            {breathWarning && <p class="issue warning" role="status" data-breath-warning>{breathWarning}</p>}
             <Settings settings={eff} ttsVoice={ttsVoice} onTtsVoice={setTtsVoice}
               floor={!!course && breathFloor(course) === "pluck"} fromProfile={!!course?.coaching?.prefs}
               onChange={(next) => {

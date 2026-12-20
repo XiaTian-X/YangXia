@@ -404,34 +404,40 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
   const custom = oi >= 0 && rest[oi + 1] ? rest[oi + 1] : null;
   // 拆成几部分的（培训期的课估算超过上限）：每部分各一个文件，要当天练完、只算一次训练
   const courses = r.courses ?? [r.course];
-  for (const [index, c] of courses.entries()) {
-    const part = c.coaching?.part;
-    const stem = `第${seg.n}段-第${c.source.week}周-${day}日${c.source.half ? "-半量" : ""}${part ? `-第${part.n}部分` : ""}`;
-    const withPart = (f: string) => (part ? f.replace(/(\.json)?$/i, `-第${part.n}部分$1`) : f);
-    const out = custom ? withPart(custom) : join(dir, "课程", `${stem}.json`);
-    mkdirSync(dirname(out), { recursive: true });
-    const offlineId = randomBytes(16).toString("hex");
-    c.source = { ...c.source, offlineId };
-    if (c.age === "a65") c.offlineFamilyRequired = familyRequiredFor(bundle, t);
-    c.offlineFollow = offlineFollow(r, index);
-    const receipt = receiptFor(c);
-    const receiptDir = join(dir, RECEIPT_DIR);
-    mkdirSync(receiptDir, { recursive: true });
-    writeFileSync(join(receiptDir, offlineId + ".json"), JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
-    writeFileSync(out, JSON.stringify(c, null, 2) + "\n");
-    console.log(`已导出：${out}`);
-    const pkg = custom
-      ? (/\.json$/i.test(out) ? out.replace(/\.json$/i, ".html") : `${out}.html`)
-      : join(dir, "课程", `${safeCode(String(profile.code ?? basename(dir)))}-${stem}.html`);
-    if (resolve(pkg) === resolve(sequencerPath())) console.log(`没出课程包：${pkg} 就是打包好的编排器，换一个 --out 路径`);
-    else await writePackage(t, c, pkg, rest.includes("--no-package"), resolveTimeZone(undefined, profile));
+  let packageWritten = false;
+  try {
+    for (const [index, c] of courses.entries()) {
+      const part = c.coaching?.part;
+      const stem = `第${seg.n}段-第${c.source.week}周-${day}日${c.source.half ? "-半量" : ""}${part ? `-第${part.n}部分` : ""}`;
+      const withPart = (f: string) => (part ? f.replace(/(\.json)?$/i, `-第${part.n}部分$1`) : f);
+      const out = custom ? withPart(custom) : join(dir, "课程", `${stem}.json`);
+      mkdirSync(dirname(out), { recursive: true });
+      const offlineId = randomBytes(16).toString("hex");
+      c.source = { ...c.source, offlineId };
+      if (c.age === "a65") c.offlineFamilyRequired = familyRequiredFor(bundle, t);
+      c.offlineFollow = offlineFollow(r, index);
+      const receipt = receiptFor(c);
+      const receiptDir = join(dir, RECEIPT_DIR);
+      mkdirSync(receiptDir, { recursive: true });
+      writeFileSync(join(receiptDir, offlineId + ".json"), JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
+      writeFileSync(out, JSON.stringify(c, null, 2) + "\n");
+      console.log(`已导出：${out}`);
+      const pkg = custom
+        ? (/\.json$/i.test(out) ? out.replace(/\.json$/i, ".html") : `${out}.html`)
+        : join(dir, "课程", `${safeCode(String(profile.code ?? basename(dir)))}-${stem}.html`);
+      if (resolve(pkg) === resolve(sequencerPath())) console.log(`没出课程包：${pkg} 就是打包好的编排器，换一个 --out 路径`);
+      else if (await writePackage(t, c, pkg, rest.includes("--no-package"), resolveTimeZone(undefined, profile))) packageWritten = true;
+    }
+  } finally {
+    // 后续部分写入失败时，已导出的文件仍需交代分课顺序和传输方式。
+    if (courses.length > 1) console.log(`这一天拆成 ${courses.length} 部分：按顺序练，要当天练完，算一次训练`);
+    if (packageWritten) console.log("每个课程包只含对应的课程内容。请通过文件传输助手、AirDrop 或数据线发给自己，不要发到群里。手机上先保存，再用浏览器打开。");
+    console.log(DECLARATION.replace(/^> /, "声明："));
   }
-  if (courses.length > 1) console.log(`这一天拆成 ${courses.length} 部分：按顺序练，要当天练完，算一次训练`);
-  console.log(DECLARATION.replace(/^> /, "声明："));
   return print(r.issues);
 }
 
-async function writePackage(t: Templates, course: Course, path: string, skip: boolean, timeZone?: string): Promise<void> {
+async function writePackage(t: Templates, course: Course, path: string, skip: boolean, timeZone?: string): Promise<boolean> {
   const ours = () => {
     try {
       return !!packageInfo(readFileSync(path, "utf8")).info;
@@ -447,11 +453,12 @@ async function writePackage(t: Templates, course: Course, path: string, skip: bo
       } else console.log(`${path} 不是养夏课程包，没有动它`);
     }
     console.log(`没出课程包：${why}`);
+    return false;
   };
   if (skip) return dropOld("加了 --no-package");
   if (existsSync(path) && !ours()) {
     console.log(`没出课程包：${path} 已经有一个不是养夏课程包的文件，没有动它`);
-    return;
+    return false;
   }
   const reason = await packageProblem(t, course);
   if (reason) return dropOld(`${reason}。先 npm run build 打包编排器，再重新导出`);
@@ -460,7 +467,7 @@ async function writePackage(t: Templates, course: Course, path: string, skip: bo
   if (!r.html) return dropOld(`${r.error}`);
   writeFileSync(path, r.html);
   console.log(`已导出课程包：${path}`);
-  console.log("课程包里只有这节课的内容；发给自己的手机（文件传输助手、AirDrop、数据线），不要发到群里。手机上先保存，再用浏览器打开。");
+  return true;
 }
 
 async function packageProblem(t: Templates, course: Course): Promise<string | null> {

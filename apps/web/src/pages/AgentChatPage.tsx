@@ -2,6 +2,11 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ApiError, apiRequest, formatApiError, streamSsePost } from "../lib/api.ts";
 import { ConsentHint } from "../components/ConsentHint.tsx";
 import type { AuthMe, ConsentStatus, ProfileSummary, TabId } from "../types.ts";
+import { AgentReceipt, ResultLink } from "./AgentReceipt.tsx";
+import {
+  completePreview, confirmationReceipt, directReceipt, mergePreview, operation, samePreview, uncertain,
+  type Decision, type PendingCard, type Receipt,
+} from "./agent-receipts.ts";
 
 interface AgentInfo {
   configured: boolean;
@@ -16,13 +21,7 @@ interface AgentInfo {
 
 const readInfo = () => apiRequest<AgentInfo>("/api/agent/info", { signal: AbortSignal.timeout(8000) });
 
-interface PendingCard {
-  id: string;
-  toolName: string;
-  summary: string;
-  preview?: Record<string, unknown> | null;
-  warnings?: { path: string; message: string }[];
-}
+type PageReceipt = Receipt & { thread: string; key: string; cardId?: string };
 
 const SKILL_LABELS: Record<string, string> = {
   general: "综合助手",
@@ -50,7 +49,8 @@ export function AgentChatPage(props: Props) {
         {unbound ? "回到当前档案对话" : "查看未关联对话和建档讲解"}
       </button>}
     </div>
-    <Conversation key={profile?.id ?? "unbound"} {...props} profile={profile} />
+    <Conversation key={JSON.stringify([props.me.user.id, props.me.session.id, profile?.id, profile?.grantId, profile?.canManage])}
+      {...props} profile={profile} />
   </>;
 }
 
@@ -69,7 +69,13 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
   const [streaming, setStreaming] = useState(false);
   const [circuitNotice, setCircuitNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busyConfirm, setBusyConfirm] = useState<string | null>(null);
+  const [busyConfirm, setBusyConfirm] = useState<{id: string; decision: Decision} | null>(null);
+  const deciding = useRef(false);
+  // 只在当前身份和档案的页面内保留。切回同一对话也不允许陈旧的待办解锁原卡。
+  const [receipts, setReceipts] = useState<PageReceipt[]>([]);
+  const previews = useRef(new Map<string, PendingCard>());
+  const [readError, setReadError] = useState("");
+  const turn = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -77,8 +83,16 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
   const busy = loading || mutating || streaming || !!busyConfirm || checking;
   const alive = useRef(true);
   const detail = useRef(0);
+  const threadGeneration = useRef(0);
+  const renderedGeneration = threadGeneration.current;
   const recipientRead = useRef(0);
   const scope = profile?.id ?? null;
+  const canWrite = !!profile?.canManage && !me.isTeen && !profile.withdrawRequestedAt && !profile.adultPending;
+  const results = receipts.filter(r => r.thread === activeThreadId);
+  const cards = pendingCards.filter(c => !results.some(r => r.cardId === c.id && r.status !== "refused"));
+  const historyTools = [...new Set<string>(messages.filter(m => m.role === "tool" && m.content?.ok === true &&
+    !m.content.pendingConfirmation && operation(m.content.toolName) && !results.some(r => r.tool === m.content.toolName))
+    .map(m => m.content.toolName))];
   const onNavigate = (tab: TabId) => {
     if (!inputText.trim() || window.confirm("离开助手会清空未发送的草稿。确定离开？")) navigate(tab);
   };
@@ -126,28 +140,66 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
     return rows;
   };
 
+  const forgetThread = (tid: string) => {
+    ++threadGeneration.current;
+    abortRef.current?.abort();
+    ++detail.current;
+    setActiveThreadId(null);
+    setThreads(prev => prev.filter(t => t.id !== tid));
+    setReceipts(prev => prev.filter(r => r.thread !== tid));
+    for (const key of previews.current.keys()) if (key.startsWith(tid + "/")) previews.current.delete(key);
+    setInputText(""); setMessages([]); setPendingCards([]); setReadError(""); setStreamingText(""); setCircuitNotice(null);
+  };
+
+  const lostAccess = (tid: string) => {
+    if (!alive.current) return;
+    forgetThread(tid);
+    setError("对话已删除或当前无权查看，请重新核对账号和档案。");
+    onRefreshProfiles();
+  };
+
   const loadThreadDetail = async (tid: string) => {
     const ticket = ++detail.current;
     const det = await apiRequest<{
       thread: {id: string; profileId: string | null; skill: string};
       messages: any[];
       pendingConfirmations: PendingCard[];
-    }>(`/api/agent/threads/${tid}`);
+    }>(`/api/agent/threads/${tid}`, { signal: AbortSignal.timeout(15000) });
     if (!alive.current || ticket !== detail.current) return;
-    if (det.thread.id !== tid || det.thread.profileId !== scope) throw new Error("对话关联已变化，请重新进入");
+    if (det.thread.id !== tid || det.thread.profileId !== scope) throw new ApiError(403, "SCOPE_CHANGED", "对话关联已变化，请重新进入");
+    const next = (det.pendingConfirmations ?? []).map(card => mergePreview(card, previews.current.get(tid + "/" + card.id)));
     setMessages(det.messages ?? []);
-    setPendingCards(det.pendingConfirmations ?? []);
+    setPendingCards(next);
+    setReadError("");
     setSkill(det.thread.skill);
+    return next;
+  };
+
+  // 单独重读，不发送消息、不重试确认，也不凭卡片出现或消失推断结果。
+  const reread = async (tid: string, message = "对话暂未更新。") => {
+    const generation = threadGeneration.current;
+    setLoading(true);
+    try { await loadThreadDetail(tid); }
+    catch (err) {
+      if (!alive.current || generation !== threadGeneration.current) return;
+      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) lostAccess(tid);
+      else setReadError(message);
+    } finally { setLoading(false); }
   };
 
   const select = async (tid: string | null) => {
+    ++threadGeneration.current;
     ++detail.current;
-    setActiveThreadId(tid);
-    setInputText(""); setMessages([]); setPendingCards([]); setError(null); setCircuitNotice(null);
+    // 切回原对话先核对归属，不能先展示上次留在页面里的回执。
+    setActiveThreadId(null);
+    setInputText(""); setMessages([]); setPendingCards([]); setError(null); setCircuitNotice(null); setReadError("");
     if (!tid) return;
     setLoading(true);
-    try { await loadThreadDetail(tid); }
-    catch (err) { setActiveThreadId(null); setError(formatApiError(err)); }
+    try { if (await loadThreadDetail(tid)) setActiveThreadId(tid); }
+    catch (err) {
+      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) lostAccess(tid);
+      else { setActiveThreadId(null); setError(formatApiError(err)); }
+    }
     finally { setLoading(false); }
   };
 
@@ -184,7 +236,8 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
       if (res.thread.profileId !== scope) throw new Error("对话关联已变化，请重新进入");
       await loadThreads();
       if (!alive.current) return null;
-      setMessages([]); setPendingCards([]); setInputText("");
+      setMessages([]); setPendingCards([]); setInputText(""); setReadError("");
+      ++threadGeneration.current;
       setActiveThreadId(res.thread.id);
       return res.thread.id;
     } catch (err) {
@@ -198,10 +251,18 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
     setMutating(true);
     try {
       await apiRequest(`/api/agent/threads/${activeThreadId}`, { method: "DELETE" });
-      await select(null);
+      if (!alive.current) return;
+      forgetThread(activeThreadId);
       await loadThreads();
-    } catch (err) { setError(formatApiError(err)); }
+    } catch (err) {
+      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) lostAccess(activeThreadId);
+      else setError(formatApiError(err));
+    }
     finally { setMutating(false); }
+  };
+
+  const record = (receipt: PageReceipt) => {
+    setReceipts(prev => [receipt, ...prev.filter(r => r.thread !== receipt.thread || r.key !== receipt.key)]);
   };
 
   const canSend = info?.configured && !!info.providerName && (!profile || (!!info.providerRegion && healthReady));
@@ -220,7 +281,11 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
       if (!tid || !alive.current) return;
     }
 
-    const pendingId = `local-${Date.now()}`;
+    const currentTurn = ++turn.current;
+    const thread = tid;
+    const generation = threadGeneration.current;
+    const active = () => alive.current && threadGeneration.current === generation;
+    const pendingId = `local-${currentTurn}`;
     setInputText("");
     setMessages((prev) => [...prev, { id: pendingId, role: "user", content: { text } }]);
     setStreaming(true);
@@ -228,37 +293,46 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
 
     const ac = new AbortController();
     abortRef.current = ac;
+    let finished = false;
 
     try {
       await streamSsePost(
         `/api/agent/threads/${tid}/messages`,
         { text, skill, expectedRecipient: info.recipientVersion },
         (ev) => {
+          if (!active()) return;
           if (ev.event === "text_delta" && typeof ev.data?.text === "string") {
             setStreamingText((prev) => prev + ev.data.text);
-          } else if (ev.event === "confirmation_required") {
-            setPendingCards((prev) => [
-              {
-                id: ev.data.confirmationId,
-                toolName: ev.data.toolName,
-                summary: ev.data.summary,
-                preview: ev.data.preview,
-                warnings: ev.data.warnings,
-              },
-              ...prev.filter((c) => c.id !== ev.data.confirmationId),
-            ]);
+          } else if (ev.event === "confirmation_required" && canWrite) {
+            const card: PendingCard = {
+              id: ev.data.confirmationId, toolName: ev.data.toolName, summary: ev.data.summary,
+              preview: ev.data.preview, warnings: ev.data.warnings === undefined ? [] : ev.data.warnings,
+            };
+            previews.current.set(tid + "/" + card.id, card);
+            setPendingCards(prev => [card, ...prev.filter(c => c.id !== card.id)]);
+          } else if (ev.event === "tool_result" && canWrite && typeof ev.data?.toolCallId === "string") {
+            const r = directReceipt(ev.data.toolName, ev.data.result);
+            if (r) record({ ...r, thread, key: `turn-${currentTurn}-${ev.data.toolCallId}` });
+          } else if (ev.event === "done") {
+            finished = true;
           } else if (ev.event === "circuit_breaker") {
             setCircuitNotice(ev.data?.message ?? "工具多次校验失败已自动熔断，请改用网页可视表单");
           } else if (ev.event === "error") {
-            setError(ev.data?.message ?? "模型响应异常");
+            finished = true;
+            setError(ev.data?.code === "TURN_TIMEOUT" ? "模型响应超时，请先核对本轮操作，勿重复提交。" :
+              ev.data?.code === "AGENT_RUNTIME_ERROR" ? "模型响应异常，请先核对已有结果，勿重复提交。" :
+              ev.data?.message ?? "模型响应异常");
           }
         },
         ac.signal,
       );
-      if (!alive.current) return;
-      await loadThreadDetail(tid);
+      if (!active()) return;
+      if (!finished) setError("回复中断，请先核对本轮操作，勿重复提交。");
+      await reread(tid);
+      if (!active()) return;
       onRefreshProfiles();
     } catch (err: any) {
+      if (!active()) return;
       // 仅处理明确发生在建立流之前的拒绝。中途断网时无法保证消息未发出。
       if (alive.current && err instanceof ApiError &&
           ["AGENT_RECIPIENT_CHANGED", "CONSENT_REQUIRED", "AGENT_NOT_CONFIGURED", "PROVIDER_REGION_REQUIRED"].includes(err.code)) {
@@ -268,8 +342,14 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
         if (err.code !== "AGENT_RECIPIENT_CHANGED") setError(formatApiError(err));
         onRefreshProfiles();
         await checkRecipient();
-      } else if (err?.name !== "AbortError") {
+      } else if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+        lostAccess(tid);
+      } else if (err instanceof ApiError) {
         setError(formatApiError(err));
+      } else {
+        setError("本轮回复已中断，请先核对已有结果，勿重复提交。");
+        await reread(tid);
+        if (active()) onRefreshProfiles();
       }
     } finally {
       abortRef.current = null;
@@ -278,22 +358,65 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
     }
   };
 
-  const handleConfirm = async (confirmationId: string, decision: "confirm" | "cancel") => {
-    if (!activeThreadId) return;
-    setBusyConfirm(confirmationId);
+  const handleConfirm = async (card: PendingCard, decision: Decision) => {
+    const tid = activeThreadId;
+    if (!tid || busy || deciding.current || !canWrite || !cards.includes(card)) return;
+    if (decision === "confirm" && !completePreview(card)) return;
+    const generation = threadGeneration.current;
+    const active = () => alive.current && generation === threadGeneration.current;
+    const tool = card.toolName;
+    const key = { thread: tid, cardId: card.id, key: "card-" + card.id, summary: card.summary };
+    deciding.current = true;
+    setBusyConfirm({ id: card.id, decision });
     setError(null);
+    let sent = false;
+    let outcome: Receipt;
     try {
-      await apiRequest(`/api/agent/threads/${activeThreadId}/confirm`, {
-        method: "POST",
-        body: { confirmationId, decision },
+      // 其他标签页可能已处理，时钟与服务器也可能不同。重读只核对，不代确认。
+      const live = (await loadThreadDetail(tid))?.find(c => c.id === card.id);
+      if (!active()) return;
+      if (!live) {
+        record({ ...key, ...uncertain(tool, decision, "这张卡已不在待办中，可能已处理或过期。") });
+        return;
+      }
+      if (!samePreview(card, live) || (decision === "confirm" && (!completePreview(live) ||
+          JSON.stringify(live.warnings) !== JSON.stringify(card.warnings)))) {
+        setError((decision === "confirm" ? "尚未保存。" : "尚未发出取消请求。") + "预览或提醒有变化，请先核对更新后的卡片。");
+        return;
+      }
+      sent = true;
+      const response = await apiRequest<unknown>(`/api/agent/threads/${tid}/confirm`, {
+        method: "POST", body: { confirmationId: card.id, decision }, signal: AbortSignal.timeout(20000),
       });
-      await loadThreadDetail(activeThreadId);
-      onRefreshProfiles();
+      outcome = confirmationReceipt(card, decision, response);
     } catch (err) {
-      setError(formatApiError(err));
+      if (!active()) return;
+      if (err instanceof ApiError && ([401, 403].includes(err.status) || (!sent && err.status === 404) || err.code === "THREAD_NOT_FOUND")) {
+        lostAccess(tid);
+        return;
+      }
+      if (!sent) {
+        setReadError((decision === "confirm" ? "尚未保存。" : "尚未发出取消请求。") + "暂时无法核对原卡，请重新读取对话。");
+        return;
+      }
+      if (err instanceof ApiError && ["VERSION_CONFLICT", "CONFIRMATION_EXPIRED", "TOOL_REMOVED",
+          "INVALID_CONFIRMATION_PAYLOAD", "CONFIRMATION_PROFILE_MISMATCH"].includes(err.code)) {
+        outcome = { tool, status: "stale", title: "原确认卡已失效，请核对后重新预览。", reason: formatApiError(err) };
+      } else if (err instanceof ApiError && decision === "confirm" &&
+          ((err.status === 422 && !["TOOL_ERROR", "HTTP_ERROR"].includes(err.code)) || err.code === "CONSENT_REQUIRED")) {
+        outcome = { tool, status: "refused", title: "尚未保存，请先处理以下问题。", reason: formatApiError(err) };
+      } else {
+        outcome = uncertain(tool, decision);
+      }
     } finally {
+      deciding.current = false;
       setBusyConfirm(null);
     }
+    if (!active()) return;
+    record({ ...key, ...outcome });
+    const confirmed = outcome.status === "saved" || outcome.status === "cancelled";
+    await reread(tid, confirmed ? "对话暂未更新。无需再次提交。" : "暂时无法重新读取对话。");
+    if (active()) onRefreshProfiles();
   };
 
   return (
@@ -381,11 +504,12 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
             </div>
             {activeThreadId && (
               <button class="btn small danger" onClick={() => void deleteCurrentThread()} disabled={busy}>
-                一键清空删除对话
+                删除当前对话
               </button>
             )}
           </div>
 
+          {activeThreadId && <span class="muted">删除对话不会撤销已经保存的记录。</span>}
           <div class="chat-messages">
             {messages
               .filter((m) => m.role !== "tool")
@@ -397,12 +521,26 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
             {streamingText && <div class="bubble assistant">{streamingText}</div>}
           </div>
 
-          {/* 高危写入两阶段确认卡（展示防盲签结构化 preview） */}
-          {pendingCards.map((card) => (
+          {canWrite && profile && activeThreadId && results.map(r =>
+            <AgentReceipt key={r.thread + "/" + r.key} receipt={r} profile={profile}
+              onDenied={() => { if (threadGeneration.current === renderedGeneration) lostAccess(r.thread); }}
+              navigate={onNavigate} busy={busy} reread={() => void reread(r.thread)} />)}
+          {readError && activeThreadId && <div class="banner warn" role="alert">
+            {readError}
+            <button class="btn small primary" disabled={busy} onClick={() => void reread(activeThreadId, readError)}>重新读取对话</button>
+          </div>}
+          {canWrite && historyTools.length > 0 && <details>
+            <summary>核对之前的操作</summary>
+            {historyTools.map(tool => <ResultLink key={tool} tool={tool} navigate={onNavigate} />)}
+          </details>}
+
+          {/* 保留完整预览与后果。只有本人核对、点击后才可提交。 */}
+          {canWrite && cards.map((card) => (
             <div class="confirm-card" key={card.id} data-testid="agent-confirm-card">
               <div class="row-between">
-                <strong>高危写入待你确认（{card.toolName}）</strong>
-                <span class="tag warn">未落库 · 需显式确认</span>
+                <strong>{operation(card.toolName)?.[0] ?? "本次操作"}待你确认</strong>
+                <span class="tag warn" role="status">{busyConfirm?.id === card.id ?
+                  (busyConfirm.decision === "confirm" ? "正在核对保存结果" : "正在核对取消结果") : "请核对预览"}</span>
               </div>
               <div>{card.summary}</div>
               {card.preview && <pre class="code-box">{JSON.stringify(card.preview, null, 2)}</pre>}
@@ -411,18 +549,22 @@ function Conversation({ me, profile, onNavigate: navigate, onRefreshProfiles }: 
                   提醒：{card.warnings.map((w) => w.message).join("；")}
                 </div>
               )}
+              {!busy && !completePreview(card) && <div class="banner warn">
+                无法核对原预览、提醒或有效期。请重新读取对话，仍不完整时先取消旧卡，再重新发起。
+                {!readError && activeThreadId && <button class="btn small" onClick={() => void reread(activeThreadId)}>重新读取对话</button>}
+              </div>}
               <div class="row">
                 <button
                   class="btn primary small"
-                  disabled={busy}
-                  onClick={() => void handleConfirm(card.id, "confirm")}
+                  disabled={busy || !completePreview(card)}
+                  onClick={() => void handleConfirm(card, "confirm")}
                 >
-                  {busyConfirm === card.id ? "提交中..." : "确认并保存"}
+                  确认并保存
                 </button>
                 <button
                   class="btn danger small"
                   disabled={busy}
-                  onClick={() => void handleConfirm(card.id, "cancel")}
+                  onClick={() => void handleConfirm(card, "cancel")}
                 >
                   取消
                 </button>

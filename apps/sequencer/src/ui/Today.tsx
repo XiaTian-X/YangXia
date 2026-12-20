@@ -1,4 +1,5 @@
 // 今天的课：这节课的概要、"这节课怎么走"、每个动作（点开看原文）、开始按钮；没课程时是导入页。
+import { FollowItems } from "./FollowItems.tsx";
 import { itemSpec, usableClip, type Course, type CourseItem, type Issue, type MotionClip, type Timeline } from "@yangxia/course-core";
 import { useEffect, useRef } from "preact/hooks";
 import { exportedLabel } from "../live/embedded.ts";
@@ -7,6 +8,7 @@ import { Chevron, Clock, Download, File, Info, Play } from "./icons.tsx";
 import { hasBalance, SENIOR_MEDIA } from "./SeniorCheck.tsx";
 import { ManualInstructions } from "./ManualAlternate.tsx";
 import { StandInstructions } from "./ManualStand.tsx";
+import { BreathingLesson } from "./BreathingLesson.tsx";
 
 interface Props {
   course: Course | null;
@@ -17,6 +19,7 @@ interface Props {
   figuresReady: number;
   issues: Issue[];
   notice: string;
+  breathWarning: string;
   figureIssue: string;
   edited: boolean;
   dragOver: boolean;
@@ -141,9 +144,10 @@ export function Today(p: Props) {
           {course.offlineFollow?.length ? <section class="card" data-follow>
             <h2 class="h2">照成品另做</h2>
             <p>这些项目不在自动播放和计组里。请先看顺序和本次用量，练到对应位置时自行暂停。</p>
-            {p.edited && <p class="issue warning">以下是原课安排。改动后位置或用量可能不再适用，请先对照原课。</p>}
-            {course.offlineFollow.map((f, i) => <p key={i}><strong>{f.name}</strong> · {f.reason}</p>)}
+            <FollowItems course={course} edited={p.edited} />
           </section> : null}
+          <BreathingLesson course={course} />
+          {p.breathWarning && <p class="issue warning" data-breath-warning>{p.breathWarning}</p>}
           {course.coaching?.manualStand && <div class="card"><StandInstructions course={course} /></div>}
           {hasBalance(course) && <p class="note">力量之后的平衡练习只做一次。播放结束后先核对最新情况和陪护，再看本次做法。</p>}
           {course.coaching?.manualAlternate && <div class="card"><ManualInstructions course={course} /></div>}

@@ -46,14 +46,16 @@ const DECL = "> 本计划由养夏计划模板生成，未经专业审核，不�
 const back = (days: number) => { const x = new Date(Date.now() - days * 86_400_000); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
 
 /** 能导出第 1 周课程的档案（今天开始）；twoWeeks：第 1 周 8 天前开始、复盘过，现在是第 2 周。 */
-function dir(name: string, code = name, twoWeeks = false) {
-  const prod = t!.manifest.products.find((p) => p.name === PRODUCT)!;
+function dir(name: string, code = name, twoWeeks = false, training = false) {
+  const product = training ? "18-39岁-健身房版" : PRODUCT;
+  const prod = t!.manifest.products.find((p) => p.name === product)!;
   const items = t!.manifest.intake.screening.find((s) => s.age === prod.age)!.items;
   const p = {
-    schema: PROFILE_FORMAT, code, stage: "18–39 岁", age: prod.age, venue: prod.venue, product: PRODUCT, startDate: today, birth: "1996-05", body: "不记",
+    schema: PROFILE_FORMAT, code, stage: "18–39 岁", age: prod.age, venue: prod.venue, product, startDate: today, birth: "1996-05", body: "不记",
+    ...(training ? { trainingSince: today } : {}),
     screening: { answers: items.map((item) => ({ item, answer: "否" })), doctorCleared: false, date: today },
     segments: twoWeeks ? [{ n: 1, type: "标准", week: 1, start: back(8), product: PRODUCT }, { n: 1, type: "标准", week: 2, start: back(1), product: PRODUCT }]
-      : [{ n: 1, type: "标准", week: 1, start: today, product: PRODUCT }],
+      : [{ n: 1, type: "标准", week: 1, start: today, product, ...(training ? { training: true } : {}) }],
     conditions: { 高血压: false }, progress: {}, progressLog: [],
   };
   if (twoWeeks) (p as Record<string, unknown>).startDate = back(8);
@@ -63,7 +65,7 @@ function dir(name: string, code = name, twoWeeks = false) {
   confirmAll(d, t!, p);
   const entry = twoWeeks ? back(8) : today;
   writeFileSync(join(d, "评估", `${entry}-入门.json`), JSON.stringify({ schema: ASSESS_FORMAT, date: entry, kind: "入门",
-    tests: [{ id: "pushup-test", level: 2, value: 12 }, { id: "wallsit-test", value: 30 }], conclusion: {} }));
+    tests: training ? [] : [{ id: "pushup-test", level: 2, value: 12 }, { id: "wallsit-test", value: 30 }], conclusion: {} }));
   if (twoWeeks) {
     mkdirSync(join(d, "复盘"), { recursive: true });
     writeFileSync(join(d, "复盘", `${back(8)}-第1周.json`), JSON.stringify({ schema: REVIEW_FORMAT, start: back(8), week: 1, trainings: 0, checkinDays: 6,
@@ -76,6 +78,41 @@ const run = (env: Record<string, string>, ...args: string[]) =>
   spawnSync("node", [join(REPO, "packages/course-core/src/cli.ts"), ...args], { encoding: "utf8", env: { ...process.env, ...env } });
 
 describe.skipIf(!hasMotions)("course export 出课程包", () => {
+  it("拆分课逐包报结果，传输说明仅在有成功的包时给一次", async () => {
+    const env = { YANGXIA_SEQUENCER: await fakeSequencer("split") };
+    const d = dir("pkg-split", "测分包", false, true);
+    const exportParts = (...opts: string[]) => run(env, "export", d, "1", "A", ...opts);
+    const first = exportParts();
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    const paths = [...first.stdout.matchAll(/^已导出课程包：(.*)$/gm)].map(m => m[1]);
+    expect(paths.length, first.stdout).toBeGreaterThan(1);
+    expect(first.stdout.match(/不要发到群里/g)).toHaveLength(1);
+    expect(first.stdout).toContain("按顺序练，要当天练完，算一次训练");
+    writeFileSync(paths[0], "已占用");
+    const partial = exportParts();
+    expect(partial.stdout).toContain(paths[0] + " 已经有一个不是养夏课程包的文件");
+    expect(partial.stdout).toContain("已导出课程包：" + paths[1]);
+    expect(partial.stdout.match(/不要发到群里/g)).toHaveLength(1);
+    expect(exportParts("--no-package").stdout).not.toContain("不要发到群里");
+    expect(readFileSync(paths[0], "utf8")).toBe("已占用");
+  });
+
+  it("第一包成功后第二部分写入抛错，保留失败状态、分课顺序、声明和一次传输提醒", async () => {
+    const env = { YANGXIA_SEQUENCER: await fakeSequencer("interrupted") };
+    const d = dir("pkg-interrupted", "测中断", false, true);
+    const out = join(root, "interrupted", "part");
+    mkdirSync(out + "-第2部分.json", { recursive: true });
+    const r = run(env, "export", d, "1", "A", "--out", out + ".json");
+    expect(r.status, r.stdout + r.stderr).toBe(2);
+    expect(r.stderr).toContain("part-第2部分.json");
+    expect(r.stdout).toContain("已导出课程包：" + out + "-第1部分.html");
+    expect(existsSync(out + "-第1部分.html")).toBe(true);
+    expect(existsSync(out + "-第2部分.html")).toBe(false);
+    expect(r.stdout.match(/不要发到群里/g) ?? []).toHaveLength(1);
+    expect(r.stdout).toContain("按顺序练，要当天练完，算一次训练");
+    expect(r.stdout).toContain(DECL.replace(/^> /, "声明："));
+  });
+
   it("编排器能用：课程 JSON 和带代号的课程包，嵌的课程和 JSON 一样，档案检查认得", async () => {
     const seq = await fakeSequencer("ok");
     const d = dir("pkg-ok", "小夏");

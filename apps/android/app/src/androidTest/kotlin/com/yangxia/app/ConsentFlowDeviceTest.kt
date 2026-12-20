@@ -154,7 +154,7 @@ class ConsentFlowDeviceTest {
     private fun consents(id: String, blocked: Boolean, vararg items: String) = ok("""{"blocked":$blocked,"status":${status(id, *items)}}""")
     private fun today(id: String, required: String? = null, suggested: String? = null) =
         ok("""{"profile":{"id":"$id","code":"夏老","age":"a65","product":"65岁以上-椅子辅助版"},"supported":true,"activeCourses":[],"invalidatedCourses":[],"consentRequired":$required,"consentSuggested":$suggested}""")
-    private fun list(vararg ids: String) = ok("""{"profiles":[${ids.joinToString(",") { """{"id":"$it","code":"档案","age":"a65","product":"65岁以上-椅子辅助版"}""" }}]}""")
+    private fun list(vararg ids: String) = ok("""{"profiles":[${ids.joinToString(",") { """{"id":"$it","code":"档案","age":"a65","product":"65岁以上-椅子辅助版","version":1,"playback":{}}""" }}]}""")
     private val done = item("健康信息", "齐", true) to item("风险告知", "齐", true)
 
     private fun start(handle: (Req) -> Pair<Int, String>): FakeServer = FakeServer(handle = handle).also { server = it }
@@ -630,16 +630,171 @@ class ConsentFlowDeviceTest {
         } finally { reopened.quickJsProvider.close() }
     }
 
+    // 从真实设置入口发出请求。未确认档案、版本或新偏好时不能直接写入。
+    private fun submitPlayback(v: AppViewModel) {
+        onMain { v.openSettings() }
+        until("档案播报偏好已读取") { v.playbackEditor.value?.state?.value?.draft != null }
+        onMain {
+            val editor = checkNotNull(v.playbackEditor.value)
+            val draft = checkNotNull(editor.state.value.draft)
+            editor.edit(draft, draft.copy(choice = draft.choice.copy(after = "pluck")))
+            editor.save(checkNotNull(editor.state.value.draft))
+        }
+    }
+
+    @Test
+    fun 退出设置后偏好成功仍落本机_同一授权再进设置不能沿用旧预计算或继承回执() = runBlocking {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val stored = java.util.concurrent.atomic.AtomicBoolean(false)
+        val srv = start {
+            when {
+                it.path == "/api/mobile/playback" -> {
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    stored.set(true)
+                    ok("""{"ok":true,"version":2,"playback":{"breathAfter":"pluck"}}""")
+                }
+                it.path == "/api/mobile/profiles" && stored.get() -> ok(
+                    """{"profiles":[{"id":"$idA","code":"档案","age":"a65","product":"65岁以上-椅子辅助版","version":2,"playback":{"breathAfter":"pluck"}}]}""")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("今天") { v.screen.value == AppScreen.TODAY && !v.busy.value }
+        submitPlayback(v)
+        until("已发偏好修改") { srv.log.any { it.path == "/api/mobile/playback" } }
+        try {
+            onMain { v.backToToday() }
+            val old = CachedCourseEntity("c-$idA", idA, "c", "课", 1, 1, "A", false, "h", "{}", "旧预计算", "active", null, "t")
+            repo.db.courseDao().upsertAll(listOf(old))
+        } finally { release.countDown() }
+        kotlinx.coroutines.withTimeout(8_000) {
+            repo.db.profileDao().observeAll().first { rows -> rows.any { it.profileId == idA && it.playbackJson == """{"breathAfter":"pluck"}""" } }
+        }
+        assertNull(checkNotNull(repo.db.courseDao().getByRecordId("c-$idA")).precomputedPlanJson)
+        assertEquals(AppScreen.TODAY, v.screen.value)
+        assertNull(v.message.value)
+        onMain { v.openSettings() }
+        until("同一账号重开取得新版") { v.playbackEditor.value?.state?.value?.draft?.base?.version == 2 }
+        val panel = checkNotNull(v.playbackEditor.value).state.value
+        assertEquals("pluck", panel.draft!!.choice.after)
+        assertFalse(panel.draft!!.canSave)
+        assertTrue(panel.message.isBlank())
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/playback" })
+    }
+
+    @Test
+    fun 刷新今日返回撤回后清除播报设置() = runBlocking { playbackWithdrawal(precomputed = false) }
+
+    @Test
+    fun 刷新单课预计算返回撤回后清除播报设置() = runBlocking { playbackWithdrawal(precomputed = true) }
+
+    private suspend fun playbackWithdrawal(precomputed: Boolean) {
+        val saved = java.util.concurrent.atomic.AtomicBoolean(false)
+        val withdrawn = java.util.concurrent.atomic.AtomicBoolean(false)
+        val revoked = status(idA, withdrawn = "今天")
+        val srv = start {
+            when {
+                it.path == "/api/mobile/playback" -> {
+                    saved.set(true)
+                    ok("""{"ok":true,"version":2,"playback":{"breathAfter":"pluck"}}""")
+                }
+                it.path == "/api/mobile/today" && saved.get() -> {
+                    if (precomputed) ok("""{"profile":{"id":"$idA","version":2},"supported":true,"activeCourses":[{"id":"c-$idA","envelope":{"course":{"id":"c","name":"课"}}}]}""")
+                    else {
+                        withdrawn.set(true)
+                        today(idA, required = revoked)
+                    }
+                }
+                it.path == "/api/mobile/courses/c-$idA" && saved.get() && precomputed -> {
+                    withdrawn.set(true)
+                    err(409, "CONSENT_WITHDRAWN")
+                }
+                it.path == "/api/mobile/consents" && withdrawn.get() -> ok("""{"blocked":true,"status":$revoked}""")
+                else -> normal(it, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val old = repo.prefsStore.prefsFlow.first().useServerPrecomputed
+        try {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = precomputed) }
+            val v = openVm()
+            onMain { v.openSettings() }
+            until("档案播报偏好与设置页确认已读取") {
+                v.playbackEditor.value?.state?.value?.draft != null && v.settingsConsent.value != null
+            }
+            val editor = checkNotNull(v.playbackEditor.value)
+            val draft = checkNotNull(editor.state.value.draft)
+            onMain {
+                editor.edit(draft, draft.copy(choice = draft.choice.copy(after = "pluck")))
+                editor.save(checkNotNull(editor.state.value.draft))
+            }
+            until("刷新已发现撤回") {
+                v.repo.consents.value[idA]?.required?.withdrawRequestedAt != null && !editor.state.value.busy
+            }
+            assertTrue(withdrawn.get())
+            assertEquals(AppScreen.SETTINGS, v.screen.value)
+            assertNull(v.playbackEditor.value)
+            assertNull(editor.state.value.draft)
+            assertFalse(editor.state.value.message.contains("已保存"))
+            assertTrue(v.repo.db.courseDao().listByProfile(idA).none { it.status == "active" })
+            val reads = srv.log.count { it.path == "/api/mobile/profiles" }
+            onMain { editor.reload(); v.backToToday(); v.openSettings() }
+            until("重进设置仍提示撤回") { v.settingsConsent.value?.withdrawRequestedAt != null }
+            assertNull(v.playbackEditor.value)
+            assertEquals(reads, srv.log.count { it.path == "/api/mobile/profiles" })
+            assertEquals(1, srv.log.count { it.path == "/api/mobile/playback" })
+        } finally {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = old) }
+        }
+    }
+
+    @Test
+    fun 在途偏好回执不能覆盖新授权同编号档案() = runBlocking {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start {
+            if (it.path == "/api/mobile/playback") {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                ok("""{"ok":true,"version":2,"playback":{"breathAfter":"pluck"}}""")
+            } else normal(it, idA)
+        }
+        seed(idA, pending = 0)
+        val login = creds(srv.url)
+        repo.tokenStore.saveCredentials(login)
+        val base = repo.readPlayback(login, idA) { true }
+        val write = async(Dispatchers.IO) {
+            repo.updateProfilePlayback(login, base, com.yangxia.app.data.PlaybackPreferences(after = "pluck")) { true }
+        }
+        try {
+            until("已发偏好修改") { srv.log.any { it.path == "/api/mobile/playback" } }
+            repo.tokenStore.saveCredentials(login.copy(grants = mapOf(idA to "new-grant")))
+            val row = checkNotNull(repo.db.courseDao().getByRecordId("c-$idA"))
+            repo.db.courseDao().upsertAll(listOf(row.copy(precomputedPlanJson = "新授权的课程")))
+        } finally { release.countDown() }
+        assertFalse(write.await().cached)
+        assertNull(repo.db.profileDao().getById(idA)?.playbackJson)
+        assertEquals("新授权的课程", repo.db.courseDao().getByRecordId("c-$idA")?.precomputedPlanJson)
+    }
+
     // ---------- 登录失效 ----------
 
     @Test
     fun 别的服务回的401不锁_养夏的登录失效不管哪个请求碰上都锁() = runBlocking {
         var todayResp: Pair<Int, String>? = null
-        var patch: Pair<Int, String> = ok()
+        val release = java.util.concurrent.CountDownLatch(1)
         val srv = start {
             when {
                 it.path == "/api/mobile/today" && todayResp != null -> todayResp!!
-                it.path == "/api/mobile/playback" -> patch
+                it.path == "/api/mobile/playback" -> {
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    err(401, "SESSION_REVOKED")
+                }
                 else -> normal(it, idA)
             }
         }
@@ -653,8 +808,10 @@ class ConsentFlowDeviceTest {
         assertNotNull(repo.tokenStore.loadCredentials())
         // 改播放偏好碰上登录失效：也锁
         todayResp = null
-        patch = err(401, "SESSION_REVOKED")
-        onMain { v.updateProfilePlayback(null, "pluck", null) }
+        submitPlayback(v)
+        until("已发偏好修改") { srv.log.any { it.path == "/api/mobile/playback" } }
+        onMain { v.backToToday() }
+        release.countDown()
         until("锁住") { v.screen.value == AppScreen.LOST }
         assertTrue(repo.tokenStore.readState() is CredentialState.Empty)
         onMain { v.backToToday() }
@@ -787,18 +944,24 @@ class ConsentFlowDeviceTest {
 
     @Test
     fun 在练完页碰上登录失效_先不动_回今天页再锁() = runBlocking {
-        var revoked = false
-        val srv = start { if (revoked && it.path != "/api/mobile/sessions") err(401, "SESSION_EXPIRED") else normal(it, idA) }
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start {
+            if (it.path == "/api/mobile/playback") {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                err(401, "SESSION_EXPIRED")
+            } else normal(it, idA)
+        }
         seed(idA, pending = 0)
         repo.tokenStore.saveCredentials(creds(srv.url))
         repo.prefsStore.setActiveProfileId(idA)
         repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
         val v = openVm()
         until("刷新好") { v.screen.value == AppScreen.TODAY && !v.busy.value && srv.log.any { it.path == "/api/mobile/today" } }
+        submitPlayback(v)
+        until("已发偏好修改") { srv.log.any { it.path == "/api/mobile/playback" } }
         showSummary(v)
-        revoked = true
-        onMain { v.updateProfilePlayback(null, "pluck", null) }
-        until("请求回来") { !v.busy.value && srv.log.any { it.path == "/api/mobile/playback" } }
+        release.countDown()
+        until("请求回来") { repo.tokenStore.readState() is CredentialState.Empty }
         Thread.sleep(500)
         assertEquals("练完页没被切走", AppScreen.SUMMARY, v.screen.value)
         assertNotNull(v.creds.value)

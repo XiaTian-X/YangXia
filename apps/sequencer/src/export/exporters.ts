@@ -124,9 +124,12 @@ export function download(blob: Blob, filename: string): void {
   a.href = url;
   a.download = filename;
   document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
 }
 
 /** 导出文件名：养夏_<课程名>.<扩展名>（去掉文件名里不能用的字符）。 */
