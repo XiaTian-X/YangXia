@@ -2,12 +2,68 @@ package com.yangxia.app.player
 
 /**
  * 阶段 9（设计稿"养夏 · 培训期与开下一段设计"的"讲解"）：讲解一屏一次显示要领卡的一项，照讲解进度自动往下走。
- * 每一项占的时间照念的字数分（和核心库 explain.ts 算讲解时长同一个口径：不算空白，标点照算），开头、末尾的提醒各占自己的字数。
+ * 受控录音按稿本时间窗切换，其他讲解继续按原文字数分配时间（和核心库 explain.ts 同口径）。
  * 纯计算，不碰界面，JVM 单测核对。
  */
 object ExplainMath {
     /** 要领卡五项，照模板 explain.order：呼吸 → 做法 → 要点 → 常见错误 → 发力。 */
     val LABELS = listOf("呼吸", "做法", "要点", "错误", "发力")
+
+    /** T022 的七段讲解、末秒留白和结束边界。只读课程时钟，不决定哪些句段能恢复播放。 */
+    enum class Window(val start: Int, val tab: Int) {
+        STANDARD(0, 0), OTHER_LEVELS(6, 0), HOW(18, 1), POINTS(30, 2), ERRORS(35, 3),
+        FORCE(40, 4), REMINDER(43, 4), TAIL(49, 4), END(50, 4),
+    }
+
+    data class Voice(val text: String, val speaking: Boolean = false, val window: Window? = null)
+
+    /** 呼吸练习只知道此刻是否在念。不能从静音或朗读停止推断缺引擎、成功念完或短口令一定发声。 */
+    fun breathingVoice(paused: Boolean, narrationOn: Boolean, narrating: Boolean): Voice = when {
+        paused -> Voice("呼吸练习已暂停")
+        narrationOn && narrating -> Voice("正在念这段话", true)
+        else -> Voice("请看呼吸要领，跟随节拍练习")
+    }
+
+    /**
+     * 上层已核对稿本并选择了声音。只有命中后才按这个段表走，中途改看文字也保留原进度。
+     * 能初始化朗读、停止出声或进入留白都不能证明已播完。
+     */
+    fun voice(
+        state: String?, elapsed: Double, total: Int, paused: Boolean, narrationOn: Boolean, narrating: Boolean,
+    ): Voice {
+        val text = "本段看文字，时间照留"
+        val pausedText = "讲解已暂停"
+        return when (state) {
+            "playing", "paused", "finished", "text", "revoked", "waiting" -> {
+                if (total != Window.END.start || !elapsed.isFinite()) return Voice(text)
+                val window = Window.entries.last { it.start <= elapsed.coerceAtLeast(0.0) }
+                when {
+                    state == "revoked" -> Voice("录音已撤回，本段看文字", window = window)
+                    state == "text" -> Voice(text, window = window)
+                    state == "finished" -> Voice("讲解已播完", window = window)
+                    state == "waiting" && paused -> Voice("已暂停，继续后先看文字", window = window)
+                    state == "waiting" -> Voice(if (window >= Window.REMINDER) text else "先看文字，等下一句完整讲解", window = window)
+                    state == "paused" || paused -> Voice(pausedText, window = window)
+                    window >= Window.TAIL -> Voice("讲解末尾留白", window = window)
+                    window == Window.REMINDER -> Voice("正在播放结束提醒", true, window)
+                    else -> Voice("正在播放离线讲解", true, window)
+                }
+            }
+            "muted" -> Voice("语音已静音，本段看文字")
+            "builtin" -> Voice("已用内置语音，本段看文字")
+            "system" -> if (paused) Voice(pausedText) else Voice("正在念要领", true)
+            "systemPaused" -> Voice(pausedText)
+            "systemDone" -> Voice("要领念过了，时间照留")
+            "systemText" -> Voice(text)
+            null -> when {
+                !narrationOn -> Voice("本机没有中文语音：只显示，时间照留")
+                paused -> Voice(pausedText)
+                narrating -> Voice("正在念要领", true)
+                else -> Voice(text)
+            }
+            else -> Voice(text)
+        }
+    }
 
     data class Section(val index: Int, val text: String)
 
