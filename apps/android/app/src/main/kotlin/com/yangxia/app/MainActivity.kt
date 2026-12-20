@@ -36,6 +36,7 @@ import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.day.canPlay
 import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
+import com.yangxia.app.data.voiceScope
 import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConnectScreen
 import com.yangxia.app.ui.screens.CheckingLoginScreen
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 val pendingSessions by vm.pendingSessions.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
+                val voiceSetting by vm.voiceSetting.collectAsState()
                 val workoutState by vm.workoutState.collectAsState()
                 val manualSets = rememberSaveable(workoutState.startEventId) { mutableIntStateOf(workoutState.manualSets) }
                 LaunchedEffect(workoutState.startEventId, workoutState.manualSets) {
@@ -293,6 +295,10 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.SETTINGS -> SettingsScreen(
+                            voiceSetting = voiceSetting?.takeIf {
+                                it.profileId == activeProfile?.profileId && it.scope == creds?.voiceScope(it.profileId)?.key
+                            },
+                            onUseRecording = vm::useRecording,
                             placeView = day.view?.takeIf { it.profileId == activeProfile?.profileId && it.spec.age in setOf("a13","a18","a40") },
                             serverUrl = serverBase(creds?.serverUrl.orEmpty()) ?: "地址格式无效",
                             trust = httpTrust,

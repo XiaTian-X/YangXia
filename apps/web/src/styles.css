@@ -498,3 +498,8 @@ pre.code-box {
 .screen-item { min-inline-size:0; margin:0; border:1px solid var(--line); border-radius:12px; padding:8px 14px; }
 .screen-item legend { padding-inline:4px; line-height:1.6; }
 .screen-item label { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:5px 16px 5px 0; }
+
+.voice-targets { display: grid; gap: 8px; padding: 12px; min-width: 0; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.voice-targets legend { padding: 0 6px; font-weight: 700; }
+.voice-targets label.check { min-height: 42px; }
+.voice-targets label.check input { flex: none; }

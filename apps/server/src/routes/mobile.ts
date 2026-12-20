@@ -1,4 +1,5 @@
 // 移动端同步专用端点（同时支持账号登录态与扫码绑定 mobile_bound 严格白名单）。
+import { registerMobileVoices } from "./mobile-voices.ts";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
@@ -153,6 +154,14 @@ export function registerMobileRoutes(
   app: Hono<{ Variables: { actor: AuthActor } }>,
   ctx: ServerContext,
 ): void {
+  registerMobileVoices(app, ctx, (c, actor, id) => {
+    const daily = daySnapshot(ctx, actor, resolveTargetProfileId(actor, id));
+    requireCalendar(c, daily.dayState?.calendar.managed);
+    requireActivitySupport(c, daily);
+    requireReadable(c, daily.readiness);
+    return daily.activeCourseRecordIds;
+  });
+
   app.get("/api/mobile/profiles/:id/version",c=>{
     requireIdentityClient(c);
     const actor=c.get("actor");

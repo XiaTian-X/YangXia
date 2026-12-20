@@ -9,6 +9,7 @@ import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -44,48 +45,52 @@ private data class AudioManifest(
  * - 申请 AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK 压低外部音乐；
  * - 带有 350ms 释放防抖尾窗，杜绝 1 秒一次报数节拍导致外部音乐反复抽搐。
  */
-class AudioFocusHelper(context: Context) {
+class AudioFocusHelper(context: Context, private val onLoss: () -> Unit = {}) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
-    private var holdingFocus = false
-    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-        )
-        .setAcceptsDelayedFocusGain(false)
-        .setOnAudioFocusChangeListener { }
-        .build()
-
-    private val releaseRunnable = Runnable {
-        synchronized(this) {
-            if (holdingFocus) {
-                runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-                holdingFocus = false
-            }
-        }
-    }
+    private var active: AudioFocusRequest? = null
+    private var releaseAt = 0L
+    private val releaseRunnable = Runnable { abandonNow() }
 
     @Synchronized
-    fun requestDuckFor(durationMs: Long) {
-        handler.removeCallbacks(releaseRunnable)
-        if (!holdingFocus) {
-            val res = runCatching { audioManager.requestAudioFocus(focusRequest) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
-            holdingFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+    fun requestDuckFor(durationMs: Long): Boolean {
+        if (active == null) {
+            lateinit var request: AudioFocusRequest
+            request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener({ change ->
+                    // 旧请求的迟到回调不能暂停下一段，重新获得焦点也不能替用户继续。
+                    if (change < 0 && synchronized(this) { active === request }) {
+                        abandonNow()
+                        onLoss()
+                    }
+                }, handler)
+                .build()
+            val granted = runCatching { audioManager.requestAudioFocus(request) }.getOrNull()
+            if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+            active = request
         }
-        // 350ms 防抖尾窗：连续节拍期间维持压低状态不反复释放
-        handler.postDelayed(releaseRunnable, max(200L, durationMs) + 350L)
+        // 同拍的短提示音不能提前交还长讲解所需的焦点。
+        releaseAt = max(releaseAt, SystemClock.uptimeMillis() + max(200L, durationMs) + 350L)
+        handler.removeCallbacks(releaseRunnable)
+        handler.postAtTime(releaseRunnable, releaseAt)
+        return true
     }
 
     @Synchronized
     fun abandonNow() {
         handler.removeCallbacks(releaseRunnable)
-        if (holdingFocus) {
-            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-            holdingFocus = false
-        }
+        releaseAt = 0
+        val previous = active ?: return
+        active = null
+        runCatching { audioManager.abandonAudioFocusRequest(previous) }
     }
 }
 
@@ -95,10 +100,13 @@ class AudioFocusHelper(context: Context) {
  * - 离线兜底采用 12ms 余弦交叉淡化拼接与高 BPM 采样率倍率加速，新语音到达立即打断旧语音防叠音；
  * - 系统 TTS 播报前强制 `text.replace("，", "")`，自动检测中文发音人并支持错误/超时降级与手动切换离线兜底。
  */
-class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeable {
+class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLost: () -> Unit = {}) : Closeable {
 
     private val appContext = context.applicationContext
-    private val focusHelper = AudioFocusHelper(appContext)
+    private val focusHelper = AudioFocusHelper(appContext, onFocusLost)
+
+    internal fun prepareRecording(pcm: ByteArray) = RecordedPcmTrack.prepare(pcm, focusHelper)
+
     private val voiceExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yangxia-voice").apply { isDaemon = true } }
     private val cueExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yangxia-cue").apply { isDaemon = true } }
     private val releaseScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
@@ -107,7 +115,9 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
 
     @Volatile private var sampleRate = OfflineAudioMixer.DEFAULT_SAMPLE_RATE
     @Volatile private var clips: Map<String, ShortArray> = emptyMap()
-    @Volatile private var activeVoiceTrack: AudioTrack? = null
+    private var activeVoiceTrack: AudioTrack? = null
+    private val playingTracks = mutableSetOf<AudioTrack>()
+    @Volatile private var generation = 0L
 
     val loadedClipCount: Int get() = clips.size
 
@@ -227,42 +237,63 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
     @Volatile var narrating: Boolean = false
         private set
     @Volatile private var narrationId: String? = null
+    @Volatile private var shortSpeechId: String? = null
+    @Volatile internal var narrationCompleted = false
+        private set
+
+    @Synchronized
+    private fun endNarration(id: String?, success: Boolean) {
+        if (id == null || id != narrationId) return
+        narrationId = null
+        narrationCompleted = success
+        narrating = false
+    }
 
     /**
      * 阶段 9：念讲解、呼吸练习的原文（只有系统中文语音能念；没有就返回 false，画面照样显示、时间照留）。
      * 语速照常（1.0），不跟报数的节拍走。
      */
+    @Synchronized
     fun speakNarration(text: String, volumePct: Int): Boolean {
         if (volumePct <= 0 || !ttsChineseAvailable || text.isBlank()) return false
         val engine = tts ?: return false
         val id = "narration-" + UUID.randomUUID().toString()
+        shortSpeechId = null
+        narrationCompleted = false
         narrationId = id
         narrating = true
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { if (utteranceId == narrationId) narrating = false }
+            override fun onDone(utteranceId: String?) = endNarration(utteranceId, true)
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = endNarration(utteranceId, false)
             @Deprecated("Deprecated in Android API")
-            override fun onError(utteranceId: String?) { if (utteranceId == narrationId) narrating = false }
-            override fun onError(utteranceId: String?, errorCode: Int) { if (utteranceId == narrationId) narrating = false }
+            override fun onError(utteranceId: String?) = endNarration(utteranceId, false)
+            override fun onError(utteranceId: String?, errorCode: Int) = endNarration(utteranceId, false)
         })
         engine.setSpeechRate(1.0f)
-        focusHelper.requestDuckFor(max(1000L, text.length * 250L))
+        if (!focusHelper.requestDuckFor(max(1000L, text.length * 250L))) {
+            endNarration(id, false)
+            return false
+        }
         val bundle = android.os.Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (volumePct / 100f).coerceIn(0f, 1f))
         }
         val ok = engine.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, bundle, id) == TextToSpeech.SUCCESS
-        if (!ok) narrating = false
+        if (!ok) endNarration(id, false)
         return ok
     }
 
     /** 讲解、呼吸练习那一段结束了，原文还没念完：停掉，不拖进下一组的准备和报数。 */
+    @Synchronized
     fun stopNarration() {
+        narrationCompleted = false
         if (!narrating) return
         narrationId = null
         narrating = false
         runCatching { tts?.stop() }
     }
 
+    @Synchronized
     fun speak(
         text: String?,
         tokens: List<String>?,
@@ -277,16 +308,19 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
             val engine = tts
             if (engine != null) {
                 val utteranceId = UUID.randomUUID().toString()
+                shortSpeechId = utteranceId
+                fun fallback(id: String?): Unit = synchronized(this) {
+                    if (id == utteranceId && shortSpeechId == id) {
+                        shortSpeechId = null
+                        if (!tokens.isNullOrEmpty()) speakOfflineTokens(tokens, bpm, volumePct)
+                    }
+                }
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
                     override fun onDone(id: String?) {}
                     @Deprecated("Deprecated in Android API")
-                    override fun onError(id: String?) {
-                        if (!tokens.isNullOrEmpty()) speakOfflineTokens(tokens, bpm, volumePct)
-                    }
-                    override fun onError(id: String?, errorCode: Int) {
-                        if (!tokens.isNullOrEmpty()) speakOfflineTokens(tokens, bpm, volumePct)
-                    }
+                    override fun onError(id: String?) = fallback(id)
+                    override fun onError(id: String?, errorCode: Int) = fallback(id)
                 })
                 val rate = (1.0 / OfflineAudioMixer.tempoScaleForBpm(bpm)).toFloat().coerceIn(0.95f, 1.35f)
                 engine.setSpeechRate(rate)
@@ -296,6 +330,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
                 }
                 val r = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, bundle, utteranceId)
                 if (r == TextToSpeech.SUCCESS) return
+                shortSpeechId = null
             }
         }
         if (!tokens.isNullOrEmpty()) {
@@ -321,17 +356,24 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
         }
     }
 
+    @Synchronized
     fun stopAllPlayback() {
-        runCatching { tts?.stop() }
+        generation++
+        shortSpeechId = null
+        narrationId = null
         narrating = false
-        runCatching {
-            activeVoiceTrack?.let {
-                if (it.playState == AudioTrack.PLAYSTATE_PLAYING) it.stop()
-                it.release()
-            }
-            activeVoiceTrack = null
-        }
+        narrationCompleted = false
+        runCatching { tts?.stop() }
+        playingTracks.toList().forEach { releaseTrack(it) }
         focusHelper.abandonNow()
+    }
+
+    @Synchronized
+    private fun releaseTrack(track: AudioTrack) {
+        if (!playingTracks.remove(track)) return
+        if (activeVoiceTrack === track) activeVoiceTrack = null
+        runCatching { track.stop() }
+        runCatching { track.release() }
     }
 
     private fun playShortPcmAsync(
@@ -343,18 +385,11 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
     ) {
         if (pcm.isEmpty()) return
         val durationMs = ((pcm.size.toDouble() / playSampleRate.toDouble()) * 1000.0).toLong()
+        val issued = generation
         focusHelper.requestDuckFor(durationMs)
         executor.execute {
+            if (issued != generation) return@execute
             runCatching {
-                if (interruptVoice) {
-                    activeVoiceTrack?.let { prev ->
-                        runCatching {
-                            if (prev.playState == AudioTrack.PLAYSTATE_PLAYING) prev.stop()
-                            prev.release()
-                        }
-                    }
-                    activeVoiceTrack = null
-                }
                 val byteSize = pcm.size * 2
                 val minBuf = AudioTrack.getMinBufferSize(
                     playSampleRate,
@@ -378,24 +413,28 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true) : Closeabl
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .setBufferSizeInBytes(max(byteSize, minBuf))
                     .build()
-                if (interruptVoice) activeVoiceTrack = track
-                track.setVolume(min(1f, max(0f, gain)))
-                track.write(pcm, 0, pcm.size)
-                track.play()
-                // 非阻塞延时回收 AudioTrack，避免阻塞同一拍的提示音与换气音并发触发
-                releaseScheduler.schedule(
-                    {
-                        if (!interruptVoice || activeVoiceTrack === track) {
-                            runCatching {
-                                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop()
-                                track.release()
-                            }
-                            if (activeVoiceTrack === track) activeVoiceTrack = null
+                try {
+                    track.setVolume(min(1f, max(0f, gain)))
+                    track.write(pcm, 0, pcm.size)
+                    synchronized(this) {
+                        // 预备短词元期间可能已暂停、跳段或切到真人录音。
+                        if (issued != generation) {
+                            track.release()
+                            return@execute
                         }
-                    },
-                    durationMs + 45L,
-                    TimeUnit.MILLISECONDS,
-                )
+                        if (interruptVoice) {
+                            activeVoiceTrack?.let { releaseTrack(it) }
+                            activeVoiceTrack = track
+                        }
+                        playingTracks.add(track)
+                        track.play()
+                        releaseScheduler.schedule({ releaseTrack(track) }, durationMs + 45L, TimeUnit.MILLISECONDS)
+                    }
+                } catch (e: Exception) {
+                    synchronized(this) {
+                        if (track in playingTracks) releaseTrack(track) else track.release()
+                    }
+                }
             }
         }
     }

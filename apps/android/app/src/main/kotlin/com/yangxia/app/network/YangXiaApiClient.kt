@@ -8,6 +8,8 @@ import com.yangxia.app.consent.MobileConsentResponse
 import com.yangxia.app.player.PlayerPlanResultDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import com.yangxia.app.security.AuthCredentials
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -28,6 +30,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.IOException
@@ -82,7 +85,7 @@ data class SetupStatusResponse(
 )
 
 @Serializable
-data class MobileSession(val kind: String, val boundProfileId: String? = null)
+data class MobileSession(val kind: String, val boundProfileId: String? = null, val id: String? = null)
 
 @Serializable
 data class IdentityResponse(val mobileIdentity: MobileIdentity, val session: MobileSession)
@@ -310,6 +313,29 @@ class YangXiaApiClient internal constructor(
         singleUse: Boolean = false,
         approval: HttpTrustState = httpTrust.state.value,
     ): String = withContext(Dispatchers.IO) {
+        val reqBuilder = requestBuilder(serverUrl, pathSegments, query, grant, token, approval)
+        when (method.uppercase()) {
+            "GET" -> reqBuilder.get()
+            "POST" -> {
+                val body = (bodyJson ?: "{}").toRequestBody(jsonMedia)
+                reqBuilder.post(if (singleUse) SingleUseBody(body) else body)
+            }
+            "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(jsonMedia))
+            "DELETE" -> reqBuilder.delete(bodyJson?.toRequestBody(jsonMedia))
+        }
+        val request = reqBuilder.build()
+        client(request).newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) apiFailure(resp, serverUrl, token)
+            resp.body?.string().orEmpty()
+        }
+    }
+
+    private fun client(request: Request) = if (request.url.isHttps) httpsClient else httpClient
+
+    private fun requestBuilder(
+        serverUrl: String, pathSegments: List<String>, query: Map<String, String>,
+        grant: String?, token: String?, approval: HttpTrustState,
+    ): Request.Builder {
         // 旧登录按原始 serverUrl 核对失效和迁移，只有请求地址与 HTTP 许可用规范化结果。
         val base = requireNotNull(serverBase(serverUrl)) { "服务端地址无效，请核对地址" }
         httpTrust.check(base, approval)
@@ -324,35 +350,61 @@ class YangXiaApiClient internal constructor(
         if (!token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
         }
-        when (method.uppercase()) {
-            "GET" -> reqBuilder.get()
-            "POST" -> {
-                val body = (bodyJson ?: "{}").toRequestBody(jsonMedia)
-                reqBuilder.post(if (singleUse) SingleUseBody(body) else body)
-            }
-            "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(jsonMedia))
-            "DELETE" -> reqBuilder.delete(bodyJson?.toRequestBody(jsonMedia))
+        return reqBuilder
+    }
+
+    private suspend fun apiFailure(resp: Response, serverUrl: String, token: String?): Nothing {
+        // 错误正文中断时也保留拒绝状态。私人音频端点绝不把整个文件当作错误文本读入内存。
+        val raw = runCatching { resp.peekBody(64 * 1024L).string() }.getOrDefault("")
+        var code = "HTTP_${resp.code}"
+        var message = "服务端返回错误 (${resp.code})"
+        var details: JsonObject? = null
+        runCatching {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["code"]?.jsonPrimitive?.content?.let { code = it }
+            obj["message"]?.jsonPrimitive?.content?.let { message = it }
+            details = obj["details"] as? JsonObject
         }
-        val client = if (url.isHttps) httpsClient else httpClient
-        client.newCall(reqBuilder.build()).execute().use { resp ->
-            // 已拿到拒绝状态码时，即使错误正文中途断流，也不能把它降为“网络不可达”。
-            val raw = if (resp.isSuccessful) resp.body?.string().orEmpty()
-                else runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-            if (!resp.isSuccessful) {
-                var code = "HTTP_${resp.code}"
-                var message = "服务端返回错误 (${resp.code})"
-                var details: JsonObject? = null
-                runCatching {
-                    val obj = json.parseToJsonElement(raw).jsonObject
-                    obj["code"]?.jsonPrimitive?.content?.let { code = it }
-                    obj["message"]?.jsonPrimitive?.content?.let { message = it }
-                    details = obj["details"] as? JsonObject
+        val err = ApiHttpException(resp.code, code, message, details)
+        if (err.isAuthLost && !token.isNullOrBlank()) onAuthLost(serverUrl, token)
+        throw err
+    }
+
+    internal suspend fun voiceManifest(login: AuthCredentials, id: String): VoiceManifest {
+        val bytes = voiceRequest(login, id, listOf("api","mobile","profiles",id,"voices"), null)
+        return json.decodeFromString(VoiceManifest.serializer(), bytes.decodeToString())
+    }
+
+    internal suspend fun voiceFile(login: AuthCredentials, id: String, clip: VoiceBinding): ByteArray =
+        voiceRequest(login, id, listOf("api","mobile","courses",clip.courseRecordId,"voice"), clip)
+
+    /** 走和取课相同的地址、凭据及明文许可，只接收受限响应。关闭或换人也要中止在途读取。 */
+    private suspend fun voiceRequest(
+        login: AuthCredentials, id: String, path: List<String>, clip: VoiceBinding?,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val request = requestBuilder(login.serverUrl, path, emptyMap(), login.grants.getValue(id),
+            login.token, httpTrust.state.value).header("X-YangXia-Voice", "1")
+            .header("Cache-Control", "no-store").apply {
+                if (clip != null) {
+                    header("X-YangXia-Voice-Revision", clip.revision)
+                    header("X-YangXia-Voice-Permission", clip.permission)
+                    header("X-YangXia-Voice-Snapshot", clip.snapshotHash)
                 }
-                val err = ApiHttpException(resp.code, code, message, details)
-                if (err.isAuthLost && !token.isNullOrBlank()) onAuthLost(serverUrl, token)
-                throw err
+            }.build()
+        val call = client(request).newCall(request)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) apiFailure(resp, login.serverUrl, login.token)
+            val body = requireNotNull(resp.body)
+            val limit = if (clip == null) 256 * 1024 else VOICE_WAV_BYTES
+            require(resp.code == 200 && body.contentLength() <= limit)
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                continuation.resumeWith(runCatching {
+                    val source = body.source()
+                    require(!source.request(limit + 1L))
+                    source.readByteArray().also { require(clip == null || it.size == VOICE_WAV_BYTES) }
+                })
             }
-            raw
         }
     }
 
