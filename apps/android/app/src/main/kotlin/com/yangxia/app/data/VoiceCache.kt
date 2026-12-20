@@ -66,7 +66,9 @@ internal class VoiceCache(
     private val elapsed: () -> Long,
     private val wall: () -> Long = System::currentTimeMillis,
 ) {
-    private val indexes = mutableMapOf<VoiceScope, List<VoiceLease>>()
+    // 损坏标记只用于显示恢复入口，不写入许可，也不让旧断点录音变为新课的默认录音。
+    private data class Index(val entries: List<VoiceLease> = emptyList(), val damaged: Boolean = false)
+    private val indexes = mutableMapOf<VoiceScope, Index>()
     private val playing = ConcurrentHashMap<String, VoiceLease>()
     // 只用时间戳避免每次短轮询重复读文件。首次打开、文件变化和实际开播总是重新核实内容。
     private val verified = mutableMapOf<File, Long>()
@@ -77,6 +79,7 @@ internal class VoiceCache(
     private fun folder(scope: VoiceScope) = root.resolve(scope.key)
     private fun disabled(scope: VoiceScope) = root.resolve("off-" + scope.preference)
     private fun index(scope: VoiceScope) = folder(scope).resolve("clips.json")
+    private fun recoveryHint(scope: VoiceScope) = folder(scope).resolve("needs-refresh")
     private fun audio(scope: VoiceScope, binding: VoiceBinding): File {
         require(cacheHash.matches(binding.digest))
         return folder(scope).resolve(binding.digest + ".wav")
@@ -89,15 +92,20 @@ internal class VoiceCache(
     private fun VoiceLease.current() = valid(elapsed(), wall(), bootCount)
     fun enabled(scope: VoiceScope) = !disabled(scope).exists()
 
-    private fun readIndex(file: File): List<VoiceLease> = runCatching {
-        if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || file.length() !in 1..1_048_576L)
-            emptyList()
-        // 离线设置可能先于取课读取索引。丢弃无法定位文件的条目，保留其余有效录音。
-        else Json.decodeFromString<List<VoiceLease>>(file.readText()).filter { cacheHash.matches(it.binding.digest) }
-    }.getOrDefault(emptyList())
+    private fun readIndex(file: File): Index = runCatching {
+        if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return Index()
+        require(file.length() in 1..1_048_576L)
+        val entries = Json.decodeFromString<List<VoiceLease>>(file.readText())
+        // 正常清空会删除索引。旧录音仍能续播时，也不能掩盖当前录音损坏。
+        val (valid, invalid) = entries.partition { cacheHash.matches(it.binding.digest) }
+        Index(valid, damaged = entries.isEmpty() || invalid.any { it.selected })
+    }.getOrDefault(Index(damaged = true))
 
-    private fun load(scope: VoiceScope): List<VoiceLease> =
-        indexes.getOrPut(scope) { readIndex(index(scope)) }
+    private fun load(scope: VoiceScope) = indexes.getOrPut(scope) {
+        val result = readIndex(index(scope))
+        if (Files.isRegularFile(recoveryHint(scope).toPath(), LinkOption.NOFOLLOW_LINKS))
+            result.copy(damaged = true) else result
+    }.entries
 
     // 进程可能在写完临时文件后、替换索引前退出。只回收本应用录音目录里的播放副本。
     // 不跟随链接。新进程尚无下载，运行中仅在本档已无许可时清掉所有临时文件。
@@ -122,12 +130,12 @@ internal class VoiceCache(
         runCatching {
             root.listFiles()?.filter { cacheHash.matches(it.name) &&
                 Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) }?.forEach {
-                prune(it, readIndex(it.resolve("clips.json")), cold = true)
+                prune(it, readIndex(it.resolve("clips.json")).entries, cold = true)
             }
         }
     }
 
-    private fun save(scope: VoiceScope, entries: List<VoiceLease>) {
+    private fun save(scope: VoiceScope, entries: List<VoiceLease>, keepHint: Boolean = false) {
         val old = load(scope)
         // 先让原音轨失效。即使磁盘空间不足或进程中断也不能回滚到旧许可。
         for (prior in old) {
@@ -135,25 +143,32 @@ internal class VoiceCache(
             if (fresh == null) playing.remove(prior.pin)
             else playing.replace(prior.pin, fresh)
         }
-        if (old == entries) {
+        // 即使有效条目没变，收到新清单也要替换坏索引，避免重启后再提示重试。
+        if (old == entries && indexes[scope]?.damaged == keepHint) {
             if (entries.isEmpty()) prune(folder(scope), entries)
             return
         }
-        indexes[scope] = emptyList()
+        indexes[scope] = Index()
         val file = index(scope)
         try {
             if (file.exists() && !file.delete()) throw IOException("无法清理旧的录音许可")
+            // 本地清理可能重写索引。仅用一个空文件保留提示，不把坏条目或过期许可写回去。
+            if (keepHint) {
+                file.parentFile!!.mkdirs()
+                recoveryHint(scope).createNewFile()
+            } else Files.deleteIfExists(recoveryHint(scope).toPath())
             if (entries.isNotEmpty()) {
                 file.parentFile!!.mkdirs()
                 val stage = file.resolveSibling("pending.json")
                 stage.writeText(Json.encodeToString(entries))
                 Files.move(stage.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
-            indexes[scope] = entries
+            indexes[scope] = Index(entries, damaged = keepHint)
         } finally {
-            if (indexes[scope].isNullOrEmpty()) old.forEach { playing.remove(it.pin) }
+            val saved = indexes[scope]?.entries.orEmpty()
+            if (saved.isEmpty()) old.forEach { playing.remove(it.pin) }
             changed.value++
-            prune(folder(scope), indexes[scope].orEmpty())
+            prune(folder(scope), saved)
         }
     }
 
@@ -180,7 +195,7 @@ internal class VoiceCache(
 
     fun drop(scope: VoiceScope) {
         // 先在内存作废，即使系统暂时拒绝清理目录，也不能从旧文件重新加载许可。
-        indexes.put(scope, emptyList())?.forEach { playing.remove(it.pin) }
+        indexes.put(scope, Index())?.entries?.forEach { playing.remove(it.pin) }
         progress.remove(scope)
         verified.keys.removeAll { it.parentFile == folder(scope) }
         changed.value++
@@ -193,12 +208,13 @@ internal class VoiceCache(
     fun retain(scope: VoiceScope, ids: Set<String>) {
         val old = load(scope)
         val keep = old.filter { it.binding.courseRecordId in ids && it.current() }
-        if (old.size != keep.size) {
+        val damaged = indexes[scope]?.damaged == true
+        if (old.size != keep.size || (ids.isEmpty() && damaged)) {
             progress[scope] = if (old.any { it.binding.courseRecordId in ids && !it.current() })
                 VoiceStatus.EXPIRED else VoiceStatus.NO_MATCH
             // 此方法由今天、作废和回执共用。磁盘拒写时只丢本档可选声音，不能中断原有课程更新。
             try {
-                save(scope, keep)
+                save(scope, keep, keepHint = damaged && ids.isNotEmpty())
             } catch (_: IOException) {
                 drop(scope)
             } catch (_: SecurityException) {
@@ -241,7 +257,8 @@ internal class VoiceCache(
             next.isNotEmpty() -> VoiceStatus.READY
             else -> VoiceStatus.NO_MATCH
         }
-        if (old.isNotEmpty() || current.isNotEmpty() || scope in progress) progress[scope] = state
+        if (old.isNotEmpty() || current.isNotEmpty() || scope in progress || indexes[scope]?.damaged == true)
+            progress[scope] = state
         save(scope, next + retired)
         changed.value++
         return needed
@@ -318,6 +335,7 @@ internal class VoiceCache(
         if (old.any { !it.current() }) retain(scope, old.map { it.binding.courseRecordId }.toSet())
         val live = load(scope).filter { it.selected && it.current() }
         val state = when {
+            indexes[scope]?.damaged == true -> VoiceStatus.RETRY
             live.isNotEmpty() && live.all { knownFile(audio(scope, it.binding)) } -> VoiceStatus.READY
             live.isNotEmpty() && progress[scope] == VoiceStatus.READY -> VoiceStatus.RETRY
             else -> progress[scope] ?: if (live.isNotEmpty()) VoiceStatus.RETRY else return null
@@ -352,7 +370,7 @@ internal class VoiceCache(
         }
         verified[file] = file.lastModified()
         val pinned = active.copy(frozen = true)
-        if (!active.frozen) save(scope, current - active + pinned)
+        if (!active.frozen) save(scope, current - active + pinned, keepHint = indexes[scope]?.damaged == true)
         else changed.value++
         playing[entry.pin] = pinned
         return PreparedVoice(entry.pin, active.binding.phaseGroup, active.binding.itemIndex, pcm)
