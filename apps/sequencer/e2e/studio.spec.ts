@@ -56,7 +56,10 @@ test("不建档即可比较口令，切换不自动播，不写偏好，窄屏�
   await expect(page.locator(".studio-bars .heard").first()).toBeVisible();
   await button(page, "自己录讲解").click();
   await expect(page.getByText(/不会替换正式课/)).toBeVisible();
+  await expect(page.getByText(/管理员本人录制/)).toBeVisible();
+  await expect(page.getByText(/各级别的要求不叠加/)).toBeVisible();
   await choose(page, 1);
+  await expect(page.getByText(/各级别的要求不叠加/)).toBeVisible();
   for (const width of [320, 360, 390, 844]) {
     await page.setViewportSize({ width, height: 700 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -111,9 +114,12 @@ test("分段 WAV 重开后按段恢复，混合稿严格 50 秒且不能当恢�
   const starts = [0, 6, 18, 30, 35, 40, 43];
   for (const i of starts.keys()) {
     await choose(page, i);
+    if (i === 4) await expect(page.getByText(/三个“别”字/)).toBeVisible();
+    if (i === 6) await expect(page.getByText(/读完结束提醒，最后留白 1 秒/)).toBeVisible();
     await put(page, file(wav(.4, 3000 + i * 500)));
     await button(page, "采用这段").click();
     pieces.push(await save(page));
+    expect(pieces[i].name).toBe(`T022-r1-0${i + 1}.wav`);
   }
   await page.reload();
   await enter(page);
@@ -129,12 +135,18 @@ test("分段 WAV 重开后按段恢复，混合稿严格 50 秒且不能当恢�
   for (const i of starts.keys()) {
     await choose(page, i);
     await expect(button(page, "连听 50 秒")).toHaveCount(0);
+    await expect(button(page, "下载试听稿")).toHaveCount(0);
     await button(page, "采用这段").click();
   }
+  await expect(page.getByText(/管理员本人.*系统管理 → 跟练声音.*T022-r1-试听稿\.wav.*T022-r1\/00/)).toBeVisible();
+  await expect(page.getByText(/保留七段原件.*多选分段 WAV 导入.*完整试听稿不能恢复分段/)).toBeVisible();
   await button(page, "连听 50 秒").click();
   await expect(button(page, "暂停")).toBeVisible();
   await button(page, "暂停").click();
   const mix = await save(page, "下载试听稿");
+  expect(mix.name).toBe("T022-r1-试听稿.wav");
+  expect(mix.buffer.includes("T022-r1/00")).toBe(true);
+  await expect(page.getByText(/完整试听稿已发起下载/)).toBeVisible();
   const data = mix.buffer.indexOf("data") + 8;
   expect(mix.buffer.length - data).toBe(50 * 44100 * 2);
   for (const [i, t] of starts.entries()) {
@@ -145,6 +157,24 @@ test("分段 WAV 重开后按段恢复，混合稿严格 50 秒且不能当恢�
   await put(page, { ...mix, name: pieces[0].name });
   await expect(page.getByText(/试听稿只能复听/)).toBeVisible();
   await expect(page.getByText("已采用 7 / 7")).toBeVisible();
+
+  // 新录音尚未采用时，即使切到其他段，整段下载也必须明确沿用原录音。
+  await choose(page, 4);
+  await put(page, file(wav(.4, 9000)));
+  await expect(button(page, "替换原段")).toBeVisible();
+  await choose(page, 0);
+  await expect(page.getByText(/第 5 段的新录音尚未采用.*仍用原段/)).toBeVisible();
+  expect((await save(page, "下载试听稿")).buffer.equals(mix.buffer)).toBe(true);
+  await choose(page, 4);
+  await button(page, "替换原段").click();
+  await expect(page.getByText(/新录音尚未采用/)).toHaveCount(0);
+  const changed = await save(page, "下载试听稿");
+  const start = data + 35 * 88200, end = data + 40 * 88200;
+  expect(changed.buffer.subarray(0, start).equals(mix.buffer.subarray(0, start))).toBe(true);
+  expect(Math.abs(changed.buffer.readInt16LE(start) - 9000)).toBeLessThan(10);
+  expect(changed.buffer.subarray(end).equals(mix.buffer.subarray(end))).toBe(true);
+  await button(page, "撤销采用").click();
+  await expect(button(page, "下载试听稿")).toHaveCount(0);
 });
 
 test("等待授权时换段、离页或关闭视图，迟到流立即释放，不开启录音", async ({ page }) => {
