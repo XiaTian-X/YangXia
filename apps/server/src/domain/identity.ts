@@ -26,7 +26,20 @@ export function resetCredentials(db: DatabaseSync, userId: string, hash: string,
   db.prepare("DELETE FROM pairing_codes WHERE created_by=? AND used_at IS NULL").run(userId);
 }
 
+// 备份、迁机只恢复档案业务。声音副本不入库，索引和授权也不能带往新站点。
+// 与 instance_identity 分开轮换，恢复到原机器也不能重新找到旧文件。
+export function discardVoiceIndex(db: DatabaseSync) {
+  db.exec(`
+    DELETE FROM voice_grants;
+    DELETE FROM voice_releases;
+    DELETE FROM voice_epochs;
+  `);
+}
+
 export function revokeRestoredSessions(db: DatabaseSync, now: Date) {
+  discardVoiceIndex(db);
+  // 只在恢复时分配新代次。导出快照不携带站点许可，重复备份也不因随机代次改变压缩长度。
+  db.exec("INSERT INTO voice_epochs VALUES ('site',lower(hex(randomblob(16)))),('restored','1')");
   db.prepare("UPDATE auth_sessions SET revoked_at=? WHERE revoked_at IS NULL").run(now.toISOString());
   db.prepare("DELETE FROM pairing_codes WHERE used_at IS NULL").run();
 }

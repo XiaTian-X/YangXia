@@ -168,6 +168,36 @@ class WorkoutCheckpointStoreTest {
     )
 
     @Test
+    fun recordedVoiceResumeCarriesOnlyAPinAndNeverStartsAnOldVoiceForALegacyCheckpoint() {
+        val dir = tempDir()
+        try {
+            val store = WorkoutCheckpointStore(dir)
+            val record = sampleRecord(age = "a18")
+            val state = paused(record).copy(voicePin = "private-version", voiceState = "paused")
+            store.saveSession(record, state.checkpoint(1))
+            val restored = checkNotNull(store.load()?.toResumeStartPayload(DevicePrefs())?.resume)
+            assertEquals("private-version", restored.voicePin)
+            assertTrue(restored.voiceWasActive)
+            assertEquals(state.elapsedSec, restored.elapsedSec, 0.0)
+            assertEquals(1, restored.nextEventIdx)
+            assertEquals(state.playedEventIndices, restored.playedEventIndices)
+            assertEquals(state.sets, restored.sets)
+            val progress = File(dir, "workout_progress.json")
+            val oldFormat = progress.readText().replace(",\"voicePin\":\"private-version\"", "")
+                .replace(",\"voiceWasActive\":true", "")
+            progress.writeText(oldFormat)
+            val legacy = checkNotNull(store.load()?.toResumeStartPayload(DevicePrefs())?.resume)
+            assertNull(legacy.voicePin)
+            assertFalse(legacy.voiceWasActive)
+            val finished = state.finished(early = true).checkpoint(1)
+            assertNull(finished.voicePin)
+            assertFalse(finished.voiceWasActive)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun manualRecheckCommitsOnlyCurrentConfirmedChoiceBeforeStandCountingOrPlayback() {
         val dir = tempDir()
         try {

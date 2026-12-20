@@ -16,6 +16,8 @@ import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.LoginRefreshException
 import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.YangXiaRepository
+import com.yangxia.app.data.VoiceSetting
+import com.yangxia.app.data.voiceScope
 import com.yangxia.app.data.SaveResult
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.serverBase
@@ -193,6 +195,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         val id = p.activeProfileId.ifBlank { c?.boundProfileId.orEmpty() }
         id to c?.ownerOrNull(id)
     }.distinctUntilChanged()
+
+    internal val voiceSetting = combine(screen, devicePrefs, _creds) { page, prefs, login ->
+        if (page == AppScreen.SETTINGS && login != null)
+            login.voiceScope(prefs.activeProfileId.ifBlank { login.boundProfileId.orEmpty() }) else null
+    }.distinctUntilChanged().flatMapLatest { key ->
+        if (key == null) flowOf(null) else repo.voices.settings(repo, key)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val courses = selected.flatMapLatest { (id, owner) ->
         if (owner == null) flowOf(emptyList()) else repo.db.courseDao().observeByProfile(id)
@@ -1576,9 +1585,28 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         }
     }
 
+    internal fun useRecording(value: VoiceSetting, enabled: Boolean) {
+        if (storageLocked || screen.value != AppScreen.SETTINGS || value.profileId != activePid ||
+            _creds.value?.voiceScope(activePid)?.key != value.scope) return
+        val opened = settingsVisit
+        viewModelScope.launch {
+            try {
+                repo.voices.setEnabled(repo, value, enabled)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (opened == settingsVisit && value.profileId == activePid)
+                    _error.value = "没能保存自录讲解设置，请检查手机存储空间后重试。"
+            }
+        }
+    }
+
     fun updateDevicePrefs(transform: (DevicePrefs) -> DevicePrefs) {
         viewModelScope.launch {
+            val usedBuiltin = devicePrefs.value.forceOfflineVoice
             repo.prefsStore.update(transform)
+            if (usedBuiltin && !repo.prefsStore.prefsFlow.first().forceOfflineVoice)
+                repo.refreshVoice(activePid)
         }
     }
 

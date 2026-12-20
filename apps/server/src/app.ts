@@ -1,6 +1,6 @@
 // Hono 应用工厂：统一异常处理、安全响应头、公开/受保护路由装配与静态前端 SPA 托管。
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -18,6 +18,7 @@ import { registerMobileRoutes } from "./routes/mobile.ts";
 import { registerModelSchedule } from "./routes/model-schedule.ts";
 import { isFileUpload, registerOpsRoutes } from "./routes/ops.ts";
 import { registerProfileRoutes } from "./routes/profiles.ts";
+import { registerVoiceRoutes } from "./routes/voices.ts";
 import { registerTemplateRoutes } from "./routes/templates.ts";
 
 const STATIC_MIME: Record<string, string> = {
@@ -55,7 +56,8 @@ function safeStaticFile(rootDir: string, reqPath: string): string | null {
     const realRoot = realpathSync(rootDir);
     const realFull = realpathSync(full);
     if (!realFull.startsWith(realRoot + "/") && realFull !== realRoot) return null;
-    if (!statSync(realFull).isFile()) return null;
+    // 即便静态根配置过宽或符号链接指向数据目录，私人声音也只能经单课路由领取。
+    if (realFull.split(sep).includes("private-voices") || !statSync(realFull).isFile()) return null;
     return realFull;
   } catch {
     return null;
@@ -148,6 +150,7 @@ export function createApp(ctx: ServerContext): Hono {
   registerMobileRoutes(dynamicAuthed, ctx);
   registerTemplateRoutes(dynamicAuthed, ctx);
   registerOpsRoutes(dynamicAuthed, ctx);
+  registerVoiceRoutes(dynamicAuthed, ctx);
   registerAgentRoutes(dynamicAuthed, ctx);
 
   app.route("/", dynamicAuthed);

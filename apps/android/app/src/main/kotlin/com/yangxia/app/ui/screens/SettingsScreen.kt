@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.storage.DevicePrefs
+import com.yangxia.app.data.VoiceSetting
+import com.yangxia.app.data.VoiceStatus
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.json.Json
@@ -79,6 +81,8 @@ internal fun SettingsScreen(
     onWithdrawCancel: () -> Unit = {},
     totalPending: Int = pendingSessionCount,
     connection: String = "",
+    voiceSetting: VoiceSetting? = null,
+    onUseRecording: (VoiceSetting, Boolean) -> Unit = { _, _ -> },
 ) {
     val parsedPb = remember(profilePlaybackJson) {
         profilePlaybackJson?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
@@ -205,6 +209,19 @@ internal fun SettingsScreen(
                         checked = devicePrefs.forceOfflineVoice,
                         onCheckedChange = { checked -> onUpdateDevicePrefs { it.copy(forceOfflineVoice = checked) } },
                     )
+                }
+                voiceSetting?.let { voice ->
+                    val today = placeView?.let { view -> view.state.calendar?.takeIf { it.managed }?.on(view.date) }
+                        ?.firstOrNull { it.kind == "formal" }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("使用自录讲解", fontSize = 14.sp, color = YangXiaColors.Ink)
+                            Text(recordingHint(voice, devicePrefs, today?.batchId),
+                                fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                        }
+                        Switch(checked = voice.status != VoiceStatus.OFF,
+                            onCheckedChange = { onUseRecording(voice, it) })
+                    }
                 }
                 OutlinedButton(onClick = onTestOfflineVoice, modifier = Modifier.fillMaxWidth()) {
                     Text("试听内置离线语音（3-2-1-开始）")
@@ -352,4 +369,18 @@ internal fun SettingsScreen(
             },
         )
     }
+}
+
+internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: String?): String = when {
+    voice.status == VoiceStatus.OFF -> "已清除本档案的本机录音。重新开启后会在联网时准备。"
+    prefs.forceOfflineVoice -> "当前只使用内置短词。想听录音，请关闭上方的强制内置选项。"
+    prefs.voiceVol == 0 -> "语音已静音，调高上方的语音音量即可。"
+    voice.status == VoiceStatus.DEFERRED -> "录音暂未下载。联网后回「今天」点「刷新」。"
+    voice.status == VoiceStatus.EXPIRED -> "录音需要联网更新。联网后回「今天」点「刷新」。"
+    voice.status == VoiceStatus.NO_SPACE -> "手机空间不足，这次先按原设置跟练。腾出空间后回「今天」点「刷新」。"
+    voice.status == VoiceStatus.RETRY -> "录音还没保存，这次先按原设置跟练。联网后回「今天」点「刷新」可重试。"
+    voice.status == VoiceStatus.DOWNLOADING -> "正在准备录音，照常跟练即可。"
+    voice.status == VoiceStatus.NO_MATCH || todayBatch != null && todayBatch !in voice.batches ->
+        "这节课没有对应的自录讲解，报数和提示音照常。"
+    else -> "已保存到本机，有对应讲解时会自动播放。关闭会清除本档案的本机录音。"
 }

@@ -14,6 +14,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -24,9 +25,9 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "../crypto/password.ts";
-import { revokeRestoredSessions } from "../domain/identity.ts";
+import { discardVoiceIndex, revokeRestoredSessions } from "../domain/identity.ts";
 import { runMigrations } from "../db/database.ts";
-import { AppError } from "../db/lock.ts";
+import { AppError, withTransaction } from "../db/lock.ts";
 
 import { backupLimits, checkSize, tooLarge } from "./limits.ts";
 
@@ -61,6 +62,9 @@ const REQUIRED_TABLES = [
   "entry_repair_progress",
   "intake_preparations",
   "preparation_receipts",
+  "voice_epochs",
+  "voice_releases",
+  "voice_grants",
 ] as const;
 
 function checkTables(db: DatabaseSync) {
@@ -72,7 +76,7 @@ function checkTables(db: DatabaseSync) {
 
 export const RESTORE_NOTICE_KEY = "system.restore_notice";
 export const RESTORE_NOTICE_TEXT =
-  "已从加密备份恢复：为保证换机安全，备份不包含原宿主机加密保存的外部模型 API Key，请在系统设置页重新填写。";
+  "已从加密备份恢复：为保证换机安全，备份不包含原宿主机加密保存的外部模型 API Key，请在系统设置页重新填写。备份不含跟练录音，请由录音者重新授权发布。";
 
 interface BackupHeader {
   schema: "yangxia.backup/1";
@@ -167,6 +171,7 @@ export async function exportEncryptedBackup(
       const cnt = snap.prepare("SELECT COUNT(*) AS n FROM app_settings WHERE is_secret = 1").get() as { n: number };
       strippedSecretCount = cnt.n;
       snap.prepare("DELETE FROM app_settings WHERE is_secret = 1").run();
+      discardVoiceIndex(snap);
       snap
         .prepare(
           `INSERT INTO app_settings (key, value_enc, iv, tag, is_secret, updated_at)
@@ -326,6 +331,31 @@ export async function decryptAndVerifyBackup(
   }
 }
 
+// 恢复失败或断电后换回原库，也不再沿用换库前的声音许可。仅处理已启用该功能的原库。
+// 回滚前先在独占的原库副本中停用，保留已撤回条目，让作者可以清理服务器上的旧录音。
+function rollbackOriginal(source: string, target: string) {
+  const fd = openSync(source, "r");
+  const header = Buffer.alloc(16);
+  try { readSync(fd, header); } finally { closeSync(fd); }
+  if (header.toString("ascii") === "SQLite format 3\0") {
+    const db = new DatabaseSync(source);
+    try {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_releases'").get()) {
+        db.exec("PRAGMA secure_delete=ON;");
+        withTransaction(db, () => {
+          db.exec(`
+            DELETE FROM voice_grants;
+            UPDATE voice_releases SET status='revoked', edit=lower(hex(randomblob(16)));
+            -- 旧库可能一份都没发布，仅有未完成的授权。每次回滚都作废原确认，保留 site 供清理旧副本。
+            INSERT OR REPLACE INTO voice_epochs VALUES ('restored','1'),('rollback',lower(hex(randomblob(16))));
+          `);
+        });
+      }
+    } finally { db.close(); }
+  }
+  renameSync(source, target);
+}
+
 // 断电后主文件可能还缺 WAL 中已提交的记录。先由 SQLite 独占恢复并写回，
 // 确认主文件可单独回滚后才允许改名。不能直接删除原库的日志文件。
 function prepareOriginalForRestore(path: string) {
@@ -387,7 +417,7 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
     rmSync(tempStage, { force: true });
     if (hadOriginal && existsSync(backupOld) && !existsSync(targetDbPath)) {
       try {
-        renameSync(backupOld, targetDbPath);
+        rollbackOriginal(backupOld, targetDbPath);
       } catch {
         /* ignore */
       }
@@ -404,7 +434,7 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
         if (existsSync(targetDbPath + suffix)) rmSync(targetDbPath + suffix, { force: true });
       }
       if (hadOriginal && existsSync(backupOld)) {
-        renameSync(backupOld, targetDbPath);
+        rollbackOriginal(backupOld, targetDbPath);
       }
       fsyncDir(dir);
     },
@@ -434,10 +464,10 @@ export function recoverInterruptedRestore(dbPath: string): boolean {
   // 旧版可能在挪走主文件后、删除原日志前中断。此时无法判定日志属于哪份库。
   if (["-wal", "-journal"].some(s => existsSync(dbPath + s) && statSync(dbPath + s).size > 0))
     throw new AppError(409, "RESTORE_ORPHAN_LOG", "主数据库缺失或为空，但还有数据库日志。请保留原文件和日志，先核对中断的恢复。");
-  const bak = leftovers(dbPath, "pre-restore").filter((f) => statSync(f).size > 0).sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs).at(-1);
+  const bak = leftovers(dbPath, "pre-restore").filter((f) => f.endsWith(".bak") && statSync(f).size > 0).sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs).at(-1);
   if (!bak) return false;
   for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
-  renameSync(bak, dbPath);
+  rollbackOriginal(bak, dbPath);
   fsyncDir(dirname(dbPath));
   return true;
 }
