@@ -44,7 +44,7 @@ sealed class DeepLinkResolution {
     /** 边界 ④：正在跟练中 -> 拦截提示，绝不中断当前训练和已练组数 */
     data class BlockedDuringWorkout(val message: String) : DeepLinkResolution()
 
-    /** 边界 ⑤：目标课程未同步或已被服务端作废 -> 拦截旧缓存课并提示下拉刷新 */
+    /** 边界 ⑤：目标课程未同步或已被服务端作废 -> 拦截旧缓存课并指出「今天」页首的刷新按钮 */
     data class CourseUnavailableOrInvalidated(val reason: String) : DeepLinkResolution()
 
     /** 边界 ⑥：目标为 6–12 岁无跟练课程档案 -> 提示前往网页端查看家长指导 */
@@ -118,7 +118,7 @@ object DeepLinkRouter {
 
             is DeepLinkTarget.Profile -> {
                 if (target.profileId !in ctx.knownProfileIds) {
-                    return DeepLinkResolution.AccessDenied("找不到对应档案或当前账号无权访问，请先在首页下拉刷新。")
+                    return DeepLinkResolution.AccessDenied("找不到对应档案或当前账号无权访问。请先核对账号，再到「今天」页首点「刷新」。")
                 }
                 if (target.profileId in ctx.unsupportedWorkoutProfileIds) {
                     return DeepLinkResolution.UnsupportedForMobileWorkout(
@@ -136,10 +136,10 @@ object DeepLinkRouter {
             is DeepLinkTarget.Course -> {
                 val invReason = ctx.invalidatedCourseReasons[target.courseRecordId]
                 if (invReason != null) {
-                    return DeepLinkResolution.CourseUnavailableOrInvalidated("该课程已被作废（$invReason），无法继续跟练，请下拉刷新获取最新课程。")
+                    return DeepLinkResolution.CourseUnavailableOrInvalidated("该课程已作废（$invReason），无法继续跟练。请到「今天」页首点「刷新」，查看最新课程。")
                 }
                 val ownerProfileId = ctx.activeCourseProfileById[target.courseRecordId]
-                    ?: return DeepLinkResolution.CourseUnavailableOrInvalidated("本地尚未同步到该课程，请在「今天的课」下拉刷新后重试。")
+                    ?: return DeepLinkResolution.CourseUnavailableOrInvalidated("本机还没有这节课。请到「今天」页首点「刷新」，再打开链接。")
                 if (ownerProfileId in ctx.unsupportedWorkoutProfileIds) {
                     return DeepLinkResolution.UnsupportedForMobileWorkout(
                         ownerProfileId,

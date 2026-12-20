@@ -392,16 +392,39 @@ class VoiceCacheTest {
         }
     }
 
-    @Test fun optOutAndDevicePreferencesTakePriorityOverDownloadMessages() {
-        val value = VoiceSetting("user", "key", VoiceStatus.RETRY)
-        val forced = DevicePrefs(forceOfflineVoice = true)
-        assertTrue(recordingHint(value, forced, null).contains("强制内置"))
-        assertTrue(recordingHint(value, DevicePrefs(voiceVol = 0), null).contains("静音"))
-        for (prefs in listOf(forced, DevicePrefs(voiceVol = 0))) {
-            assertTrue(recordingHint(value, prefs, null).contains("联网后回到「今天」点「刷新」"))
-            assertFalse(recordingHint(value.copy(status = VoiceStatus.OFF), prefs, null).contains("重试"))
+    @Test fun playbackOptionsKeepTheRecordingStatusAndRecoveryStepsVisible() {
+        val ready = VoiceSetting("user", "key", VoiceStatus.READY, setOf("batch"))
+        val refresh = "联网后回到「今天」点「刷新」"
+        for (forced in listOf(false, true)) for (volume in listOf(0, 1)) {
+            val prefs = DevicePrefs(forceOfflineVoice = forced, voiceVol = volume)
+            fun hint(status: VoiceStatus, batch: String? = null): String {
+                val text = recordingHint(ready.copy(status = status), prefs, batch)
+                assertEquals(text, forced, text.contains("关闭「只用内置短口令」"))
+                assertEquals(text, volume == 0, text.contains("静音") && text.contains("调高"))
+                assertTrue(text, text.contains("清除本档案的本机录音"))
+                return text
+            }
+            for ((status, reason) in listOf(
+                VoiceStatus.RETRY to "录音暂时不可用", VoiceStatus.NO_SPACE to "腾出空间",
+                VoiceStatus.EXPIRED to "联网更新", VoiceStatus.DEFERRED to "暂未下载",
+            )) {
+                val text = hint(status)
+                assertTrue(text, text.contains(reason) && text.contains(refresh))
+                if (forced) assertTrue(text, text.indexOf("关闭「只用内置短口令」") < text.indexOf(refresh))
+                assertFalse(text, text.contains("已保存"))
+            }
+            assertTrue(hint(VoiceStatus.DOWNLOADING).contains("正在准备录音"))
+            for (text in listOf(hint(VoiceStatus.NO_MATCH), hint(VoiceStatus.READY, "other"))) {
+                assertTrue(text, text.contains("没有对应的自录讲解"))
+                assertFalse(text, text.contains("自动播放") || text.contains("刷新"))
+            }
+            val saved = hint(VoiceStatus.READY, "batch")
+            assertTrue(saved.contains("已保存到本机"))
+            assertEquals(!forced && volume > 0, saved.contains("自动播放"))
+
+            val off = recordingHint(ready.copy(status = VoiceStatus.OFF), prefs, null)
+            assertTrue(off.contains("已清除") && off.contains("重新开启"))
+            assertFalse(off.contains("重试") || off.contains("调高") || off.contains("短口令"))
         }
-        assertTrue(recordingHint(value.copy(status = VoiceStatus.OFF), forced, null).contains("已清除"))
-        assertTrue(recordingHint(value, DevicePrefs(), null).contains("刷新"))
     }
 }

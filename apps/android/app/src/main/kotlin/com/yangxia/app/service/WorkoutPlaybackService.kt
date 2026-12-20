@@ -219,6 +219,8 @@ object WorkoutPlaybackBus {
         val specific: Map<Int, String> = emptyMap(),
         val revertible: Set<Int>? = null,
         val resume: ResumePayload? = null,
+        // 仅这次新开练有效，不写入断点。
+        val breathingLessonProvided: Boolean = false,
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -411,6 +413,7 @@ class WorkoutPlaybackService : Service() {
     @Volatile private var waitingForVoice = false
     private lateinit var audioEngine: AndroidAudioEngine
     private var narration: WorkoutNarration? = null
+    private var breathingLessonProvided = false
     private var voiceJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -481,6 +484,7 @@ class WorkoutPlaybackService : Service() {
     private fun startSession(payload: WorkoutPlaybackBus.StartPayload) {
         tickerJob?.cancel()
         closeNarration()
+        breathingLessonProvided = payload.resume == null && payload.breathingLessonProvided
         audioEngine.stopAllPlayback()
         forceOfflineVoice = payload.forceOfflineVoice
         vibrateEnabled = payload.vibrate
@@ -750,6 +754,7 @@ class WorkoutPlaybackService : Service() {
         val (targetEvIdx, targetSec) = LiveViewMath.adjacentStageTarget(tl, cur, delta) ?: return
         accumulatedSec = targetSec
         nextEventIdx = targetEvIdx
+        breathingLessonProvided = false
         narration?.leave()
         audioEngine.stopAllPlayback()
         WorkoutPlaybackBus.update {
@@ -819,7 +824,7 @@ class WorkoutPlaybackService : Service() {
                             return@launch
                         }
                         playedIndices.add(nextEventIdx)
-                        dispatchEventAudio(ev, settings, nowSec)
+                        dispatchEventAudio(plan, ev, settings, nowSec)
                         nextEventIdx++
                         emittedNewEvent = true
                     }
@@ -868,8 +873,8 @@ class WorkoutPlaybackService : Service() {
     private fun narrationOn(settings: PlaybackSettingsDto): Boolean =
         audioEngine.ttsChineseAvailable && permitsNarration(settings, forceOfflineVoice)
 
-    private fun dispatchEventAudio(ev: TimelineEventDto, settings: PlaybackSettingsDto, elapsed: Double) {
-        narration?.dispatch(ev, elapsed)
+    private fun dispatchEventAudio(plan: PlayerPlanResultDto, ev: TimelineEventDto, settings: PlaybackSettingsDto, elapsed: Double) {
+        narration?.dispatch(ev, elapsed, suppressBreathingNarration = breathingLessonProvided)
         if (ev.cueType != "none") {
             audioEngine.playCue(
                 cueType = ev.cueType,
@@ -882,22 +887,28 @@ class WorkoutPlaybackService : Service() {
                 audioEngine.vibrateTick(strong = ev.isSetFinalRep)
             }
         }
-        val bp = ev.breathPluck
-        if (bp != null) {
-            audioEngine.playBreathPluck(
-                direction = bp.direction,
-                isRestPhase = bp.isRestPhase,
-                volumePct = settings.breathVolume,
-            )
-        }
-        if (!ev.voice.isNullOrBlank() || !ev.voiceTokens.isNullOrEmpty()) {
-            val vol = (settings.voiceVolume * ev.voiceVolScale).roundToInt().coerceIn(0, 100)
+        val vol = (settings.voiceVolume * ev.voiceVolScale).roundToInt().coerceIn(0, 100)
+        val canSpeak = vol > 0 && (!ev.voice.isNullOrBlank() || !ev.voiceTokens.isNullOrEmpty())
+        val signal = workoutBreathCue(plan, ev, settings.breathVolume, !canSpeak)
+        if (signal != null) audioEngine.playBreathPluck(signal.direction, signal.rest, signal.volume)
+        if (canSpeak) {
+            val backup = if (signal == null) workoutBreathCue(plan, ev, settings.breathVolume, true) else null
             audioEngine.speak(
                 text = ev.voice,
                 tokens = ev.voiceTokens,
                 bpm = if (ev.bpm > 0) ev.bpm else settings.bpm,
                 volumePct = vol,
                 forceOffline = forceOfflineVoice || settings.voiceEngine == "embedded",
+                onUnavailable = backup?.let { cue ->
+                    {
+                        // 引擎只在首声前、同次播放仍有效时回调。服务再核对这一拍尚未结束。
+                        val live = WorkoutPlaybackBus.state.value
+                        if (live.status == WorkoutPhaseStatus.PLAYING && live.plan === plan &&
+                            currentElapsedSec() - ev.time in 0.0..minOf(ev.beatDur, 0.15)) {
+                            audioEngine.playBreathPluck(cue.direction, cue.rest, cue.volume)
+                        }
+                    }
+                },
             )
         }
     }

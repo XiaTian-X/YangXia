@@ -1,6 +1,7 @@
 import { useRef, useState } from "preact/hooks";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import { VoiceReview } from "./VoiceReview.tsx";
+import { DECLARATION_TEXT } from "../types.ts";
 
 type Scope = "self" | "family";
 type Release = {
@@ -135,6 +136,7 @@ export function VoiceAdmin() {
       </button>
     </div>
     {open && <>
+      <div role="note" class="banner info">{DECLARATION_TEXT}</div>
       {state?.restored && <div class="banner warn">家庭备份不含录音。恢复后，请重新选择本机文件并授权发布。</div>}
       {notice && <div role="status" class="banner ok">{notice}</div>}
       {busy && <div role="status">正在核对，请稍候…</div>}

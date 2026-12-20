@@ -1,8 +1,10 @@
 import { useEffect, useState } from "preact/hooks";
 import { MarkdownView } from "../components/MarkdownView.tsx";
-import { apiRequest, formatApiError } from "../lib/api.ts";
+import { DocumentPreview } from "../components/DocumentPreview.tsx";
+import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
+import { newDocumentDraft, savedDocument } from "../lib/document-draft.ts";
 import { householdLabel } from "../lib/household.ts";
-import { DECLARATION_TEXT, type ProfileSummary, type TabId } from "../types.ts";
+import type { ProfileSummary, TabId } from "../types.ts";
 
 const names = { plan: "个人计划单", menu: "菜单", monthly_summary: "月度总结" };
 type Kind = keyof typeof names;
@@ -106,19 +108,23 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
   const [notice,setNotice] = useState("");
   const draft = drafts[edit];
   const title = draft.title.trim().replace(/[/\\]+/g,"-");
-  const body = draft.body.trim().replace(new RegExp("^" + DECLARATION_TEXT + "[。]?\\s*"),"").trim();
+  const prepared = newDocumentDraft(draft.body);
   const docs = (library?.documents ?? []).filter(d => d.docType === kind);
   const current = docs.find(d => d.id === selected) ?? docs[0];
   const matches = (library?.documents ?? []).filter(d => d.docType === edit && d.title === title);
   const members = library?.household ?? [];
   const needsMembers = !!library?.householdNeedsReview || !members.includes(profile.age ?? "");
-  const canSave = !!library?.version && !!title && !!body && !busy && (edit !== "menu" || !needsMembers);
+  const canEdit = active && profile.canManage && !profile.withdrawRequestedAt && !profile.adultPending;
+  const canSave = canEdit && !!library?.version && !!title && prepared.hasBody && !busy && (edit !== "menu" || !needsMembers);
 
-  async function load() {
+  async function load(afterSave = false) {
     setBusy(true);
     setError("");
     try {
       const saved=await apiRequest<Library>(path);
+      // 历史只读入口可能只返回原件。只有允许写入时才要求本次档案版本。
+      if (!Array.isArray(saved?.documents) || (canEdit && (!Number.isSafeInteger(saved.version) || saved.version < 1)))
+        throw new Error("无法读取资料列表。");
       setLibrary(saved);
       const recent=saved.documents[0];
       if (readHistory && recent && recent.docType in names) {
@@ -126,7 +132,10 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
         setSelected(recent.id);
       }
     }
-    catch (e) { setLibrary(null); setError(formatApiError(e)); }
+    catch (e) {
+      setLibrary(null);
+      setError((afterSave ? "资料已保存，列表暂未更新。请点「刷新资料，保留草稿」，无需再提交。" : "") + formatApiError(e));
+    }
     finally { setBusy(false); }
   }
   // 整个组件按档案重建。切换成员后，旧请求只能更新已卸载的组件。
@@ -139,15 +148,24 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
     setError("");
     setNotice("");
     try {
-      const saved = await apiRequest<{id:string}>(path,{method:"POST",body:{
-        expectedVersion:library.version,docType:edit,title,contentMd:DECLARATION_TEXT + "\n\n" + body,
+      const saved = await apiRequest<unknown>(path,{method:"POST",body:{
+        expectedVersion:library.version,docType:edit,title,contentMd:prepared.content,
       }});
+      if (!savedDocument(saved, library.version)) throw new Error("缺少有效保存回执");
       setNotice(`已保存${names[edit]}「${title}」。原有资料保留。`);
       setKind(edit);
       setSelected(saved.id);
       setDrafts({...drafts,[edit]:{title:"",body:""}});
-      await load();
-    } catch (err) { setError(formatApiError(err)); }
+      await load(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status < 500 && err.status !== 408) setError(formatApiError(err));
+      else {
+        setLibrary(null);
+        setKind(edit);
+        setSelected("");
+        setError("还不能确认资料是否已保存。草稿已保留，请点「刷新资料，保留草稿」核对已保存资料，先不要重复提交。");
+      }
+    }
     finally { setBusy(false); }
   }
 
@@ -186,7 +204,7 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
         {active && kind === "plan" && <button class="btn small" onClick={() => onNavigate("schedule")}>到排课中心查看本周安排</button>}
       </section>
 
-      {profile.canManage && active && !profile.withdrawRequestedAt && !profile.adultPending && <form class="card" style={{minWidth:0}} onSubmit={save}>
+      {canEdit && <form class="card" style={{minWidth:0}} onSubmit={save}>
         <h2 class="h2">{edit === "menu" ? "保存全家一周菜单" : "写月度总结"}（{profile.code}）</h2>
         <div class="pills" role="group" aria-label="新写资料">
           {(["menu","monthly_summary"] as const).map(k => <button type="button" key={k} class="pill" disabled={busy && !!library}
@@ -205,10 +223,11 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
         </label>
         <label class="field">
           <span>{edit === "menu" ? "菜单与采购清单正文" : "月度总结正文"}</span>
-          <textarea required rows={8} disabled={busy && !!library} value={draft.body}
+          <textarea required rows={8} disabled={busy && !!library} value={draft.body} aria-describedby="doc-hint" aria-invalid={!!prepared.error}
             onInput={e => setDrafts({...drafts,[edit]:{...draft,body:e.currentTarget.value}})} />
         </label>
-        <div class="muted">保存时在开头加上“{DECLARATION_TEXT}”。切换档案或离开本页会清空未保存的草稿。</div>
+        <div id="doc-hint" class="muted">保存时自动添加完整声明。切换档案或离开本页会清空未保存的草稿。</div>
+        {draft.body.trim() && <DocumentPreview key={edit} draft={prepared} requireBody />}
         {matches.length > 0 && <p role="status">同名{names[edit]}已有 {matches.length} 份。全部保留，本次另存一份。</p>}
         <button class="btn primary" disabled={!canSave} type="submit">
           {busy ? "请稍候" : (matches.length ? "另存同名" : "检查并保存") + names[edit]}

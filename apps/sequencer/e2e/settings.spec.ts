@@ -18,6 +18,24 @@ async function load(page: Page, course: unknown, name: string) {
 }
 const value = (page: Page, key: string) => pressed(page, key).getAttribute("data-value");
 
+test("计时动作的换气只靠人声时，关语音后在设置、今天和导出提示核对", async ({ page }) => {
+  await page.goto(APP);
+  await load(page, { ...COURSE, coaching: { timedFloor: "pluck", prefs: { breathLead: 2, breathAfter: "quiet" } },
+    blocks: [{ kind: "sets", items: [{ exercise: "plank", name: "计时测试", mode: "timed", duration: 30, sets: 1, rest: 0, quote: ["样例"] }] }],
+  }, COURSE.name);
+  const warning = page.locator("[data-breath-warning]");
+  await expect(warning).toHaveCount(0);
+  await page.locator('[data-setting="voiceBake"]').uncheck();
+  await expect(warning).toContainText("设置 → 语音");
+  await page.locator('[data-nav="today"]').click();
+  await expect(warning).toBeVisible();
+  await page.locator("[data-open-export]").click();
+  await expect(warning).toBeVisible();
+  await openSettings(page);
+  await page.locator('[data-setting="voiceBake"]').check();
+  await expect(warning).toHaveCount(0);
+});
+
 test("报数默认开始时报；呼吸提示的设置记在本机；65 岁以上不能选安静；档案偏好优先", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

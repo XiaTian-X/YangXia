@@ -2,7 +2,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { buildTimeline, type Course } from "@yangxia/course-core";
 import { readFileSync } from "node:fs";
-import { APP, endLive, loadCourse, openMore, openSettings, startLive } from "./ui.ts";
+import { APP, discardRecord, endLive, loadCourse, openMore, openSettings, startLive } from "./ui.ts";
 
 const COURSE: Course = {
   schema: "yangxia.course/1", id: "c_figuretest", name: "动图测试", age: "a18",
@@ -106,7 +106,7 @@ test("动作示意：显示、不显示、动起来，不访问外部地址", as
   const seen = new Set<number>();
   await expect.poll(async () => { seen.add(await liveHash(page)); return seen.size; }, { timeout: 25_000, intervals: [120] }).toBeGreaterThan(4);
   await endLive(page);
-  await page.getByRole("button", { name: "不记录" }).click();
+  await discardRecord(page);
   await openMore(page, "export");
   expect((await card(page)).hash, "停下以后图留在停下的那一刻").not.toBe(ready);
   await load(page, COURSE);
@@ -208,7 +208,7 @@ test("动图引擎加载失败：不显示图，跟练和导出照常；导入�
   await expect(page.locator("[data-live] .live-figure")).toHaveAttribute("data-fig", "0");
   await page.waitForTimeout(500);
   await endLive(page);
-  await page.getByRole("button", { name: "不记录" }).click();
+  await discardRecord(page);
 
   await openSettings(page);
   await page.locator('[data-fold="sound"] summary').click();   // "声音和音乐"平时收着
@@ -223,7 +223,7 @@ test("动图引擎加载失败：不显示图，跟练和导出照常；导入�
   await openMore(page, "export");
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 150_000 }), page.locator('[data-export="webm"]').click()]);
   expect(readFileSync((await dl.path())!).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
-  await expect(page.getByText(/已导出 WEBM（有 2 段动作示意没加载成功/)).toBeVisible();
+  await expect(page.getByText(/已发起 WEBM 下载，请在浏览器下载记录中核对。（有 2 段动作示意没加载成功/)).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -244,6 +244,6 @@ test("动图数据解不开：载入课程后提示还在，导出写明视频�
   expect(await shown(page)).toBe(false);
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 150_000 }), page.locator('[data-export="webm"]').click()]);
   expect(readFileSync((await dl.path())!).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
-  await expect(page.getByText("已导出 WEBM（动作示意没加载成功，视频里不显示）")).toBeVisible();
+  await expect(page.getByText("已发起 WEBM 下载，请在浏览器下载记录中核对。（动作示意没加载成功，视频里不显示）")).toBeVisible();
   expect(errors).toEqual([]);
 });

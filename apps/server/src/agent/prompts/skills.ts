@@ -73,7 +73,7 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
 1. 先调 get_profile_state 检查档案是否已填 household（家庭成员年龄段数组，含档案主人，同龄每人一项）；若未填、缺本人或 householdNeedsReview 为真，先问清楚家庭成员年龄段（不记真名）并调 update_conditions_and_choices 写入 household。
 2. 调 read_template_section 读取《全家餐饮模板》与《三餐菜谱手册》相关章节（含过敏/慢性病先问医生清单、人数换算、示例菜单）。
 3. 严禁跨账号提及家里其他成年人的个人目标；只按档案主人自己的状态与筛查写份量调整（有第 3 项慢性病筛查"是"的不写个人增减，指路官方食养指南附录）。
-4. 菜单正文开头必须带声明「> ${DECLARATION}」，绝不出现千卡、热量赤字、减肥、节食、减脂、增肌等红线词；家里有 6–17 岁孩子时绝不谈体重。
+4. 菜单首行单独写一次「${DECLARATION}」。绝不出现千卡、热量赤字、减肥、节食、减脂、增肌等红线词。家里有 6–17 岁孩子时绝不谈体重。
 5. 调用 save_meal_plan 保存菜单并通过全部声明与红线校验。`,
 };
 

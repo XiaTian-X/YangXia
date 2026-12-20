@@ -1,7 +1,7 @@
 import { api } from "./api.ts";
 // 评估与复盘：周复盘有不适锁定、不能推周只能重来；个人进度不合规则的被拒、合规则的写入；
 // 65 岁以上入门评估（坐站、家人在旁、医生同意、跌倒风险自查问卷和步态）照表单交，结论是人话；页面不出现命令行字样。
-import { ASSESS_FORMAT, ACTIVITY_FORMAT } from "@yangxia/course-core";
+import { ASSESS_FORMAT, ACTIVITY_FORMAT, DECLARATION } from "@yangxia/course-core";
 import { expect, test, type Page } from "@playwright/test";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi } from "./wizard.ts";
@@ -64,20 +64,45 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();
     await page.getByLabel(/散步：这一周达标几天/).fill("3");
     await page.getByLabel(/冥想：这一周达标几天/).fill("0");
-    await expect(page.getByLabel("写给自己看的几句：这一周怎么样、下周注意什么")).toHaveValue(/^未经专业审核，不是医学建议/);
+    await expect(page.getByLabel("写给自己看的几句：这一周怎么样、下周注意什么")).toHaveValue("");
+    await expect(page.getByRole("button", { name: "保存复盘" })).toBeEnabled();
     // 先保存再推进，原文和自填次数必须保留。调低时先展示前后值，再另行确认。
     const note = page.locator("#rv-md");
-    const text = await note.inputValue() + "\n本周按实际记录核对";
-    await note.fill(text);
+    const text = DECLARATION + "\n\n本周按实际记录核对";
+    await note.fill("> " + DECLARATION + "\n本周按实际记录核对");
+    await expect(page.getByRole("alert").filter({ hasText: "第 1 行" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();
+    await note.fill(DECLARATION + "\n" + text);
+    await page.getByText("预览保存内容", { exact: true }).click();
+    expect(await page.locator("details pre").filter({ hasText: "本周按实际记录核对" }).textContent()).toBe(text);
     await page.getByLabel("这一周练了几次").fill("2");
     await page.getByRole("button", { name: /暂不安排下一周/ }).click();
+    const endpoint = "**/api/profiles/*/reviews";
+    await page.route(endpoint, route => route.fulfill({json:{ok:false, preview:{unresolved:[]}}}), {times:1});
+    await page.getByRole("button", { name: "保存复盘" }).click();
+    await expect(page.getByText(/还不能确认复盘是否已保存/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();
+    await expect(note).toHaveValue(DECLARATION + "\n" + text);
+    await page.getByRole("button", {name: "重新核对原周"}).click();
+    await expect(note).toHaveValue(DECLARATION + "\n" + text);
     await page.getByRole("button", { name: "保存复盘" }).click();
     await expect(page.getByText(/已回填第 1 版/)).toBeVisible();
     await expect(note).toHaveValue(text);
+    await expect(page.getByText("预览保存内容", { exact: true })).toHaveCount(0);
     await expect(page.getByLabel(/散步：这一周达标几天/)).toHaveValue("3");
     await expect(page.getByLabel("这一周练了几次")).toHaveValue("2");
     await page.getByLabel("这一周练了几次").fill("1");
     await page.getByRole("button", { name: /第 1 周重来一次/ }).click();
+    let requests = 0;
+    await page.route(endpoint, route => {
+      requests++;
+      return route.fulfill({json: {ok: true, preview: {}}});
+    });
+    await page.getByRole("button", { name: "保存复盘" }).click();
+    await expect(page.getByText(/无法核对更正预览/)).toBeVisible();
+    await expect(note).toHaveValue(text);
+    expect(requests).toBe(1);
+    await page.unroute(endpoint);
     await page.getByRole("button", { name: "保存复盘" }).click();
     await expect(page.getByText("训练次数从2改为1")).toBeVisible();
     await page.getByRole("button", { name: "确认更正并保存" }).click();

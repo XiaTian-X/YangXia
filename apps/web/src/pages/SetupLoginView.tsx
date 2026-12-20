@@ -1,14 +1,17 @@
 import { useState } from "preact/hooks";
+import { DeclarationHelp } from "../components/DeclarationHelp.tsx";
 import { bindSession, apiRequest, formatApiError } from "../lib/api.ts";
 import { DECLARATION_TEXT } from "../types.ts";
 
 export function SetupLoginView({
   notice,
   initialized,
+  originalEntry,
   onSuccess,
 }: {
   notice: string;
   initialized: boolean;
+  originalEntry: boolean;
   onSuccess: () => void;
 }) {
   const [username, setUsername] = useState(initialized ? "" : "admin");
@@ -54,7 +57,7 @@ export function SetupLoginView({
         </div>
 
         {notice && <p role="status">{notice}</p>}
-        <div class="banner info">{DECLARATION_TEXT}</div>
+        <div class="banner info">{initialized && !originalEntry ? <DeclarationHelp /> : DECLARATION_TEXT}</div>
 
         {error && (
           <div class="banner danger" role="alert">

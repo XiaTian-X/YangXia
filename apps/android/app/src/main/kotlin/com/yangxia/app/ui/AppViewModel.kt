@@ -19,6 +19,7 @@ import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.VoiceSetting
 import com.yangxia.app.data.voiceScope
 import com.yangxia.app.data.SaveResult
+import com.yangxia.app.data.samePlayback
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.ConsentMode
@@ -65,7 +66,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonElement
 import java.time.Instant
 
 enum class AppScreen { CHECKING, CONNECT, TODAY, WORKOUT, SUMMARY, SETTINGS, CONSENT, UPGRADE, LOST }
@@ -108,6 +108,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         _httpReview.value = null
         if (!keepSettings) {
             settingsVisit = visit
+            _playbackEditor.value = null
+            stopVoiceSample()
             _withdrawLeft.value = null
         }
     }
@@ -130,6 +132,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             summaryDraft = null
         }
         _screen.value = next
+        if (next == AppScreen.SETTINGS && _playbackEditor.value == null) beginPlaybackEdit()
     }
 
     private val _creds = MutableStateFlow<AuthCredentials?>(null)
@@ -374,6 +377,10 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     /** 试听专用纯离线音频引擎（复用单实例、不绑定 TTS，onCleared 统一释放，避免反复点击泄漏线程/服务）。 */
     private val sampleAudioEngine by lazy { AndroidAudioEngine(getApplication(), enableTts = false) }
     private var sampleEngineInitialized = false
+    private val _sampleError = MutableStateFlow<String?>(null)
+    internal val sampleError = _sampleError.asStateFlow()
+    private val _playbackEditor = MutableStateFlow<PlaybackEditor?>(null)
+    internal val playbackEditor = _playbackEditor.asStateFlow()
 
     // 普通换档和深链共用。写入期间不开播，写完后界面状态也可能还没跟上。
     private var switchingProfile = false
@@ -409,10 +416,25 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 }
             }
         }
+        // 今日清单和单课预计算都可能在记录撤回后正常返回，不能只靠保存请求抛错来清稿。
+        viewModelScope.launch {
+            repo.consents.collect {
+                val editor = _playbackEditor.value ?: return@collect
+                val revoked = withdrawal(editor.profileId) ?: return@collect
+                if (_screen.value == AppScreen.SETTINGS && editor.profileId == activePid) {
+                    _playbackEditor.value = null
+                    editor.clearAfterWithdrawal()
+                    _settingsConsent.value = revoked
+                }
+            }
+        }
         viewModelScope.launch {
             repo.tokenStore.problem.collect { problem ->
                 if (problem != null && _screen.value != AppScreen.CHECKING) lockStorage(problem.message)
             }
+        }
+        viewModelScope.launch {
+            devicePrefs.map { it.voiceVol }.distinctUntilChanged().collect { if (it == 0) stopVoiceSample() }
         }
         restoreLogin()
         // 登录失效时先停播，保留练完页保存机会。
@@ -1011,8 +1033,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     private fun loadSettingsConsent() {
         if (storageLocked || _screen.value != AppScreen.SETTINGS) return
-        _settingsConsent.value = null
         val pid = activePid
+        _settingsConsent.value = withdrawal(pid)
         settingsProfileId = pid
         val opened = settingsVisit
         val expected = _creds.value ?: return
@@ -1020,7 +1042,11 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         viewModelScope.launch {
             runCatching { repo.fetchConsents(pid, includeMenu = true)?.status }.onSuccess {
                 if (settingsVisit == opened && pid == activePid && _screen.value == AppScreen.SETTINGS &&
-                    _creds.value?.sameAccess(expected, pid) == true) _settingsConsent.value = it
+                    _creds.value?.sameAccess(expected, pid) == true) {
+                    _settingsConsent.value = withdrawal(pid) ?: it
+                    // 重新核对确认已经恢复时，必须从原授权下重新读取偏好，不能复用旧编辑器。
+                    if (it != null && _playbackEditor.value == null && withdrawal(pid) == null) beginPlaybackEdit()
+                }
             }
         }
     }
@@ -1334,7 +1360,12 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun startCourse(courseEntity: CachedCourseEntity, answers: DayAnswers? = null) {
+        stopVoiceSample()
         if (storageLocked || _creds.value == null) return
+        if (!com.yangxia.app.ui.screens.stopBreathingLesson()) {
+            _error.value = "没能确认朗读已停止，请稍后回到「今天」重新核对。"
+            return
+        }
         if (courseEntity.status != "active") {
             _error.value = "该课程已作废（${courseEntity.invalidatedReason ?: "规则变更"}），禁止开练，请刷新获取新课"
             _busy.value = false
@@ -1376,11 +1407,14 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 val clipIds = envelope.course.allItems().mapNotNull { it.figure }.distinct()
                 val (rawMap, metaMap) = repo.loadMotionClips(clipIds)
 
+                val playbackNow = repo.db.profileDao().getById(courseEntity.profileId)?.playbackJson
                 // 上面等时间轴、动图的时候登录失效了：不开
                 if (requested != visit || _creds.value == null || pendingLost || courseEntity.profileId != activePid) {
                     if (pendingLost) lost()
                     return@runCatching
                 }
+                val playbackChanged = "播报设置已变化，请回到「今天」重新核对课程。"
+                check(samePlayback(playbackNow, key.playbackJson)) { playbackChanged }
                 val revertible = envelope.revertible?.toSet()
                 _revertibleItems.value = revertible
                 _motionRawMap.value = rawMap
@@ -1406,12 +1440,19 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 )
                 val day = repo.requireDay(courseEntity.profileId)
                 val grip = day.spec.gripNotice(envelope.course)
+                val provided = answers.offeredLesson?.matches(day.identity, courseEntity) == true &&
+                    plan.course.id == envelope.course.id && plan.course.coaching == envelope.course.coaching
                 repo.startChecked(courseEntity, answers, stillSelected = {
+                    // startChecked 持有 stateLock，取消预约后、交给播放器前还会再调一次。
+                    val currentProfile = repo.db.profileDao().getById(courseEntity.profileId)
+                    check(currentProfile != null && samePlayback(currentProfile.playbackJson, key.playbackJson)) { playbackChanged }
                     storedPid() == courseEntity.profileId && requested == visit && activePid == courseEntity.profileId &&
-                        !switchingProfile && _creds.value != null && !storageLocked && !pendingLost && _screen.value == AppScreen.TODAY && !inWorkout()
+                        !switchingProfile && _creds.value?.ownerOrNull(courseEntity.profileId) == key.owner &&
+                        !storageLocked && !pendingLost && _screen.value == AppScreen.TODAY && !inWorkout()
                 }) { id ->
                     RelaxTimerService.stop(getApplication())
                     WorkoutPlaybackBus.startWorkout(getApplication(), payload.copy(startEventId = id, gripText = grip,
+                        breathingLessonProvided = provided,
                         specific = day.spec.specificPrompts(courseEntity, envelope.course.allItems().map { it.exercise }),
                         originalTimezone = day.cache.timezone, gear = envelope.checks.filter { it.kind == "gear" }.map { it.ask }))
                     navigate(AppScreen.WORKOUT)
@@ -1421,17 +1462,6 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             }
             _busy.value = false
         }
-    }
-
-    fun nextPartAsks(courseRecordId: String): Boolean = nextPartMinutes(courseRecordId) != null
-
-    fun nextPartMinutes(courseRecordId: String): Int? {
-        val list = courses.value
-        val cur = list.firstOrNull { it.courseRecordId == courseRecordId } ?: return null
-        val next = list.firstOrNull {
-            it.status == "active" && it.sameGroup(cur) && it.part == cur.part + 1
-        } ?: return null
-        return runCatching { repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), next.envelopeJson).minutes }.getOrNull()
     }
 
     fun finishWorkoutEarly() {
@@ -1610,28 +1640,57 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         }
     }
 
-    fun updateProfilePlayback(breathLead: JsonElement?, breathAfter: String?, countTiming: String?) {
-        if (storageLocked || _creds.value == null) return
-        val pid = devicePrefs.value.activeProfileId.ifBlank { _creds.value?.boundProfileId.orEmpty() }
-        if (pid.isBlank()) return
-        viewModelScope.launch {
-            _busy.value = true
-            clearBanner()
-            runCatching {
-                repo.updateProfilePlayback(pid, breathLead, breathAfter, countTiming)
-                _message.value = "已同步档案级播放偏好至服务端"
-            }.onFailure { e -> onFailure(e, "同步偏好失败") }
-            _busy.value = false
+    private fun withdrawal(id: String) = repo.consents.value[id]?.required?.takeIf { it.withdrawRequestedAt != null }
+
+    private fun beginPlaybackEdit() {
+        val login = _creds.value ?: return
+        val id = activePid
+        val opened = settingsVisit
+        if (login.ownerOrNull(id) == null || withdrawal(id) != null) return
+        lateinit var editor: PlaybackEditor
+        fun current() = !storageLocked && _screen.value == AppScreen.SETTINGS && settingsVisit == opened &&
+            activePid == id && _creds.value?.sameAccess(login, id) == true &&
+            _playbackEditor.value === editor && withdrawal(id) == null
+        editor = PlaybackEditor(
+            profileId = id,
+            scope = viewModelScope,
+            current = ::current,
+            read = { repo.readPlayback(login, id, ::current) },
+            write = { base, changes -> repo.updateProfilePlayback(login, base, changes, ::current) },
+            refresh = { if (current()) repo.refreshTodayForProfile(id, login) },
+            upgrade = ::showUpgrade,
+        )
+        _playbackEditor.value = editor
+        editor.reload()
+    }
+
+    internal fun stopVoiceSample() {
+        _sampleError.value = null
+        if (sampleEngineInitialized) sampleAudioEngine.stopAllPlayback()
+    }
+
+    private fun playOfflineSample(volume: Int): Boolean {
+        val opened = settingsVisit
+        val login = _creds.value ?: return false
+        val id = activePid
+        val engine = sampleAudioEngine
+        sampleEngineInitialized = true
+        return engine.speakOfflineTokens(listOf("3", "2", "1", "开始"), 60, volume) {
+            if (settingsVisit == opened && screen.value == AppScreen.SETTINGS && id == activePid &&
+                _creds.value == login && devicePrefs.value.voiceVol == volume && !storageLocked && !inWorkout()) {
+                _sampleError.value = "未能播放完整口令，请重试。"
+            }
         }
     }
 
     fun testOfflineVoiceSample() {
-        viewModelScope.launch {
-            runCatching {
-                sampleEngineInitialized = true
-                sampleAudioEngine.speakOfflineTokens(listOf("3", "2", "1", "开始"), 60, devicePrefs.value.voiceVol.coerceAtLeast(50))
-            }
+        stopVoiceSample()
+        if (storageLocked || screen.value != AppScreen.SETTINGS || _creds.value == null || inWorkout()) return
+        if (!com.yangxia.app.ui.screens.stopBreathingLesson()) {
+            _sampleError.value = "上次朗读尚未停止，请稍后再点试听。"
+            return
         }
+        _sampleError.value = voiceSampleError(devicePrefs.value.voiceVol, ::playOfflineSample)
     }
 
     /** M8 Deep Link / 外部拉起统一入口（覆盖全部 6 种安全边界）。 */
@@ -1764,7 +1823,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     _focusCourseId.value = c.courseRecordId
                     navigate(AppScreen.TODAY)
                 } else {
-                    _deepLinkDialog.value = DeepLinkDialogState("课程不可用", "该课程已过期或尚未同步，请下拉刷新。")
+                    _deepLinkDialog.value = DeepLinkDialogState("课程不可用", "该课程已过期或尚未同步。请到「今天」页首点「刷新」，查看最新课程。")
                 }
             }
         }

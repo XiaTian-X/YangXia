@@ -26,7 +26,7 @@ test("交替预览与导出说明，暂停时用手动卡按组计数", async ({
   await expect(page.getByText(/每侧 12 次，共 24 次/)).toBeVisible();
   await openMore(page, "export");
   await expect(page.getByText(/先右腿配左手。语音报总数/)).toBeVisible();
-  await expect(page.getByText(/平板肩点请按手动卡另做/)).toBeVisible();
+  await expect(page.locator("[data-media-scope]")).toContainText("平板肩点请到「今天」看手动卡和顺序");
   await startLive(page);
   await liveButton(page, "[data-pause]").click();
   await page.getByRole("button", { name: "肩点卡" }).click();
