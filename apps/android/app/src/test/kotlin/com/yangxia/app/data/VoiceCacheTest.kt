@@ -106,6 +106,70 @@ class VoiceCacheTest {
         assertNull(store().candidate(key, row, playing.pin))
     }
 
+    @Test fun damagedReplacementKeepsRecoveryHintWithoutPromotingThePreviousRecording() {
+        val cache = store()
+        cache.sync()
+        val original = checkNotNull(cache.candidate(key, row, null))
+        val pin = checkNotNull(cache.freeze(key, original, ByteArray(1))).pin
+        val next = clip.copy(revision = "v2", permission = "permit2", digest = "b".repeat(64))
+        cache.sync(next, listOf(clip.permission, next.permission))
+        val index = temporary.root.resolve(key.key).resolve("clips.json")
+        index.writeText(index.readText().replace(next.digest, "bad"))
+        val fresh = store()
+        assertEquals(VoiceStatus.RETRY, fresh.setting(key)?.status)
+        assertNull(fresh.candidate(key, row, null))
+        assertEquals(clip, fresh.candidate(key, row, pin)?.binding)
+        // 核权后只准旧断点恢复，不能把旧录音当成新的默认，也不再提示修复。
+        fresh.sync(null, listOf(clip.permission))
+        assertEquals(VoiceStatus.NO_MATCH, fresh.setting(key)?.status)
+        val restarted = store()
+        assertNull(restarted.setting(key))
+        assertNull(restarted.candidate(key, row, null))
+        assertEquals(clip, restarted.candidate(key, row, pin)?.binding)
+    }
+
+    @Test fun expiringOldCheckpointOfflineDoesNotEraseTheDamagedReplacementHint() {
+        val cache = store()
+        cache.sync()
+        val pin = checkNotNull(cache.freeze(key, checkNotNull(cache.candidate(key, row, null)), ByteArray(1))).pin
+        val next = clip.copy(digest = "b".repeat(64), revision = "v2", until = clip.until + 60_000)
+        cache.sync(next)
+        val index = temporary.root.resolve(key.key).resolve("clips.json")
+        index.writeText(index.readText().replace(next.digest, "bad"))
+        elapsed += 60_001
+        repeat(2) {
+            val offline = store()
+            assertEquals(VoiceStatus.RETRY, offline.setting(key)?.status)
+            assertNull(offline.candidate(key, row, pin))
+            assertNull(offline.candidate(key, row, null))
+        }
+        store().sync(null, emptyList())
+        assertNull(store().setting(key))
+    }
+
+    @Test fun partialCleanupKeepsRecoveryHintAndOnlyTheUnexpiredCheckpoint() {
+        val cache = store()
+        cache.sync()
+        val first = checkNotNull(cache.freeze(key, checkNotNull(cache.candidate(key, row, null)), ByteArray(1)))
+        val second = clip.copy(digest = "b".repeat(64), revision = "v2", until = clip.until + 60_000)
+        cache.sync(second)
+        val later = checkNotNull(cache.freeze(key, checkNotNull(cache.candidate(key, row, null)), ByteArray(1)))
+        val latest = second.copy(digest = "c".repeat(64), revision = "v3")
+        cache.sync(latest)
+        val index = temporary.root.resolve(key.key).resolve("clips.json")
+        index.writeText(index.readText().replace(latest.digest, "bad"))
+        elapsed += 60_001
+        repeat(2) {
+            val offline = store()
+            assertEquals(VoiceStatus.RETRY, offline.setting(key)?.status)
+            assertNull(offline.candidate(key, row, first.pin))
+            assertEquals(second, offline.candidate(key, row, later.pin)?.binding)
+            assertNull(offline.candidate(key, row, null))
+        }
+        store().sync(null, emptyList())
+        assertNull(store().setting(key))
+    }
+
     @Test fun stoppedDefaultNeverExtendsOldPin() {
         val cache = store()
         cache.sync()
@@ -239,12 +303,50 @@ class VoiceCacheTest {
         index.writeText(index.readText().replace(binding.digest, "g" + binding.digest.drop(1)))
         val fresh = store()
         assertNull(fresh.unchecked(key))
-        assertNull(fresh.setting(key))
+        val setting = checkNotNull(fresh.setting(key))
+        assertEquals(VoiceStatus.RETRY, setting.status)
+        assertTrue(fresh.enabled(key))
+        val hint = recordingHint(setting, DevicePrefs(), "another-batch")
+        assertTrue(hint.contains("录音暂时不可用"))
+        assertTrue(hint.contains("联网后回到「今天」点「刷新」"))
+        assertFalse(hint.contains("已保存"))
         assertNull(fresh.candidate(key, row, null))
         assertFalse(dir.resolve(binding.digest + ".wav").exists())
         assertEquals(listOf(binding), fresh.sync(binding))
         fresh.install(key, binding, fresh.stage(key, binding, bytes))
         assertEquals(VoiceStatus.READY, fresh.setting(key)?.status)
+    }
+
+    @Test fun truncatedIndexKeepsSwitchUntilTurnedOffOrServerConfirmsNoRecording() {
+        val dir = temporary.root.resolve(key.key).apply { mkdirs() }
+        val index = dir.resolve("clips.json")
+        val other = checkNotNull(login.copy(sessionId = "new-session").voiceScope("user"))
+        assertNull(store().setting(key))
+        for (bad in listOf("", "[{", "[]")) {
+            index.writeText(bad)
+            val fresh = store()
+            assertNull(fresh.setting(other))
+            assertEquals(VoiceStatus.RETRY, fresh.setting(key)?.status)
+            assertNull(fresh.candidate(key, row, null))
+            assertEquals(VoiceStatus.RETRY, store().setting(key)?.status)
+            fresh.sync(null, emptyList())
+            assertEquals(VoiceStatus.NO_MATCH, fresh.setting(key)?.status)
+            assertNull(store().setting(key))
+        }
+        index.writeText("[")
+        val fresh = store()
+        fresh.setEnabled(key, false)
+        assertEquals(VoiceStatus.OFF, store().setting(key)?.status)
+        assertFalse(index.exists())
+    }
+
+    @Test fun damagedIndexCannotOutliveRemovalOfAllCourses() {
+        val dir = temporary.root.resolve(key.key).apply { mkdirs() }
+        dir.resolve("clips.json").writeText("[")
+        val fresh = store()
+        fresh.retain(key, emptySet())
+        assertEquals(VoiceStatus.NO_MATCH, fresh.setting(key)?.status)
+        assertNull(store().setting(key))
     }
 
     @Test fun sameLengthCorruptionClearsReadyStateAndAllowsRepair() {
@@ -260,6 +362,7 @@ class VoiceCacheTest {
         assertEquals(binding, cache.unchecked(key))
         assertFalse(cache.checked(key, binding, cache.verifyStored(key, binding)))
         assertEquals(VoiceStatus.RETRY, cache.setting(key)?.status)
+        assertTrue(recordingHint(checkNotNull(store().setting(key)), DevicePrefs(), null).contains("录音暂时不可用"))
         assertEquals(listOf(binding), cache.sync(binding))
         cache.install(key, binding, cache.stage(key, binding, bytes))
         assertEquals(VoiceStatus.READY, cache.setting(key)?.status)
@@ -294,6 +397,10 @@ class VoiceCacheTest {
         val forced = DevicePrefs(forceOfflineVoice = true)
         assertTrue(recordingHint(value, forced, null).contains("强制内置"))
         assertTrue(recordingHint(value, DevicePrefs(voiceVol = 0), null).contains("静音"))
+        for (prefs in listOf(forced, DevicePrefs(voiceVol = 0))) {
+            assertTrue(recordingHint(value, prefs, null).contains("联网后回到「今天」点「刷新」"))
+            assertFalse(recordingHint(value.copy(status = VoiceStatus.OFF), prefs, null).contains("重试"))
+        }
         assertTrue(recordingHint(value.copy(status = VoiceStatus.OFF), forced, null).contains("已清除"))
         assertTrue(recordingHint(value, DevicePrefs(), null).contains("刷新"))
     }
