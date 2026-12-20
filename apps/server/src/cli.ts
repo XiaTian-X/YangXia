@@ -193,7 +193,7 @@ async function main() {
       staged.rollback();
       throw error;
     }
-    console.log(`已从 ${header.createdAt} 的加密备份恢复至 ${config.dbPath}（外部模型 API Key 需在系统设置页重新填写）。`);
+    console.log(`已从 ${header.createdAt} 的加密备份恢复至 ${config.dbPath}（外部模型 API Key 需在系统设置页重新填写）。备份不含自录讲解，请由录音者重新授权发布。`);
     return;
   }
 

@@ -675,4 +675,59 @@ CREATE UNIQUE INDEX current_plan_pause ON plan_pauses(profile_id) WHERE resumed_
 CREATE INDEX plan_pause_history ON plan_pauses(profile_id,started_at);
 `,
   },
+  {
+    version: 18,
+    name: "018_private_voices",
+    sql: `
+-- 仅存发布索引和本机许可，声音文件单独存放。家庭备份剥离这三张表的内容。
+CREATE TABLE voice_epochs (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+INSERT INTO voice_epochs VALUES ('site',lower(hex(randomblob(16))));
+CREATE TABLE voice_releases (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL CHECK(scope IN ('self','family')),
+  status TEXT NOT NULL CHECK(status IN ('active','stopped','revoked')),
+  revision TEXT NOT NULL UNIQUE,
+  digest TEXT NOT NULL,
+  choices TEXT NOT NULL CHECK(json_valid(choices)),
+  edit TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX voice_own ON voice_releases(author_id) WHERE scope='self' AND status='active';
+CREATE UNIQUE INDEX voice_family ON voice_releases(scope) WHERE scope='family' AND status='active';
+-- 选择列表和实际权限分开。独立档案删除、撤回不改变作者看到的选择或编辑版本。
+CREATE TABLE voice_grants (
+  release_id TEXT NOT NULL REFERENCES voice_releases(id) ON DELETE CASCADE,
+  permission TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  grant_id TEXT NOT NULL,
+  bound_id TEXT REFERENCES auth_sessions(id) ON DELETE CASCADE,
+  withdrawal TEXT,
+  choice TEXT NOT NULL
+);
+CREATE INDEX voice_recipient ON voice_grants(profile_id,user_id);
+CREATE TRIGGER drop_voice_grants AFTER UPDATE OF withdraw_requested_at,grant_id,owner_user_id,is_managed,member_user_id ON profiles
+WHEN NEW.withdraw_requested_at IS NOT NULL OR NEW.grant_id IS NOT OLD.grant_id
+ OR NEW.owner_user_id IS NOT OLD.owner_user_id OR NEW.is_managed IS NOT OLD.is_managed
+ OR NEW.member_user_id IS NOT OLD.member_user_id
+BEGIN
+  DELETE FROM voice_grants WHERE profile_id=NEW.id;
+END;
+-- 重新启用或重新成为管理员不能复活已失效的声音授权，包括确认中的旧预览。
+CREATE TRIGGER forget_voice_account AFTER DELETE ON users
+BEGIN DELETE FROM voice_epochs WHERE key='user:'||OLD.id; END;
+CREATE TRIGGER revoke_voice_account AFTER UPDATE OF role,disabled_at ON users
+WHEN NEW.role IS NOT OLD.role OR NEW.disabled_at IS NOT OLD.disabled_at
+BEGIN
+  INSERT OR REPLACE INTO voice_epochs VALUES ('user:'||NEW.id, lower(hex(randomblob(16))));
+  DELETE FROM voice_grants WHERE user_id=NEW.id OR release_id IN
+    (SELECT id FROM voice_releases WHERE author_id=NEW.id);
+  UPDATE voice_releases SET status='revoked',edit=lower(hex(randomblob(16))) WHERE author_id=NEW.id;
+END;
+`,
+  },
 ];
