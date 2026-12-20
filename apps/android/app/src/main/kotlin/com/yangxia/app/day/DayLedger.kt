@@ -165,7 +165,20 @@ data class DayAnswers(
     val supervision: (() -> String?)? = null,
     val warmup: (() -> Boolean)? = null,
     val stillCurrent: () -> Boolean = { true },
+    val offeredLesson: OfferedLesson? = null,
 )
+
+/** 表示本次核对页提供了原文，不能当成已听完或已确认。 */
+data class OfferedLesson(
+    val identity: List<String>,
+    val recordId: String,
+    val snapshot: String,
+    val part: Int,
+) {
+    fun matches(day: List<String>, course: CachedCourseEntity): Boolean =
+        identity == day && recordId == course.courseRecordId && snapshot.isNotBlank() &&
+            snapshot == course.snapshotHash && part == course.part
+}
 
 internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
     check(view.state.appointments.none { it.activityState == "started" && !it.completed }) { "请先结束这次独立活动并同步。" }

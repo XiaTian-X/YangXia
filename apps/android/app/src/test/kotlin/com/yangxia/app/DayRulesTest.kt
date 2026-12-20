@@ -256,6 +256,20 @@ class DayRulesTest {
             null,"active",null,"t",batchId="batch",variant=course.source.variant.orEmpty())
     }
 
+    @Test fun offeredTextIsScopedToTheExactDayAndPart() {
+        val identity = listOf("session-grant", "p", "2026-12-01", "Asia/Shanghai", "plan")
+        val part = cached(CourseDto(id = "lesson"), "c1").copy(parts = 2)
+        val offer = OfferedLesson(identity, part.courseRecordId, part.snapshotHash, part.part)
+        assertTrue(offer.matches(identity, part))
+        identity.indices.forEach { index ->
+            assertFalse(offer.matches(identity.toMutableList().also { it[index] = "changed" }, part))
+        }
+        assertFalse(offer.matches(identity, part.copy(part = 2)))
+        assertFalse(offer.matches(identity, part.copy(snapshotHash = "new")))
+        assertFalse(offer.matches(identity, part.copy(courseRecordId = "replacement")))
+        assertNull(DayAnswers(identity).offeredLesson)
+    }
+
     @Test fun stretchFollowsEachCompletedActivePartAndStopsOnLaterRestrictions() = exercise {
         val guide = StretchSequence("整理", emptyList(), listOf(StretchStep("动作","做法","呼吸",false)))
         val rules = dayJson.decodeFromString(Readiness.serializer(),spec).copy(stretches = mapOf("D" to guide))

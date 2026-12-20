@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { playbackText, type Course } from "@yangxia/course-core";
-import { APP, endLive, liveButton, loadCourse, openMore, startLive } from "./ui.ts";
+import { APP, discardRecord, endLive, finishRecord, liveButton, loadCourse, openMore, startLive } from "./ui.ts";
 
 const course: Course = {
   schema: "yangxia.course/1", id: "c_offline1", age: "a18", name: "离线测试",
@@ -12,7 +12,7 @@ const course: Course = {
 };
 
 async function download(page: Page, name: string) {
-  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name }).click()]);
+  const [file] = await Promise.all([page.waitForEvent("download", { timeout: 10_000 }), page.getByRole("button", { name, exact: true }).click()]);
   return JSON.parse(readFileSync((await file.path())!, "utf8"));
 }
 
@@ -20,7 +20,10 @@ test("调整标记随本机方案和 JSON 往返，记录摘要按开播课程�
   await page.goto(APP);
   await loadCourse(page, course, course.name);
   await openMore(page, "editor");
+  await expect(page.getByText("手动编辑可能改变原课内容。")).toBeVisible();
   await page.locator('.item-head input[type="text"]').first().fill("调整动作");
+  await expect(page.getByText("手动编辑可能改变原课内容。")).toHaveCount(0);
+  await expect(page.getByText(/已手动修改.*不作加量依据/)).toBeVisible();
   await page.locator('[data-nav="today"]').click();
   await openMore(page, "library");
   await page.getByRole("button", { name: "保存到本机" }).click();
@@ -35,13 +38,14 @@ test("调整标记随本机方案和 JSON 往返，记录摘要按开播课程�
   await expect(page.getByText(/已手动修改.*不作加量依据/)).toBeVisible();
   await startLive(page);
   await endLive(page);
-  const rec = await download(page, "保存练习记录");
+  const rec = await download(page, "下载练习记录");
   expect(rec.edited).toBe(true);
   expect(rec.course.playbackHash).toBe(createHash("sha256").update(playbackText(saved)).digest("hex"));
+  await finishRecord(page);
   await loadCourse(page, { ...course, presentation: saved.presentation });
   await startLive(page);
   await endLive(page);
-  const original = await download(page, "保存练习记录");
+  const original = await download(page, "下载练习记录");
   expect(original.edited).toBeUndefined();
   expect(original.course.playbackHash).toBe(createHash("sha256").update(playbackText(course)).digest("hex"));
 });
@@ -57,7 +61,199 @@ test("按本部分展示另做项目的先后和用量，导出媒体提醒另�
   const card = page.locator("[data-follow]");
   expect(await card.innerText()).toMatch(/播放开始前[\s\S]*稳态[\s\S]*前暂停[\s\S]*本次用量[\s\S]*播放结束后/);
   await openMore(page, "export");
-  await expect(page.getByText(/导出的媒体不含另做项目/)).toBeVisible();
+  await expect(page.locator("[data-media-scope]")).toHaveCount(1);
+  await expect(page.locator("[data-media-scope]")).toContainText("只含本部分自动跟练");
+  await expect(page.locator("[data-media-scope]")).toContainText("今天 → 照成品另做");
+});
+
+test("分享取消不下载，下载异常不清空，重试成功只报已发起", async ({ page }) => {
+  await page.goto(APP);
+  await loadCourse(page, course, course.name);
+  await startLive(page);
+  await endLive(page);
+  const form = page.locator("[data-done]");
+  await form.locator("textarea").fill("合成记录");
+  let downloads = 0;
+  page.on("download", () => { downloads++; });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true, configurable: true });
+    Object.defineProperty(navigator, "share", { value: async () => { throw new DOMException("取消", "AbortError"); }, configurable: true });
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      HTMLAnchorElement.prototype.click = click;
+      throw new Error("下载不可用");
+    };
+  });
+  await form.locator("[data-share-record]").click();
+  await expect(form.getByRole("status")).toContainText("已取消分享");
+  await form.locator("[data-save-record]").click();
+  await expect(form.getByRole("status")).toContainText("填写内容已保留。请重试");
+  await expect(form.locator("textarea")).toHaveValue("合成记录");
+  expect(downloads).toBe(0);
+  const rec = await download(page, "下载练习记录");
+  expect(rec.note).toBe("合成记录");
+  await expect(page.getByText(/已发起下载。请在浏览器下载记录中核对/)).toBeVisible();
+  expect(downloads).toBe(1);
+});
+
+test("系统分享等待期间不重复提交，切页后失败不再自动下载", async ({ page }) => {
+  await page.goto(APP);
+  await loadCourse(page, course, course.name);
+  await startLive(page);
+  await endLive(page);
+  let downloads = 0;
+  page.on("download", () => { downloads++; });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", { value: () => new Promise<void>((_, reject) => {
+      window.addEventListener("fail-share", () => reject(new Error("已失效")), { once: true });
+    }) });
+  });
+  await page.locator("[data-share-record]").click();
+  await expect(page.locator("[data-save-record]")).toBeDisabled();
+  await expect(page.locator("[data-share-record]")).toBeDisabled();
+  await page.locator('[data-nav="settings"]').click();
+  await expect(page.locator("[data-done]")).toHaveCount(0);
+  await page.locator('[data-nav="today"]').click();
+  await expect(page.locator("[data-save-record]")).toBeDisabled();
+  await expect(page.locator("[data-share-record]")).toBeDisabled();
+  await page.locator('[data-nav="settings"]').click();
+  await page.evaluate(() => window.dispatchEvent(new Event("fail-share")));
+  await page.locator('[data-nav="today"]').click();
+  await expect(page.locator("[data-save-record]")).toBeEnabled();
+  expect(downloads).toBe(0);
+});
+
+for (const share of [false, true]) {
+  test(`${share ? "分享转下载" : "直接下载"}取消后可原样重试，连点只发起一次`, async ({ page }) => {
+    await page.setViewportSize({ width: 406, height: 707 });
+    await page.goto(APP);
+    await loadCourse(page, course, course.name);
+    await startLive(page);
+    await endLive(page);
+    const form = page.locator("[data-done]");
+    await form.locator("textarea").fill("合成待核对记录");
+    await form.locator('[data-symptom="pain"]').click();
+    // 浏览器在选择下载位置时取消，网页端的 a.click() 仍正常返回。
+    const requests = await page.evaluateHandle(() => {
+      const counter = { attempts: 0 };
+      Object.defineProperty(navigator, "canShare", { value: () => false });
+      const cancel = (e: MouseEvent) => {
+        if (e.target instanceof HTMLAnchorElement && e.target.download.endsWith(".json")) {
+          e.preventDefault();
+          counter.attempts++;
+        }
+      };
+      document.addEventListener("click", cancel, true);
+      window.addEventListener("allow-retry", () => document.removeEventListener("click", cancel, true), { once: true });
+      return counter;
+    });
+    await form.locator(share ? "[data-share-record]" : "[data-save-record]").dblclick();
+    await expect(form.getByRole("status")).toContainText(share ? "无法直接分享，已改为下载" : "已发起下载");
+    expect(await requests.evaluate(r => r.attempts)).toBe(1);
+    await page.locator('[data-nav="settings"]').click();
+    await page.locator('[data-nav="today"]').click();
+    await expect(form.locator("textarea")).toHaveValue("合成待核对记录");
+    await expect(form.locator('[data-symptom="pain"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(form.getByRole("button", { name: "已核对，返回今天" })).toBeVisible();
+    expect(await requests.evaluate(r => r.attempts)).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new Event("allow-retry")));
+    const record = await download(page, "重新下载");
+    expect(record.note).toBe("合成待核对记录");
+    expect(record.symptoms.pain).toBe(true);
+    expect(record.course.id).toBe(course.id);
+    await finishRecord(page);
+  });
+}
+
+test("分享后仍可修改，旧回执不能用于新内容", async ({ page }) => {
+  await page.goto(APP);
+  await loadCourse(page, course, course.name);
+  await startLive(page);
+  await endLive(page);
+  const form = page.locator("[data-done]");
+  const checked = form.getByRole("button", { name: "已核对，返回今天" });
+  await form.locator("textarea").fill("首次分享");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", { value: async () => undefined });
+  });
+  await form.locator("[data-share-record]").click();
+  await expect(form.getByRole("status")).toContainText("已交给系统分享");
+  await expect(checked).toBeVisible();
+  await form.locator("textarea").fill("分享后");
+  await form.locator("textarea").press("End");
+  await page.keyboard.insertText("修");
+  await page.keyboard.insertText("改");
+  await expect(form.getByRole("status")).toContainText("请重新下载或分享最新记录");
+  await expect(checked).toHaveCount(0);
+  await expect(form.getByText(/已交给系统分享/)).toHaveCount(0);
+  const updated = await download(page, "下载练习记录");
+  expect(updated.note).toBe("分享后修改");
+  await finishRecord(page);
+});
+
+test("误点不记录、切换课程和取消刷新都能回到原记录，明确放弃才可换课", async ({ page }) => {
+  await page.goto(APP);
+  const another = { ...course, id: "c_other1", name: "备选样例", source: { ...course.source, day: "B" } };
+  await loadCourse(page, another, another.name);
+  await openMore(page, "library");
+  await page.getByRole("button", { name: "保存到本机" }).click();
+  await loadCourse(page, course, course.name);
+  await startLive(page);
+  await endLive(page);
+  const form = page.locator("[data-done]");
+  const note = form.locator("textarea");
+  const draft = "保留本次合成备注";
+  await note.fill(draft);
+  await form.locator('[data-symptom="dizzy"]').click();
+  await form.getByRole("button", { name: "不记录", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "放弃本次练习记录？" });
+  await dialog.getByRole("button", { name: "继续填写" }).click();
+  await expect(note).toHaveValue(draft);
+  await openMore(page, "library");
+  const load = page.locator(".scheme").getByRole("button", { name: "载入" });
+  await load.click();
+  await expect(page.getByText("请先处理本次练习记录，再载入其他课程。")).toBeVisible();
+  await expect(note).toHaveValue(draft);
+  const leaving = page.waitForEvent("dialog", { timeout: 5000 });
+  await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+  const confirmation = await leaving;
+  await confirmation.dismiss();
+  expect(confirmation.type()).toBe("beforeunload");
+  await expect(note).toHaveValue(draft);
+  await expect(form.locator('[data-symptom="dizzy"]')).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(draft);
+  await discardRecord(page);
+  await expect(page.getByRole("heading", { name: "第 1 周 · A 日" })).toBeVisible();
+  await openMore(page, "library");
+  await load.click();
+  await expect(page.getByRole("heading", { name: "第 1 周 · B 日" })).toBeVisible();
+});
+
+test("换课文件在跟练结束后才读完，也不能替换待处理记录", async ({ page }) => {
+  await page.goto(APP);
+  await loadCourse(page, course, course.name);
+  await page.evaluate(() => {
+    const read = File.prototype.text;
+    File.prototype.text = async function () {
+      await new Promise<void>(resolve => window.addEventListener("finish-read", () => resolve(), { once: true }));
+      return read.call(this);
+    };
+  });
+  const next = { ...course, id: "c_other2", source: { ...course.source, day: "B" } };
+  await page.setInputFiles('input[data-input="course"]', {
+    name: "next.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(next)),
+  });
+  await startLive(page);
+  await endLive(page);
+  await page.locator("[data-done] textarea").fill("第一节记录");
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-read")));
+  await expect(page.getByText("请先处理本次练习记录，再载入其他课程。")).toBeVisible();
+  const record = await download(page, "下载练习记录");
+  expect(record.note).toBe("第一节记录");
+  expect(record.course.id).toBe(course.id);
+  await finishRecord(page);
 });
 
 test("老年旧课禁播，新课独练逐项核对，暂停重核，不能导出媒体", async ({ page }) => {
@@ -152,10 +348,11 @@ test("未开始可以取消，手动阶段结束可记录不适，自动项不�
   await modal.getByRole("button", { name: "结束并记录" }).click();
   await expect(page.locator("[data-item]")).toHaveCount(0);
   await page.locator('[data-symptom="dizzy"]').click();
-  const record = await download(page, "保存练习记录");
+  const record = await download(page, "下载练习记录");
   expect(record.symptoms.dizzy).toBe(true);
   expect(record.items).toEqual([{exercise:"squat", setsPlanned:2, setsDone:0, skipped:true}]);
   expect(record.course.playbackHash).toBe(createHash("sha256").update(playbackText(seated)).digest("hex"));
+  await finishRecord(page);
   await page.locator("[data-start]").click();
   await expect(modal.getByRole("checkbox")).not.toBeChecked();
   await expect(page.locator("[data-live]")).toHaveCount(0);
@@ -177,7 +374,7 @@ test("呼吸练习中切后台保留总结，正常播放沿用进入手动阶�
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
   });
   await expect(page.getByText(/手动练习时页面离开前台/)).toBeVisible();
-  await page.getByRole("button", { name: "不记录" }).click();
+  await discardRecord(page);
   const begin = "2026-12-04T02:05:00.000Z";
   await page.clock.setFixedTime(new Date(begin));
   const modal = await openManual(page);
@@ -191,7 +388,7 @@ test("呼吸练习中切后台保留总结，正常播放沿用进入手动阶�
   await modal.getByRole("button", { name: "已坐稳，开始后续播放" }).click();
   await expect(page.locator("[data-live]")).toBeVisible();
   await endLive(page);
-  expect((await download(page, "保存练习记录")).startedAt).toBe(begin);
+  expect((await download(page, "下载练习记录")).startedAt).toBe(begin);
 });
 
 test("手动阶段跨日终止，原日时间和不适仍可保存", async ({ page }) => {
@@ -204,7 +401,7 @@ test("手动阶段跨日终止，原日时间和不适仍可保存", async ({ pa
   await expect(page.getByText(/设备日期已变/)).toBeVisible();
   await expect(page.locator("[data-live]")).toHaveCount(0);
   await page.locator('[data-symptom="pain"]').click();
-  const record = await download(page, "保存练习记录");
+  const record = await download(page, "下载练习记录");
   expect(record.startedAt).toBe(begin);
   expect(record.symptoms.pain).toBe(true);
   expect(record.items[0].setsDone).toBe(0);
@@ -220,7 +417,7 @@ test("手动之后音频启动失败也能结束并记录", async ({ page }) => 
   await modal.getByRole("button", { name: "已坐稳，开始后续播放" }).click();
   await expect(page.getByText(/播放未能启动/)).toBeVisible();
   await page.locator('[data-symptom="chest"]').click();
-  const record = await download(page, "保存练习记录");
+  const record = await download(page, "下载练习记录");
   expect(record.symptoms.chest).toBe(true);
   expect(record.items[0].skipped).toBe(true);
 });
@@ -261,7 +458,17 @@ test("平衡只在最后一部分完成后核对，不能放松，离开或跨�
     await modal.getByRole("button", { name: "确认并开始" }).click();
     await expect(page.locator("[data-done]")).toBeVisible({ timeout: 30_000 });
     await expect(text).toHaveCount(0);
-    if (n === 1) await expect(prompt).toHaveCount(0);
+    if (n === 1) {
+      await expect(prompt).toHaveCount(0);
+      await expect(page.getByText(/按原安排打开下一部分/)).toBeVisible();
+      await page.locator('[data-nav="settings"]').click();
+      await page.clock.setFixedTime(new Date("2026-12-05T02:05:00.000Z"));
+      await page.locator('[data-nav="today"]').click();
+      await expect(page.getByText(/原课不再继续/)).toBeVisible();
+      await expect(page.getByText(/按原安排打开下一部分/)).toHaveCount(0);
+      await expect(page.locator("[data-save-record]")).toBeEnabled();
+      await page.clock.setFixedTime(new Date(begin));
+    }
   }
   await prompt.click();
   await modal.getByRole("checkbox").check();
@@ -283,7 +490,82 @@ test("平衡只在最后一部分完成后核对，不能放松，离开或跨�
   await expect(text).toHaveCount(0);
   await expect(prompt).toHaveCount(0);
   await page.locator('[data-symptom="dizzy"]').click();
-  const record = await download(page, "保存练习记录");
+  const record = await download(page, "下载练习记录");
   expect(record.startedAt).toBe(begin);
   expect(record.symptoms.dizzy).toBe(true);
+});
+
+test("迟到的分享成功只供原内容核对，再次分享取消不抹掉核对入口", async ({ page }) => {
+  await page.goto(APP);
+  await loadCourse(page, course, course.name);
+  await startLive(page);
+  await endLive(page);
+  const form = page.locator("[data-done]");
+  const calls = await page.evaluateHandle(() => {
+    const state = { count: 0 };
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", { value: async () => {
+      if (++state.count > 1) throw new DOMException("取消", "AbortError");
+      await new Promise<void>(resolve => window.addEventListener("sent", () => resolve(), { once: true }));
+    } });
+    return state;
+  });
+  await form.locator("[data-share-record]").click();
+  await page.locator('[data-nav="settings"]').click();
+  await page.locator('[data-nav="today"]').click();
+  await page.evaluate(() => window.dispatchEvent(new Event("sent")));
+  await expect(form.getByRole("status")).toContainText("已交给系统分享");
+  await expect(form.locator("[data-close-record]")).toBeVisible();
+  await form.locator("[data-share-record]").dblclick();
+  await expect(form.getByRole("status")).toContainText("已取消分享");
+  expect(await calls.evaluate(state => state.count)).toBe(2);
+  await finishRecord(page);
+});
+
+test("停止等待后迟到的分享失败不再下载，也不清空新输入", async ({ page }) => {
+  await page.goto(APP);
+  await loadCourse(page, course, course.name);
+  await startLive(page);
+  await endLive(page);
+  const form = page.locator("[data-done]");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", { value: () => new Promise<void>((_, reject) => {
+      window.addEventListener("late-failure", () => reject(new Error()), { once: true });
+    }) });
+    HTMLAnchorElement.prototype.click = () => { document.body.dataset.unwanted = "true"; };
+  });
+  await form.locator("[data-share-record]").click();
+  await form.getByRole("button", { name: "停止等待" }).click();
+  await form.locator("textarea").fill("保留输入");
+  await page.evaluate(() => window.dispatchEvent(new Event("late-failure")));
+  await expect(form.locator("textarea")).toHaveValue("保留输入");
+  await expect(form.locator("[data-save-record]")).toBeEnabled();
+  await expect(form.locator("[data-close-record]")).toHaveCount(0);
+  expect(await page.locator("body").getAttribute("data-unwanted")).toBeNull();
+});
+
+test("成人第一部分播完后跨日，只核对原日记录，不再提示接着打开下一部分", async ({ page }) => {
+  const begin = "2026-12-04T02:05:00.000Z";
+  await page.clock.setFixedTime(new Date(begin));
+  await page.goto(APP);
+  const split: Course = {
+    ...course, coaching: { part: { n: 1, of: 2 } },
+    blocks: [{ kind: "sets", items: [{ ...course.blocks[0].items[0], sets: 1, reps: 1 }] }],
+  };
+  await loadCourse(page, split, split.name);
+  await startLive(page);
+  const next = page.getByText(/按原安排打开下一部分/);
+  await expect(next).toBeVisible({ timeout: 30_000 });
+  const form = page.locator("[data-done]");
+  await form.locator("textarea").fill("原日合成记录");
+  await page.locator('[data-nav="settings"]').click();
+  await page.clock.setFixedTime(new Date("2026-12-05T02:05:00.000Z"));
+  await page.locator('[data-nav="today"]').click();
+  await expect(next).toHaveCount(0);
+  await expect(form.getByText(/原训练日已过/)).toBeVisible();
+  const record = await download(page, "下载练习记录");
+  expect(record.startedAt).toBe(begin);
+  expect(record.note).toBe("原日合成记录");
+  await finishRecord(page);
 });

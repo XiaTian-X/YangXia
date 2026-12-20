@@ -720,13 +720,13 @@ class TrainingUiDeviceTest {
         var early by mutableStateOf(false)
         safe {
             com.yangxia.app.ui.screens.SummaryScreen(
-                profileCode = "小夏", course = part1, initialSetsDone = part1.allItems().map { 1 }, busy = false, elapsedSec = 600.0,
+                profileCode = "小夏", course = part1, initialSetsDone = part1.plannedPerItem().map { it.first }, busy = false, elapsedSec = 600.0,
                 onSubmit = { _, _, _, _ -> }, onDiscard = {}, nextPartMinutes = 21, onSubmitAndContinue = { _, _, _, _ -> },
                 endedEarly = early, nextPartAsks = true,
             )
         }
         rule.waitForIdle()
-        rule.onNodeWithText("第 1 部分练完了").assertExists()
+        rule.onNodeWithText("第 1／2 部分播放结束").assertExists()
         rule.onNodeWithText("正好").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("保存，接着练第 2 部分").assertExists()

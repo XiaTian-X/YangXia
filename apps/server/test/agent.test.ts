@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, DECLARATION, REVIEW_FORMAT } from "@yangxia/course-core";
+import { buildSystemPrompt } from "../src/agent/prompts/skills.ts";
 import { loadAgentLlmConfig } from "../src/agent/runtime/config.ts";
 import type { AgentEvent, AgentRuntime, AgentTurnRequest } from "../src/agent/runtime/interface.ts";
 import { appendMessage, cleanupExpiredThreads, createPendingConfirmation } from "../src/agent/store/threads.ts";
@@ -24,6 +25,12 @@ import {
 } from "./helpers.ts";
 
 const SERVER_SRC_DIR = new URL("../src/", import.meta.url).pathname;
+
+it("菜单正文首行使用带一个引用符的正式声明", () => {
+  const prompt = buildSystemPrompt("meal-plan");
+  expect(prompt).toContain(`「${DECLARATION}」`);
+  expect(prompt).not.toContain(`> ${DECLARATION}`);
+});
 
 function collectTsFiles(dir: string): string[] {
   const out: string[] = [];

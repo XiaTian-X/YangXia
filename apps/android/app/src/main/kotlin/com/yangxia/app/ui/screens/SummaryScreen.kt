@@ -160,12 +160,14 @@ fun SummaryScreen(
     draft: SummaryDraft = remember(profileCode, course.id) { SummaryDraft() },
     error: String? = null,
     trainingDate: String? = null,
+    followItems: List<Pair<String, String>> = emptyList(),
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
-    val canContinue = more && !endedEarly && trainingDate == null
     val items = remember(course.id) { course.allItems() }
     val planned = remember(course.id) { course.plannedPerItem() }
+    val allSets = initialSetsDone == planned.map { it.first }
+    val canContinue = more && !endedEarly && trainingDate == null && stopReason == null && allSets
     val gym = course.source.product.contains("健身房")
     var feeling by draft.feeling
     val symptoms = draft.symptoms
@@ -219,9 +221,10 @@ fun SummaryScreen(
                     val title = when {
                         endedEarly && part == null -> "本次提前结束"
                         part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
-                        course.coaching?.manualAlternate != null || course.coaching?.seniorGuide != null -> "自动跟练已结束"
-                        part != null && more -> "第 ${part.n} 部分练完了"
-                        else -> "练完了"
+                        part != null -> "第 ${part.n}／${part.of} 部分播放结束"
+                        course.coaching?.manualAlternate != null || course.coaching?.manualStand != null ||
+                            course.coaching?.seniorGuide != null || followItems.isNotEmpty() -> "自动播放结束"
+                        else -> "播放结束，请核对本次练习"
                     }
                     Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
                     if (trainingDate != null) Text("原训练日 $trainingDate", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
@@ -243,6 +246,17 @@ fun SummaryScreen(
 
             if (course.coaching?.manualAlternate != null) Text("这里只统计自动跟练部分。肩点手动组数不写进记录，已做过的不用重复。")
             stopReason?.let { Text(it, color = YangXiaColors.Danger) }
+            if (part != null && !endedEarly && trainingDate == null && stopReason == null && symptoms.isEmpty()) {
+                Text(when {
+                    !allSets -> "本部分有未计入的组或轮，请保存实际记录，回到「今天」核对。"
+                    more && onSubmitAndContinue == null -> "暂时无法核对下一部分。请先保存，回到「今天」刷新后核对。"
+                    else -> "各部分需当天按顺序练完，合计算一次训练。"
+                }, color = YangXiaColors.Ink2)
+            }
+            if (trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty() && followItems.isNotEmpty()) {
+                Text("下列项目不计入自动跟练，请对照原安排核对，做过的不用重复。")
+                FollowCard(followItems, emptyList())
+            }
             Section("练的时候有没有这些情况") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SYMPTOM_OPTIONS.forEach { s ->
@@ -416,7 +430,7 @@ fun SummaryScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (error != null && editable) Text(error, color = YangXiaColors.Danger, fontSize = 14.sp)
-                if (trainingDate != null && part != null && symptoms.isEmpty()) {
+                if (trainingDate != null && symptoms.isEmpty()) {
                     Text((if (endedEarly) "这次提前结束，" else "") + "原课不再继续。保存后回到今天页核对新安排。",
                         fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2,
                         modifier = Modifier.testTag(if (endedEarly) "summary-early" else "summary-previous"))

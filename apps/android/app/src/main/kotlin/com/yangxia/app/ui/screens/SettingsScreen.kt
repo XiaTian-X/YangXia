@@ -41,11 +41,7 @@ import com.yangxia.app.data.VoiceSetting
 import com.yangxia.app.data.VoiceStatus
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import com.yangxia.app.ui.PlaybackEditor
 import kotlin.math.roundToInt
 
 @Composable
@@ -54,7 +50,8 @@ internal fun SettingsScreen(
     trust: com.yangxia.app.network.HttpTrustState,
     onReviewHttp: (Boolean) -> Unit,
     profileCode: String?,
-    profilePlaybackJson: String?,
+    playbackEditor: PlaybackEditor?,
+    sampleError: String?,
     pendingSessionCount: Int,
     allowTailscale: Boolean,
     devicePrefs: DevicePrefs,
@@ -64,7 +61,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
     onToggleTailscale: (Boolean) -> Unit,
     onUpdateDevicePrefs: ((DevicePrefs) -> DevicePrefs) -> Unit,
-    onSyncProfilePlayback: (breathLead: JsonElement?, breathAfter: String?, countTiming: String?) -> Unit,
+    onStopSample: () -> Unit,
     onTestOfflineVoice: () -> Unit,
     onOpenReminders: () -> Unit,
     placeView: com.yangxia.app.day.DayView? = null,
@@ -85,18 +82,7 @@ internal fun SettingsScreen(
     voiceSetting: VoiceSetting? = null,
     onUseRecording: (VoiceSetting, Boolean) -> Unit = { _, _ -> },
 ) {
-    val parsedPb = remember(profilePlaybackJson) {
-        profilePlaybackJson?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
-    }
-    var breathAfter by remember(profileCode, profilePlaybackJson) {
-        mutableStateOf(parsedPb?.get("breathAfter")?.jsonPrimitive?.content ?: "pluck")
-    }
-    var countTiming by remember(profileCode, profilePlaybackJson) {
-        mutableStateOf(parsedPb?.get("countTiming")?.jsonPrimitive?.content ?: "on-up")
-    }
-    var breathLeadAll by remember(profileCode, profilePlaybackJson) {
-        mutableStateOf(parsedPb?.get("breathLead")?.jsonPrimitive?.content == "all")
-    }
+    var advancedOpen by remember { mutableStateOf(false) }
     var confirmLogoutOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = withdrawLeft == null && !confirmLogoutOpen, onBack = onBack)
 
@@ -163,7 +149,11 @@ internal fun SettingsScreen(
                     }
                     Slider(
                         value = devicePrefs.voiceVol.toFloat(),
-                        onValueChange = { v -> onUpdateDevicePrefs { it.copy(voiceVol = v.roundToInt()) } },
+                        onValueChange = { v ->
+                            val volume = v.roundToInt()
+                            if (volume == 0) onStopSample()
+                            onUpdateDevicePrefs { it.copy(voiceVol = volume) }
+                        },
                         valueRange = 0f..100f,
                         colors = sliderColors,
                     )
@@ -205,8 +195,12 @@ internal fun SettingsScreen(
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("强制使用内置 27 词元离线语音兜底", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text("只用内置短口令", fontSize = 14.sp, color = YangXiaColors.Ink)
+                        Text("开启后不朗读长讲解，也不播放自录讲解。", fontSize = 12.sp, color = YangXiaColors.Ink2)
+                    }
                     Switch(
+                        modifier = Modifier.testTag("builtin-only-switch"),
                         checked = devicePrefs.forceOfflineVoice,
                         onCheckedChange = { checked -> onUpdateDevicePrefs { it.copy(forceOfflineVoice = checked) } },
                     )
@@ -225,9 +219,14 @@ internal fun SettingsScreen(
                             onCheckedChange = { onUseRecording(voice, it) })
                     }
                 }
-                OutlinedButton(onClick = onTestOfflineVoice, modifier = Modifier.fillMaxWidth()) {
-                    Text("试听内置离线语音（3-2-1-开始）")
+                OutlinedButton(onClick = onTestOfflineVoice, enabled = devicePrefs.voiceVol > 0,
+                    modifier = Modifier.fillMaxWidth().testTag("sample-voice")) {
+                    Text("试听内置语音（3、2、1、开始）")
                 }
+                if (devicePrefs.voiceVol == 0)
+                    Text("语音已静音，调高上方的语音音量后可试听。", fontSize = 13.sp, color = YangXiaColors.Ink2)
+                else if (sampleError != null)
+                    Text(sampleError, fontSize = 13.sp, color = YangXiaColors.Danger)
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("关键节拍震动反馈", fontSize = 13.sp)
@@ -237,56 +236,28 @@ internal fun SettingsScreen(
                     )
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("改用服务端预计算时间轴（QuickJS 回退开关）", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = devicePrefs.useServerPrecomputed,
-                        onCheckedChange = { checked -> onUpdateDevicePrefs { it.copy(useServerPrecomputed = checked) } },
-                    )
+                TextButton(onClick = { advancedOpen = !advancedOpen }) {
+                    Text(if (advancedOpen) "收起进阶设置" else "进阶设置")
+                }
+                if (advancedOpen) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("使用服务器准备的播放时间轴", fontSize = 14.sp, color = YangXiaColors.Ink)
+                            Text("默认由手机安排报数和提示音的时间。切换后请到「今天」页首点「刷新」。",
+                                fontSize = 12.sp, color = YangXiaColors.Ink2)
+                        }
+                        Switch(
+                            modifier = Modifier.testTag("precomputed-switch"),
+                            checked = devicePrefs.useServerPrecomputed,
+                            onCheckedChange = { checked -> onUpdateDevicePrefs { it.copy(useServerPrecomputed = checked) } },
+                        )
+                    }
                 }
             }
         }
 
-        // 第二层：档案级播放偏好（双向同步至服务端）
-        if (!profileCode.isNullOrBlank()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = YangXiaColors.Surface),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, YangXiaColors.CardLine),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("档案级播报偏好（同步至服务端 · $profileCode）", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = YangXiaColors.Ink)
-                    Text("注：65 岁以上或高血压保守模式下，领完以后仍自动保留换气提示音。", fontSize = 12.sp, color = YangXiaColors.Ink2)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = breathAfter == "pluck", onClick = { breathAfter = "pluck" }, label = { Text("领完后提示音") })
-                        FilterChip(selected = breathAfter == "quiet", onClick = { breathAfter = "quiet" }, label = { Text("领完后安静") })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = countTiming == "on-rep", onClick = { countTiming = "on-rep" }, label = { Text("完成时报数") })
-                        FilterChip(selected = countTiming == "on-up", onClick = { countTiming = "on-up" }, label = { Text("起身时报数") })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("全程语音领呼吸（不限前 3 次）", fontSize = 13.sp)
-                        Switch(checked = breathLeadAll, onCheckedChange = { breathLeadAll = it })
-                    }
-                    Button(
-                        onClick = {
-                            onSyncProfilePlayback(
-                                if (breathLeadAll) JsonPrimitive("all") else JsonPrimitive(3),
-                                breathAfter,
-                                countTiming,
-                            )
-                        },
-                        enabled = !busy,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text("同步档案偏好到服务端", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
+        if (!profileCode.isNullOrBlank() && playbackEditor != null) {
+            PlaybackCard(profileCode, playbackEditor, busy)
         }
 
         if (consent != null) ConsentSettingsSection(status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent, onWithdraw = onWithdraw, onReconfirm = onReconfirm, onMenu = onMenuConsent)
@@ -373,23 +344,30 @@ internal fun SettingsScreen(
     }
 }
 
-internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: String?): String = when {
-    voice.status == VoiceStatus.OFF -> "已清除本档案的本机录音。重新开启后会在联网时准备。"
-    voice.status == VoiceStatus.RETRY -> {
-        val next = when {
-            prefs.forceOfflineVoice -> "想听录音，请先关闭上方的强制内置选项。"
-            prefs.voiceVol == 0 -> "当前已静音，想听录音请调高语音音量。"
-            else -> "可以照常跟练。"
+internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: String?): String {
+    val muted = prefs.voiceVol == 0
+    val noMatch = "这节课没有对应的自录讲解。"
+    val refresh = "联网后回到「今天」点「刷新」"
+    val status = when (voice.status) {
+        VoiceStatus.OFF -> return "已清除本档案的本机录音。重新开启后会在联网时准备。"
+        VoiceStatus.RETRY -> "录音暂时不可用。可以照常跟练。"
+        VoiceStatus.DEFERRED -> "录音暂未下载。"
+        VoiceStatus.EXPIRED -> "录音需要联网更新。"
+        VoiceStatus.NO_SPACE -> "手机空间不足。请先腾出空间。"
+        VoiceStatus.DOWNLOADING -> "正在准备录音，可以照常跟练。"
+        VoiceStatus.NO_MATCH -> noMatch
+        VoiceStatus.READY -> when {
+            todayBatch != null && todayBatch !in voice.batches -> noMatch
+            muted || prefs.forceOfflineVoice -> "录音已保存到本机。"
+            else -> "已保存到本机，有对应讲解时会自动播放。"
         }
-        "录音暂时不可用。${next}联网后回到「今天」点「刷新」重试。"
     }
-    prefs.forceOfflineVoice -> "当前只使用内置短词。想听录音，请关闭上方的强制内置选项。"
-    prefs.voiceVol == 0 -> "语音已静音，调高上方的语音音量即可。"
-    voice.status == VoiceStatus.DEFERRED -> "录音暂未下载。联网后回「今天」点「刷新」。"
-    voice.status == VoiceStatus.EXPIRED -> "录音需要联网更新。联网后回「今天」点「刷新」。"
-    voice.status == VoiceStatus.NO_SPACE -> "手机空间不足，这次先按原设置跟练。腾出空间后回「今天」点「刷新」。"
-    voice.status == VoiceStatus.DOWNLOADING -> "正在准备录音，照常跟练即可。"
-    voice.status == VoiceStatus.NO_MATCH || todayBatch != null && todayBatch !in voice.batches ->
-        "这节课没有对应的自录讲解，报数和提示音照常。"
-    else -> "已保存到本机，有对应讲解时会自动播放。关闭会清除本档案的本机录音。"
+    return buildString {
+        append(status)
+        if (muted) append("语音已静音，请调高上方的语音音量。")
+        if (prefs.forceOfflineVoice) append("要听录音，请先关闭「只用内置短口令」。")
+        if (voice.status in setOf(VoiceStatus.RETRY, VoiceStatus.DEFERRED, VoiceStatus.EXPIRED, VoiceStatus.NO_SPACE))
+            append("${refresh}重试。")
+        append("关闭自录讲解会清除本档案的本机录音。")
+    }
 }

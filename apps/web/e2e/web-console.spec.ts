@@ -3,9 +3,59 @@
 // Agent SSE 流式回复 + 高危两阶段确认卡、管理员加密配置与备份导出，并强断言 0 外部网络请求。
 import { existsSync, statSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { DECLARATION } from "@yangxia/course-core";
 import { startLiveTestServer } from "./server.ts";
 import { mockRecipient } from "./api.ts";
 import { createProfileByWizard, readNotice } from "./wizard.ts";
+import { DECLARATION_TEXT } from "../src/types.ts";
+
+test("风险告知只在普通登录和系统管理收起，原站点核对、录音管理和助手接收方仍可见", async ({page}) => {
+  const srv = await startLiveTestServer();
+  const summary = page.locator("summary").filter({ hasText: "使用说明与风险告知" });
+  const declaration = page.getByText(DECLARATION_TEXT, {exact: true});
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(srv.baseUrl + "/#/open");
+    await expect(page.getByRole("heading", {name: "请核对原站点"})).toBeVisible();
+    await expect(declaration).toBeVisible();
+    await page.goto("about:blank");
+    await page.goto(srv.baseUrl);
+    await expect(summary).toHaveCount(0);
+    await expect(declaration).toBeVisible();
+    await page.getByLabel("初始化口令").fill(srv.setupCode);
+    await page.locator('input[name="password"]').fill("AdminPass123!");
+    await page.locator('input[name="confirmPassword"]').fill("AdminPass123!");
+    await mockRecipient(page);
+    await page.getByRole("button", {name: "创建管理员并进入"}).click();
+    await expect(page.getByRole("heading", {name: "尚未建立或选择档案"})).toBeVisible();
+    await expect(declaration).toBeVisible();
+    await page.getByRole("button", {name: "更多", exact: true}).click();
+    await page.getByRole("dialog", {name: "更多"}).getByRole("button", {name: "系统管理"}).click();
+    await expect(summary).toBeVisible();
+    await expect(declaration).toBeHidden();
+    await expect(page.getByText(/助手接收方为「模拟服务」/)).toBeVisible();
+    await page.getByRole("button", {name: "管理跟练声音"}).click();
+    await expect(page.getByRole("region", {name: "跟练声音"}).getByText(DECLARATION_TEXT, {exact: true})).toBeVisible();
+    await page.getByRole("button", {name: "收起跟练声音"}).click();
+    await expect(declaration).toBeHidden();
+    await summary.press("Enter");
+    await expect(declaration).toBeVisible();
+    await page.goto("about:blank");
+    await page.context().clearCookies();
+    await page.goto(srv.baseUrl);
+    await expect(summary).toBeVisible();
+    await expect(declaration).toBeHidden();
+    await summary.press("Space");
+    await expect(declaration).toBeVisible();
+    for (const hash of ["#/open", "#/reschedule"]) {
+      await page.goto("about:blank");
+      await page.goto(srv.baseUrl + "/" + hash);
+      await expect(page.getByRole("heading", {name: "登录家庭排课台"})).toBeVisible();
+      await expect(summary).toHaveCount(0);
+      await expect(declaration).toBeVisible();
+    }
+  } finally { await srv.close(); }
+});
 
 test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE 确认卡 + 0 外部请求", async ({ page }) => {
   const srv = await startLiveTestServer();
@@ -95,14 +145,41 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await menu.fill("第一份合成菜单");
     await save.click();
     await expect(page.getByRole("alert")).toContainText("本人还没确认「菜单的安全须知」");
+    await expect(menu).toHaveValue("第一份合成菜单");
     await page.getByRole("button", { name: "家庭与档案", exact:true }).click();
     await page.locator('[data-consent="风险告知-本人-菜单"]').getByRole("button", { name: "看完、确认" }).click();
     await readNotice(page, /菜单的安全须知全文/);
     await page.getByRole("button", { name: "确认", exact: true }).click();
     await expect(page.locator('[data-consent="风险告知-本人-菜单"]')).toContainText("已确认");
     await page.getByRole("button", { name: "饮食与模板" }).click();
+    await menu.fill(DECLARATION);
+    await expect(save).toBeDisabled();
+    await menu.fill(`# 原有标题\n\n> ${DECLARATION}\n第一份合成菜单`);
+    await expect(page.getByRole("alert")).toContainText("第 3 行");
+    await expect(save).toBeDisabled();
+    const broken = "# 原有标题\n\n> > 未经专业审核，不能替代医生的判断。\n第一份合成菜单";
+    await menu.fill(broken);
+    await expect(page.getByRole("alert")).toContainText("第 3 行");
+    await expect(menu).toHaveValue(broken);
+    await expect(save).toBeDisabled();
     await menu.fill("第一份合成菜单");
+    for (const invalid of [{contentType: "text/html", body: "<html>请重试</html>"}, {json: {}}, {json: {ok:false}}]) {
+      await page.route("**/api/profiles/*/documents", route => route.fulfill(invalid), {times:1});
+      await save.click();
+      await expect(page.getByRole("alert")).toContainText("还不能确认资料是否已保存");
+      await expect(menu).toHaveValue("第一份合成菜单");
+      await expect(save).toBeDisabled();
+      await page.getByRole("button", {name:"刷新资料，保留草稿"}).click();
+      await expect(save).toBeEnabled();
+      await expect(menu).toHaveValue("第一份合成菜单");
+    }
+    const first = DECLARATION + "\n\n# 原有标题\n\n第一份合成菜单";
+    await menu.fill(`# 原有标题\n\n${DECLARATION}\n${DECLARATION}\n\n第一份合成菜单`);
+    await page.getByText("预览保存内容", { exact: true }).click();
+    expect(await page.locator("form details pre").textContent()).toBe(first);
+    const posted = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/documents"));
     await save.click();
+    expect((await posted).postDataJSON().contentMd).toBe(first);
     await expect(page.getByText(/已保存菜单「第1周」/)).toBeVisible();
     await page.getByLabel("菜单标题").fill("第1周");
     await menu.fill("第二份合成菜单");
@@ -128,9 +205,27 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await expect(page.getByRole("alert")).toBeVisible();
     await page.getByRole("button",{name:"写月度总结"}).click();
     await page.getByLabel("月度总结标题").fill("十一月");
+    await page.getByLabel("月度总结正文").fill("# 标题\n\n" + DECLARATION);
+    await expect(page.getByRole("button",{name:"检查并保存月度总结"})).toBeDisabled();
     await page.getByLabel("月度总结正文").fill("本月作息记录");
+    let writes = 0, reads = 0;
+    const documents = "**/api/profiles/*/documents";
+    await page.route(documents, route => {
+      if (route.request().method() === "POST") {
+        writes++;
+        expect(route.request().postDataJSON().contentMd).toBe(DECLARATION + "\n\n本月作息记录");
+        return route.continue();
+      }
+      return ++reads === 1 ? route.abort() : route.continue();
+    });
     await page.getByRole("button",{name:"检查并保存月度总结"}).click();
+    await expect(page.getByRole("alert")).toContainText("列表暂未更新");
+    await expect(page.getByRole("status").filter({hasText: "已保存月度总结"})).toBeVisible();
+    await page.getByRole("button", {name:"刷新资料，保留草稿"}).click();
     await expect(page.getByText("本月作息记录",{exact:true})).toBeVisible();
+    expect(writes).toBe(1);
+    expect(reads).toBe(2);
+    await page.unroute(documents);
 
     // 6. 养夏助手：SSE 流式输出 + 高危两阶段确认卡
     await mockRecipient(page);

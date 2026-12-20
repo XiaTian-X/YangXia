@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { finishLogout, pendingLogout, rememberLogout, returnToLogin, takeLoginNotice } from "./lib/logout.ts";
 import { useScheduleTask } from "./components/ScheduleTask.tsx";
+import { DeclarationHelp } from "./components/DeclarationHelp.tsx";
 import { controlsIdentity, healthPaused, relationship, suspendedHint } from "./lib/identity.ts";
 import { ApiError, abandonPage, apiRequest, bindSession, notifyOtherTabs, onIdentityChange } from "./lib/api.ts";
 import { HistoryPanel } from "./pages/HistoryPanel.tsx";
@@ -245,10 +246,13 @@ export function App() {
   if (!me) {
     if (opening && !initialized) return <div class="auth-wrap"><main class="card auth-card">
       <h1 class="h1">请核对原站点</h1>
+      <div class="banner info">{DECLARATION_TEXT}</div>
       <p>当前站点尚未初始化。请打开原来建档的养夏网页，不要为{rescheduling ? "改课" : "补办"}新建管理员。</p>
       <button type="button" class="btn" onClick={()=>window.location.reload()}>重新检查站点</button>
     </main></div>;
-    return <SetupLoginView notice={loginNotice || (opening && rescheduling ? "请用有排课权限的原账号登录，再核对档案和日期。" : opening ? "请登录原来的网页账号。补办前请先不要登录手机 App 或扫码绑定。" : "")} initialized={initialized} onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
+    return <SetupLoginView initialized={initialized} originalEntry={!!opening}
+      notice={loginNotice || (opening && rescheduling ? "请用有排课权限的原账号登录，再核对档案和日期。" : opening ? "请登录原来的网页账号。补办前请先不要登录手机 App 或扫码绑定。" : "")}
+      onSuccess={() => { notifyOtherTabs(); void boot(); }} />;
   }
 
   if (opening) return <div class="auth-wrap" ref={shell}>
@@ -377,8 +381,10 @@ export function App() {
         </div>
         <div class="declbar" role="note">
           <div class="declbar-in">
-            <strong>{DECLARATION_TEXT}</strong>
-            {tab !== "agent" && sendsTo !== undefined && <span>{sendsTo ? `助手接收方为${sendsTo}。关联档案时可能发送档案摘要。` : "尚未设置助手服务。"}</span>}
+            {tab === "admin" ? <DeclarationHelp /> : <strong>{DECLARATION_TEXT}</strong>}
+            {tab !== "agent" && sendsTo !== undefined && <span style={tab === "admin" ? {display: "inline", overflowWrap: "anywhere"} : undefined}>
+              {sendsTo ? `助手接收方为${sendsTo}。关联档案时可能发送档案摘要。` : "尚未设置助手服务。"}
+            </span>}
           </div>
         </div>
       </header>

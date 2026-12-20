@@ -6,10 +6,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 export const APP = pathToFileURL(join(here, "..", "dist-e2e", "养夏跟练编排器.html")).href;
 
-/** 回到"今天"（练完页先选"不记录"），导入一节课。给了名字就等"已载入"出来。 */
+export async function discardRecord(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "不记录", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "放弃本次练习记录？" });
+  await dialog.getByRole("button", { name: "确认放弃" }).click();
+  await expect(page.locator("[data-done]")).toHaveCount(0);
+}
+
+export async function finishRecord(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "已核对，返回今天" }).click();
+  await expect(page.locator("[data-done]")).toHaveCount(0);
+}
+
+/** 回到"今天"（练完页先确认放弃未交付的合成记录），导入一节课。给了名字就等"已载入"出来。 */
 export async function loadCourse(page: Page, course: unknown, name?: string): Promise<void> {
   await page.locator('[data-nav="today"]').click();
-  if (await page.locator("[data-done]").count()) await page.getByRole("button", { name: "不记录" }).click();
+  if (await page.locator("[data-done]").count()) await discardRecord(page);
   await page.setInputFiles('input[data-input="course"]', { name: "course.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(course)) });
   if (name) await expect(page.getByText(`已载入：${name}`).first()).toBeVisible();
 }
