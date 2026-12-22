@@ -82,7 +82,7 @@ data class PlanCalendar(
         }
         for (a in assignments) {
             require(a.activityState == null || pilot && a.kind == "recovery" && a.activityState in setOf("started", "skipped"))
-            require(a.start.length == 5 && a.end.length == 5 && a.start < a.end && LocalTime.parse(a.start).toString() == a.start && LocalTime.parse(a.end).toString() == a.end)
+            require(a.hasValidPeriod())
             require(a.id.isNotBlank() && LocalDate.parse(a.date).toString() == a.date)
             require(when (a.kind) {
                 "formal" -> !a.batchId.isNullOrBlank() && !a.day.isNullOrBlank() && a.relaxId == null
@@ -136,7 +136,7 @@ private fun DayView.permittedRecovery(a: Assignment): Relax? {
     val starts = state.starts
     if (starts.isNotEmpty() && (starts.any { it.id !in state.completedStartIds || !state.allowsBatch(it.batchId) } ||
         starts.size != starts.first().parts)) return null
-    if (state.calendar?.managed != true || a.kind != "recovery" || a.completed || a.activityState == "skipped" ||
+    if (state.calendar?.managed != true || a.kind != "recovery" || !a.hasValidPeriod() || a.completed || a.activityState == "skipped" ||
         state.cannotRelax || spec.age == "a65") return null
     if (state.allowedRelax?.contains(a.relaxId) == false) return null
     when (state.decision) {
@@ -146,6 +146,11 @@ private fun DayView.permittedRecovery(a: Assignment): Relax? {
     }
     return scheduledOption(a)
 }
+
+/** 展示本地旧安排时也要先核对时段，不能将缺失的时间当成可用时长。 */
+internal fun Assignment.hasValidPeriod(): Boolean = start.length == 5 && end.length == 5 && start < end &&
+    try { LocalTime.parse(start).toString() == start && LocalTime.parse(end).toString() == end }
+    catch (_: java.time.format.DateTimeParseException) { false }
 
 private fun Assignment.fits(item: Relax, week: Int): Boolean {
     val seconds = item.duration(week) ?: return true

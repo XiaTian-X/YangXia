@@ -182,7 +182,7 @@ test("手机首屏可直达整周时段，填好后定位预览并给出发布�
     await init(page, srv);
     await createProfileByWizard(page, younger);
     await page.setViewportSize({ width: 320, height: 640 });
-    await btn(page, "去排课").click();
+    await btn(page, "安排第一练").click();
     const start = btn(page, "安排整周");
     await expect(start).toBeInViewport({ ratio: 1 });
     await start.click();
@@ -243,7 +243,7 @@ test("点单份作废要先看清同批所有版本，回执不全先重读而�
   try {
     await init(page,srv);
     await createProfileByWizard(page,younger);
-    await btn(page,"去排课").click();
+    await btn(page,"安排第一练").click();
     await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
     let ids: string[] = [];
@@ -282,7 +282,7 @@ test("作废后断网不自动刷新档案，周课表保留未保存的编辑�
   try {
     await init(page, srv);
     await createProfileByWizard(page, younger);
-    await btn(page, "去排课").click();
+    await btn(page, "安排第一练").click();
     await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
     const sunday = page.getByRole("button", { name: /^2026-11-08 / });
@@ -325,7 +325,7 @@ test("计划单收到空白或残缺的成功响应时提示核对，权限失�
   try {
     await init(page, srv);
     await createProfileByWizard(page, younger);
-    await btn(page, "去排课").click();
+    await btn(page, "安排第一练").click();
     const plan = btn(page, "生成 / 更新本周计划单");
     let writes = 0;
     await page.route("**/plan-sheet", async route => {

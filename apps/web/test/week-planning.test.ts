@@ -58,6 +58,9 @@ describe("成人周预览", () => {
     added.id = "new";
     added.batchId = "new-batch";
     expect([...verifiedDates(sent, read)]).toEqual([day(4), day(5)]);
+    for (const patch of [{managed:false}, {paused:true}, {entryRequired:true}]) {
+      expect(verifiedDates(sent, {...read, calendar:{...read.calendar,...patch}}).size).toBe(0);
+    }
     expect(verifiedDates(sent, { ...read, version: 7 }).size).toBe(0);
     expect(verifiedDates(sent, { ...read, date: day(5) }).size).toBe(0);
     expect(verifiedDates(sent, { ...read, profileId: "other" }).size).toBe(0);

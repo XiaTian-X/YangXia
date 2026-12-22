@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -136,7 +138,13 @@ fun ConsentScreen(
         }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 28.dp).testTag("consent-text"),
-        ) { NoticeBody(step, if (big) 20.sp else 17.sp) }
+        ) {
+            if (mode == ConsentMode.LOCAL) {
+                Text("本档案的正式确认已齐全。请本人在自己的手机上阅读本版须知。已读状态只记在这台手机上。", color = YangXiaColors.Ink2)
+                Spacer(Modifier.height(12.dp))
+            }
+            NoticeBody(step, if (big) 20.sp else 17.sp)
+        }
         if (mode != ConsentMode.READ) {
             Column(
                 Modifier.fillMaxWidth().background(YangXiaColors.Surface).padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 16.dp),

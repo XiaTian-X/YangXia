@@ -38,7 +38,7 @@ internal fun stopBreathingLesson(): Boolean = LessonReader.stopCurrent()
 
 internal fun CourseDto.automaticLesson(): BreathingDto? {
     val c = coaching ?: return null
-    return c.breathing?.takeIf { c.manualStand == null && it.text.isNotBlank() }
+    return c.breathing?.takeIf { c.training == true && c.manualStand == null && it.text.isNotBlank() }
 }
 
 internal fun BreathingDto.hasCompleteLesson() = posture.isNotBlank() && text.isNotBlank() &&

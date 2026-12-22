@@ -23,6 +23,7 @@ export function usePreparations(enabled = true) {
     apiRequest<{ items: PreparationSummary[] }>(preparePath)
       .then((r) => {
         if (live) {
+          if (!Array.isArray(r.items) || !r.items.every(p => p?.id && p.code)) throw Error("未能核对待开始记录。");
           setItems(r.items);
           setError("");
         }
@@ -70,6 +71,7 @@ export function PreparationList({
         list.refresh();
       } else {
         const saved = await readPreparation(p.id);
+        if (saved.id !== p.id || saved.code !== p.code) throw new Error("这份记录已变化，请在待开始中重新核对。");
         if (saved.deleteOnly) throw new Error("当前账号仅可删除此记录。");
         onContinue({ saved });
       }
@@ -101,7 +103,7 @@ export function PreparationList({
           </button>
         </div>
       )}
-      {list.items?.map((p) => (
+      {!list.error && list.items?.map((p) => (
         <article key={p.id} class="row-between">
           <div>
             <strong>

@@ -576,6 +576,7 @@ class Mi6UiLayoutTest {
                 onSubmit = { _, _, _, _ -> }, onDiscard = {})
         }
         rule.waitForIdle()
+        rule.onNodeWithTag("summary-details").performScrollTo().performClick()
         scrollToEnd()
         val note = bounds("summary-note")
         val bottom = bounds("summary-bottom")

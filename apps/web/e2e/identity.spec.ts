@@ -287,7 +287,7 @@ test("暂无档案时退出空白向导后，可查看登录设备并让旧设�
   } finally { await srv.close(); }
 });
 
-test("第一步的下一步和步骤条都先核对本人资格，不提交问卷内容", async ({ page }) => {
+test("代号预查拒绝已有本人档案，不能从步骤条绕过或提交问卷内容", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
     await init(page, srv);
@@ -304,8 +304,10 @@ test("第一步的下一步和步骤条都先核对本人资格，不提交问�
     const step = page.getByRole("navigation", { name: "建档步骤" });
     await expect(page.getByRole("alert")).toContainText("已有本人档案");
     await expect(button(page, "下一步")).toBeDisabled();
-    await expect(step.getByRole("button", { name: /学段和场地/ })).toBeDisabled();
-    await expect(step.locator('[aria-current="step"]')).toContainText("建档之前");
+    await expect(step.getByRole("button", { name: /学段和场地/ })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "使用者处于哪个阶段" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "建档之前" })).toBeVisible();
+    await expect(page.locator('.preparation-progress [aria-current="step"]')).toContainText("给谁用");
     await page.getByRole("button", { name: /家里的老人、成年人/ }).click();
     await button(page, "下一步").click();
     await expect(step.locator('[aria-current="step"]')).toContainText("学段和场地");

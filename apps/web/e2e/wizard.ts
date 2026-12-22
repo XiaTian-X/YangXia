@@ -70,7 +70,7 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
   if (p.member) await page.getByLabel(/关联的成员账号/).selectOption({ label: p.member });
   await page.getByLabel(/档案代号/).fill(p.code);
   if (p.member) await page.getByLabel(/关联账号由这位使用者本人独用/).check();
-  await next(page);
+  if (who !== "self") await next(page);
 
   // 第 2 步：按对象只展示适用的学段或年龄段，学龄前无计划。
   const stages = page.getByRole("group", { name: "使用者处于哪个阶段" });
@@ -158,7 +158,9 @@ export async function createProfileByWizard(page: Page, p: Persona): Promise<voi
     await expect(page.getByRole("group", { name: /BMI 有没有到/ }).getByRole("button", { name: p.bmi.expect, exact: true })).toHaveAttribute("aria-pressed", "true");
   }
   for (const g of p.gear ?? []) await page.getByRole("button", { name: new RegExp(g) }).click();
-  await next(page);
+  const pilot = adult && who === "self" && !p.direct && /居家版|纯徒手版/.test(p.product);
+  if (pilot) await expect(page.getByRole("group", { name: "体重、腰围记不记" })).toBeVisible();
+  else await next(page);
 
   // 第 8 步：基本信息（不预填）
   if (p.birth && !adult) {
