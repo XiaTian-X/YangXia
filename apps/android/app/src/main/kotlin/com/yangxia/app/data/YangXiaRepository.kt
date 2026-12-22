@@ -870,6 +870,29 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
     }
 
+    /** 与引导中的停练相同，只补存原登录下暂存且能验证点击日期的不适。不能用来补练、解除限制或关闭待补答。 */
+    internal suspend fun recordHeldSafety(view: DayView, held: PendingSafetyReport, stillHeld: () -> Boolean) = stateLock.withLock {
+        val creds = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
+        val now = checkedDay(view.profileId, creds)
+        val original = held.original
+        check(now.identity == view.identity && original.profileId == now.profileId &&
+            original.cache.owner == creds.owner(now.profileId) && stillHeld()) { REFRESH_DAY }
+        check(held.verified && original.date <= now.date) { "请核对原档日期并联网刷新" }
+        val event = held.resolve(dayRules)
+        val accepted = runCatching { dayRules.check(original.state, event) }
+        // 和同日记运动保持一致。运动不能记入时仍保留不适。
+        val report = if (event.schema == ACTIVITY_FORMAT && event.symptoms.any && accepted.isFailure)
+            DayEvent(event.date, event.symptoms, id = event.id, decision = "今天不练")
+        else { accepted.getOrThrow(); event }
+        val row = PendingDay(report.id, original.profileId, original.cache.owner, report.wire().toString(), held.capturedAt, true)
+        db.withTransaction {
+            val existing = days.list(row.owner).firstOrNull { it.id == row.id }
+            check(stillHeld() && (existing == null || existing == row)) { REFRESH_DAY }
+            if (existing == null) days.add(row)
+        }
+        if (report !== event) throw SportSafetySaved(event)
+    }
+
     internal suspend fun persistWorkoutSymptoms() = withContext(Dispatchers.IO) {
         stateLock.withLock { symptomInbox.transfer(days, checkpointStore) }
     }

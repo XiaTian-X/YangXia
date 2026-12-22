@@ -61,10 +61,29 @@ private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, tit
     }, color = C.AccentStrong, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("calendar-readback-result"))
 }
 
+/** 只有对应日期、已完整回读且有管理权的账号才有草稿等依据。 */
+internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting: Boolean): String {
+    val path = "网页「排课中心 → 本周 → $date」"
+    // awaitingWeek 表示手机还未完整取回课表，不能据此判断上周是否已复盘。
+    val review = "若网页提示本周尚未放行，先到「评估与复盘」完成上周复盘。"
+    return when {
+        pendingChange -> "正在核对改课结果。取回安排前不能开原课。"
+        awaitingWeek -> "还没有取回本周安排。请联网刷新，若上周待复盘，请到网页「评估与复盘」办理。"
+        offline || awaiting || !pilot || hintDate != date -> "暂时无法核对今天的安排。请联网刷新，仍未取到时请管理人在$path 核对。"
+        !canManage -> "今天暂未取到可用安排。请有管理权限的人在$path 核对发布结果，再回手机刷新。"
+        todayHint == "rest" -> "今天计划休息"
+        todayHint == "draft" -> "今天的草稿尚未发布。请在$path 核对后发布，回手机刷新。$review"
+        todayHint == "expired" -> "今天的安排已失效。请在$path 核对后重新发布，回手机刷新。$review"
+        todayHint == null -> "今天还没排课。要安排今天，请到$path 选择时段并发布，回手机刷新。$review"
+        else -> "无法识别今天的安排。请在$path 核对并更新手机端。"
+    }
+}
+
 @Composable
 internal fun SchedulePreview(
     v: DayView, plan: PlanCalendar, actions: DayActions, busy: Boolean,
     onRecordSport: (String, (String) -> Unit) -> Unit,
+    focus: DayFocus, slots: List<Assignment>, target: Assignment?,
 ) {
     if (plan.paused) {
         Text("训练计划已暂停" + (plan.pauseDate?.let { " · $it 起" } ?: ""), fontWeight = FontWeight.Bold, color = C.WarnInk, modifier = Modifier.testTag("calendar-paused"))
@@ -72,14 +91,11 @@ internal fun SchedulePreview(
         PersonalAgenda(v, busy, onRecordSport)
         return
     }
-    if (!plan.managed) {
-        PersonalAgenda(v,busy,onRecordSport)
-        return
-    }
     fun title(a: Assignment): String {
         val label = if (a.kind == "formal" && plan.pilot) v.mainTitle(a.day, a.half) + if (a.half) " · 半量" else ""
             else if (a.kind == "formal") "正式课 · ${a.day} 日" else
             "独立恢复 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
+        if (!a.hasValidPeriod()) return "$label · 时段不完整，请联网刷新"
         val opened = v.state.starts.filter { it.batchId == a.batchId }
         val status = when {
             a.kind == "formal" && opened.isNotEmpty() -> when {
@@ -96,17 +112,41 @@ internal fun SchedulePreview(
     }
     ReadbackResult(v, plan, actions.offline, ::title)
     val today = v.state.appointments
-    if (today.isEmpty()) Text(when (plan.todayHint.takeIf { !actions.offline && plan.hintDate == v.date }) {
-        "rest" -> "今天计划休息"
-        "draft" -> "今天的草稿尚未发布。请在网页排课中心核对后发布。"
-        "expired" -> "今天的安排已失效，请到网页排课中心核对。"
-        else -> "今天没有排课"
-    }, modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
+    if (today.isEmpty()) Text(plan.emptyMessage(v.date, actions.offline, v.state.needsSync),
+        modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
+    if (slots.size > 1) Text("点要做的那一项，按当时的状态核对。", color = C.Ink2)
+    var now by remember(v.identity) { mutableStateOf("") }
+    LaunchedEffect(v.cache.syncedAt, v.cache.elapsedAtSync, v.identity, slots.size > 1) {
+        if (slots.size <= 1) return@LaunchedEffect
+        while (true) {
+            val millis = v.cache.syncedAt + android.os.SystemClock.elapsedRealtime() - v.cache.elapsedAtSync
+            val local = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.of(v.cache.timezone))
+            now = if (local.toLocalDate().toString() == v.date) local.toLocalTime().toString().take(5) else ""
+            kotlinx.coroutines.delay(60_000L - millis % 60_000L)
+        }
+    }
+    val upcoming = slots.firstOrNull { now.isNotEmpty() && it.end > now }
     PersonalAgenda(v,busy,onRecordSport) { a ->
-        Text(title(a), fontWeight = FontWeight.Bold,
+        if (a in slots) {
+            val chosen = a == target
+            val label = when {
+                chosen -> "查看本次"
+                a == upcoming -> if (a.start <= now) "当前时段 · 核对" else "下一项 · 核对"
+                else -> "核对"
+            }
+            OutlinedButton(
+                onClick = { focus.request(a.id, !chosen) }, enabled = !busy && !focus.stopFailed,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("day-slot-${a.id}"),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = if (chosen) C.AccentSoft else C.Surface),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(title(a), fontWeight = FontWeight.Bold, color = C.AccentStrong, modifier = Modifier.weight(1f))
+                Text(label, color = C.Ink2, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
+            }
+        } else Text(title(a), fontWeight = FontWeight.Bold,
             color = if (a.completed || a.activityState == "skipped") C.Muted else C.AccentStrong)
         if (plan.pilot && !plan.pendingChange && a.kind == "recovery" && !a.completed && a.activityState != "skipped")
-            SkipActivity(v, a, actions, busy)
+            SkipActivity(v, a, actions, busy, pendingAdjustment = a == target && focus.dirty)
     }
     if (today.isNotEmpty()) Text(if (today.any { it.kind == "formal" }) "预留时段 · 热身 → 正式训练 → 练后整理"
         else "时间为预留时段，不会自动开练。", color = C.Ink2, fontSize = 14.sp)

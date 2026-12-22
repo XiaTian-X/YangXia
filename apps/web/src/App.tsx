@@ -8,7 +8,7 @@ import { HistoryPanel } from "./pages/HistoryPanel.tsx";
 import { AdminOpsPage } from "./pages/AdminOpsPage.tsx";
 import { AgentChatPage } from "./pages/AgentChatPage.tsx";
 import { AssessReviewPage } from "./pages/AssessReviewPage.tsx";
-import { DocsMealPage } from "./pages/DocsMealPage.tsx";
+import { DocsMealPage, type DocumentHint } from "./pages/DocsMealPage.tsx";
 import { FamilyProfilesPage } from "./pages/FamilyProfilesPage.tsx";
 import { SchedulePage } from "./pages/SchedulePage.tsx";
 import { OpenOriginal } from "./pages/OpenOriginal.tsx";
@@ -43,7 +43,7 @@ export function App() {
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [tab, setTab] = useState<TabId>("schedule");
-  const [docHint, setDocHint] = useState<string | null>(null);
+  const [docHint, setDocHint] = useState<DocumentHint | null>(null);
   // 处理入口只存在当前网页内，切换档案或授权后不沿用另一人的待办。
   const [task, setTask] = useState<{scope:string; item:ScheduleCheckItem}>();
   const [wizardActive,setWizardActive]=useState(false);
@@ -78,10 +78,10 @@ export function App() {
     setProfiles(list);
     if (!opening) setSelectedProfileId(prev => list.some(p => p.id === prev) ? prev : fromPending ? "" : list[0]?.id ?? "");
   }
-  const loadProfiles = async () => {
+  const loadProfiles = async (signal?: AbortSignal) => {
     const ticket = ++requests.current;
     try {
-      const res = await apiRequest<{ profiles: ProfileSummary[] }>("/api/profiles");
+      const res = await apiRequest<{ profiles: ProfileSummary[] }>("/api/profiles", { signal });
       if (!closed.current && ticket === requests.current) showProfiles(res.profiles);
     } catch {
       if (!closed.current && ticket === requests.current) close("无法核实档案权限，请联网后重试。");
@@ -305,7 +305,7 @@ export function App() {
   const visibleNav = NAV_ITEMS.filter((item) => !item.adminOnly || me.user.role === "admin");
 
   const leaveWizard=()=>!wizardActive || window.confirm("离开会丢失还没保存的填写内容。要留下进度，请先在准备页保存。确定离开？");
-  const handleNavigate = (nextTab: TabId, nextDocHint?: string) => {
+  const handleNavigate = (nextTab: TabId, nextDocHint?: DocumentHint) => {
     if(tab!==nextTab && tab==="profiles" && !leaveWizard()) return;
     if (tab === "agent" && nextTab !== tab) {
       setSendsTo(undefined);
@@ -411,6 +411,8 @@ export function App() {
             <SchedulePage
               historyTask={historyTarget ? goal : undefined}
               canPrepare={!me.isTeen}
+              hasProfiles={profiles.length > 0}
+              self={!!selectedProfile && !selectedProfile.isManaged && selectedProfile.ownerUserId === me.user.id}
               canChangePlan={!!selectedProfile && controlsIdentity(selectedProfile, me.user.id)}
               onOpenTask={openTask}
               onResume={id=>{handleNavigate("profiles");setResumeId(id);}}

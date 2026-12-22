@@ -29,6 +29,88 @@ async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestS
   return { path, read };
 }
 
+test("首周只排第一练，丢失回执重读核对后才指向本档绑定，不能自动生成绑定码", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const {read} = await fixture(page, srv);
+    await page.setViewportSize({ width: 320, height: 720 });
+    let writes=0, codes=0;
+    page.on("request", request => {
+      if (request.url().endsWith("/pairing-code")) codes++;
+    });
+    await page.route("**/calendar", async route => {
+      writes++;
+      const res = await route.fetch();
+      expect(res.ok()).toBe(true);
+      await route.abort();
+    });
+    await page.reload();
+    const starter = page.getByRole("region",{name:"安排第一练"});
+    await expect(starter).toContainText("下肢与臀部");
+    await button(page,"只排今天").click();
+    await expect(page.getByRole("combobox",{name:"正式课",exact:true})).toHaveValue("A");
+    await expect(page.getByLabel("A 日开始时间")).toHaveValue("");
+    await page.getByLabel("A 日开始时间").fill("23:59");
+    await expect(page.getByText("当天剩余时间不够，请把开始时间提前。")).toBeVisible();
+    await page.getByLabel("A 日开始时间").fill("15:00");
+    await page.getByRole("button",{name:/填入结束时间/}).click();
+    await expect(page.getByLabel("A 日结束时间")).toHaveValue(/^\d\d:\d\d$/);
+    await page.getByLabel("A 日结束时间").fill("17:00");
+    await button(page,"按日发布").click();
+    const confirm = page.getByRole("region",{name:"核对调整"});
+    await expect(confirm).toContainText("正式课 1 节 · 独立活动 0 项");
+    await expect(confirm).toContainText("15:00–17:00");
+    expect(writes).toBe(0);
+    await button(page,"确认发布").click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await expect(page.getByText("手机还没连接")).toHaveCount(0);
+    await button(page,"重新读取并检查").click();
+    await expect(page.getByText("已发布日期安排")).toBeVisible();
+    await expect(page.getByText(/核对代号「周历样例」和时段 · 2026-11-02 15:00–17:00 下肢与臀部/)).toBeVisible();
+    expect(writes).toBe(1);
+    expect((await read()).calendar!.published).toHaveLength(1);
+    await page.getByText("手机还没连接").click();
+    await expect(page.getByText(/一次性码 5 分钟内有效/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await button(page,"去本档案的手机绑定入口").click();
+    await expect(page.locator(".task-focus")).toContainText("周历样例");
+    await expect(button(page,"手机扫码绑定")).toBeVisible();
+    expect(codes).toBe(0);
+    await button(page,"手机扫码绑定").click();
+    await expect(page.getByRole("dialog")).toContainText("同一台手机可复制下方绑定码");
+    expect(codes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+test("今天无建议先看下次日期，无建议时可手选，预约只在用户操作后填入", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { read } = await fixture(page,srv);
+    srv.setNow(new Date("2026-11-04T03:00:00Z"));
+    await page.reload();
+    const starter = page.getByRole("region",{name:"安排第一练"});
+    await expect(starter).toContainText("今天没有建议的正式课");
+    await expect(starter).toContainText("2026-11-05");
+    await expect(button(page,"只排今天")).toHaveCount(0);
+    await button(page,"只排 11/05").click();
+    await expect(page.getByRole("region",{name:"当天安排"})).toContainText("2026-11-05");
+    await expect(day(page,4)).toContainText("未安排");
+    await expect(day(page,5)).toContainText("上肢拉与背部");
+    await page.route("**/schedule", async route => {
+      const response=await route.fetch();
+      const json=await response.json();
+      json.calendar.suggestions=[];
+      await route.fulfill({response,json});
+    });
+    await page.reload();
+    await expect(starter).toContainText("点日期，在“正式课”里手选");
+    await button(page,"查看 11/04 的选项").click();
+    await expect(page.getByRole("combobox",{name:"正式课",exact:true})).toHaveValue("");
+    expect((await read()).calendar!.drafts).toEqual([]);
+    expect((await read()).calendar!.published).toEqual([]);
+  } finally { await srv.close(); }
+});
+
 test("工作日午间与晚间各排一次，之后叠加主课，保留时段不会写入周历", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {

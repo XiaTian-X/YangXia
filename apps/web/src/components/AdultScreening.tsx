@@ -11,6 +11,7 @@ const locate = (i: number) => {
 };
 
 export function AdultScreening({
+  guided,
   questions,
   values,
   uncertain,
@@ -18,6 +19,7 @@ export function AdultScreening({
   onExit,
   onChange,
 }: {
+  guided?: boolean;
   questions: NonNullable<IntakeForm["screening"]>;
   values: IntakeAnswers["screening"];
   uncertain: ReadonlySet<string>;
@@ -43,6 +45,7 @@ export function AdultScreening({
   const waiting = items.filter((i) => uncertain.has(i));
   const blank = items.filter((i) => !uncertain.has(i) && !values?.[i]);
   const answered = items.length - waiting.length - blank.length;
+  const firstMissing = items.findIndex((item) => !values?.[item]);
   const links = !blocked && (
     <div class="row">
       {blank.length > 0 && (
@@ -68,16 +71,18 @@ export function AdultScreening({
       <div hidden={!!blocked}>
         <div class="row-between">
           <strong aria-live="polite">
-            已答 {answered} / {items.length}
+            已答 {answered} / {items.length}{guided && firstMissing >= 0 && " · 还有 " + (items.length - answered) + " 项"}
           </strong>
-          {links}
+          {!guided && links}
         </div>
         <div class="entry-progress" aria-hidden="true">
           {items.map((i) => (
             <span key={i} class={values?.[i] ? "done" : uncertain.has(i) ? "waiting" : ""} />
           ))}
         </div>
-        <p class="muted">拿不准可以先标出来，回来再核对。仍拿不准请先问医生。不用写病名或药名。</p>
+        <p class="muted">{guided
+          ? "拿不准可以先标在本页，核实后再答。原题未答齐不能保存，退出会清空本次未保存的填写。不用写病名或药名。"
+          : "拿不准可以先标出来，回来再核对。仍拿不准请先问医生。不用写病名或药名。"}</p>
       </div>
       {(!blockedItem || !items.includes(blockedItem)) && exclusion}
       <div class="qbox entry-questions">
@@ -103,7 +108,7 @@ export function AdultScreening({
                 <div class="notice warn">
                   {bmi?.item === item && conflict
                     ? "答案和计算结果不一致，请先核对输入和答案。"
-                    : "这题还没答清。拿不准请先问医生。"}
+                    : guided ? "这项还没核实，不能按“否”处理。仍拿不准请先问医生。" : "这题还没答清。拿不准请先问医生。"}
                   {!blocked && next && (
                     <button type="button" class="btn small" onClick={() => locate(items.indexOf(next))}>
                       先答其他题
@@ -137,7 +142,12 @@ export function AdultScreening({
           );
         })}
       </div>
-      {links}
+      {guided ? !blocked && firstMissing >= 0 && (
+        <div class="row">
+          <span class="hint">还有 {items.length - answered} 项未核对，暂不能保存。</span>
+          <button type="button" class="btn small" onClick={() => locate(firstMissing)}>去第一项未答</button>
+        </div>
+      ) : links}
     </>
   );
 }

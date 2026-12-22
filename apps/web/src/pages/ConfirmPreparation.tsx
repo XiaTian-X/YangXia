@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { IntakeForm, IntakeAnswers } from "@yangxia/course-core";
 import { ConsentReader } from "../components/ConsentReader.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
-import type { ConsentSeen, Receipts, SavedPreparation } from "../lib/preparation.ts";
+import { readTrainingNotice, requestPreparationReceipt, type ConsentSeen, type Receipts, type SavedPreparation } from "../lib/preparation.ts";
 import type { ConsentNotice } from "../types.ts";
 
 export function ConfirmPreparation({
@@ -42,18 +42,14 @@ export function ConfirmPreparation({
     setReadError("");
     setError("");
     setChecked(false);
-    const q = new URLSearchParams({ kind, age, audience: "本人" });
-    if (health) q.set("preparation", "1");
-    else if (product) q.set("product", product);
     const run = async () => {
       if (choosing) {
         const { form } = await apiRequest<{ form: IntakeForm }>("/api/intake/form", { method: "POST", body: answers, signal });
         if (!form?.products?.length) throw new Error("没有可选的成品，请核对计划模板。");
         if (!controller.signal.aborted) setPlans(form.products);
       } else {
-        const r = await apiRequest<{ notice: ConsentNotice }>("/api/consents/notice?" + q, { signal });
-        if (r.notice?.kind !== kind || !r.notice.version || !r.notice.text) throw new Error("告知内容不完整。");
-        if (!controller.signal.aborted) setNotice(r.notice);
+        const text = await readTrainingNotice(kind, "本人", age, product, signal);
+        if (!controller.signal.aborted) setNotice(text);
       }
     };
     void run().catch((err) => {
@@ -68,17 +64,9 @@ export function ConfirmPreparation({
     setError("");
     const consent: ConsentSeen = { kind, by: "本人", seenVersion: notice.version, inPerson: isManaged };
     try {
-      const { receipt } = await apiRequest<{ receipt: string }>("/api/intake/receipt", {
-        method: "POST",
-        body: {
-          code,
-          age,
-          memberUserId,
-          isManaged,
-          timezone: saved.input.timezone,
-          consent,
-          ...(!health ? { product, health: receipts.health } : {}),
-        },
+      const { receipt } = await requestPreparationReceipt({
+        code, age, memberUserId, isManaged, timezone: saved.input.timezone, consent,
+        ...(!health ? { product, health: receipts.health } : {}),
       });
       const next = [...consents.filter((c) => c.kind !== kind), consent];
       if (health) {
@@ -86,6 +74,7 @@ export function ConfirmPreparation({
         setReceipts({ health: receipt });
       } else onConfirmed(next, { ...receipts, risk: receipt }, answers);
     } catch (e) {
+      setChecked(false);
       setError(formatApiError(e));
     } finally {
       setBusy(false);
@@ -95,11 +84,6 @@ export function ConfirmPreparation({
   return (
     <section class="section stack">
       {saved.newAge && <p class="notice plain">已到 40–64 岁阶段。请重新核对告知、选择本阶段成品并完成筛查。</p>}
-      {error && (
-        <p class="notice danger" role="alert">
-          {error}
-        </p>
-      )}
       {readError ? (
         <div class="notice danger" role="alert">
           未能读取{reading}。{readError}
@@ -140,6 +124,7 @@ export function ConfirmPreparation({
               label={health ? "本人已阅读并同意处理健康信息" : "本人已阅读并同意本成品的安全须知"}
               hint={isManaged ? "请使用者本人在场阅读并自行勾选" : "由本人亲自确认"}
             />
+            {error && <p class="notice danger" role="alert">{error}</p>}
             <button class="btn primary" disabled={!checked || busy} onClick={() => void confirm()}>
               确认并继续
             </button>

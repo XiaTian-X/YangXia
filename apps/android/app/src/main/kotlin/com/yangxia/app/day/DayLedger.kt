@@ -202,6 +202,21 @@ internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
     }
 }
 
+/** 本人确认没有新增情况时，沿用今天已经保存的减量范围。预览与开练都按本次成品和训练日再核对。
+ * 不补造原题答案，也不把既有记录复制到新日期、其他训练日或拆课的下一部分。 */
+internal fun DayView.continuingDecision(result: Decision, yes: Set<String>, day: String): Decision {
+    val allowed = state.allowedVariants ?: return result
+    if (allowed.isEmpty() || yes.isNotEmpty() || result.decision != "照常" || result.symptoms.any || result.medical ||
+        result.recovery != null || state.decision !in setOf("精简版", "最低可行") ||
+        spec.age !in setOf("a18", "a40") || spec.venue !in setOf("home", "bw") ||
+        state.starts.any { it.part > 1 || it.id in state.completedStartIds } || state.recoveries.isNotEmpty() ||
+        state.cannotStart || state.pendingIds.isNotEmpty() || day.isBlank()) return result
+    val variants = spec.variants.filter {
+        it.id in allowed && (it.day == null || it.day == day) && decisionOf(it.id) == state.decision
+    }.map { it.id }
+    return result.copy(decision = state.decision, variants = variants)
+}
+
 internal suspend fun DayRules.openEvent(
     view: DayView, course: CachedCourseEntity, env: DeliveryEnvelopeDto, a: DayAnswers,
 ): DayEvent {
@@ -215,7 +230,7 @@ internal suspend fun DayRules.openEvent(
         check(rule != null && rule.source.isNotBlank() && rule.checks == gear) { "低杠条件已变化，请刷新" }
     }
     check(a.fall == null) { "今天先不练" }
-    val result = decide(view.cache.spec, a.yes, course.day)
+    val result = view.continuingDecision(decide(view.cache.spec, a.yes, course.day), a.yes, course.day)
     val ok = if (course.part == 1) course.variant in result.variants
         else a.yes.isEmpty() && view.state.starts.any { it.batchId == course.batchId && it.variant == course.variant }
     check(ok && !result.symptoms.any && !result.medical && result.recovery == null) { "当前状态不能练这个版本" }

@@ -79,7 +79,7 @@ export function FamilyProfilesPage({
   profiles: ProfileSummary[];
   selectedProfile: ProfileSummary | null;
   onSelectProfile: (id: string) => void;
-  onRefreshProfiles: () => Promise<void>;
+  onRefreshProfiles: (signal?: AbortSignal) => Promise<void>;
   /** 一段练完、能开下一段时，去"评估与复盘"开。 */
   onNavigate?: (tab: TabId) => void;
   goal?: ScheduleTask;
@@ -127,7 +127,7 @@ export function FamilyProfilesPage({
   const list = usePreparations(!me.isTeen);
   const [creating, setShowCreate] = useState<boolean | undefined>(fromPending ? false : undefined);
   const [source, setSource] = useState<ResumeSource>();
-  const showCreate = !!source || (creating ?? (!resumeId && !profiles.length && !me.isTeen && list.items?.length === 0));
+  const showCreate = !!source || (creating ?? (!resumeId && !profiles.length && !me.isTeen && !list.error && list.items?.length === 0));
   useLayoutEffect(() => {
     setSource(undefined);
     setLocalTarget(undefined);
@@ -144,7 +144,24 @@ export function FamilyProfilesPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [receipt, setReceipt] = useState<{ id: string; message: string; annual?: boolean; savedOnly?: boolean }>();
+  const [receipt, setReceipt] = useState<{ id: string; message: string; annual?: boolean; savedOnly?: boolean; startedOn?: string }>();
+  const [resumeError, setResumeError] = useState("");
+  // 新建前没有正式档案编号。等本次刷新读到对应本人的代号，再切换档案、给出第一练入口。
+  const pendingStart = useRef<{ id: string; code: string; startedOn: string; message: string }>();
+  useLayoutEffect(() => {
+    const pending = pendingStart.current;
+    if (!pending) return;
+    pendingStart.current = undefined;
+    const created = profiles.find(p => p.id === pending.id);
+    if (!created || created.code !== pending.code || created.isManaged || created.ownerUserId !== me.user.id ||
+        created.identityState !== "active" || created.withdrawRequestedAt || created.adultPending) {
+      setResumeError(`未能核对「${pending.code}」的开始结果。请先在本页查看正式档案和“待开始”列表，不要重复提交。`);
+      return;
+    }
+    setReceipt(pending);
+    setNotice(pending.message);
+    onSelectProfile(created.id);
+  }, [profiles]);
   const hasReceipt = receipt && notice === receipt.message;
   const completed = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -154,7 +171,6 @@ export function FamilyProfilesPage({
   }, [hasReceipt, selectedProfile?.id]);
   // 启用后待开始列表可能变空，删除结果须独立保留。
   const [lateDelete, setLateDelete] = useState<{ id: string; code: string; message: string }>();
-  const [resumeError, setResumeError] = useState("");
   // 排课页只传记录编号。到这里重新核对当前账号可继续的列表，再取最新内容。
   useEffect(() => {
     if (!resumeId || (!me.isTeen && !list.items && !list.error)) return;
@@ -415,12 +431,14 @@ export function FamilyProfilesPage({
       setNotice(id ? "请先暂停训练，到本页的“请补齐安全筛查”点“打开筛查”，核对全部答案并保存。" :
         "刚才的操作没有收到确认，请先核对待开始列表和正式档案。安全情况变化时请暂停训练并重新核对筛查。");
     },
-    onSaved(code, newZone) {
+    onSaved(code, newZone, savedPart) {
       closeWizard();
+      const retained = savedPart === "assessment" ? "完整入门评估已保留，回来先核对变化。" :
+        savedPart === "preparation" ? "只保留前面的资料，未完成的实测不保存。" : "";
       setNotice(newZone
         ? "「" + code + "」的时区已改为 " + newZone.timezone + "，当地今天是 " + newZone.today + "。" +
           (newZone.agedOut ? "已满 65 岁，请在待开始中按长者要求重新办理。" : "已保存的日期不变，请在待开始中重新打开并核对。")
-        : "已保存「" + code + "」的准备进度。可以在待开始中继续或删除，第 1 周还没开始。");
+        : "已保存「" + code + "」的准备进度。" + retained + "第 1 周还没开始。下次在“家庭与档案 → 待开始”点“继续准备”。");
     },
     onRepairSaved(id) {
       if (currentId.current !== id) return;
@@ -440,13 +458,21 @@ export function FamilyProfilesPage({
       void onRefreshProfiles();
       void loadSelected();
     },
-    onCreated(id, code, todo) {
+    onCreated(id, code, todo, startedOn) {
       task?.saved();
       goal?.saved();
       closeWizard();
       const annual=source?.repair?.annual;
-      const message = (annual ? "已为「"+code+"」补办年度复评和入门评估。" : source?.repair ? "已完成「" + code + "」的首次入门。" : "已建档「" + code + "」。") +
-        (todo ?? "") + "尚未发布课程。请到排课中心核对下一步。";
+      const message = startedOn ? "已建档「" + code + "」。第 1 周从 " + startedOn + " 开始，尚未发布课程。" :
+        (annual ? "已为「"+code+"」补办年度复评和入门评估。" : source?.repair ? "已完成「" + code + "」的首次入门。" : "已建档「" + code + "」。") +
+          (todo ?? "") + "尚未发布课程。请到排课中心核对下一步。";
+      if (startedOn) {
+        setNotice(null);
+        setResumeError("");
+        pendingStart.current = { id, code, message, startedOn };
+        void onRefreshProfiles(AbortSignal.timeout(20000));
+        return;
+      }
       setReceipt({ id, message, annual });
       setNotice(message);
       void onRefreshProfiles();
@@ -481,6 +507,7 @@ export function FamilyProfilesPage({
       locate("entry");
     }
   };
+  if (pendingStart.current) return <p class="muted" role="status">正在核对建档结果…</p>;
   if (resumeId && !source) return <p class="muted" role="status">正在核对待开始记录…</p>;
   if (!profiles.length && !me.isTeen && !list.items && !list.error && !showCreate)
     return <p class="muted" role="status">正在读取待开始记录…</p>;
@@ -492,7 +519,8 @@ export function FamilyProfilesPage({
       {resumeError && !showCreate && !withdrawing && <p class="banner danger" role="alert">{resumeError}</p>}
       {withdrawing && withdrawing.id === selectedProfile?.id && (
         <WithdrawView key={withdrawing.id} profile={withdrawing} onCancel={() => { setWithdrawing(null); void onRefreshProfiles(); }} onDone={async (msg) => {
-          // 列表刷新完再收起：不让删掉的那份还露着
+          // 删除最后一份档案也要停留在回执处，不能自动把人带进建档向导。
+          setShowCreate(false);
           await onRefreshProfiles();
           if (lateDelete?.id === withdrawing.id) setLateDelete(undefined);
           setWithdrawing(null);
@@ -507,7 +535,7 @@ export function FamilyProfilesPage({
             <h1>家庭与档案</h1>
           </div>
           {!me.isTeen && (
-            <button class="btn primary" onClick={() => { setNotice(null); setShowCreate(true); }}>新建档案</button>
+            <button class="btn primary" disabled={!list.items || !!list.error} onClick={() => { setNotice(null); setShowCreate(true); }}>新建档案</button>
           )}
         </div>
       )}
@@ -534,14 +562,16 @@ export function FamilyProfilesPage({
           {!receipt.savedOnly && receipt.annual && entry.error && <div role="alert">未能读取办理回执。{entry.error}
             <button type="button" class="btn small" onClick={entry.reload}>核对办理结果</button>
           </div>}
-          {!receipt.savedOnly && mayRead && onNavigate && <div class="row"><button class="btn primary" type="button" onClick={() => {
+          {receipt.startedOn && !selectedProfile.canManage && <span>请有管理权限的人在“排课中心”核对这份档案并安排第一练。</span>}
+          {!receipt.savedOnly && mayRead && (!receipt.startedOn || selectedProfile.canManage) && onNavigate && <div class="row"><button class="btn primary" type="button" onClick={() => {
             onSelectProfile(receipt.id);
             onNavigate("schedule");
-          }}>去排课</button>
+          }}>{receipt.startedOn ? "安排第一练" : "去排课"}</button>
             {receipt.annual && onRecords && <button class="btn" type="button" onClick={()=>onRecords(true)}>查看两份记录</button>}
           </div>}
         </div>
       )}
+      {notice && !hasReceipt && !withdrawing && !showCreate && <div class="banner ok" role="status">{notice}</div>}
       {!showCreate && !withdrawing && !me.isTeen && (
         <PreparationList list={list} onContinue={resume}
           onDeleteStart={() => { setNotice(null); setShowCreate(false); }}
@@ -555,7 +585,7 @@ export function FamilyProfilesPage({
         {!list.items ? "正在读取待开始记录…" : "这个账号没有待开始记录。请核对原来的站点和账号。"}
         {profiles.length>0 && "要查看正式档案，请在页面上方选择对应代号。"}
       </p>}
-      {!fromPending && !profiles.length && !list.items?.length && !showCreate && !lateDelete && !resumeError && <p class="banner info" role="status">
+      {!fromPending && !profiles.length && !list.error && !list.items?.length && !showCreate && !lateDelete && !resumeError && <p class="banner info" role="status">
         当前账号暂无可用档案。若已有档案，请联系持有人核对本人关联和档案状态。仍可在本页查看登录设备并让其他设备下线。
         {me.isTeen && "青少年账号在解除关联或删档后仍受限。成年后优先由双方办理档案交接。原档已删除且无法交接时，请本人和原监护人联系部署者当面核实。"}
       </p>}
@@ -566,7 +596,6 @@ export function FamilyProfilesPage({
           {error}
         </div>
       )}
-      {notice && !hasReceipt && !withdrawing && <div class="banner ok">{notice}</div>}
       {!showCreate && !withdrawing && mayRead && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
         <div class={`banner ${nextSeg.status === "ready" ? "ok" : nextSeg.status === "doctor" ? "danger" : "info"}`} role="status">
           <strong>第 {nextSeg.segment} 段练完了{nextSeg.basis ? `（${nextSeg.basis.kind}评估：${nextSeg.basis.result}）` : ""}</strong>
@@ -624,6 +653,9 @@ export function FamilyProfilesPage({
                 {!healthPaused(p) && p.identityState==="active" && isAdult(p.age) && p.canManage && p.currentSegment?.n===1 && p.currentSegment.week===1 &&
                  (p.id!==selectedProfile?.id || possibleEntry) &&
                   <p class="muted">{p.id!==selectedProfile?.id ? "若尚未完成入门，请先切到这份档案办理，暂不要绑定手机。" : bindingCaution}</p>}
+                {p.id === selectedProfile?.id && task?.code === "PAIR_DEVICE" && <p class="muted">
+                  核对代号后，点“手机扫码绑定”。若手机已连接，回到“今天”刷新即可。
+                </p>}
                 <div class="row">
                   <button class="btn small primary" onClick={() => onSelectProfile(p.id)} disabled={selectedProfile?.id === p.id}>
                     {selectedProfile?.id === p.id ? "正在看这份" : "切到这份"}
@@ -877,7 +909,8 @@ export function FamilyProfilesPage({
               若尚未完成入门，请先关闭这里，在“家庭与档案”选择原档办理。现在扫码绑定可能使原档无法自行补办。
             </p>}
             <p class="muted" style={{ margin: 0 }}>
-              绑定码只能用一次，5 分钟内有效。请交给「{pairModal.profileCode}」本人当面扫码。绑定后只能访问这份档案，可按权限确认、跟练和提交记录。
+              绑定码只能用一次，5 分钟内有效。请交给「{pairModal.profileCode}」本人当面扫码。绑定后只能访问这份档案，可按权限确认、跟练和提交记录，不授予网页管理权。
+              同一台手机可复制下方绑定码，在养夏“扫码 / 绑定码”中输入。过期后关闭此窗口，重新生成。
             </p>
             <div class="qr-wrap">
               {(() => {

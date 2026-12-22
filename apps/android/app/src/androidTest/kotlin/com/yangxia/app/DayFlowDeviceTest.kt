@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.ConsentFlowDeviceTest.FakeServer
 import com.yangxia.app.data.GuideStop
+import com.yangxia.app.data.PendingSafetyReport
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.*
 import com.yangxia.app.player.*
@@ -150,6 +151,37 @@ class DayFlowDeviceTest {
         } finally {
             inst.runOnMainSync { vm.viewModelScope.cancel() }
         }
+    }
+
+    @Test fun lateSafetyAnswerRetainsItsOriginalIdAndRejectsForeignOrNonSafetyRecords() = runBlocking {
+        setup { error("本机补存不需要联网") }
+        val cache = repo.requireDay(id).cache
+        suspend fun inZone(zone: String): DayView {
+            val date = java.time.LocalDate.now(java.time.ZoneId.of(zone)).toString()
+            repo.db.dayDao().store(cache.copy(timezone = zone, state = dayJson.encodeToString(blankDay().copy(date = date))))
+            return repo.requireDay(id)
+        }
+        val before = inZone("Etc/GMT+12")
+        val choice = DaySelection(setOf("pain"), null, "A")
+        val held = checkNotNull(PendingSafetyReport.capture(before, choice))
+        Assert.assertNull(PendingSafetyReport.capture(before, DayEvent(before.date, decision = "照常")))
+        Assert.assertNull(PendingSafetyReport.capture(before, choice.copy(yes = emptySet())))
+        val after = inZone("Pacific/Kiritimati")
+        Assert.assertTrue(before.date < after.date)
+        Assert.assertTrue(runCatching { repo.recordHeldSafety(after, held) { false } }.isFailure)
+        for (other in listOf(before.copy(cache = before.cache.copy(owner = "other")),
+            before.copy(cache = before.cache.copy(profileId = "other")),
+            before.copy(state = before.state.copy(date = "2000-01-01")))) {
+            val wrong = checkNotNull(PendingSafetyReport.capture(other, choice))
+            Assert.assertTrue(runCatching { repo.recordHeldSafety(after, wrong) { true } }.isFailure)
+        }
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        repeat(2) { repo.recordHeldSafety(after, held) { true } }
+        val row = repo.db.dayDao().list(owner).single()
+        val saved = dayJson.decodeFromString<DayEvent>(row.event)
+        Assert.assertEquals(choice.id, row.id)
+        Assert.assertTrue(saved.symptoms.pain && saved.pending == true && saved.date == before.date)
+        Assert.assertEquals(before.date, repo.requireDay(id).state.pendingDates[row.id])
     }
 
     @Test fun lateGuidePainKeepsTheOriginalDayAndNeedsReview() = lateGuideStop(Symptoms(pain = true))

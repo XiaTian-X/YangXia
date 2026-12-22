@@ -159,6 +159,11 @@ internal fun ConnectScreen(
                     FilterChip(selected = !modePair, enabled = enabled, onClick = { form.selectMode(false) }, label = { Text("账号密码") })
                 }
 
+                Text(
+                    if (modePair) "在网页「家庭与档案」选原代号，点“手机扫码绑定”。同一台手机可直接粘贴绑定码，只连接这一份档案。"
+                    else "用这个家庭站点的本人账号登录，选择原档案。连好后到“今天”刷新，核对代号和日期。",
+                    fontSize = 14.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2,
+                )
                 if (modePair) {
                     OutlinedButton(
                         enabled = enabled,

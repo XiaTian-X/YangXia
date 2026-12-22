@@ -51,7 +51,12 @@ internal fun ScheduleAdjustment(
     TextButton({
         if (pendingAnswer) confirm = true else request()
     }, enabled = !busy && !moving, modifier = Modifier.testTag("day-move")) {
-        Text(if (canManage) "查看可改日期" else "怎么调整日期？")
+        Text(when {
+            !main -> if (canManage) "调整未开始活动的时段" else "怎么调整活动时段？"
+            view.state.appointments.any { it.kind == "recovery" } ->
+                if (canManage) "主课 · 查看可改日期" else "主课怎么调整日期？"
+            else -> if (canManage) "查看可改日期" else "怎么调整日期？"
+        })
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
@@ -101,7 +106,7 @@ internal fun ScheduleAdjustment(
 }
 
 @Composable
-internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, busy: Boolean) {
+internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, busy: Boolean, pendingAdjustment: Boolean) {
     val timer by RelaxTimerService.timer.collectAsState()
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf(false) }
@@ -115,7 +120,8 @@ internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, 
     if (asking) AlertDialog(
         onDismissRequest = { asking = false },
         title = { Text(if (started) "结束这次活动？" else "跳过${slot.period}${view.scheduledOption(slot)?.label ?: "这次活动"}？") },
-        text = { Text("不记完成，不改变其他时段和主课。若有不适，请在今天页报告。") },
+        text = { Text((if (pendingAdjustment) "将放弃这次未采用的调整，已保存的限制保留。" else "") +
+            "不记完成，不改变其他时段和主课。若有不适，请在今天页报告。") },
         dismissButton = { TextButton({ asking = false }) { Text("返回") } },
         confirmButton = { TextButton({
             asking = false
@@ -126,7 +132,7 @@ internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, 
                 catch (_: Exception) { failed = true }
                 finally { saving = false }
             }
-        }, modifier = Modifier.testTag("skip-confirm")) { Text(if (started) "确认结束" else "确认跳过") } }
+        }, enabled = !busy && !saving && timer?.assignmentId != slot.id, modifier = Modifier.testTag("skip-confirm")) { Text(if (started) "确认结束" else "确认跳过") } }
     )
     if (failed) Text(if (started) "未能确认结束，请回到开始计时的原设备联网核对。"
         else "未能确认跳过。可以不做这一次，联网刷新后再核对。", color = C.WarnInk)

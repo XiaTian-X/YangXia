@@ -33,6 +33,7 @@ import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.HttpTrustDialog
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.security.ownerOrNull
 import com.yangxia.app.day.canPlay
 import com.yangxia.app.day.checkEnvelope
 import com.yangxia.app.day.sameGroup
@@ -40,6 +41,7 @@ import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.data.voiceScope
 import com.yangxia.app.ui.AppViewModel
+import com.yangxia.app.ui.practiceTime
 import com.yangxia.app.ui.screens.ConnectScreen
 import com.yangxia.app.ui.screens.CheckingLoginScreen
 import com.yangxia.app.ui.screens.ConsentScreen
@@ -51,13 +53,9 @@ import com.yangxia.app.ui.screens.UpgradeScreen
 import com.yangxia.app.ui.screens.WorkoutScreen
 import com.yangxia.app.ui.theme.YangXiaTheme
 import java.time.Instant
-import java.time.ZoneId
 
-internal fun WorkoutSessionState.previousTrainingDate(now: Instant = Instant.now()): String? = runCatching {
-    val zone = ZoneId.of(originalTimezone)
-    val date = Instant.parse(startedAtIso).atZone(zone).toLocalDate()
-    date.takeIf { it != now.atZone(zone).toLocalDate() }?.toString()
-}.getOrNull()
+internal fun WorkoutSessionState.previousTrainingDate(now: Instant = Instant.now()): String? =
+    practiceTime(startedAtIso, originalTimezone, now)?.takeIf { it.day != it.today }?.day?.toString()
 
 class MainActivity : ComponentActivity() {
 
@@ -156,6 +154,9 @@ class MainActivity : ComponentActivity() {
                 val activeProfile = profiles.firstOrNull {
                     it.profileId == devicePrefs.activeProfileId.ifBlank { creds?.boundProfileId.orEmpty() }
                 } ?: profiles.firstOrNull()
+                // 页面、账号和队列是分别订阅的。切换期间也不展示上一档或旧授权的开练时段。
+                val activeOwner = activeProfile?.let { creds?.ownerOrNull(it.profileId) }
+                val ownSessions = pendingSessions.filter { it.profileId == activeProfile?.profileId && it.owner == activeOwner }
 
                 // 补传失败不隐藏已核实归属的队列。切档、过期、失权或待确认时不显示原档数量。
                 val entryForActive = activeProfile?.takeIf { activeConsent.first.firstLook == null }?.let {
@@ -207,8 +208,8 @@ class MainActivity : ComponentActivity() {
                             activeProfile = activeProfile,
                             isMobileBound = creds?.sessionKind == "mobile_bound",
                             courses = courses,
-                            pendingSessions = pendingSessions,
-                            clockSkewAlert = clockSkew,
+                            pendingSessions = ownSessions,
+                            clockSkewAlert = clockSkew?.takeIf { it.profileId == activeProfile?.profileId && it.owner == activeOwner },
                             busy = busy,
                             error = error,
                             message = message,
@@ -267,15 +268,17 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 // 进入总结后仍可能跨日。定期按开练时区核对，首次跨日后不因回拨恢复继续按钮。
-                                val previousDate by androidx.compose.runtime.produceState(
-                                    workoutState.previousTrainingDate(), workoutState.startEventId, workoutState.startedAtIso,
+                                val time by androidx.compose.runtime.produceState(
+                                    practiceTime(workoutState.startedAtIso, workoutState.originalTimezone), draft,
                                 ) {
-                                    value = workoutState.previousTrainingDate()
-                                    while (value == null) {
+                                    while (true) {
+                                        val next = practiceTime(workoutState.startedAtIso, workoutState.originalTimezone)
+                                        if (next != null && next.day != next.today) draft.leftTrainingDay = true
+                                        value = next
                                         kotlinx.coroutines.delay(1000)
-                                        value = workoutState.previousTrainingDate()
                                     }
                                 }
+                                val previousDate = time?.takeIf { it.day != it.today || draft.leftTrainingDay }?.day?.toString()
                                 val (envelope, next) = remember(current, courses, workoutState.courseRecordId, workoutState.courseSnapshotHash) {
                                     val row = courses.firstOrNull {
                                         it.profileId == current?.profileId && it.courseRecordId == workoutState.courseRecordId &&
@@ -295,13 +298,17 @@ class MainActivity : ComponentActivity() {
                                     error = error,
                                     profileCode = if (storageLocked) "本次练习" else workoutState.profileCode,
                                     trainingDate = previousDate,
+                                    timeLabel = time?.heading ?: "原训练日期待核对，保存后请联网刷新。",
                                     followItems = envelope?.followItems().orEmpty(),
                                     course = c,
                                     initialSetsDone = summarySets,
                                     manualSets = manualSets.takeIf { current != null },
                                     balancePolicy = current?.seniorPolicy(c)?.retaining(workoutState.supervision),
-                                    stopReason = if (storageLocked) listOfNotNull(workoutState.stopReason,
-                                        "本机登录信息暂时不可用。请保存这次记录，恢复登录后再同步。").joinToString("\n") else workoutState.stopReason,
+                                    stopReason = listOfNotNull(
+                                        workoutState.stopReason,
+                                        if (storageLocked) "本机登录信息暂时不可用。请保存这次记录，恢复登录后再同步。" else null,
+                                        if (time == null) "无法核对开练日期，先保存实际练习，不继续原课。" else null,
+                                    ).takeIf { it.isNotEmpty() }?.joinToString("\n"),
                                     gripText = if (current == null) null else workoutState.remainingGripText(),
                                     gripPrompt = if (current == null) null else gripPrompt,
                                     onAdvanceGrip = vm::advanceGrip,
@@ -337,7 +344,7 @@ class MainActivity : ComponentActivity() {
                             profileCode = activeProfile?.code,
                             playbackEditor = playbackEditor?.takeIf { it.profileId == activeProfile?.profileId },
                             sampleError = sampleError,
-                            pendingSessionCount = pendingSessions.size + (day.view?.takeIf { it.profileId == activeProfile?.profileId }?.queued ?: 0),
+                            pendingSessionCount = ownSessions.size + (day.view?.takeIf { it.profileId == activeProfile?.profileId && it.cache.owner == activeOwner }?.queued ?: 0),
                             allowTailscale = tailscale,
                             devicePrefs = devicePrefs,
                             busy = busy,

@@ -42,7 +42,7 @@ internal data class DayRecommendation(
 )
 
 internal fun DayView.recommendation(
-    rows: List<CachedCourseEntity>, result: Decision, part: Int, activityOnly: Boolean,
+    rows: List<CachedCourseEntity>, result: Decision, part: Int, activityOnly: Boolean, assignment: String? = null,
 ): DayRecommendation {
     val rest = "按非训练日过"
     if (state.decision == rest || result.decision == rest) {
@@ -55,7 +55,7 @@ internal fun DayView.recommendation(
         else DayRecommendation(rest, "今天休息", "今天没有共同允许的放松项目，暂停引导。")
     }
     if (activityOnly) return if (result.decision == "照常" && state.decision == "照常" &&
-        state.appointments.any { it.kind == "recovery" && !it.completed && recoveryLesson(it.id) != null })
+        state.appointments.any { it.kind == "recovery" && !it.completed && (assignment == null || it.id == assignment) && recoveryLesson(it.id) != null })
         DayRecommendation("按今天的独立活动安排", "查看活动")
     else DayRecommendation("今天先休息", "保留今天的限制", "当前调整不适用于已排的独立活动。")
     if (rows.isEmpty() && state.recoveries.isEmpty())
@@ -123,7 +123,7 @@ internal fun RecommendationText(info: DayRecommendation, result: Decision, reaso
 @Composable
 internal fun DailyAdjustments(
     questions: List<Question>, selected: Set<String>, busy: Boolean, age: String, locked: Boolean,
-    info: DayRecommendation?, result: Decision?, choose: (Question) -> Unit, apply: () -> Unit,
+    info: DayRecommendation?, result: Decision?, continuing: Boolean, choose: (Question) -> Unit, apply: () -> Unit,
 ) {
     val (rest, adjustable) = questions.partition { it.outcome == "按非训练日过" }
     val gap = Arrangement.spacedBy(6.dp)
@@ -137,7 +137,7 @@ internal fun DailyAdjustments(
             modifier = Modifier.heightIn(min = 48.dp).testTag("day-${q.id}"))
     }
     if (rest.isNotEmpty()) {
-        Text(if (locked) "今天按非训练日过。追加情况也会立即生效，不能取消。" else "点选以下任一项，立即改为非训练日。",
+        Text(if (locked) "今天按非训练日过。追加情况也会立即生效，不能取消。" else "点选以下任一项，立即改为非训练日，今天不能取消。",
             color = C.Ink2, fontSize = 14.sp, lineHeight = 20.sp)
         FlowRow(horizontalArrangement = gap, verticalArrangement = gap) { rest.forEach { Choice(it) } }
     }
@@ -156,7 +156,7 @@ internal fun DailyAdjustments(
     // 空选择只作预览，不能替本人作答。预览采用当前可用课程和已保存限制的交集。
     if (selected.isEmpty()) {
         val answer = when {
-            locked -> "没有新增情况"
+            locked || continuing -> "没有新增情况"
             age == "a13" || adjustable.isEmpty() -> "没有上述情况，状态如常"
             else -> "没有上述情况，精力和时间都够"
         }
@@ -169,6 +169,8 @@ internal fun DailyAdjustments(
             modifier = Modifier.heightIn(min = 48.dp).testTag("day-arrange"))
     } else if (info != null && result != null) {
         RecommendationText(info, result)
+        if (!locked && result.decision in setOf("精简版", "最低可行") && info.explanation == null)
+            Text("采用后，今天不能换回更强的课。", color = C.WarnInk, fontSize = 14.sp)
         Action(info.action, !busy, "day-apply", apply)
     }
 }

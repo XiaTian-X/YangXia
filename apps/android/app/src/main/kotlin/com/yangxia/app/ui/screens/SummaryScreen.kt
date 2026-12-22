@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +31,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -43,6 +47,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -84,6 +92,9 @@ class SummaryDraft internal constructor(session: WorkoutSessionState? = null) {
     internal val symptoms = mutableStateListOf<String>().apply { addAll(session?.reportedSymptoms.orEmpty()) }
     internal val notes = mutableStateMapOf<Int, ItemNote>()
     internal val note = mutableStateOf("")
+    internal var detailsExpanded by mutableStateOf(false)
+    internal var leftTrainingDay by mutableStateOf(false)
+    internal var saveFailed by mutableStateOf(false)
 
     // 当天记录可以同时保存，不能用它的 busy 标志判断本次总结是否已提交。
     internal var submitting by mutableStateOf(false)
@@ -95,6 +106,7 @@ class SummaryDraft internal constructor(session: WorkoutSessionState? = null) {
 
     internal fun submissionFailed() {
         submitting = false
+        saveFailed = true
         // 下一次会连同所有新增不适一起保存。
         supplements.clear()
     }
@@ -161,11 +173,12 @@ fun SummaryScreen(
     error: String? = null,
     trainingDate: String? = null,
     followItems: List<Pair<String, String>> = emptyList(),
+    timeLabel: String? = null,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
-    val items = remember(course.id) { course.allItems() }
-    val planned = remember(course.id) { course.plannedPerItem() }
+    val items = remember(course) { course.allItems() }
+    val planned = remember(course) { course.plannedPerItem() }
     val allSets = initialSetsDone == planned.map { it.first }
     val canContinue = more && !endedEarly && trainingDate == null && stopReason == null && allSets
     val gym = course.source.product.contains("健身房")
@@ -177,6 +190,14 @@ fun SummaryScreen(
     val totalSets = planned.sumOf { it.first }
     val editable = !draft.submitting
     val blocked = busy || !editable
+    val failure = draft.saveFailed && editable
+    val feedback = remember(draft) { BringIntoViewRequester() }
+    LaunchedEffect(failure) {
+        if (failure) {
+            withFrameNanos { }
+            feedback.bringIntoView()
+        }
+    }
     val canDiscard = !blocked && symptoms.isEmpty() && draft.warning == null
     // 切换总结、跨日、开始保存或新增不适时，原来的放弃确认都不再有效。
     var confirmingDiscard by remember(draft, trainingDate, canDiscard) { mutableStateOf(false) }
@@ -211,52 +232,40 @@ fun SummaryScreen(
     }
 
     SummaryLayout(
-        hasError = error != null,
+        hasError = error != null || failure,
         form = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(YangXiaColors.AccentSoft), contentAlignment = Alignment.Center) {
-                    Text("✓", color = YangXiaColors.Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(if (draft.submitting) "正在处理本次记录…" else "本次练习还没保存",
+                    color = YangXiaColors.WarnInk, fontSize = 14.sp, modifier = Modifier.testTag("summary-status"))
+                val title = when {
+                    endedEarly && part == null -> "本次提前结束"
+                    part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
+                    part != null -> "第 ${part.n}／${part.of} 部分播放结束"
+                    course.coaching?.manualAlternate != null || course.coaching?.manualStand != null ||
+                        course.coaching?.seniorGuide != null || followItems.isNotEmpty() -> "自动播放结束"
+                    else -> "播放结束，请核对本次练习"
                 }
-                Column {
-                    val title = when {
-                        endedEarly && part == null -> "本次提前结束"
-                        part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
-                        part != null -> "第 ${part.n}／${part.of} 部分播放结束"
-                        course.coaching?.manualAlternate != null || course.coaching?.manualStand != null ||
-                            course.coaching?.seniorGuide != null || followItems.isNotEmpty() -> "自动播放结束"
-                        else -> "播放结束，请核对本次练习"
-                    }
-                    Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
-                    if (trainingDate != null) Text("原训练日 $trainingDate", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
-                    Text(
-                        if (part != null) "第 ${course.source.week} 周 · ${course.source.day} 日 · 一共 ${part.of} 部分" else "$profileCode · ${course.name}",
-                        fontSize = 14.sp,
-                        color = YangXiaColors.Ink2,
-                    )
+                Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
+                (timeLabel ?: trainingDate?.let { "原训练日 $it" })?.let {
+                    Text(it, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-time"))
                 }
+                Text(
+                    "$profileCode · ${course.name}" + if (part != null) " · 一共 ${part.of} 部分" else "",
+                    fontSize = 14.sp,
+                    color = YangXiaColors.Ink2,
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (elapsedSec >= 1) {
                     val t = elapsedSec.toInt()
                     Stat("%02d:%02d".format(t / 60, t % 60), "用时", Modifier.weight(1f))
                 }
-                Stat("$doneSets / $totalSets", "组做完", Modifier.weight(1f))
-                Stat("${items.size}", "个动作", Modifier.weight(1f))
+                Stat("$doneSets / $totalSets", if (planned.any { it.second == "轮" }) "计入组或轮" else "已计入组数", Modifier.weight(1f))
+                Stat("${items.size}", "原定动作", Modifier.weight(1f))
             }
 
             if (course.coaching?.manualAlternate != null) Text("这里只统计自动跟练部分。肩点手动组数不写进记录，已做过的不用重复。")
             stopReason?.let { Text(it, color = YangXiaColors.Danger) }
-            if (part != null && !endedEarly && trainingDate == null && stopReason == null && symptoms.isEmpty()) {
-                Text(when {
-                    !allSets -> "本部分有未计入的组或轮，请保存实际记录，回到「今天」核对。"
-                    more && onSubmitAndContinue == null -> "暂时无法核对下一部分。请先保存，回到「今天」刷新后核对。"
-                    else -> "各部分需当天按顺序练完，合计算一次训练。"
-                }, color = YangXiaColors.Ink2)
-            }
-            if (trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty() && followItems.isNotEmpty()) {
-                Text("下列项目不计入自动跟练，请对照原安排核对，做过的不用重复。")
-                FollowCard(followItems, emptyList())
-            }
             Section("练的时候有没有这些情况") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SYMPTOM_OPTIONS.forEach { s ->
@@ -278,8 +287,19 @@ fun SummaryScreen(
                 }
             }
 
-            if (trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty()) {
-                Text("先按实际完成情况保存。保存后可核对练后整理，每部分只做一次。", color = YangXiaColors.Ink2)
+            if (part != null && !endedEarly && trainingDate == null && stopReason == null && symptoms.isEmpty()) {
+                Text(when {
+                    !allSets -> "本部分有未计入的组或轮，请保存实际记录，回到「今天」核对。"
+                    more && onSubmitAndContinue == null -> "暂时无法核对下一部分。请先保存，回到「今天」刷新后核对。"
+                    else -> "各部分需当天按顺序练完，合计算一次训练。"
+                }, color = YangXiaColors.Ink2)
+            }
+            if (trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty() && followItems.isNotEmpty()) {
+                Text("下列项目不计入自动跟练，请对照原安排核对，做过的不用重复。")
+                FollowCard(followItems, emptyList())
+            }
+            if (trainingDate == null && allSets && !endedEarly && stopReason == null && symptoms.isEmpty()) {
+                Text("保存后回到「今天」核对可做的项目。已做过的不用重复。", color = YangXiaColors.Ink2)
             }
             if (course.coaching?.manualStand != null) Text("这里只统计自动跟练部分。坐站起按实际情况复盘，已做过的不用重复。")
             val balance = course.coaching?.seniorGuide?.balance.orEmpty()
@@ -331,7 +351,22 @@ fun SummaryScreen(
                 }
             }
 
-            Section("每个动作", sub = "做了几组照实际跟练算，不能改。感受选最接近的一句（可以不选），周复盘、找级照它核对") {
+            if (!allSets) {
+                val incomplete = items.mapIndexedNotNull { i, item ->
+                    val count = initialSetsDone.getOrNull(i) ?: 0
+                    val (target, unit) = planned[i]
+                    if (count < target) "${item.name} $count / $target $unit" else null
+                }
+                Text("未全部计入 · " + incomplete.joinToString("、"), color = YangXiaColors.WarnInk,
+                    modifier = Modifier.testTag("summary-incomplete"))
+            }
+            OutlinedButton(
+                onClick = { draft.detailsExpanded = !draft.detailsExpanded },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("summary-details"),
+            ) {
+                Text(if (draft.detailsExpanded) "收起每个动作和备注" else "每个动作和备注 · 选填")
+            }
+            if (draft.detailsExpanded) Section("每个动作", sub = "做了几组照实际跟练算，不能改。感受选最接近的一句（可以不选），周复盘、找级照它核对") {
                 items.forEachIndexed { i, item ->
                     val done = initialSetsDone.getOrElse(i) { 0 }
                     val plan = planned.getOrElse(i) { 1 to "组" }
@@ -344,7 +379,7 @@ fun SummaryScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text(item.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink, modifier = Modifier.weight(1f))
                             Text(
-                                if (done == 0) "0 / ${plan.first} ${plan.second} · 跳过" else "$done / ${plan.first} ${plan.second}",
+                                if (done == 0) "0 / ${plan.first} ${plan.second} · 未计入" else "$done / ${plan.first} ${plan.second}",
                                 fontSize = 13.sp,
                                 color = if (done == 0) YangXiaColors.Ink2 else YangXiaColors.AccentStrong,
                                 style = TabularNumTextStyle,
@@ -416,7 +451,7 @@ fun SummaryScreen(
                 }
             }
 
-            Section("备注", sub = "不写病名、用药、血压体重数字") {
+            if (draft.detailsExpanded) Section("备注", sub = "不写病名、用药、血压体重数字") {
                 OutlinedTextField(value = note, enabled = editable,
                     onValueChange = { draft.edit { if (it.codePointCount(0, it.length) <= 500) note = it } },
                     modifier = Modifier.fillMaxWidth().testTag("summary-note"), minLines = 2)
@@ -429,9 +464,12 @@ fun SummaryScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (failure) Text("还没保存，先别退出。保留这份总结，重试保存原记录。",
+                    color = YangXiaColors.Danger, modifier = Modifier.testTag("summary-failure")
+                        .bringIntoViewRequester(feedback).semantics { liveRegion = LiveRegionMode.Assertive })
                 if (error != null && editable) Text(error, color = YangXiaColors.Danger, fontSize = 14.sp)
                 if (trainingDate != null && symptoms.isEmpty()) {
-                    Text((if (endedEarly) "这次提前结束，" else "") + "原课不再继续。保存后回到今天页核对新安排。",
+                    Text((if (endedEarly) "这次提前结束，" else "") + "原课不再继续。记录仍归原训练日，保存后回到今天页核对新安排。",
                         fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2,
                         modifier = Modifier.testTag(if (endedEarly) "summary-early" else "summary-previous"))
                 } else if (part != null && endedEarly && symptoms.isEmpty()) {
@@ -440,7 +478,7 @@ fun SummaryScreen(
                 if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
                     // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
                     Button(
-                        onClick = { if (symptoms.isEmpty()) onSubmitAndContinue(emptyList(), feeling ?: "正好", note, notes.toMap()) },
+                        onClick = { if (symptoms.isEmpty()) feeling?.let { onSubmitAndContinue(emptyList(), it, note, notes.toMap()) } },
                         enabled = !blocked && feeling != null,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).testTag("summary-continue"),
                         shape = RoundedCornerShape(20.dp),
@@ -452,14 +490,14 @@ fun SummaryScreen(
                         }
                     }
                     OutlinedButton(
-                        onClick = { onSubmit(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
+                        onClick = { feeling?.let { onSubmit(symptoms.toList(), it, note, notes.toMap()) } },
                         enabled = !blocked && feeling != null,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("summary-later"),
                         shape = RoundedCornerShape(14.dp),
                     ) { Text("保存，今天晚点再练", fontSize = 15.sp, color = YangXiaColors.Ink) }
                 } else {
                     Button(
-                        onClick = { onSubmit(symptoms.toList(), feeling ?: "正好", note, notes.toMap()) },
+                        onClick = { feeling?.let { onSubmit(symptoms.toList(), it, note, notes.toMap()) } },
                         enabled = !blocked && feeling != null,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("summary-save"),
                         shape = RoundedCornerShape(20.dp),
@@ -470,6 +508,7 @@ fun SummaryScreen(
                                 blocked -> "正在保存…"
                                 feeling == null -> "先选整体感受"
                                 trainingDate == null && more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part.n + 1} 部分"
+                                failure -> "重试保存原记录"
                                 else -> "保存本次练习记录"
                             },
                             fontSize = 18.sp,
@@ -533,8 +572,9 @@ private fun Toggle(label: String, on: Boolean, modifier: Modifier = Modifier, da
         else -> YangXiaColors.Surface
     }
     Box(
-        modifier = modifier.height(50.dp).clip(RoundedCornerShape(14.dp)).background(bg)
+        modifier = modifier.heightIn(min = 50.dp).clip(RoundedCornerShape(14.dp)).background(bg)
             .border(1.dp, if (on) Color.Transparent else YangXiaColors.Line, RoundedCornerShape(14.dp))
+            .semantics { selected = on }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
