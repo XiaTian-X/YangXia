@@ -43,6 +43,8 @@ class DayWrites {
     internal val supplements = mutableStateMapOf<List<String>, Supplement>()
     // 只在本次主动点击后打开一次。进程重启、切换身份或改日后只保留手动入口。
     internal var openCalendarFor: List<String>? = null
+    // 本机离线引导没有服务器开始回执。仅区分结束和跳过，不生成练习或完成记录。
+    internal val localStarts = mutableStateMapOf<List<String>, Set<String>>()
     internal val sportStops = mutableStateMapOf<List<String>, DayEvent>()
     internal val guideStops = mutableStateMapOf<List<String>, GuideStop>()
 
@@ -52,6 +54,7 @@ class DayWrites {
         sportStops.clear()
         guideStops.clear()
         openCalendarFor = null
+        localStarts.clear()
     }
 }
 
@@ -213,6 +216,7 @@ internal fun DayPanel(
         // 新的档案日或规则不能重放旧选择。切换到另一份档案时不能丢掉原档案的待写报告。
         fun obsolete(key: List<String>) = key != identity && key[0] == v.cache.owner && key[1] == v.profileId
         writes.selections.keys.removeAll(::obsolete)
+        writes.localStarts.keys.removeAll(::obsolete)
         writes.supplements.keys.removeAll(::obsolete)
         writes.sportStops.keys.removeAll(::obsolete)
     }
@@ -260,6 +264,16 @@ internal fun DayPanel(
     }
     val group = batches[batch].orEmpty()
     val next = s.completedStartIds.size + 1
+    // 跳过未开始的另一项不能打断计时或清空正在选择的调整。只有实际结束活动才重新核对。
+    val startedHere = remember(v.identity) { mutableStateMapOf<String, Boolean>() }
+    val appointments = s.appointments
+    SideEffect {
+        for (slot in appointments) if (slot.activityState == "started") startedHere[slot.id] = true
+    }
+    val localStarts = writes.localStarts[identity].orEmpty()
+    val finishedActivities = if (calendar?.pilot == true) appointments.filter {
+        it.kind == "recovery" && (it.completed || it.activityState == "skipped" && (startedHere[it.id] == true || it.id in localStarts))
+    }.map { it.id } else emptyList()
     val entry = entryAction.takeUnless { it == EntryAction.REVIEW_ON_WEB && rows.isNotEmpty() }
     key(v.identity) {
         if (guideStop != null) {
@@ -285,7 +299,7 @@ internal fun DayPanel(
             if (entry != null) EntryPanel(v.profileId, entry)
             // 同一条补答新增就医等限制时，保留已经逐题核对的回答。
             PriorSafety(v, actions, busy || saving != null, reported, writes)
-        } else key(s.appointments.map { it.id }, s.paused, batch, next, s.needsSync, s.conflict, s.requiresReview,
+        } else key(appointments.map { it.id }, finishedActivities, s.paused, batch, next, s.needsSync, s.conflict, s.requiresReview,
             v.hasConsumedUnclosedStart, s.cannotStart && s.decision != "按非训练日过") {
             Questions(v, group, profile, actions, busy, next, entry, saving, saving?.signal(), ::submit)
         }
@@ -365,11 +379,11 @@ private fun Questions(
     val s = v.state
     val spec = v.spec
     val day = rows.firstOrNull()?.day.orEmpty()
-    val continuation = next > 1
     val hasStop = s.cannotStart
     val unclosedStart = v.hasConsumedUnclosedStart
     val endedEarly = s.starts.any { it.id in s.closedStartIds && it.id !in s.completedStartIds }
     val finished = s.starts.firstOrNull()?.let { next > it.parts } == true || s.training?.completed == true
+    val continuation = next > 1 && !finished
     val scheduled = s.calendar?.managed == true
     val activity = s.appointments.any { it.kind == "recovery" && !it.completed && it.activityState != "skipped" }
     val formal = !unclosedStart && !endedEarly && !finished && rows.isNotEmpty()
@@ -379,17 +393,15 @@ private fun Questions(
     var applied by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var skipMain by remember { mutableStateOf(false) }
-    val startedActivity = s.appointments.any { it.activityState == "started" && !it.completed }
+    val timer by RelaxTimerService.timer.collectAsState()
+    val startedActivity = s.appointments.any { !it.completed && (it.activityState == "started" || it.id == timer?.assignmentId) }
     var yes by remember { mutableStateOf(emptySet<String>()) }
-    val canAssess = !unclosedStart && !endedEarly && when {
+    // 主课已结束时按独立活动的准入判断。精简版或最低可行版即使完成，也不能引导剩余活动。
+    val remainingBlocked = finished && activity && s.starts.isNotEmpty() && !s.cannotRelax &&
+        !v.restoreReview && (rest || s.decision == "精简版" || s.decision == "最低可行")
+    val canAssess = !unclosedStart && !endedEarly && !remainingBlocked && when {
         hasStop -> rest && !s.cannotRelax && s.starts.isEmpty() && (yes.isNotEmpty() || activity || spec.relax.any { v.permitsTemporary(it.id) })
         else -> formal || textOnly || activity && !s.cannotRelax
-    }
-    if (s.calendar?.pilot == true && s.training == null && activity && !startedActivity && !hasStop &&
-        !unclosedStart && !rest && s.starts.isEmpty() && s.recoveries.isEmpty() && yes.isEmpty() &&
-        saving == null && s.allowedVariants?.isEmpty() != true) {
-        ScheduleAdjustment(v, a, busy, false, moving, request = { moving = true },
-            cancel = { moving = false })
     }
     var recovery by remember(s.recoveries) { mutableStateOf(emptySet<String>()) }
     var reporting by remember { mutableStateOf(false) }
@@ -418,7 +430,9 @@ private fun Questions(
         submit(request)
     }
 
-    if (hasStop && (!rest || !stable || s.cannotRelax)) DayLimits(v)
+    if (remainingBlocked) Panel("今天不再引导剩余活动", true) {
+        Text("正式课已完成，记录保留。今天的状态限制已生效，不用重练或补做。", modifier = Modifier.testTag("day-remaining-blocked"))
+    } else if (hasStop && (!rest || !stable || s.cannotRelax)) DayLimits(v)
     if (entryAction != null) EntryPanel(p.profileId, entryAction)
     val signal = sent ?: unsavedSignal
     if (signal != null) {
@@ -429,7 +443,19 @@ private fun Questions(
         return
     }
     if (saving != null) return
-    if (!hasStop) {
+    // 仅查看改期路径，无需生成当天答案。已选择的调整仍在下方先确认保存，再核对原安排。
+    val earlyMain = !stable && formal && s.training != null && s.decision == "照常" && s.allowedVariants == null &&
+        rows.any { it.part == 1 && it.variant.isEmpty() } && dayGroups(rows).none(::groupIncomplete)
+    val localPending = s.appointments.any { !it.completed && it.activityState != "skipped" &&
+        it.id in a.writes.localStarts[v.identity].orEmpty() }
+    if (localPending && !startedActivity && !hasStop)
+        Text("改期前，请先核对离线开始的活动。做完后确认完成，未做完可在上方选“结束这次，不记完成”。", color = C.Ink2)
+    if (s.calendar?.pilot == true && !v.restoreReview && !startedActivity && !localPending && !hasStop && !rest &&
+        s.starts.isEmpty() && s.recoveries.isEmpty() && yes.isEmpty() && s.allowedVariants?.isEmpty() != true &&
+        (earlyMain || s.training == null && activity)) {
+        ScheduleAdjustment(v, a, busy, false, moving, request = { moving = true }, cancel = { moving = false })
+    }
+    if (!hasStop && !remainingBlocked) {
         when {
             unclosedStart -> Panel("今天这一部分已开练", true) {
                 Text("这次开练还没有结束记录，今天不能重复开练。原设备若还留着总结，请先保存。只有原记录还在才能补传。练过但已放弃记录，不能选「确认当天未练」。" +
@@ -437,7 +463,7 @@ private fun Questions(
                     modifier = Modifier.testTag("today-unclosed-start"))
             }
             endedEarly -> Text("今天已提前结束，剩下的部分不再练。")
-            finished -> Text("今天已练完，不再开第二次。")
+            finished -> Text(if (activity) "正式课已完成。做下一项活动前，请核对现在的状态。" else "今天已练完，不再开第二次。")
             scheduled && s.appointments.isEmpty() -> Text("今天无需自查。需要安排课程时到网页「排课中心」选择日期。")
             scheduled && s.training == null && !activity -> Text(
                 if (s.appointments.any { it.activityState == "skipped" }) "今天没有待做的独立活动。" else "今天的独立活动已完成。")
@@ -457,7 +483,7 @@ private fun Questions(
     }
     if (!stable) {
         Panel(when {
-            continuation && !finished -> "继续第 $next 部分前，身体有变化吗？"
+            continuation -> "继续第 $next 部分前，身体有变化吗？"
             finished || activity && !formal -> "活动前，身体怎么样？"
             else -> "今天适合练吗？"
         }) {
@@ -519,7 +545,7 @@ private fun Questions(
                 applied = true
             }
             if (startedActivity) Text("先结束正在进行的活动并同步，再调整或开始主课。", color = C.WarnInk)
-            else if (s.recoveries.isEmpty() && v.availableParts(rows, result, next).isNotEmpty()) {
+            else if (!localPending && s.recoveries.isEmpty() && v.availableParts(rows, result, next).isNotEmpty()) {
                 ScheduleAdjustment(v,a,busy,pending,moving,request = {
                     keepLimits()
                     moving = true
@@ -531,7 +557,7 @@ private fun Questions(
                 skipMain = true
                 current.set(false)
             }, enabled = !busy, modifier = Modifier.testTag("day-skip-main")) {
-                Text(if (pending) "保留今天的限制，不练正式课" else "今天不练正式课")
+                Text(if (pending) "保留今天的限制，这次先不练正式课" else "这次先不练正式课")
             }
         }
         ChangeDayAnswer(busy, ::edit)

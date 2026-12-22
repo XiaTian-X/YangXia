@@ -2,9 +2,10 @@ import { weekday } from "@yangxia/course-core";
 import { useState } from "preact/hooks";
 import type { CalendarEntry, ScheduleCalendar } from "../types.ts";
 import { Times } from "./WeekComposer.tsx";
-import { activityChange, reuseActivities, type DailyAction, type Hold, type Schedule } from "./week-planning.ts";
+import { activityChange, addWalkPair, canPairWalks, reuseActivities, type DailyAction, type Hold, type Schedule } from "./week-planning.ts";
 
 const actions = { add: "添加日常活动", change: "改时间 · 单次或多次", remove: "取消安排 · 单次或多次", reserve: "保留空闲时段" } as const;
+const pairOption = "lunch+walk";
 const shortDate = (date: string) => date.slice(5).replace("-", "/");
 
 /** 每次都展开为当前周的明确日期。不凭同名活动推断将来应跟着改的项目。 */
@@ -16,20 +17,27 @@ export function DailyActivities({ cal, days, following, choices, disabled, holds
   disabled: boolean;
   holds: Hold[];
   setHolds: (slots: Hold[]) => void;
-  apply: (rows: CalendarEntry[]) => void;
+  apply: (rows: CalendarEntry[], removing: boolean) => void;
 }) {
   const [action, setAction] = useState<DailyAction>("add");
   const [id, setId] = useState("");
   const [slot, setSlot] = useState({ start: "", end: "" });
+  const [lunch, setLunch] = useState({ start: "", end: "" });
+  const [evening, setEvening] = useState({ start: "", end: "" });
   const [selected, setSelected] = useState<string[]>([]);
   const reserve = action === "reserve";
   const options = [...new Map([...cal.recoveryOptions, ...cal.trainingOptions].map(x => [x.id, x])).values()];
-  const ready = (reserve || options.some(o => o.id === id)) && (action === "remove" || !!slot.start && !!slot.end);
+  const offerPair = action === "add" && canPairWalks(cal);
+  const paired = offerPair && id === pairOption;
+  const ready = paired ? !!lunch.start && !!lunch.end && !!evening.start && !!evening.end :
+    (reserve || options.some(o => o.id === id)) && (action === "remove" || !!slot.start && !!slot.end);
   const adding = action === "add" || reserve;
   const plan = (adding ? days : [...days, ...(following ?? [])]).map(date => {
     const before = choices(date);
     const old = before.find(e => e.kind === "recovery" && e.relaxId === id);
-    return { date, old, ...activityChange(cal, date, before, holds, action, id, slot) };
+    const change = paired ? addWalkPair(cal, date, before, holds, lunch, evening) :
+      activityChange(cal, date, before, holds, action, id, slot);
+    return { date, old, ...change };
   });
   const applicable = plan.filter(d => !d.reason).map(d => d.date);
   const chosen = plan.filter(d => selected.includes(d.date));
@@ -40,6 +48,7 @@ export function DailyActivities({ cal, days, following, choices, disabled, holds
       <label class="field">本次操作
         <select aria-label="日常活动操作" disabled={disabled} value={action} onChange={e => {
           setAction(e.currentTarget.value as DailyAction);
+          if (id === pairOption) setId("");
           setSelected([]);
         }}>
           {Object.entries(actions).map(([value, text]) => <option value={value} key={value}>{text}</option>)}
@@ -52,10 +61,19 @@ export function DailyActivities({ cal, days, following, choices, disabled, holds
             setSelected([]);
           }}>
             <option value="">选择一项</option>
+            {offerPair && <option value={pairOption}>午间和晚间散步（两次）</option>}
             {options.map(o => <option value={o.id} key={o.id}>{o.label}</option>)}
           </select>
         </label>}
-      {action !== "remove" && <Times label={reserve ? "保留时段" : "日常活动"} slot={slot} set={setSlot} disabled={disabled}/>}
+      {paired ? <>
+        <strong>午餐后散步</strong>
+        <Times label="午间散步" slot={lunch} set={setLunch} disabled={disabled}/>
+        <strong>晚餐后散步</strong>
+        <Times label="晚间散步" slot={evening} set={setEvening} disabled={disabled}/>
+        {lunch.start && evening.start && evening.start < lunch.start &&
+          <small class="week-issue" role="status">晚间时段比午间早，请核对两次散步的时间。</small>}
+        <small>填好两个时段后选日期。当天已排其中一项时，请单独添加另一项。</small>
+      </> : action !== "remove" && <Times label={reserve ? "保留时段" : "日常活动"} slot={slot} set={setSlot} disabled={disabled}/>}
       {ready && <>
         {!adding && <small>可只改本次，也可勾选本次及以后的多次安排。逐日核对时段，未勾选的日期保持原样。
           {following?.length ? "本周、下周的修改请分别核对保存。" : ""}</small>}
@@ -87,11 +105,11 @@ export function DailyActivities({ cal, days, following, choices, disabled, holds
         <button type="button" class="btn" disabled={disabled || !valid} onClick={() => {
           if (!valid) return;
           if (reserve) setHolds([...holds, ...chosen.map(({ date }) => ({ date, ...slot }))]);
-          else apply(chosen.flatMap(d => d.items));
+          else apply(chosen.flatMap(d => d.items), action === "remove");
           setSelected([]);
         }}>{reserve ? "保留时段" : "填入预览"}（{chosen.length} 天）</button>
       </>}
-      <small>可分别添加午间和晚间散步。单独调整请点日期，个人提醒可在手机“今天”页多次添加。</small>
+      <small>单独调整请点日期，个人提醒可在手机“今天”页多次添加。</small>
     </div>
   </details>;
 }

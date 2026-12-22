@@ -8,7 +8,7 @@ import type { ScheduleTask } from "../components/ScheduleTask.tsx";
 import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { usePreparations } from "./PreparationList.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
-import { verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
+import { focusWeekTarget, verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
 import { WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
 
 const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
@@ -167,8 +167,9 @@ export function SchedulePage({
     const details = target.closest("details");
     if (details) details.open = true;
     setFocusTarget(id);
+    if (id.startsWith("week-")) return focusWeekTarget(target);
     target.focus({preventScroll:true});
-    target.scrollIntoView({block:id.startsWith("week-") ? "start" : "center"});
+    target.scrollIntoView({block:"center"});
   };
   const [missingHistory,setMissingHistory]=useState(false);
   useEffect(()=>{
@@ -296,7 +297,7 @@ export function SchedulePage({
       setEdits(old => Object.fromEntries(Object.entries(old).filter(([date]) => !saved.has(date))));
       setNotice({
         save: "已保存草稿，未发布到手机。",
-        publish: data.calendar.pilot ? "已发布日期安排。请回手机“养夏 → 今天 → 刷新”核对新安排。" :
+        publish: data.calendar.pilot ? "已发布日期安排。请回手机“养夏 → 今天 → 刷新”核对新安排。开练前再按当时状态选择。" :
           "已发布日期安排，请让手机联网同步。更新个人计划单后可查看新安排。",
         pause: "已暂停计划。请让各台手机联网同步，保留实际完成量和不适记录。",
         resume: "已恢复计划。请逐日核对并重新发布，原课程不会自动恢复。",
@@ -445,7 +446,7 @@ export function SchedulePage({
         </div>
         <div class="row">
           {canManage && data?.calendar && !entryRequired && !data.calendar.paused && data.supportedForWorkout &&
-            <button class="btn primary" onClick={() => reach("week-settings")}>安排整周</button>}
+            <button class="btn primary" onClick={() => reach(document.getElementById("week-settings") ? "week-settings" : "week-center")}>安排整周</button>}
           <button class="btn" onClick={reload} disabled={loading || busy}>
             {loading ? "刷新中..." : "刷新"}
           </button>

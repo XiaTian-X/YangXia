@@ -113,6 +113,7 @@ class DailyChoiceDeviceTest {
                 save = { _, event -> record(event) },
                 writes = writes,
                 offline = offline,
+                freshDay = { id -> current?.view?.takeIf { it.profileId == id } },
                 activity = { original, item, action ->
                     activityActions += item.id to action
                     check(item in original.state.appointments)
@@ -194,9 +195,50 @@ class DailyChoiceDeviceTest {
         assertEquals(expected.toSet(), answers.yes)
     }
 
+    private val main = Assignment("original", today.date, "formal", "A", "batch-A", start = "15:00", end = "17:00")
+    private val pilot = PlanCalendar(true, false, listOf(main), pilot = true, canManage = true)
+
+    @Test fun movingAnUnstartedLessonNeedsNoReadinessAnswersAndStillLocksUntilReadback() {
+        show(sample(state = today.copy(calendar = pilot)))
+        tap("day-move")
+        rule.onNodeWithText("请核对原站点", substring = true).assertExists()
+        tap(hasText("返回"))
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("day-arrange", "day-result", "day-start", "warmup-confirm")
+        tap("day-move")
+        tap("day-move-sync")
+        assertEquals(listOf(main.id to "handoff"), activityActions)
+        assertEquals(listOf("https://example.test/base/#/reschedule"), launchUrls)
+        absent("day-move", "day-start", "day-safe", "day-result", "warmup-confirm")
+        rule.onNodeWithTag("day-change-readback").assertIsEnabled()
+        rule.runOnIdle { current = sample(state = today.copy(calendar = pilot)) }
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("day-arrange", "day-start")
+        assertTrue(attempts.isEmpty() && starts.isEmpty() && checkNotNull(current).events.isEmpty())
+    }
+
+    @Test fun earlyMoveRequiresACompleteUnstartedPilotLessonWithoutPendingRestrictions() {
+        val active = Assignment("active", today.date, "recovery", relaxId = "lunch", activityState = "started")
+        val normal = today.copy(calendar = pilot)
+        show(sample(state = normal.copy(calendar = pilot.copy(pilot = false))))
+        absent("day-move")
+        val model = sample(state = normal)
+        rule.runOnIdle { current = model.copy(rows = listOf(model.rows.first().copy(parts = 2))) }
+        absent("day-move")
+        for (state in listOf(normal.copy(recheckOn = today.date), normal.copy(conflict = true),
+            normal.copy(decision = "精简版", allowedVariants = listOf("short")),
+            normal.copy(calendar = pilot.copy(assignments = listOf(main, active))),
+            normal.copy(calendar = pilot.copy(assignments = listOf(main.copy(completed = true)))),
+            normal.copy(starts = listOf(Start("s", "c", "batch-A", "", false, 1, 1))),
+            normal.copy(recoveries = listOf(Recovery("old", "2026-01-01", "adult"))))) {
+            rule.runOnIdle { current = sample(state = state) }
+            absent("day-move", "day-start")
+        }
+        assertTrue(attempts.isEmpty() && activityActions.isEmpty())
+    }
+
     @Test fun adjustingTheDateCannotAnswerTheSecondQuestionOrStartWithoutTheWarmup() {
-        val slot = Assignment("original", today.date, "formal", "A", "batch-A", start = "15:00", end = "17:00")
-        val state = today.copy(calendar = PlanCalendar(true, false, listOf(slot), pilot = true, canManage = true))
+        val state = today.copy(calendar = pilot)
         show(sample(state = state))
         tap("day-safe")
         rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("day-arrange") and isEnabled()).fetchSemanticsNodes().size == 1 }
@@ -385,12 +427,137 @@ class DailyChoiceDeviceTest {
         absent("day-start", "day-safe", "warmup-confirm")
     }
 
+    @Test fun anotherActivityRechecksCurrentStateWithoutResettingOnAnOrdinaryRefresh() {
+        val lunch = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
+        val night = Assignment("night", today.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        val plan = pilot.copy(assignments = listOf(lunch, night))
+        show(sample(state = today.copy(calendar = plan)))
+        tap("day-safe")
+        tap("day-arrange")
+        rule.runOnIdle { current = sample(state = today.copy(calendar = plan.copy(hintDate = today.date))) }
+        rule.onNodeWithTag("day-result").assertExists()
+        absent("day-safe")
+        rule.runOnIdle { current = sample(state = today.copy(calendar = plan.copy(assignments = listOf(lunch.copy(completed = true), night)))) }
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("day-result", "day-arrange", "calendar-recovery-save", "calendar-recovery-done")
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("calendar-recovery-done").assertExists()
+        assertTrue(attempts.isEmpty() && starts.isEmpty())
+    }
+
+    @Test fun offlineGuideOnlyResetsAnswersAfterItsOwnEndIsConfirmed() {
+        val stretch = Assignment("stretch", today.date, "recovery", relaxId = "stretch", start = "12:00", end = "13:00")
+        val night = Assignment("night", today.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        fun slots(first: Assignment) = sample(state = today.copy(calendar = pilot.copy(assignments = listOf(first, night))))
+        show(slots(stretch), offline = true)
+        tap("day-safe")
+        tap("day-arrange")
+        tap("stretch-open")
+        rule.waitUntil(10_000) {
+            rule.onAllNodes((hasTestTag("stretch-timer") or hasTestTag("stretch-next")) and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        tap(hasText("提前结束"))
+        absent("day-move")
+        rule.onNodeWithText("改期前，请先核对离线开始的活动", substring = true).assertExists()
+        rule.onNodeWithTag("day-result").assertExists()
+        rule.onNodeWithTag("skip-stretch").assertTextContains("结束这次，不记完成")
+        rule.onNodeWithTag("skip-night").assertTextContains("只跳过这次")
+        assertTrue(checkNotNull(current).events.isEmpty() && activityActions.isEmpty())
+        // 重新联网后，这次引导的结束回执没有中间的 started 状态。
+        rule.runOnIdle { current = slots(stretch.copy(activityState = "skipped")) }
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("day-result", "day-arrange", "calendar-recovery-done", "skip-stretch")
+        rule.onNodeWithTag("day-move").assertIsEnabled()
+        assertTrue(attempts.isEmpty() && starts.isEmpty())
+    }
+
+    @Test fun skippingAnotherSlotKeepsTheUnsubmittedChoiceAndTheActiveActivity() {
+        val lunch = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
+        val night = Assignment("night", today.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        fun withSlots(first: Assignment, second: Assignment) =
+            sample(state = today.copy(calendar = pilot.copy(assignments = listOf(first, main, second))))
+        show(withSlots(lunch, night))
+        tap("day-safe")
+        tap("day-time")
+        val skipped = night.copy(activityState = "skipped")
+        rule.runOnIdle { current = withSlots(lunch, skipped) }
+        rule.onNodeWithTag("day-time").assertIsSelected()
+        assertTrue(attempts.isEmpty())
+        tap("day-time")
+        tap("day-arrange")
+        val active = lunch.copy(activityState = "started")
+        rule.runOnIdle { current = withSlots(active, night) }
+        rule.runOnIdle { current = withSlots(active, skipped) }
+        rule.onNodeWithTag("day-result").assertExists()
+        absent("day-safe", "day-start")
+        rule.runOnIdle { current = withSlots(lunch.copy(activityState = "skipped"), skipped) }
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("day-result", "day-start")
+    }
+
+    private fun afterMain(): Sample {
+        val start = Start("done", "lesson-A-", "batch-A", "", false, 1, 1)
+        val night = Assignment("night", today.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        val plan = pilot.copy(assignments = listOf(main.copy(completed = true), night))
+        return sample(state = today.copy(calendar = plan, starts = listOf(start),
+            completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
+    }
+
+    @Test fun completedReducedLessonLeavesReportingAvailableWithoutAskingForAnUnavailableWalk() {
+        val normal = afterMain().view.state
+        fun reduced(variant: String) = sample(state = normal.copy(
+            starts = listOf(normal.starts.single().copy(variant = variant, courseRecordId = "lesson-A-$variant")),
+            decision = decisionOf(variant), allowedVariants = listOf(variant)))
+        show(reduced("short"))
+        for (variant in listOf("short", "minimum-push")) {
+            rule.runOnIdle { current = reduced(variant) }
+            rule.onNodeWithTag("day-remaining-blocked").assertExists()
+            rule.onNodeWithTag("day-report").assertIsEnabled()
+            absent("day-safe", "day-result", "day-arrange", "day-start", "calendar-recovery-done")
+        }
+    }
+
+    @Test fun restAfterTheLessonExplainsWhyTheEveningActivityCannotContinue() {
+        show(afterMain())
+        rule.answerSafety()
+        tap("day-late")
+        rule.onNodeWithTag("day-remaining-blocked").assertTextContains("记录保留", substring = true)
+        assertEquals("按非训练日过", checkNotNull(current).view.state.decision)
+        absent("day-start", "day-arrange", "day-apply", "calendar-recovery-done")
+    }
+
+    @Test fun aShorterVersionCannotReplaceACompletedLessonOrTheRemainingWalk() {
+        show(afterMain())
+        rule.answerSafety()
+        tap("day-time")
+        tap("day-apply")
+        rule.onNodeWithTag("day-remaining-blocked").assertExists()
+        absent("day-start", "day-arrange", "day-result", "calendar-recovery-done")
+    }
+
+    @Test fun independentActivityAfterMainLessonIsNotASplitLessonContinuation() {
+        show(afterMain())
+        rule.answerSafety()
+        absent("day-start", "day-result", "day-move", "calendar-recovery-done")
+        rule.onNodeWithTag("day-time").assertIsEnabled()
+        tap("day-arrange")
+        rule.onNodeWithTag("day-result").assertTextContains("按今天的独立活动安排", substring = true)
+        rule.onNodeWithTag("calendar-recovery-done").assertExists()
+        absent("day-start")
+    }
+
     @Test fun normalDayRequiresTwoChoicesAndNeverStartsAutomatically() {
         show()
         absent("day-arrange", "day-apply", "day-start", "day-result")
         rule.onNodeWithText("以上都没有").assertDoesNotExist()
         tap("day-safe")
         rule.onNodeWithText("其余都没有").assertDoesNotExist()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("day-arrange") and isEnabled()).fetchSemanticsNodes().size == 1 }
+        val arrange = rule.onNodeWithTag("day-arrange").assertTextContains("查看安排 · 照常", substring = true)
+        for (tag in listOf("day-time", "day-tired", "day-reluctant")) {
+            assertTrue(rule.onNodeWithTag(tag).getUnclippedBoundsInRoot().bottom <= arrange.getUnclippedBoundsInRoot().top)
+        }
         rule.onAllNodes(isSelected()).assertCountEquals(0)
         absent("day-apply", "day-start", "warmup-confirm")
         tap("day-arrange")
@@ -673,6 +840,10 @@ class DailyChoiceDeviceTest {
             calendar = PlanCalendar(true, false, listOf(slot)))
         show(sample(state = state))
         absent("calendar-recovery-done", "stretch-open")
+        rule.answerSafety()
+        rule.onNodeWithTag("day-arrange").assertTextContains("没有新增情况", substring = true)
+            .assertTextContains("查看安排 · 按非训练日过", substring = true)
+        tap("day-edit")
         adjust("按非训练日过", "tired")
         rule.onNodeWithText("今天不练正式课。只保留符合所有条件的活动。").assertExists()
         rule.onNodeWithText("只勾选实际做过的项目。计时不自动记录，放松不算训练。").assertExists()
