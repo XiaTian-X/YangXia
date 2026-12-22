@@ -106,10 +106,19 @@ export function missingBreathCue(ev: TimelineEvent, input: BreathInput, floor: b
   return !settings.voiceBake || !settings.voiceVolume || !ev.voice || !ev.voiceVolScale;
 }
 
+/** 实时、导出音轨与视频人声文字使用同一段声音。不能因末次数字的录音过长而截句或挤掉尾部留白。 */
+export function eventWaveform(input: Pick<RenderInput, "timeline" | "bank">, ev: TimelineEvent): Float32Array | null {
+  if (!ev.voice) return null;
+  const { events, totalDuration } = input.timeline;
+  const limit = ev === events[events.length - 1] && ev.isSetFinalRep && ev.cueType === "rep" && /^\d+$/.test(ev.voice)
+    ? totalDuration - ev.time - 0.9 : Infinity;
+  return input.bank.phrase(ev.voice, limit);
+}
+
 /** 一个事件的打点、换气提示音、语音（离线渲染和实时播放共用）。 */
 export function scheduleEventSounds(ctx: BaseAudioContext, dest: AudioNode, at: number, ev: TimelineEvent, input: RenderInput,
   opts: { voice: boolean; breathDest?: AudioNode; voiceDest?: AudioNode; breathGain?: number; voiceGain?: number }): void {
-  const { settings, bank } = input;
+  const { settings } = input;
   scheduleCueSound(ctx, dest, at, ev.cueType, settings.sound, ev.isLastThree, ev.isSetFinalRep);
   const pluck = effectivePluck(ev, input);
   if (pluck) {
@@ -117,7 +126,7 @@ export function scheduleEventSounds(ctx: BaseAudioContext, dest: AudioNode, at: 
       opts.breathGain ?? settings.breathVolume / 100, pluck.isRestPhase);
   }
   if (opts.voice && ev.voice) {
-    scheduleVoiceWaveform(ctx, opts.voiceDest ?? dest, Math.max(0.005, at + (ev.voiceOffset || 0)), bank.phrase(ev.voice),
+    scheduleVoiceWaveform(ctx, opts.voiceDest ?? dest, Math.max(0.005, at + (ev.voiceOffset || 0)), eventWaveform(input, ev),
       (opts.voiceGain ?? settings.voiceVolume / 100) * (ev.voiceVolScale || 1));
   }
 }

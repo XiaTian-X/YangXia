@@ -34,6 +34,25 @@ async function fakeTts(page: Page, voices: { lang: string; name: string }[]) {
 }
 const said = (page: Page) => page.evaluate(() => (window as unknown as { __said: string[] }).__said.length);
 
+for (const countTiming of ["on-up", "on-rep"] as const) {
+  test(`实时系统朗读保留最后一个数，不宣告完成 · ${countTiming}`, async ({ page }) => {
+    // 竖屏显示「接下来」，宽屏由整节课侧栏替代。
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fakeTts(page, [{ lang: "zh-CN", name: "中文" }]);
+    await page.goto(APP);
+    const course = structuredClone(COURSE);
+    Object.assign(course.blocks[0].items[0], { sets: 1, reps: 1, rest: 0 });
+    course.coaching = { prefs: { countTiming, breathLead: 0, breathAfter: "quiet" } };
+    course.presentation = { sequencer: { preCountdown: false, voiceEngine: "tts", music: "none" } };
+    await loadCourse(page, course, course.name);
+    await startLive(page);
+    await expect(page.locator("[data-live] .live-next")).toContainText("自动跟练的最后一段");
+    await expect(page.locator("[data-live] .live-next")).toBeVisible();
+    await expect(page.locator("[data-done]")).toBeVisible({ timeout: 12000 });
+    expect(await page.evaluate(() => (window as unknown as { __said: string[] }).__said)).toEqual(["1"]);
+  });
+}
+
 test("暂停中跳段不念；结束点一次不会结束", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
