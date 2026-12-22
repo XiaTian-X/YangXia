@@ -26,6 +26,7 @@ import com.yangxia.app.network.YangXiaApiClient
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.DeliveryEnvelopeDto
+import com.yangxia.app.player.forPlayback
 import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.PlayerPlanResultDto
@@ -1348,7 +1349,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (!devicePrefs.useServerPrecomputed) throw e
             throw IllegalStateException("无法按当前播报设置准备课程。请联网回到「今天」点「刷新」。", e)
         }
-        return Triple(envelope, rawCourseJson, plan)
+        return Triple(envelope, rawCourseJson, plan.forPlayback())
     }
 
     private fun buildDevicePrefsDto(device: DevicePrefs): PlaybackSettingsDto {

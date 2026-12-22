@@ -10,6 +10,7 @@ import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.practiceLabel
 import com.yangxia.app.ui.practiceTime
 import com.yangxia.app.ui.receipt
+import com.yangxia.app.ui.savedPractice
 import java.time.Instant
 import org.junit.Assert.*
 import org.junit.Test
@@ -44,6 +45,54 @@ class PracticeStatusTest {
         assertTrue(withdrawn.contains("撤回") && withdrawn.contains("保留"))
         assertFalse(withdrawn.contains("23:59"))
         assertTrue(session.copy(originalTimezone = "").receipt(SaveResult.PENDING).contains("日期待核对"))
+    }
+
+    @Test fun savedPracticeSeparatesTheReceiptFromEarlyStopsAndUnconfirmedReports() {
+        val current = session.copy(originalOwner = "owner", profileId = "profile", courseRecordId = "part1",
+            courseSnapshotHash = "snapshot", startEventId = "start")
+        fun result(completed: Boolean = true, leftDay: Boolean = false, reported: Boolean = false, missed: Boolean = false) =
+            current.savedPractice(SaveResult.SYNCED, completed, true, leftDay, reported, missed, Instant.parse(stamp))
+        val original = result()
+        assertEquals("part1", original.recordId)
+        assertEquals("snapshot", original.snapshot)
+        assertEquals("start", original.startId)
+        assertEquals(2, original.next)
+        assertTrue(original.receipt.contains("已保存并同步"))
+        assertTrue(result(completed = false).notice.orEmpty().contains("不再开这节课"))
+        assertTrue(result(leftDay = true).notice.orEmpty().contains("原训练日"))
+        val missed = result(reported = true, missed = true)
+        assertTrue(missed.unconfirmed)
+        assertTrue(missed.receipt.contains("已保存并同步"))
+        assertTrue(missed.notice.orEmpty().contains("核对原周"))
+        assertTrue(missed.notice.orEmpty().contains("不用重存练习"))
+        assertTrue(result(reported = true).notice.orEmpty().contains("先停练"))
+    }
+
+    @Test fun aRecordedSymptomIsScopedToTheStartDayButAnUnverifiedReportSurvivesMidnight() {
+        val first = "2026-11-02"
+        val next = "2026-11-03"
+        fun save(now: String, result: SaveResult = SaveResult.SYNCED, missed: Boolean = false) =
+            session.savedPractice(result, completed = false, requested = false, leftDay = now != stamp,
+                reported = true, unconfirmed = missed, now = Instant.parse(now))
+        val afterMidnight = "2026-11-02T16:01:00Z"
+        val alreadySaved = save(stamp)
+        assertTrue(alreadySaved.holds(first))
+        assertTrue(alreadySaved.noticeOn(first).orEmpty().contains("先停练"))
+        for (receipt in listOf(alreadySaved, save(afterMidnight), save(afterMidnight, SaveResult.PENDING))) {
+            assertFalse(receipt.holds(next))
+            assertFalse(receipt.appliesTo(next))
+            assertTrue(receipt.noticeOn(next).orEmpty().contains("原训练日"))
+            assertFalse(receipt.noticeOn(next).orEmpty().contains("先停练"))
+            assertTrue(receipt.holds("2026-11-01"))
+        }
+        for (receipt in listOf(save(stamp, missed = true), save(afterMidnight, missed = true))) {
+            assertTrue(receipt.holds(first))
+            assertTrue(receipt.holds(next))
+            assertTrue(receipt.noticeOn(next).orEmpty().contains("补报还需核对"))
+        }
+        assertTrue(save(afterMidnight, SaveResult.CLOCK).holds(next))
+        assertTrue(save(afterMidnight, SaveResult.WITHDRAWN).holds(next))
+        assertTrue(alreadySaved.copy(day = null).holds(next))
     }
 
     @Test fun queueMatchesTheExactSnapshotAndNeverGuessesFromTheCurrentDay() {

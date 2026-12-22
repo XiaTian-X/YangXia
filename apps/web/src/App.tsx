@@ -10,6 +10,7 @@ import { AgentChatPage } from "./pages/AgentChatPage.tsx";
 import { AssessReviewPage } from "./pages/AssessReviewPage.tsx";
 import { DocsMealPage, type DocumentHint } from "./pages/DocsMealPage.tsx";
 import { FamilyProfilesPage } from "./pages/FamilyProfilesPage.tsx";
+import type { ReviewHandoff } from "./pages/review-handoff.ts";
 import { SchedulePage } from "./pages/SchedulePage.tsx";
 import { OpenOriginal } from "./pages/OpenOriginal.tsx";
 import { SetupLoginView } from "./pages/SetupLoginView.tsx";
@@ -45,6 +46,8 @@ export function App() {
   const [tab, setTab] = useState<TabId>("schedule");
   const [docHint, setDocHint] = useState<DocumentHint | null>(null);
   // 处理入口只存在当前网页内，切换档案或授权后不沿用另一人的待办。
+  const [reviewReturn, setReviewReturn] = useState<{ scope: string; value: ReviewHandoff }>();
+  const [calendarDirty, setCalendarDirty] = useState(false);
   const [task, setTask] = useState<{scope:string; item:ScheduleCheckItem}>();
   const [wizardActive,setWizardActive]=useState(false);
   const [fromPending, setFromPending] = useState(false);
@@ -305,8 +308,12 @@ export function App() {
   const visibleNav = NAV_ITEMS.filter((item) => !item.adminOnly || me.user.role === "admin");
 
   const leaveWizard=()=>!wizardActive || window.confirm("离开会丢失还没保存的填写内容。要留下进度，请先在准备页保存。确定离开？");
+  const leaveCalendar = (action: string) => tab !== "schedule" || !calendarDirty ||
+    window.confirm(`周课表有未保存的修改。取消可留在这里，先保存草稿。确定放弃这些修改${action}？`);
   const handleNavigate = (nextTab: TabId, nextDocHint?: DocumentHint) => {
-    if(tab!==nextTab && tab==="profiles" && !leaveWizard()) return;
+    if(tab!==nextTab && tab==="profiles" && !leaveWizard()) return false;
+    if (nextTab === "assess" && !leaveCalendar("去评估与复盘")) return false;
+    setReviewReturn(undefined);
     if (tab === "agent" && nextTab !== tab) {
       setSendsTo(undefined);
       void loadSendsTo();
@@ -317,20 +324,20 @@ export function App() {
     setDocHint(nextDocHint ?? null);
     if(nextTab==="schedule" && profiles.length) void loadProfiles();
     setTab(nextTab);
+    return true;
   };
 
   const historyTarget = goal?.code === "ENTRY_HISTORY" ? goal.historyTarget : undefined;
   const viewHistory = (target:NonNullable<ScheduleCheckItem["historyTarget"]>) => {
     if(!scope || !selectedProfile?.canManage || selectedProfile.identityState!=="active" || healthPaused(selectedProfile)) return;
     const next = target==="docs" ? "docs" : target==="assessments" || target==="reviews" ? "assess" : "schedule";
-    if (tab!==next) handleNavigate(next);
+    if (tab!==next && !handleNavigate(next)) return;
     setTask({scope,item:{code:"ENTRY_HISTORY",target:"entry",historyTarget:target,role:"本人",level:"notice",affects:[],message:"查看原记录"}});
   };
   const openTask=(tab:"profiles"|"assess",item:ScheduleCheckItem)=>{
     if(!scope) return;
     if (item.historyTarget) return viewHistory(item.historyTarget);
-    handleNavigate(tab);
-    setTask({scope,item});
+    if (handleNavigate(tab)) setTask({scope,item});
   };
   const BOTTOM: { id: TabId; label: string; icon: string }[] = [
     { id: "schedule", label: "排课", icon: "M3 5h18v16H3zM3 10h18M8 3v4M16 3v4" },
@@ -361,8 +368,12 @@ export function App() {
           <div class="appbar-right">
             {profiles.length > 0 ? (
               <select aria-label="切换当前档案" disabled={wizardActive} title={wizardActive?"结束本次建档后可切换档案":undefined} value={selectedProfileId} onChange={(e) => {
-                if(goal && !goal.canLeave()) { e.currentTarget.value=selectedProfileId; return; }
-                setTask(undefined); setResumeId(undefined); setFromPending(false); setSelectedProfileId(e.currentTarget.value);
+                if (e.currentTarget.value === selectedProfileId) return;
+                if (tab === "schedule" ? !leaveCalendar("并切换档案") : goal && !goal.canLeave()) {
+                  e.currentTarget.value = selectedProfileId;
+                  return;
+                }
+                setReviewReturn(undefined); setTask(undefined); setResumeId(undefined); setFromPending(false); setSelectedProfileId(e.currentTarget.value);
               }}>
                 {fromPending && !selectedProfile && <option value="" disabled>选择正式档案</option>}
                 {profiles.map((p) => (
@@ -409,6 +420,8 @@ export function App() {
             : <>
           {tab === "schedule" && (
             <SchedulePage
+              reviewReturn={scope && reviewReturn?.scope === scope ? reviewReturn.value : undefined}
+              markDirty={setCalendarDirty}
               historyTask={historyTarget ? goal : undefined}
               canPrepare={!me.isTeen}
               hasProfiles={profiles.length > 0}
@@ -424,6 +437,12 @@ export function App() {
           )}
           {tab === "assess" && (
             <AssessReviewPage onEntryTask={item=>openTask("profiles",item)} goal={goal} onReturnSchedule={()=>handleNavigate("schedule")} key={scope ?? undefined} profile={selectedProfile} canChangePlan={!!selectedProfile && controlsIdentity(selectedProfile, me.user.id)} isAdmin={me.user.role === "admin"} onRefreshProfiles={() => void loadProfiles()}
+              onReviewSchedule={scope && selectedProfile?.canManage && !selectedProfile.isManaged && selectedProfile.ownerUserId === me.user.id
+                ? handoff => {
+                  if (goal && !goal.canLeave()) return;
+                  handleNavigate("schedule");
+                  if (handoff) setReviewReturn({ scope, value: handoff });
+                } : undefined}
               onOpenPlan={() => handleNavigate("schedule")} onNavigate={handleNavigate} />
           )}
           {tab === "profiles" && (

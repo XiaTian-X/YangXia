@@ -546,7 +546,7 @@ internal fun MotionLottieCard(
                 if (figure.perSide) "$base · 示意一侧" else base
             }
             figure.note == "switch-side" -> "换另一侧 · 起始姿势"
-            figure.note == "done" -> "完成"
+            figure.note == "done" -> "动作示意"
             figure.note == "ready" || frame?.mode == "prep" -> if (figure.perSide) "准备起姿 · 示意一侧" else "准备 · 起始姿势"
             else -> {
                 val base = if (figure.isStaticHold) "动作示意 · 静态保持" else "动作示意"

@@ -607,6 +607,8 @@ class TrainingUiDeviceTest {
         state = state.copy(starts=listOf(first),completedStartIds=listOf("one"),closedStartIds=listOf("one"))
         rule.waitForIdle()
         rule.onNodeWithTag("day-start").assertDoesNotExist()
+        rule.onNodeWithTag("day-safe").assertDoesNotExist()
+        rule.onNodeWithTag("practice-next").performScrollTo().performClick()
         rule.answerSafety()
         rule.onNodeWithText("接着练第 2 部分").assertIsEnabled().performScrollTo().performClick()
         assertEquals("r2",started)
@@ -627,7 +629,7 @@ class TrainingUiDeviceTest {
         rule.waitForIdle()
         rule.onNodeWithTag("day-safe").assertDoesNotExist()
         rule.onNodeWithTag("day-report").assertIsEnabled()
-        rule.onNodeWithText("今天已练完",substring=true).assertExists()
+        rule.onNodeWithText("今天的主课已记录",substring=true).assertExists()
         rule.onNodeWithTag("day-start").assertDoesNotExist()
         state = blankDay().copy(starts=listOf(first))
         retryStartId = null
@@ -729,8 +731,8 @@ class TrainingUiDeviceTest {
         rule.onNodeWithText("第 1／2 部分播放结束").assertExists()
         rule.onNodeWithText("正好").performScrollTo().assertIsDisplayed().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("保存，接着练第 2 部分").assertExists()
-        rule.onNodeWithText("约 21 分钟 · 先答练前确认").assertExists()
+        rule.onNodeWithText("保存，核对第 2 部分").assertExists()
+        rule.onNodeWithText("约 21 分钟 · 重新自查和热身").assertExists()
         rule.onNodeWithText("保存，今天晚点再练").assertExists()
         shot("练完第1部分")
         // 点了"结束"没播完：不算练完，不给接着练
@@ -740,12 +742,12 @@ class TrainingUiDeviceTest {
         rule.onNodeWithTag("summary-early", useUnmergedTree = true).assertExists()
         assertTrue("提前结束不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())
         shot("第1部分提前结束")
-        // 有不适：只给"今天不练第 2 部分"
+        // 有不适：只给保存和停练提示
         early = false
         rule.waitForIdle()
         rule.onNodeWithText("头晕").performScrollTo().assertIsDisplayed().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("保存，今天不练第 2 部分").assertExists()
+        rule.onNodeWithText("保存记录，今天停练").assertExists()
         assertTrue("有不适不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())
     }
 

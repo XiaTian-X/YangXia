@@ -212,7 +212,11 @@ class MainActivity : ComponentActivity() {
                             clockSkewAlert = clockSkew?.takeIf { it.profileId == activeProfile?.profileId && it.owner == activeOwner },
                             busy = busy,
                             error = error,
-                            message = message,
+                            message = message?.takeUnless { text ->
+                                val saved = vm.dayWrites.justSaved
+                                saved != null && saved.receipt == text &&
+                                    (activeProfile?.profileId != saved.profileId || activeOwner != saved.owner)
+                            },
                             onSelectProfile = { vm.switchProfile(it) },
                             onRefresh = { vm.refreshAll() },
                             onSyncPending = { vm.syncPendingNow() },
@@ -279,18 +283,22 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 val previousDate = time?.takeIf { it.day != it.today || draft.leftTrainingDay }?.day?.toString()
-                                val (envelope, next) = remember(current, courses, workoutState.courseRecordId, workoutState.courseSnapshotHash) {
+                                val (envelope, next, followKnown) = remember(current, courses, workoutState.courseRecordId, workoutState.courseSnapshotHash) {
                                     val row = courses.firstOrNull {
                                         it.profileId == current?.profileId && it.courseRecordId == workoutState.courseRecordId &&
                                             it.snapshotHash == workoutState.courseSnapshotHash && it.status == "active"
                                     }
-                                    if (row == null || current == null) null to null
+                                    if (row == null || current == null) Triple(null, null, false)
                                     else {
                                         val here = runCatching { checkEnvelope(row, courses, current.spec) }.getOrNull()
                                         val later = if (here == null || row.part >= row.parts) null else courses.singleOrNull {
                                             it.status == "active" && it.sameGroup(row) && it.part == row.part + 1
                                         }?.let { runCatching { checkEnvelope(it, courses, current.spec) }.getOrNull() }
-                                        here to later
+                                        // 旧包可能没有随课另做清单。解码得到的空列表不能证明全做完了。
+                                        val known = here != null && runCatching {
+                                            org.json.JSONObject(row.envelopeJson).optJSONArray("follow") != null
+                                        }.getOrDefault(false)
+                                        Triple(here, later, known)
                                     }
                                 }
                                 SummaryScreen(
@@ -300,6 +308,7 @@ class MainActivity : ComponentActivity() {
                                     trainingDate = previousDate,
                                     timeLabel = time?.heading ?: "原训练日期待核对，保存后请联网刷新。",
                                     followItems = envelope?.followItems().orEmpty(),
+                                    followKnown = followKnown,
                                     course = c,
                                     initialSetsDone = summarySets,
                                     manualSets = manualSets.takeIf { current != null },

@@ -66,6 +66,20 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await page.getByLabel(/冥想：这一周达标几天/).fill("0");
     await expect(page.getByLabel("写给自己看的几句：这一周怎么样、下周注意什么")).toHaveValue("");
     await expect(page.getByRole("button", { name: "保存复盘" })).toBeEnabled();
+    // 已有 1 次普通练习时，再填 1 次最低可行，不能借它覆盖已回传的那一次。
+    const minimum = page.getByLabel(/其中最低可行几次/);
+    const total = page.locator("#rv-tr");
+    await minimum.fill("1");
+    await expect(total).toHaveValue("1");
+    await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();
+    await expect(page.getByText(/总次数至少要填 2 次/)).toBeVisible();
+    await page.getByRole("button", { name: "去第一项未填" }).click();
+    await expect(total).toBeFocused();
+    await total.fill("2");
+    await expect(page.getByRole("button", { name: "保存复盘" })).toBeEnabled();
+    await minimum.fill("0");
+    await total.fill("1");
+    await expect(page.getByRole("button", { name: "保存复盘" })).toBeEnabled();
     // 先保存再推进，原文和自填次数必须保留。调低时先展示前后值，再另行确认。
     const note = page.locator("#rv-md");
     const text = DECLARATION + "\n\n本周按实际记录核对";

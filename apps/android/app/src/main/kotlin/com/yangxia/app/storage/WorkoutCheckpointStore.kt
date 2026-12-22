@@ -6,6 +6,7 @@ import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.LiveViewMath
 import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.PlayerPlanResultDto
+import com.yangxia.app.player.forPlayback
 import com.yangxia.app.service.PlayedSets
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutPlaybackBus
@@ -130,7 +131,7 @@ data class StoredWorkout(
             courseSnapshotHash = record.courseSnapshotHash,
             course = record.course,
             courseJson = record.courseJson,
-            plan = record.plan,
+            plan = record.plan.forPlayback(),
             deviceVoiceVol = prefs.voiceVol,
             deviceCueVol = prefs.cueVol,
             deviceBreathVol = prefs.breathVol,
