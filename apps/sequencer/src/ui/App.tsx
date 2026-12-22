@@ -9,6 +9,7 @@ import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import sample from "../../../../contracts/fixtures/courses/ok-a18-home-w1-a.json";
 import { LivePlayer } from "../audio/live.ts";
+import { missingBreathCue } from "../audio/render.ts";
 import { decodeAndResampleTo44100 } from "../audio/sounds.ts";
 import { newTrial } from "../audio/trial.ts";
 import { unlockTts } from "../audio/tts.ts";
@@ -145,21 +146,17 @@ export function App() {
     () => (course ? buildTimeline(course, { settings: eff, voiceDuration: bank.seconds }) : null),
     [course, eff, bank, voiceVersion],
   );
-  const input = () => ({ timeline: timeline!, settings: eff, bank, music: music?.buffer ?? null });
-  // 按生成结果提示缺口。只看换气拍，不能把普通打点当成方向提示。
+  const floor = !!course && breathFloor(course) === "pluck";
+  const timedPluckOnly = !floor && course?.coaching?.timedFloor === "pluck";
+  // 跟练、导出和页面提示共用本次输入。异步渲染开始后，换课或改设置只影响下一次。
+  const input = useMemo(() => timeline && { timeline, settings: eff, timedPluckOnly, bank, music: music?.buffer ?? null },
+    [timeline, eff, timedPluckOnly, bank, music]);
+  const currentInput = useRef(input);
+  currentInput.current = input;
   const breathWarning = useMemo(() => {
-    if (!course || !timeline) return "";
-    const floor = breathFloor(course) === "pluck";
-    const missing = timeline.events.some(e => {
-      const practice = e.state === "breathing" && !!e.view.practice && e.isCountJumpBeat;
-      if (!practice && !floor && !(e.isTimedMode && course.coaching?.timedFloor === "pluck")) return false;
-      if (e.breathPluck && eff.breathVolume > 0) return false;
-      if (!(practice || e.view.lead || e.breathPluck)) return false;
-      return !eff.voiceBake || !eff.voiceVolume || !e.voice || !e.voiceVolScale;
-    });
-    if (!missing) return "";
+    if (!input || !input.timeline.events.some(e => missingBreathCue(e, input, floor))) return "";
     return "当前跟练和导出媒体可能缺少换气提示。请先到「设置 → 语音」开启语音报数并调高语音音量，核对「呼吸提示」的提示音音量。";
-  }, [course, timeline, eff]);
+  }, [input, floor]);
   const spoken = useMemo(() => timeline?.events.map((e) => e.voice) ?? [], [timeline]);   // 录报数声列这节课要说的话
   const figureState = useRef({ course, clips, on: true });
   figureState.current = { course, clips, on: eff.motionFigure !== false };
@@ -382,12 +379,12 @@ export function App() {
       if (document.hidden || changedDay(manualStart.current)) return leaveCheck();
     }
     // 跟练中不能再开一次（会把这次结束掉、记录作废）
-    if (pendingRecord.current || !timeline || !course || busy || player.current?.running) return;
+    if (pendingRecord.current || !input || !course || busy || player.current?.running) return;
     if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
     // 在点按钮的这一刻解锁系统语音、屏幕常亮（有的浏览器只在用户操作里放行）
     unlockTts();
     void keepAwake.current.start();
-    const tl = timeline;
+    const tl = input.timeline;
     const snapshot = { course, edited };
     curIdx.current = -1;
     startedAt.current = manualStart.current ?? new Date();
@@ -400,7 +397,7 @@ export function App() {
     setPaused(false);
     setPauseWhy("");
     let startFailed = false;
-    const p = new LivePlayer(input(), {
+    const p = new LivePlayer(input, {
       onEvent: (ev: TimelineEvent, i: number) => {
         curIdx.current = i;
         applyEvent(hud.current, ev);
@@ -512,18 +509,23 @@ export function App() {
   };
 
   const runExport = async (kind: "wav" | "srt" | "webm") => {
-    if (!timeline || !course) return;
+    if (!input || !course || busy) return;
+    const { timeline } = input;
     if (outdated(course) || course.age === "a65") { setNotice(outdated(course) ? OLD_SENIOR : SENIOR_MEDIA); return; }
     if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
-    await stop();
+    // 本次导出不沿用上次的成功提示，也不覆盖中途载入新课或读取失败的提示。
+    setNotice("");
+    const report = (message: string) => setNotice(current => current ||
+      (currentInput.current === input ? message : `之前的「${course.name}」导出任务（按当时设置） · ${message}`));
     setBusy(kind);
     setProgress(0);
     let done = `已发起 ${kind.toUpperCase()} 下载，请在浏览器下载记录中核对。`;
     // 导出用自己的动图播放器：中途换课程、改动作不影响正在导出的视频
     const exportFigures = kind === "webm" && eff.motionFigure !== false ? new FigurePlayer() : null;
     try {
+      await stop();
       if (kind === "srt") download(exportSrt(timeline), exportName(course, "srt"));
-      else if (kind === "wav") download(await exportWav(input()), exportName(course, "wav"));
+      else if (kind === "wav") download(await exportWav(input), exportName(course, "wav"));
       else {
         abort.current = new AbortController();
         const bgMode = eff.background === "dark" ? "magenta" : eff.background;
@@ -531,14 +533,14 @@ export function App() {
         const failed = exportFigures ? await exportFigures.prepare(courseClips(course, clips), clips, abort.current.signal) : [];
         if (failed.length) done += `（有 ${failed.length} 段动作示意没加载成功，视频里不显示）`;
         else if (exportFigures && unpackIssue && hasFigure(course)) done += "（动作示意没加载成功，视频里不显示）";
-        const blob = await exportWebm(input(), { hud: { bgMode, layoutMode: eff.layout }, signal: abort.current.signal,
+        const blob = await exportWebm(input, { hud: { bgMode, layoutMode: eff.layout }, signal: abort.current.signal,
           figure: exportFigures ? (t) => hudFigure(course, timeline, clips, exportFigures, t) : undefined,
           onProgress: (stage, pct) => setProgress(stage === "audio" ? 2 : pct) });
         download(blob, exportName(course, "webm"));
       }
-      setNotice(done);
+      report(done);
     } catch (e) {
-      setNotice((e as Error).name === "AbortError" ? "已取消导出" : `导出失败：${(e as Error).message}`);
+      report((e as Error).name === "AbortError" ? "已取消导出" : `导出失败：${(e as Error).message}`);
     } finally {
       exportFigures?.dispose();
       setBusy(null);
@@ -629,6 +631,7 @@ export function App() {
   const run = liveRun.current;
   const frame = playing && run ? liveFrame(run.course, run.timeline, liveIdx, liveT) : null;
 
+  const alternateVoiceHint = eff.voiceBake ? "语音报总数，不念左右。" : "";
   const exportPanel = course && timeline && (
     <div class="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <canvas class="hud" ref={canvas} width={HUD_WIDTH} height={HUD_HEIGHT} aria-label="视频画面预览" />
@@ -639,7 +642,7 @@ export function App() {
         ))}
       </div>
       {course.blocks.flatMap(b => b.items).filter(it => it.alternate).map(it =>
-        <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。语音报总数，不念左右。</p>)}
+        <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。{alternateVoiceHint}</p>)}
       {(course.coaching?.part || course.coaching?.manualAlternate || course.offlineFollow?.length || (course.source.plan && !course.offlineFollow)) ?
         <div class="issue warning" data-media-scope>
           <div>音频、视频和字幕只含本部分自动跟练。“全部完成”只指自动播放结束。</div>
@@ -661,7 +664,7 @@ export function App() {
       )}
       {busy && <p class="note" role="status" style={{ margin: 0 }}>正在导出 {busy.toUpperCase()}…</p>}
       {notice && !busy && <p class="note" role="status" style={{ margin: 0 }}>{notice}</p>}
-      <p class="note" style={{ margin: 0 }}>导出的音频、视频用内置语音（系统语音录不进去）。背景、布局、动作示意在"设置 → 视频导出"里改。</p>
+      <p class="note" style={{ margin: 0 }}>{eff.voiceBake ? "导出的音频、视频用内置语音（系统语音录不进去）。" : "已关闭语音报数。"}背景、布局、动作示意在"设置 → 视频导出"里改。</p>
     </div>
   );
 
@@ -736,7 +739,7 @@ export function App() {
               delivery={delivery} loadBlocked={loadBlocked} onDone={closeRecord} />
           : <Today course={course} timeline={timeline} clips={clips} figures={figures.current} figuresReady={figuresReady}
               issues={issues} notice={notice} breathWarning={breathWarning} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
-              packagedOn={packaged ? packaged.exported ?? "" : null}
+              alternateVoiceHint={alternateVoiceHint} packagedOn={packaged ? packaged.exported ?? "" : null}
               onStart={() => void start()} onExport={() => openMore("export")} onReadFile={(f) => void readFile(f)}
               onSample={() => load(sample, "样例")} onLibrary={() => openMore("library")} />)}
         {view === "settings" && (
@@ -744,7 +747,7 @@ export function App() {
             <h1 class="h1" style={{ fontSize: 30 }}>设置</h1>
             {breathWarning && <p class="issue warning" role="status" data-breath-warning>{breathWarning}</p>}
             <Settings settings={eff} ttsVoice={ttsVoice} onTtsVoice={setTtsVoice}
-              floor={!!course && breathFloor(course) === "pluck"} fromProfile={!!course?.coaching?.prefs}
+              floor={floor} fromProfile={!!course?.coaching?.prefs}
               onChange={(next) => {
                 // 只记这次改了的项（和界面上显示的比），记进本机偏好；实际怎么播再套下限
                 const changed = (Object.keys(next) as (keyof PlaybackSettings)[]).filter((k) => next[k] !== eff[k]);

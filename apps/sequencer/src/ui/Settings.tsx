@@ -65,7 +65,7 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
   // 一组 15 次里哪几次说口令：领的那几次说，之后按"领完以后"响提示音或安静
   const lead = s.breathLead === "all" ? 15 : s.breathLead;
   const quietLocked = floor && s.breathLead !== "all";
-  const bars = Array.from({ length: 15 }, (_, i) => (i < lead && s.voiceBake ? "voice" : s.breathAfter === "pluck" || i < lead ? "pluck" : "quiet"));
+  const bars = Array.from({ length: 15 }, (_, i) => (i < lead ? "voice" : s.breathAfter === "pluck" ? "pluck" : "quiet"));
 
   return (
     <div class="groups">
@@ -77,7 +77,7 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
         {seg("breathLead", leadOptions(s.breathLead).map(([v, t]) => [v, t, floor && !s.voiceBake] as [string, string, boolean]), (v) => (v === "all" ? "all" : Number(v)) as never, "每组领几次")}
         <div class="sub-label">领完以后</div>
         {seg("breathAfter", [["pluck", "换气时响提示音"], ["quiet", "安静", quietLocked]], str, "领完以后")}
-        <div class="viz">
+        {s.voiceBake && <div class="viz">
           <div class="note">一组 15 次，会这样提示</div>
           <div class="reps-viz" aria-label={`前 ${Math.min(lead, 15)} 次说口令，之后${s.breathAfter === "pluck" ? "响提示音" : "安静"}`}>
             {bars.map((b, i) => <span key={i} class={b} />)}
@@ -87,7 +87,7 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
             <span><i style={{ background: "#B5AE9F", height: 6 }} />换气提示音</span>
             <span><i style={{ background: "var(--line)", height: 4 }} />安静</span>
           </div>
-        </div>
+        </div>}
         {floor && (
           <p class="floor-note" data-floor><Lock size={16} /><span>这节课至少保留换气提示音：用力时容易不自觉憋气，提示音帮你记得换气。{!s.voiceBake && "关掉语音报数时，每个换气的拍都响提示音。"}</span></p>
         )}
@@ -97,7 +97,7 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
       <section class="card group" aria-labelledby="g-count">
         <h2 class="h2" id="g-count">报数</h2>
         {seg("countTiming", [["on-up", "每次开始时"], ["on-rep", "每次做完时"]], str, "什么时候报数")}
-        <div class="viz">
+        {s.voiceBake && <div class="viz">
           <div class="timing-viz" aria-hidden="true">
             <div style={{ flex: 2, background: "var(--inhale-soft)", color: "var(--inhale-ink)", borderRadius: "8px 4px 4px 8px" }}>下放 2 秒 · 吸</div>
             <div style={{ flex: 1, background: "var(--exhale-soft)", color: "var(--exhale-ink)", borderRadius: "4px 8px 8px 4px" }}>起 1 秒 · 呼</div>
@@ -107,7 +107,7 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
               ? `一开始就报"${lead >= 3 ? "三，吸" : "三"}"：这是第 3 次，跟着往下放`
               : `站起来时报"${lead >= 3 ? "三，呼" : "三"}"：第 3 次快做完了`}
           </div>
-        </div>
+        </div>}
         {check("preCountdown", "开头 3、2、1 倒数")}
         {check("lastThreeBoost", "最后三次加强提示")}
       </section>
@@ -115,7 +115,7 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
       <section class="card group" aria-labelledby="g-voice">
         <h2 class="h2" id="g-voice">语音</h2>
         {seg("voiceEngine", [["tts", "系统语音"], ["embedded", "内置语音"]], str, "跟练时的语音")}
-        {s.voiceEngine === "tts" && zh === "no" && (
+        {s.voiceBake && s.voiceEngine === "tts" && zh === "no" && (
           <p class="floor-note" data-no-zh-voice><Lock size={16} /><span>{ttsAvailable() ? "这台设备的系统语音没有中文发音人" : "这个浏览器没有系统语音"}，跟练改用内置语音。</span></p>
         )}
         {s.voiceEngine === "tts" && zh !== "no" && (
@@ -128,9 +128,10 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
         )}
         <div class="sub-label">内置语音音色</div>
         {seg("voiceTimbre", [["female", "清亮女声"], ["male", "沉稳男声"], ["warm", "柔和女声"]], str, "内置语音音色")}
-        {check("voiceBake", "语音报数（关掉就只有打点）")}
+        {check("voiceBake", "语音报数")}
+        {!s.voiceBake && <p class="note" style={{ margin: 0 }}>保留节拍和课程要求的换气提示音。</p>}
         {range("voiceVolume", "语音音量", 20, 100, 2)}
-        <p class="note" style={{ margin: 0 }}>导出的音频和视频用内置语音；这台设备没有中文系统语音时，跟练也用内置语音。</p>
+        {s.voiceBake && <p class="note" style={{ margin: 0 }}>导出的音频和视频用内置语音。这台设备没有中文系统语音时，跟练也用内置语音。</p>}
       </section>
 
       <details class="card group fold" data-fold="video">
