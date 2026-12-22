@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, DECLARATION, REVIEW_FORMAT, SESSION_FORMAT } from "@yangxia/course-core";
+import { buildPlayerPlan } from "@yangxia/course-core/player";
 import {
   createTestServer,
   extractSessionCookie,
@@ -98,6 +99,13 @@ describe("核心业务闭环、并发乐观锁、迟到不适冲突、旧课作�
     expect(today.activeCourses).toHaveLength(1);
     const withTl = await (await srv.req(`/api/mobile/courses/${pubBody.id}?withTimeline=1`, { cookie })).json();
     expect(withTl.precomputedPlan.timeline.events.length).toBeGreaterThan(0);
+    // 客户端按当天取回的实际课程与播报偏好计算，预计算也须保留同一末拍与离线词元。
+    const local = buildPlayerPlan(today.activeCourses[0].envelope.course, undefined, today.playback);
+    const remote = withTl.precomputedPlan.timeline;
+    expect(remote.events.at(-1)).toMatchObject({ state: "action", cueType: "rep", isSetFinalRep: true });
+    expect(remote.events.at(-1)).toEqual(local.timeline.events.at(-1));
+    expect(remote.totalDuration).toBe(local.timeline.totalDuration);
+    expect(today.activeCourses[0].envelope.minutes).toBe(Math.ceil(local.timeline.totalDuration / 60));
 
     // 动图增量拉取：第一次返回 clip，第二次带 knownHashes 返回 unchanged
     const motionIds = Object.keys(pubBody.envelope.motionHashes);

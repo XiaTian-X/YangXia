@@ -1,0 +1,83 @@
+// 已核实原周记录后，再读目标周历。读取失败时只重试读取，不再提交复盘。
+import { addDays } from "@yangxia/course-core";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { apiRequest } from "../lib/api.ts";
+import type { ProfileSummary, ScheduleCheckResponse, ScheduleResponse } from "../types.ts";
+import { reviewDestination, type ReviewHandoff } from "./review-handoff.ts";
+import { focusWeekTarget } from "./week-planning.ts";
+
+export interface SavedWeek {
+  start: string;
+  segment: number;
+  week: number;
+  version: number;
+  destination?: { start: string; week: number };
+  goalReverted?: string | null;
+  restricted: boolean;
+  paused: boolean;
+}
+
+export function ReviewReceipt({ profile, saved, inspect, schedule }: {
+  profile: ProfileSummary;
+  saved: SavedWeek;
+  inspect: (start: string) => void;
+  schedule: (handoff?: ReviewHandoff) => void;
+}) {
+  const destination = saved.destination;
+  const [handoff, setHandoff] = useState<ReviewHandoff | "review" | null>();
+  const [attempt, retry] = useState(0);
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (result.current) focusWeekTarget(result.current); }, []);
+  const changed = profile.version > saved.version || profile.hasConflict;
+  const check = !saved.restricted && !saved.paused && !changed && destination;
+  useEffect(() => {
+    if (!check) return;
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15000)]);
+    apiRequest<ScheduleResponse>(`/api/profiles/${profile.id}/schedule`, { signal })
+      .then(async data => {
+        if (request.signal.aborted) return;
+        const next = reviewDestination(data, profile.id, profile.code, saved.version,
+          { segment: saved.segment, week: check.week, start: check.start });
+        if (!next || next.today <= addDays(next.start, 6)) return setHandoff(next ?? null);
+        // 补交后目标周可能也已结束。只按同一份服务端日历与待办打开对应周，不自动提交。
+        const status = await apiRequest<ScheduleCheckResponse>(`/api/profiles/${profile.id}/schedule/check`, {
+          method: "POST", signal, body: { expectedVersion: next.version, date: next.today, templateHash: next.templateHash, week: next.week },
+        });
+        const due = status.profileId === profile.id && status.version === next.version && status.date === next.today &&
+          status.templateHash === next.templateHash && status.items.some(item => item.target === "review" &&
+            item.start === next.start && (item.code === "REVIEW_DUE" || item.code === "REVIEW_MISSING"));
+        if (!request.signal.aborted) setHandoff(due ? "review" : null);
+      }).catch(() => { if (!request.signal.aborted) setHandoff(null); });
+    return () => request.abort();
+  }, [check, attempt]);
+  return <div class="section stack review-receipt" ref={result} tabIndex={-1} role="status">
+    <div class="muted">{profile.code} · 第 {saved.segment} 段 · {saved.start} 至 {addDays(saved.start, 6)}</div>
+    <h2>第 {saved.week} 周复盘已保存</h2>
+    <span>本次未向手机发布课程。</span>
+    {saved.goalReverted && <strong>{saved.goalReverted}</strong>}
+    {changed ? <div class="notice warn">档案有新记录。请先重新核对原周和后续安排。</div> :
+      saved.paused ? <>
+        <strong>训练计划仍暂停。请核对中断期间的记录和恢复条件。</strong>
+        <div><button class="btn primary" onClick={() => schedule()}>到排课中心核对恢复条件</button></div>
+      </> : !destination ? <p>暂未推进训练周。下次从「评估与复盘 → 周复盘与个人进度」打开 {saved.start} 开始的原周，继续决定下一步。</p> : <>
+        <strong>{destination.week === saved.week ? "重练" : "进入"}第 {destination.week} 周 · {destination.start} 至 {addDays(destination.start, 6)}</strong>
+        {saved.restricted ? <>
+          <p>不适记录已保留，重练不会解除原有限制。请先按成品要求处理，核对剩余限制。</p>
+          <div><button class="btn primary" onClick={() => schedule()}>查看剩余限制</button></div>
+        </> : handoff === undefined ? <span>正在核对新一周的安排…</span> : handoff === null ? <div class="notice warn">
+          暂时无法核对新一周的课表。无需再次保存复盘。
+          <div class="row"><button class="btn" onClick={() => { setHandoff(undefined); retry(n => n + 1); }}>重新读取课表</button>
+            <button class="btn" onClick={() => schedule()}>到排课中心核对</button></div>
+        </div> : handoff === "review" ? <>
+          <span>这一周也已结束。请先同步所有设备，再按这七天的实际记录复盘。</span>
+          <div><button class="btn primary big" onClick={() => inspect(destination.start)}>打开第 {destination.week} 周复盘</button></div>
+        </> : <>
+          {handoff.draft && <span>已保留原来的意向和时段，请按新训练周核对后再发布。</span>}
+          <div><button class="btn primary big" onClick={() => schedule(handoff)}>{handoff.draft ?
+            "核对 " + handoff.draft.slice(5).replace("-", "/") + " 的草稿" : "安排下一练"}</button></div>
+        </>}
+      </>}
+    <div><button class="btn" onClick={() => inspect(saved.start)}>查看原周记录</button></div>
+  </div>;
+}

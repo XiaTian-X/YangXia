@@ -1,0 +1,41 @@
+.review-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.review-page .field2, .review-page input, .review-page select {
+  min-width: 0;
+  max-width: 100%;
+}
+.review-page .row, .review-page .side, .review-page .next-opt, .review-receipt {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.review-days {
+  display: grid;
+  grid-template-columns: repeat(7,minmax(0,1fr));
+  gap: 6px;
+}
+.review-days span {
+  display: grid;
+  gap: 5px;
+  padding: 9px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  text-align: center;
+  border-radius: 10px;
+}
+.review-days .has-record { background: var(--seg); color: var(--ink); }
+.review-extra > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.review-extra[open] > summary { margin-bottom: 12px; }
+.review-extra > .stack > .section { padding: 12px 0 0; border: 0; }
+@media (max-width: 470px) {
+  .review-page .section { padding: 14px; }
+  .review-page .section .section { padding: 8px 0; border: 0; }
+  .review-days { gap: 2px; }
+  .review-days span { font-size: 12px; border-radius: 6px; }
+  .review-page .two-col > .side { min-width: 0; }
+}

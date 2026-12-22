@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays } from "@yangxia/course-core";
+import { addDays, courseIdFor } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../src/types.ts";
 import {
   activityChange, addWalkPair, canPairWalks, focusName, lockedReason, moveOptions, normalize, on, preserveActivities, reuseActivities, savedDraft,
@@ -57,8 +57,34 @@ describe("成人周预览", () => {
     kept.completed = true;
     added.id = "new";
     added.batchId = "new-batch";
+    read.currentSegment = { n: 1, week: 1, product: "18-39岁-居家版", phase: "起始", type: "标准" };
+    function record(n: number, of: number, variant = "") {
+      const part = of === 1 ? undefined : { n, of };
+      const product = "18-39岁-居家版";
+      const id = courseIdFor(product, 1, "标准", 1, "C", false, part, variant);
+      return {
+        id: "record-" + n, courseId: id, status: "active", variant, batchId: "new-batch", day: "C", half: false,
+        segment: 1, week: 1, part: n, parts: of,
+        envelope: { templateHash: "sample", course: {
+          id, source: { product, segment: 1, type: "标准", week: 1, day: "C", variant }, coaching: { part },
+        } },
+      } as Schedule["activeCourses"][number];
+    }
+    const first = record(1, 2), last = record(2, 2), whole = record(1, 1);
+    const badPart = record(2, 2);
+    badPart.envelope.course.coaching!.part = { n: 1, of: 2 };
+    const badId = record(2, 2);
+    badId.envelope.course.id = badId.courseId = "c_invalid";
+    for (const courses of [[], [first], [first, first], [first, record(2, 2, "short")],
+      [first, { ...last, week: 2 }], [first, { ...last, batchId: "old" }], [first, { ...last, half: true }],
+      [first, { ...last, envelope: first.envelope }], [first, { ...last, courseId: first.courseId, envelope: first.envelope }],
+      [first, { ...last, id: first.id }], [first, badPart], [first, badId], [{ ...first, parts: 1 }]]) {
+      expect(verifiedDates(sent, { ...read, activeCourses: courses }).size).toBe(0);
+    }
+    expect(verifiedDates(sent, { ...read, activeCourses: [whole, record(1, 1, "short")] }).size).toBe(2);
+    read.activeCourses = [first, last];
     expect([...verifiedDates(sent, read)]).toEqual([day(4), day(5)]);
-    for (const patch of [{managed:false}, {paused:true}, {entryRequired:true}]) {
+    for (const patch of [{managed:false}, {paused:true}, {entryRequired:true}, {weekStart:day(2)}, {weekEnd:day(8)}]) {
       expect(verifiedDates(sent, {...read, calendar:{...read.calendar,...patch}}).size).toBe(0);
     }
     expect(verifiedDates(sent, { ...read, version: 7 }).size).toBe(0);
