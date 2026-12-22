@@ -73,8 +73,26 @@ export function Times({ label, slot, set, disabled }: {
   </div>;
 }
 
-export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
+// 仅对整组均有时长的建议给快捷填入。预排、半量或自选项目不能套用标准课的时长。
+function FormalTimes({ label, slot, set, disabled, budgets }: Parameters<typeof Times>[0] & { budgets: number[] }) {
+  if (!budgets.length) return null;
+  const minutes = budgets.every(n => Number.isInteger(n) && n > 0) ? Math.max(...budgets) : 0;
+  const end = slot.start && !slot.end && minutes ? clockMinutes(slot.start) + minutes : 0;
+  const until = end > 0 && end < 1440 ? [Math.floor(end / 60), end % 60].map(t => String(t).padStart(2, "0")).join(":") : "";
+  return <>
+    <Times label={label} slot={slot} set={set} disabled={disabled}/>
+    <small>{minutes ? `${label}预留至少 ${minutes} 分钟，手动环节另计。` : "放行后再核对每节课的时长和动作。"}</small>
+    {until && <button type="button" class="btn small" disabled={disabled}
+      onClick={() => set(prev => prev.start === slot.start && !prev.end ? { ...prev, end: until } : prev)}>
+      填入结束时间 {until}
+    </button>}
+    {end >= 1440 && <small class="week-issue">当天剩余时间不够，请把开始时间提前。</small>}
+  </>;
+}
+
+export function WeekComposer({ data, suggestion, disabled, apply, holds, openTime }: {
   holds: Hold[];
+  openTime: (entry: CalendarEntry) => void;
   data: ScheduleResponse & { calendar: ScheduleCalendar };
   suggestion: ReturnType<typeof weekSuggestion>;
   disabled: boolean;
@@ -102,12 +120,19 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
   const rotating = ["stretch", "ride", "slow", "mindful"].filter(id => options.some(o => o.id === id));
   const vary = cal.pilot && activity === "rotate" && rotating.length > 1;
   const budgetFor = (e: CalendarEntry) => inPrescription(cal, e.date) && e.day ? data.dayPreview[e.day]?.budgetMinutes ?? 0 : 0;
-  const budget = Math.max(0, ...planned.map(budgetFor));
-  const rows: CalendarEntry[] = planned.map(e => ({ ...e, ...(customWeekend && weekday(e.date) >= 6 ? weekend : training) }));
+  const forFill = (e: CalendarEntry) => e.half || Object.keys(e.picks ?? {}).length ? 0 : budgetFor(e);
+  const byWeekend = (e: CalendarEntry) => customWeekend && weekday(e.date) >= 6;
+  const unified = planned.filter(e => !byWeekend(e));
+  const rows: CalendarEntry[] = planned.map(e => ({ ...e, ...(byWeekend(e) ? weekend : training) }));
   for (const e of planned) rows.push(...(alongside.get(e.date) ?? []));
   if (option || vary) remaining.forEach((date, i) =>
     rows.push({ date, kind: "recovery", relaxId: vary ? rotating[i % rotating.length] : option?.id, ...recovery }));
-  const ready = rows.every(e => e.start && e.end);
+  const missing = rows.find(e => !e.start || !e.end);
+  const existing = missing && alongside.get(missing.date)?.includes(missing);
+  const missingLabel = existing ? cal.trainingOptions.find(o => o.id === missing.relaxId)?.label :
+    missing?.kind === "recovery" ? "独立恢复" :
+    missing && byWeekend(missing) ? "周末正式课（展开“调整建议日或周末时间”）" : "正式课";
+  const ready = !missing;
   const issue = ready && rows.map(row => {
     const problem = timeIssues(rows.filter(e => e.date === row.date), cal, holds)[0] ||
       row.kind === "formal" && clockMinutes(row.end!) - clockMinutes(row.start!) < budgetFor(row) && "正式课时段太短，请加长或逐日调整。";
@@ -129,10 +154,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
       {canCombine && also && !include && <small>要加正式课，请勾选“安排正式课”。</small>}
       {include && <>
         <MorningNotice cal={cal}/>
-        {!!planned.length && <>
-          <Times label="正式课统一" slot={training} set={setTraining} disabled={disabled}/>
-          <small>{budget ? `当前处方周统一预留至少 ${budget} 分钟，手动环节另计。` : "放行后再核对每节课的时长和动作。"}</small>
-        </>}
+        <FormalTimes label="正式课统一" slot={training} set={setTraining} disabled={disabled} budgets={unified.map(forFill)}/>
         {cal.pilot && <details class="week-custom">
           <summary>调整建议日或周末时间</summary>
           <div class="stack">
@@ -146,7 +168,8 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
               <input type="checkbox" checked={useWeekend} disabled={disabled} onChange={e => setUseWeekend(e.currentTarget.checked)}/>
               周末用不同时间
             </label>}
-            {customWeekend && <Times label="周末正式课" slot={weekend} set={setWeekend} disabled={disabled}/>}
+            {customWeekend && <FormalTimes label="周末正式课" slot={weekend} set={setWeekend} disabled={disabled}
+              budgets={planned.filter(byWeekend).map(forFill)}/>}
           </div>
         </details>}
         {planned.length < formal.length && <small>未选的建议日暂不排正式课，原活动和训练目标不变。可点日期单独调整。</small>}
@@ -156,7 +179,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
       <label class="field">{include ? "其余" : "可安排的"} {remaining.length} 天 · 可选独立恢复活动
         <select aria-label="其余日期的独立恢复活动" value={vary ? "rotate" : option?.id ?? ""} disabled={disabled}
           onChange={e => setActivity(e.currentTarget.value)}>
-          <option value="">留空休息</option>
+          <option value="">暂不安排</option>
           {cal.pilot && rotating.length > 1 && <option value="rotate">不同日期搭配不同活动</option>}
           {options.map(o => <option value={o.id} key={o.id}>{o.label}</option>)}
         </select>
@@ -166,6 +189,12 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds }: {
       {(option || vary) && <Times label="独立恢复统一" slot={recovery} set={setRecovery} disabled={disabled}/>}
       <small>独立恢复单独记录，不计入正式训练次数。</small>
     </> : <small>这份成品没有可单独安排的恢复活动。其余日期可留空休息。</small>)}
+    {missing && <small role="status">
+      {existing && <button type="button" class="btn small" disabled={disabled} onClick={() => openTime(missing)}>
+        打开 {missing.date.slice(5).replace("-", "/")} 当天时间线
+      </button>}
+      请填写{missingLabel}的{!missing.start && !missing.end ? "起止" : !missing.start ? "开始" : "结束"}时间。
+    </small>}
     {issue && <span class="week-issue" role="alert">{issue}</span>}
     {rows.length > 0 && <button class="btn primary" disabled={disabled || !ready || !!issue}
       onClick={() => apply(rows)}>{manual || !include ? "填入独立恢复活动" : "按建议安排"}</button>}

@@ -41,7 +41,7 @@ private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, tit
         } else {
             val original = before ?: return@LaunchedEffect
             before = null
-            changes = plan.assignments.filter { a -> a.date > v.date && original.none(a::sameSlot) }
+            changes = plan.assignments.filter { a -> a.date >= v.date && original.none(a::sameSlot) }
                 .sortedWith(compareBy({ it.date }, { it.start }))
         }
     }
@@ -49,8 +49,15 @@ private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, tit
     if (offline || v.state.needsSync || v.state.conflict || v.restoreReview) return
     Text(buildString {
         append("已刷新安排")
-        for (a in added.take(2)) append("\n${a.date}  ${title(a)}")
-        if (added.size > 2) append("\n还有 ${added.size - 2} 项，点“查看后续安排”核对。")
+        for (a in added.take(2)) {
+            val date = if (a.date == v.date) "今天" else a.date
+            append("\n$date  ${title(a)}")
+        }
+        val remaining = added.drop(2)
+        val today = remaining.count { it.date == v.date }
+        val future = remaining.size - today
+        if (today > 0) append("\n今天还有 $today 项变动，请在下方核对。")
+        if (future > 0) append("\n后续还有 $future 项变动，点“查看后续安排”核对。")
     }, color = C.AccentStrong, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("calendar-readback-result"))
 }
 

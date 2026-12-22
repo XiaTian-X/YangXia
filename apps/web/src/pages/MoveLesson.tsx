@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { CalendarEntry } from "../types.ts";
 import { ModelSchedule } from "./ModelSchedule.tsx";
 import {
-  byDate, formalOf, moveBlock, moveOptions, normalize, on, protectedActivity, timeIssues,
+  byDate, focusWeekTarget, formalOf, moveBlock, moveOptions, normalize, on, protectedActivity, timeIssues,
   type CalendarEdits, type Hold, type Schedule,
 } from "./week-planning.ts";
 
@@ -28,8 +28,7 @@ export function MoveLesson({ data, from, dates, edits, holds, disabled, describe
   const box = useRef<HTMLDivElement>(null);
   const [choice, setChoice] = useState<{ to: string; items: CalendarEntry[] }>();
   useEffect(() => {
-    box.current?.focus({ preventScroll: true });
-    box.current?.scrollIntoView({ block: "start" });
+    if (box.current) focusWeekTarget(box.current);
   }, []);
   if (!lesson) return null;
   const blocked = moveBlock(data, from) || (edits[from] && "这一天有未保存的调整，请先处理后再改日期。");

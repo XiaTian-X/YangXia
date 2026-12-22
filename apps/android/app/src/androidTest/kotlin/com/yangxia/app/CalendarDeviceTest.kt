@@ -99,8 +99,8 @@ class CalendarDeviceTest {
     private var refreshError by mutableStateOf<String?>(null)
 
     /** 使用今天页自己的滚动容器。只模拟上层回读，不打开浏览器或访问服务器。 */
-    private fun showToday() {
-        current = current.copy(state = current.state.copy(calendar = pilot))
+    private fun showToday(initial: PlanCalendar = pilot) {
+        current = current.copy(state = current.state.copy(calendar = initial))
         rule.setContent {
             val rules = fixtureActions(profile.profileId, profile.age).rules
             val actions = DayActions(DayScreen(current), rules, { _, e -> saved += e },
@@ -132,7 +132,7 @@ class CalendarDeviceTest {
         rule.onNodeWithText("养夏 · 跟练").assertIsNotDisplayed()
     }
 
-    @Test fun changedScheduleReturnsToTopAndOnlyHighlightsNewFutureTimes() {
+    @Test fun changedScheduleReturnsToTopAndHighlightsTheMovedLesson() {
         showToday()
         scrollPastHeader()
         updateToday(pilot.copy(pendingChange = true))
@@ -158,6 +158,53 @@ class CalendarDeviceTest {
         rule.onNodeWithText("养夏 · 跟练").assertIsNotDisplayed()
         rule.onNodeWithText(later.date, substring = true).assertDoesNotExist()
         assertEquals(0, readbacks)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun changingOnlyTodaysActivityHighlightsItsNewTimeAfterFullReadback() {
+        val original = pilot.copy(assignments = listOf(formal, lunch, later))
+        showToday(original)
+        updateToday(original.copy(pendingChange = true))
+        val revised = original.copy(assignments = listOf(
+            formal.copy(id = "reissued", batchId = "new-batch"),
+            lunch.copy(id = "new-noon", start = "12:45", end = "13:00"), later,
+        ))
+        updateToday(revised.copy(pendingChange = true))
+        rule.onNodeWithTag("calendar-readback-result").assertDoesNotExist()
+        updateToday(revised)
+        rule.onNodeWithTag("calendar-readback-result").assertIsDisplayed()
+            .assertTextEquals("已刷新安排\n今天  12:45–13:00 · 独立恢复 · 午餐后散步")
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun extraChangesPointToTodaysListAndOnlyUseThePreviewForLaterDates() {
+        val walks = listOf(meal, Relax("walk", "晚餐后散步", "样例"))
+        val ids = walks.map { it.id }
+        val both = spec.copy(relax = walks, schedule = CalendarRules("样例", ids, ids, walks, guideVariants = listOf("")))
+        current = current.copy(spec = both, cache = current.cache.copy(spec = dayJson.encodeToString(both)))
+        val evening = lunch.copy(id = "evening", relaxId = "walk", start = "19:00", end = "19:30")
+        val original = pilot.copy(assignments = listOf(evening, lunch, formal))
+        val revised = original.copy(assignments = listOf(
+            evening.copy(start = "19:45", end = "20:15"),
+            lunch.copy(start = "12:45", end = "13:00"),
+            formal.copy(start = "08:00", end = "08:45"),
+        ))
+        showToday(original)
+        updateToday(original.copy(pendingChange = true))
+        updateToday(revised)
+        val result = rule.onNodeWithTag("calendar-readback-result")
+        result.assertIsDisplayed().assertTextContains("今天  08:00–08:45", substring = true)
+            .assertTextContains("今天  12:45–13:00", substring = true)
+            .assertTextContains("今天还有 1 项变动，请在下方核对。", substring = true)
+        assertFalse(hasText("查看后续安排", substring = true).matches(result.fetchSemanticsNode()))
+        rule.onNodeWithTag("calendar-preview").assertDoesNotExist()
+        rule.onNodeWithText("19:45–20:15 · 独立恢复 · 晚餐后散步").assertExists()
+        updateToday(revised.copy(pendingChange = true))
+        updateToday(original.copy(assignments = original.assignments + later))
+        result.assertTextContains("今天还有 1 项变动", substring = true)
+            .assertTextContains("后续还有 1 项变动，点“查看后续安排”核对。", substring = true)
+        click("calendar-preview")
+        rule.onNodeWithText(later.date, substring = true).assertExists()
         assertTrue(saved.isEmpty())
     }
 
