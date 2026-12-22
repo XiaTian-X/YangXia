@@ -1,5 +1,5 @@
 // 只在管理网页中使用的预览。发布前仍由服务端按当前权限、原训练周和实练事实校验。
-import { addDays, formalProblem, timelineIssue } from "@yangxia/course-core";
+import { addDays, courseIdFor, formalProblem, MAX_PARTS, timelineIssue } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
 /** 导航换行时按实际高度避开顶部固定栏。 */
@@ -55,13 +55,38 @@ export type CalendarReceipt = {
   calendar: ScheduleCalendar; action: "save" | "publish" | "pause" | "resume"; entries: CalendarEntry[];
 };
 
+/** 只见到周历时段还不够。同批正式课的原版应已完整交付，派生版本不替代缺少的原版部分。 */
+function hasPublishedCourse(read: ScheduleResponse, row: CalendarEntry & { batchId?: string }) {
+  const segment = read.currentSegment;
+  if (!segment || !row.batchId || !row.day || !Array.isArray(read.activeCourses)) return false;
+  const parts = read.activeCourses.filter(c => c.batchId === row.batchId && c.variant === "");
+  if (!parts.length || parts.length > MAX_PARTS || new Set(parts.map(c => c.part)).size !== parts.length ||
+      new Set(parts.map(c => c.id)).size !== parts.length || new Set(parts.map(c => c.courseId)).size !== parts.length) return false;
+  for (const c of parts) {
+    const course = c.envelope?.course;
+    const source = course?.source;
+    const part = course?.coaching?.part;
+    if (!Number.isInteger(c.part) || c.part < 1 || c.part > parts.length || c.parts !== parts.length ||
+        !c.id || c.status !== "active" || c.segment !== segment.n || c.week !== segment.week ||
+        c.day !== row.day || c.half !== !!row.half || c.envelope?.templateHash !== read.templateHash ||
+        !source || source.product !== segment.product || source.segment !== segment.n || source.week !== segment.week ||
+        source.type !== segment.type || source.day !== row.day || !!source.half !== !!row.half || source.variant) return false;
+    // 同一份课程改外层序号，仍不能充当另一部分。课程编号按核心库原规则重算。
+    if (parts.length === 1 ? part !== undefined : part?.n !== c.part || part.of !== c.parts) return false;
+    if (course.id !== c.courseId || c.courseId !== courseIdFor(segment.product, segment.n, segment.type,
+        segment.week, row.day, c.half, part)) return false;
+  }
+  return true;
+}
+
 /** 日期批量写入必须整批回读，断线时也不能只清掉匹配的一天或自动重发。 */
 export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
   const none = new Set<string>();
   const cal = read?.calendar;
   if (!read || !cal || read.profileId !== sent.profileId || read.templateHash !== sent.templateHash ||
       read.date !== sent.date || read.version !== sent.version || !!cal.pilot !== !!sent.calendar.pilot) return none;
-  if (cal.pilot && sent.action === "publish" && (!cal.managed || cal.paused || cal.entryRequired)) return none;
+  if (cal.pilot && sent.action === "publish" && (!cal.managed || cal.paused || cal.entryRequired ||
+      cal.weekStart !== sent.calendar.weekStart || cal.weekEnd !== sent.calendar.weekEnd)) return none;
   const dates = byDate(sent.entries);
   for (const d of dates) {
     const items = on(sent.entries, d);
@@ -75,7 +100,7 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
     if (draft.length || cal.staleDates?.includes(d) || !sameEntries(items, saved)) return none;
     if (!cal.pilot) continue;
     for (const row of actual) {
-      if (!row.id || row.kind === "formal" && !row.batchId) return none;
+      if (!row.id || row.kind === "formal" && !hasPublishedCourse(read, row)) return none;
       const prior = sent.calendar.published.find(old => sameEntries([old], [row]));
       if (prior) {
         if (row.id !== prior.id || row.batchId !== prior.batchId || !!row.completed !== !!prior.completed ||

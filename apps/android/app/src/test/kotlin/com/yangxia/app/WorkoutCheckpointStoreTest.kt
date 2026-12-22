@@ -5,6 +5,8 @@ import com.yangxia.app.player.CoachingDto
 import com.yangxia.app.player.CourseBlockDto
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.CourseItemDto
+import com.yangxia.app.player.EventViewDto
+import com.yangxia.app.player.RepDto
 import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.TimelineDto
@@ -75,6 +77,38 @@ class WorkoutCheckpointStoreTest {
             forceOfflineVoice = true,
             vibrate = false,
         )
+    }
+
+    @Test
+    fun resumingAnOldClosingBeatDoesNotRepeatItOrRewriteTheCheckpoint() {
+        val dir = tempDir()
+        try {
+            val store = WorkoutCheckpointStore(dir)
+            val sample = sampleRecord()
+            val old = sample.plan.timeline.events.last().copy(
+                state = "action", voice = "8，全部完成", voiceTokens = listOf("8", "全部完成"),
+                label = "🔔 第 8 次完成", view = EventViewDto(rep = RepDto(8, 8)),
+            )
+            val events = listOf(sample.plan.timeline.events.first(), old)
+            val record = sample.copy(plan = sample.plan.copy(timeline = sample.plan.timeline.copy(events = events)))
+            val progress = WorkoutProgressCheckpoint(
+                startEventId = record.startEventId, status = WorkoutProgressCheckpoint.STATUS_PAUSED,
+                elapsedSec = 5.5, nextEventIdx = 2, lastEventIndex = 1, playedEventIndices = listOf(0, 1),
+            )
+            store.saveSession(record, progress)
+            val resume = checkNotNull(WorkoutCheckpointStore(dir).load()).toResumeStartPayload(DevicePrefs())
+            val tl = resume.plan.timeline
+            assertEquals("8", tl.events.last().voice)
+            assertEquals(listOf("8"), tl.events.last().voiceTokens)
+            val cursor = checkNotNull(resume.resume)
+            assertEquals(2, cursor.nextEventIdx)
+            assertEquals(5.5, cursor.elapsedSec, 0.0)
+            assertEquals(setOf(0), cursor.sets.finish(tl.events, 5.5))
+            assertEquals(setOf(0, 1), cursor.sets.finish(tl.events, 6.0))
+            assertEquals(record, store.load()?.record)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

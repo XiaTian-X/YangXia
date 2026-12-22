@@ -47,3 +47,55 @@ internal fun PendingSessionEntity.practiceLabel(timezone: String, courses: List<
     return listOfNotNull(time, row.courseName.takeIf(String::isNotBlank),
         if (row.parts > 1) "第 ${row.part} 部分" else null).joinToString(" · ")
 }
+
+/** 只在原「今天」页面定位。保存时不缓存整理、下一部分或下一时段的准入结论。 */
+internal data class SavedPractice(
+    val receipt: String, val profileId: String, val owner: String, val day: String?,
+    val startId: String, val recordId: String, val snapshot: String,
+    val next: Int?, val requested: Boolean, val notice: String? = null,
+    val result: SaveResult, val unconfirmed: Boolean = false,
+) {
+    // 原日结论到次日交还给 foldDay。补报未核实、日期不明或时钟异常时不能按普通跨日处理。
+    fun appliesTo(date: String) = unconfirmed || result == SaveResult.CLOCK || result == SaveResult.WITHDRAWN ||
+        day == null || day >= date
+
+    fun holds(date: String) = appliesTo(date) && (notice != null || unconfirmed || day == null || day > date ||
+        result == SaveResult.CLOCK || result == SaveResult.WITHDRAWN)
+
+    fun noticeOn(date: String?): String? = when {
+        date == null || unconfirmed || result == SaveResult.CLOCK || result == SaveResult.WITHDRAWN -> notice
+        day == null || day > date -> CHECK_PRACTICE_DATE
+        day < date -> ORIGINAL_DAY_ONLY
+        else -> notice
+    }
+
+    // 仅第一次呈现时可以展开本人刚刚要求核对的下一部分。重新进入不重放原选择。
+    var presented = false
+}
+
+private const val CHECK_PRACTICE_DATE = "请核对手机时间并联网刷新。核实前不继续原课。"
+private const val ORIGINAL_DAY_ONLY = "记录仍归原训练日，不继续原课。请核对今天的安排和限制。"
+
+internal fun WorkoutSessionState.savedPractice(
+    result: SaveResult, completed: Boolean, requested: Boolean, leftDay: Boolean,
+    reported: Boolean, unconfirmed: Boolean, now: Instant = Instant.now(),
+): SavedPractice {
+    val time = practiceTime(startedAtIso, originalTimezone, now)
+    val notice = when {
+        result == SaveResult.WITHDRAWN -> null
+        unconfirmed -> "补报还需核对，请先停练。今天漏报的在「今天 → 补报今天的情况」补充，往日请到网页「评估与复盘 → 周复盘与个人进度」核对原周。不用重存练习。"
+        result == SaveResult.CLOCK -> null // 回执已说明校准办法
+        time == null || time.day > time.today -> CHECK_PRACTICE_DATE
+        leftDay || time.day != time.today -> ORIGINAL_DAY_ONLY
+        reported -> "请先停练，按《安全须知》处理。请核对原训练日的不适记录。"
+        stopReason != null -> "本次已停止，先核对今天的限制和待办。"
+        !completed -> "只保存实际练习。今天不再开这节课，未计入的组或轮不用补填。"
+        else -> null
+    }
+    return SavedPractice(
+        receipt(result), profileId, originalOwner.orEmpty(), time?.day?.toString(),
+        startEventId, courseRecordId, courseSnapshotHash,
+        course?.coaching?.part?.let { if (it.n < it.of) it.n + 1 else null },
+        requested, notice, result, unconfirmed,
+    )
+}

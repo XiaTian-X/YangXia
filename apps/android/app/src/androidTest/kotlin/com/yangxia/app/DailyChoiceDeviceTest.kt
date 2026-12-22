@@ -14,6 +14,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.day.*
 import com.yangxia.app.data.PendingSafetyReport
+import com.yangxia.app.data.SaveResult
+import com.yangxia.app.service.WorkoutSessionState
+import com.yangxia.app.ui.SavedPractice
+import com.yangxia.app.ui.savedPractice
+import com.yangxia.app.ui.screens.TodayScreen
 import com.yangxia.app.player.*
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
@@ -29,6 +34,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Instant
 import java.time.LocalDate
 
 /** 测试包中的成品规则和真实开练校验。档案、课程和待传事件仅在内存中，不联网、不播放。 */
@@ -93,7 +99,10 @@ class DailyChoiceDeviceTest {
         return Sample(view, profile, rows)
     }
 
-    private fun show(initial: Sample = sample(), failFirstHit: Boolean = false, failFirstAppend: Boolean = false, offline: Boolean = false) {
+    private fun show(
+        initial: Sample = sample(), failFirstHit: Boolean = false, failFirstAppend: Boolean = false,
+        offline: Boolean = false, withReceipt: Boolean = false,
+    ) {
         current = initial
         rule.setContent {
             val model = checkNotNull(current)
@@ -146,8 +155,13 @@ class DailyChoiceDeviceTest {
                     starts += event to answers
                 } }, sync = {})
             if (todayVisible) YangXiaTheme {
-                Column(Modifier.widthIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    DayPanel(actions, profile, rows, null, busy)
+                if (withReceipt) TodayScreen(
+                    profiles = listOf(profile), activeProfile = profile, isMobileBound = true, courses = rows,
+                    pendingSessions = emptyList(), clockSkewAlert = null, busy = busy, error = null,
+                    message = writes.justSaved?.receipt, onSelectProfile = {}, onRefresh = {}, onSyncPending = {},
+                    onOpenSettings = {}, dayActions = actions,
+                ) else Column(Modifier.widthIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    DayPanel(actions, profile, rows, null, busy, saved = writes.justSaved)
                 }
             }
         }
@@ -403,13 +417,151 @@ class DailyChoiceDeviceTest {
         absent("day-start", "warmup-confirm")
     }
 
+    private fun splitAfterSaving(): Sample {
+        val start = Start("first", "p1", "batch-A", "", false, 1, 2)
+        val base = sample(state = today.copy(calendar = pilot, starts = listOf(start),
+            completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
+        val original = base.rows.first()
+        val sequence = StretchSequence("样例", emptyList(), listOf(StretchStep("手动项", "按原文核对")))
+        val spec = base.view.spec.copy(stretches = mapOf("A" to sequence),
+            schedule = base.view.spec.schedule?.copy(guideVariants = listOf("")))
+        return base.copy(view = base.view.copy(spec = spec), rows = (1..2).map { part ->
+            val key = "p$part"
+            val course = dayJson.decodeFromString<DeliveryEnvelopeDto>(original.envelopeJson)
+            val env = course.copy(snapshotHash = key, course = course.course.copy(id = key, coaching = CoachingDto(part = PartDto(part, 2))))
+            original.copy(part = part, parts = 2, courseRecordId = key, courseId = key, snapshotHash = key,
+                envelopeJson = dayJson.encodeToString(env))
+        })
+    }
+
+    private fun savedFirst(requested: Boolean) = SavedPractice(
+        "已留在手机", "one", "fixture", today.date, "first", "p1", "p1", 2, requested, result = SaveResult.PENDING,
+    )
+
+    @Test fun savingForLaterLocatesTheOriginalPartAndNeverStartsFromTheReceipt() {
+        writes.justSaved = savedFirst(false)
+        show(splitAfterSaving(), offline = true)
+        rule.onNodeWithTag("day-slot-original").assertTextContains("已记录 1／2 部分", substring = true)
+        absent("day-safe", "day-start", "warmup-confirm")
+        tap("practice-guide")
+        rule.onNodeWithText("已保存第 1 部分").assertIsDisplayed()
+        absent("day-safe", "day-start", "warmup-confirm")
+        tap("practice-next")
+        rule.onNodeWithText("继续第 2 部分前，身体有变化吗？").assertIsDisplayed()
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        assertTrue(starts.isEmpty())
+        assertTrue(attempts.isEmpty())
+        rule.runOnIdle { todayVisible = false }
+        rule.runOnIdle { writes.justSaved = null; todayVisible = true }
+        rule.onNodeWithTag("practice-next").assertIsEnabled()
+        absent("day-safe", "day-start", "warmup-confirm")
+        tap("day-slot-original")
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+    }
+
+    @Test fun nextPartShortcutRechecksTheSnapshotAndStopsOnMissingLessonOrPause() {
+        val initial = splitAfterSaving()
+        writes.justSaved = savedFirst(true)
+        show(initial)
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        rule.onNodeWithTag("practice-next").assertIsEnabled()
+        absent("day-start")
+        rule.runOnIdle { current = initial.copy(rows = initial.rows.take(1)) }
+        rule.onNodeWithTag("practice-problem").assertTextContains("第 2 部分", substring = true)
+            .assertTextContains("排课中心 → 本周 → ${today.date}", substring = true)
+        absent("practice-next", "day-safe", "practice-guide", "day-start")
+        tap("practice-refresh")
+        assertEquals(1, readBacks)
+        rule.runOnIdle { current = initial.copy(rows = listOf(initial.rows.first().copy(status = "invalidated"))) }
+        rule.onNodeWithTag("practice-problem").assertTextContains("原课已作废", substring = true)
+        rule.runOnIdle { current = initial; writes.justSaved = savedFirst(true).copy(snapshot = "other") }
+        rule.onNodeWithTag("practice-problem").assertTextContains("核对第 2 部分", substring = true)
+        absent("practice-next", "practice-guide", "day-safe")
+        rule.runOnIdle { current = initial.copy(view = initial.view.copy(state = initial.view.state.copy(calendar = pilot.copy(paused = true)))) }
+        rule.onNodeWithTag("practice-problem").assertTextContains("恢复条件", substring = true)
+        absent("practice-next", "day-start", "practice-guide")
+        assertTrue(starts.isEmpty())
+        assertTrue(attempts.isEmpty())
+    }
+
+    @Test fun missingStretchKeepsTheOriginalExplanationAndASeparateNextCheck() {
+        val initial = splitAfterSaving()
+        writes.justSaved = savedFirst(false)
+        show(initial.copy(view = initial.view.copy(spec = initial.view.spec.copy(stretches = emptyMap()))))
+        rule.onNodeWithText("本版本缺少对应整理", substring = true).assertExists()
+        rule.onNodeWithTag("practice-next").assertIsEnabled()
+        absent("practice-guide", "day-safe", "day-start", "stretch-open")
+        tap("practice-next")
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun guideAlreadyRecordedAndAnUnconfirmedSymptomDoNotOfferTheWrongAction() {
+        val initial = splitAfterSaving()
+        val stretched = initial.view.state.copy(calendar = pilot.copy(stretched = listOf("p1")))
+        writes.justSaved = savedFirst(true)
+        show(initial.copy(view = initial.view.copy(state = stretched)))
+        rule.onNodeWithText("本次练后整理已记录").assertExists()
+        rule.onNodeWithTag("practice-next").assertIsEnabled()
+        absent("practice-guide", "day-start")
+        rule.runOnIdle { writes.justSaved = savedFirst(true).copy(unconfirmed = true, notice = "补报待核对") }
+        absent("practice-guide", "practice-next", "day-start", "day-safe")
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+    }
+
+    private val previousDay get() = LocalDate.parse(today.date).minusDays(1).toString()
+
+    private fun painReceipt(late: Boolean, missed: Boolean = false): SavedPractice {
+        val stamp = previousDay + "T15:59:00Z"
+        return WorkoutSessionState(
+            profileId = "one", originalOwner = "fixture", originalTimezone = "Asia/Shanghai",
+            courseRecordId = "prior", courseSnapshotHash = "prior", startEventId = "prior-start", startedAtIso = stamp,
+        ).savedPractice(SaveResult.SYNCED, completed = false, requested = false, leftDay = late,
+            reported = true, unconfirmed = missed, now = Instant.parse(stamp).plusSeconds(if (late) 120L else 0L))
+    }
+
+    @Test fun aRecordedPriorDayReportDoesNotDisableANewDaysSlotAfterMidnight() {
+        writes.justSaved = painReceipt(late = false)
+        val original = today.copy(date = previousDay, symptoms = Symptoms(pain = true), blocked = true, decision = "今天不练")
+        show(sample(state = original), withReceipt = true)
+        rule.onNodeWithText("请核对原训练日的不适记录", substring = true).assertExists()
+        absent("day-safe", "day-start")
+        rule.runOnIdle { current = sample(state = today.copy(calendar = pilot)) }
+        rule.onNodeWithText("请核对原训练日的不适记录", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("记录仍归原训练日", substring = true).assertExists()
+        tap("day-slot-original")
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("day-start", "practice-guide", "practice-next")
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun aLateSummaryUsesTodaysRestrictionsAndKeepsUnverifiedReportsBlocked() {
+        writes.justSaved = painReceipt(late = true)
+        val normal = today.copy(calendar = pilot)
+        show(sample(state = normal), withReceipt = true)
+        tap("day-slot-original")
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        rule.onNodeWithText("请核对原训练日的不适记录", substring = true).assertDoesNotExist()
+        rule.runOnIdle { current = sample(state = normal.copy(medicalIds = listOf("unresolved"))) }
+        rule.onNodeWithText("核对本次医生同意", substring = true).assertExists()
+        absent("day-safe", "day-start", "day-slot-original")
+        rule.runOnIdle {
+            current = sample(state = normal)
+            writes.justSaved = painReceipt(late = true, missed = true)
+        }
+        rule.onNodeWithText("补报还需核对", substring = true).assertExists()
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+        absent("day-safe", "day-start", "day-slot-original", "day-move", "practice-next", "practice-guide")
+        assertTrue(starts.isEmpty())
+    }
+
     @Test fun aMissingSecondPartCannotBeReplacedByAnotherVersion() {
         val start = Start("one", "original", "batch-A", "short", false, 1, 2)
         val model = sample(state = today.copy(starts = listOf(start), completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
         show(model.copy(rows = listOf(model.rows.first())))
-        rule.answerSafety()
-        rule.onNodeWithText("请先刷新，核对原课。各部分要用同一版本。").assertExists()
-        absent("day-start", "warmup-confirm")
+        rule.onNodeWithTag("practice-problem").assertTextContains("各部分要用同一版本", substring = true)
+        rule.onNodeWithTag("practice-refresh").assertIsEnabled()
+        absent("day-safe", "day-start", "warmup-confirm", "practice-next")
     }
 
     @Test fun reportsAreLinkedUsingTheirOwnNumbersAndActualDates() {
@@ -509,6 +661,34 @@ class DailyChoiceDeviceTest {
             completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
     }
 
+    private fun savedMain() = SavedPractice(
+        "已留在手机", "one", "fixture", today.date, "done", "lesson-A-", "lesson-A-", null, false,
+        result = SaveResult.PENDING,
+    )
+
+    @Test fun missingMainCourseDoesNotHideTheIndependentWalkCheckOrTheRefreshAction() {
+        val original = afterMain()
+        writes.justSaved = savedMain()
+        show(original.copy(rows = emptyList()), offline = true, withReceipt = true)
+        rule.onNodeWithTag("practice-problem").assertExists()
+        tap("day-slot-night")
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        tap("practice-refresh")
+        assertEquals(1, readBacks)
+        rule.runOnIdle { current = original.copy(rows = original.rows.map { it.copy(status = "invalidated") }) }
+        rule.onNodeWithTag("practice-problem").assertTextContains("原课已作废", substring = true)
+        tap("day-slot-night")
+        rule.answerSafety()
+        tap("day-arrange")
+        rule.onNodeWithTag("calendar-recovery-done").assertExists()
+        absent("day-start", "practice-next", "stretch-open")
+        assertTrue(starts.isEmpty())
+        rule.runOnIdle { current = original.copy(rows = emptyList(), view = original.view.copy(
+            state = original.view.state.copy(symptoms = Symptoms(pain = true), blocked = true))) }
+        absent("day-safe", "day-slot-night", "calendar-recovery-done", "day-start")
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+    }
+
     @Test fun completedReducedLessonLeavesReportingAvailableWithoutAskingForAnUnavailableWalk() {
         val normal = afterMain().view.state
         fun reduced(variant: String) = sample(state = normal.copy(
@@ -525,6 +705,8 @@ class DailyChoiceDeviceTest {
 
     @Test fun restAfterTheLessonExplainsWhyTheEveningActivityCannotContinue() {
         show(afterMain())
+        absent("day-safe")
+        tap("day-slot-night")
         rule.answerSafety()
         tap("day-late")
         rule.onNodeWithTag("day-remaining-blocked").assertTextContains("记录保留", substring = true)
@@ -534,6 +716,8 @@ class DailyChoiceDeviceTest {
 
     @Test fun aShorterVersionCannotReplaceACompletedLessonOrTheRemainingWalk() {
         show(afterMain())
+        absent("day-safe")
+        tap("day-slot-night")
         rule.answerSafety()
         tap("day-time")
         tap("day-apply")
@@ -543,6 +727,12 @@ class DailyChoiceDeviceTest {
 
     @Test fun independentActivityAfterMainLessonIsNotASplitLessonContinuation() {
         show(afterMain())
+        absent("day-safe")
+        tap("day-slot-night")
+        val slot = rule.onNodeWithTag("day-selected-slot").fetchSemanticsNode().positionInRoot.y
+        val guide = rule.onNodeWithTag("guide-manual-complete").fetchSemanticsNode().positionInRoot.y
+        val safety = rule.onNodeWithTag("day-safe").fetchSemanticsNode().positionInRoot.y
+        assertTrue("散步时段和自查之间不能插入主课整理", guide < slot || guide > safety)
         rule.answerSafety()
         absent("day-start", "day-result", "day-move", "calendar-recovery-done")
         rule.onNodeWithTag("day-time").assertIsEnabled()
