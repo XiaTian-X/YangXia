@@ -57,6 +57,7 @@ import com.yangxia.app.player.PreSessionCheckDto
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.PendingSessionEntity
+import com.yangxia.app.ui.practiceLabel
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -151,17 +152,14 @@ fun TodayScreen(
             if (!message.isNullOrBlank()) Banner(title = null, body = message, bg = YangXiaColors.AccentSoft, fg = YangXiaColors.AccentStrong)
 
             if (pendingSessions.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(YangXiaColors.InhaleSoft, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("还有 ${pendingSessions.size} 条练习记录没传上", fontSize = 14.sp, color = YangXiaColors.InhaleInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = onSyncPending, enabled = !busy) { Text("立即同步", fontSize = 13.sp) }
-                }
+                PendingPracticeCard(
+                    pendingSessions, courses,
+                    day?.cache?.takeIf { cache ->
+                        gate == com.yangxia.app.consent.TodayGate.OPEN &&
+                            pendingSessions.all { it.profileId == cache.profileId && it.owner == cache.owner }
+                    }?.timezone,
+                    busy, onSyncPending,
+                )
             }
 
             if (suggestConsent && gate == com.yangxia.app.consent.TodayGate.OPEN) ConsentSuggestCard(busy = busy, onOpen = onOpenSuggested, onLater = onSuggestLater)
@@ -198,6 +196,41 @@ fun TodayScreen(
             }
         }
 
+    }
+}
+
+@Composable
+internal fun PendingPracticeCard(
+    sessions: List<PendingSessionEntity>,
+    courses: List<CachedCourseEntity>,
+    timezone: String?,
+    busy: Boolean,
+    onSync: () -> Unit,
+) {
+    if (sessions.isEmpty()) return
+    var showAll by remember(sessions.first().owner, sessions.first().profileId) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth().background(YangXiaColors.InhaleSoft, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp).testTag("practice-pending"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${sessions.size} 条练习已存本机，待同步", fontSize = 15.sp, color = YangXiaColors.InhaleInk,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = onSync, enabled = !busy) { Text("立即同步", fontSize = 14.sp) }
+        }
+        if (timezone == null) {
+            Text("保留原手机上的记录，联网后用原账号或配对身份同步。无需重记。", color = YangXiaColors.InhaleInk)
+        } else {
+            Text("开练时间按当前档案时区显示。请用这台手机同步，不用重记。", fontSize = 13.sp, color = YangXiaColors.InhaleInk)
+            (if (showAll) sessions else sessions.take(2)).forEach { session ->
+                Text(remember(session, timezone, courses) { session.practiceLabel(timezone, courses) },
+                    fontSize = 14.sp, color = YangXiaColors.InhaleInk)
+            }
+            if (sessions.size > 2) OutlinedButton(onClick = { showAll = !showAll }) {
+                Text(if (showAll) "收起记录" else "查看全部 ${sessions.size} 条")
+            }
+        }
     }
 }
 

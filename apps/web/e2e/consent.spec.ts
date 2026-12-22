@@ -321,7 +321,7 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     const who = page.getByRole("group", { name: "这份档案给谁" });
     await who.getByRole("button", { name: "我自己" }).click();
     await page.getByLabel(/档案代号/).fill("奶奶");
-    await nextBtn.click();
+    await expect(page.getByText(/代号当前可用/)).toBeVisible();
     await page.getByRole("button", { name: /^65 岁以上/ }).click();
     await nextBtn.click();
     await readNotice(page, /健康信息告知全文/);
@@ -401,7 +401,7 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     await page.getByRole("button", { name: "新建档案", exact: true }).click();
     await page.getByRole("group", { name: "这份档案给谁" }).getByRole("button", { name: "我自己" }).click();
     await page.getByLabel(/档案代号/).fill("断网");
-    await nextBtn.click();
+    await expect(page.getByText(/代号当前可用/)).toBeVisible();
     await page.route("**/api/intake/form", (r) => r.abort());
     await page.getByRole("button", { name: /^65 岁以上/ }).click();
     await expect(page.getByRole("button", { name: "再试一次" })).toBeVisible();

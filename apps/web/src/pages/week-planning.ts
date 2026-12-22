@@ -61,6 +61,7 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
   const cal = read?.calendar;
   if (!read || !cal || read.profileId !== sent.profileId || read.templateHash !== sent.templateHash ||
       read.date !== sent.date || read.version !== sent.version || !!cal.pilot !== !!sent.calendar.pilot) return none;
+  if (cal.pilot && sent.action === "publish" && (!cal.managed || cal.paused || cal.entryRequired)) return none;
   const dates = byDate(sent.entries);
   for (const d of dates) {
     const items = on(sent.entries, d);

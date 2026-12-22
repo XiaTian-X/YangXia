@@ -73,20 +73,26 @@ export function Times({ label, slot, set, disabled }: {
   </div>;
 }
 
+// 整周填入与单日安排共用同一个截止时间。跨天不能卷回零点。
+export function FinishTime({ start, end, minutes, disabled, fill }: {
+  start?: string; end?: string; minutes?: number; disabled: boolean; fill: (value: string) => void;
+}) {
+  if (!start || end || !minutes || !Number.isInteger(minutes) || minutes < 0) return null;
+  const finish = clockMinutes(start) + minutes;
+  if (finish >= 1440) return <small class="week-issue">当天剩余时间不够，请把开始时间提前。</small>;
+  const until = [Math.floor(finish / 60), finish % 60].map(t => String(t).padStart(2, "0")).join(":");
+  return <button type="button" class="btn small" disabled={disabled} onClick={() => fill(until)}>填入结束时间 {until}</button>;
+}
+
 // 仅对整组均有时长的建议给快捷填入。预排、半量或自选项目不能套用标准课的时长。
 function FormalTimes({ label, slot, set, disabled, budgets }: Parameters<typeof Times>[0] & { budgets: number[] }) {
   if (!budgets.length) return null;
   const minutes = budgets.every(n => Number.isInteger(n) && n > 0) ? Math.max(...budgets) : 0;
-  const end = slot.start && !slot.end && minutes ? clockMinutes(slot.start) + minutes : 0;
-  const until = end > 0 && end < 1440 ? [Math.floor(end / 60), end % 60].map(t => String(t).padStart(2, "0")).join(":") : "";
   return <>
     <Times label={label} slot={slot} set={set} disabled={disabled}/>
     <small>{minutes ? `${label}预留至少 ${minutes} 分钟，手动环节另计。` : "放行后再核对每节课的时长和动作。"}</small>
-    {until && <button type="button" class="btn small" disabled={disabled}
-      onClick={() => set(prev => prev.start === slot.start && !prev.end ? { ...prev, end: until } : prev)}>
-      填入结束时间 {until}
-    </button>}
-    {end >= 1440 && <small class="week-issue">当天剩余时间不够，请把开始时间提前。</small>}
+    <FinishTime {...slot} minutes={minutes} disabled={disabled}
+      fill={end => set(prev => prev.start === slot.start && !prev.end ? { ...prev, end } : prev)}/>
   </>;
 }
 

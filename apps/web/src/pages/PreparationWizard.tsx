@@ -12,6 +12,7 @@ import {
 import { apiRequest, ApiError, formatApiError } from "../lib/api.ts";
 import {
   preparePath,
+  isAdult,
   readRepair,
   type EntryCheck,
   type EntryFields,
@@ -23,13 +24,18 @@ import {
 import { EquipmentChoices } from "../components/EquipmentChoices.tsx";
 import { EntryPrerequisites, DoctorOpinions, matters } from "../components/EntryPrerequisites.tsx";
 import { AdultScreening } from "../components/AdultScreening.tsx";
+import { ConsentReader } from "../components/ConsentReader.tsx";
+import { PreparationProgress } from "../components/PreparationProgress.tsx";
 import { BmiCheck } from "../components/BmiCheck.tsx";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { Pills } from "../components/Pills.tsx";
 import { EntryDayNotice } from "../components/EntryDayNotice.tsx";
-import type { EntryReviewResponse } from "../types.ts";
+import type { ConsentNotice, EntryReviewResponse } from "../types.ts";
 import { ConfirmPreparation } from "./ConfirmPreparation.tsx";
 import { AnnualStart, AnnualSummary, type AnnualAnswer } from "../components/AnnualRepair.tsx";
+
+// 中间服务超时也可能发生在提交以后。不能把 408 当成明确拒绝，再发一遍保存或启用。
+const responseUncertain = (err: unknown) => !(err instanceof ApiError) || err.status === 408 || err.status >= 500;
 
 const steps = ["安全筛查", "条件和器材", "基本信息", "入门评估", "核对一遍"];
 const yesNo = [
@@ -38,13 +44,13 @@ const yesNo = [
   { value: "没确认", label: "没确认" },
 ];
 const frequency = ["0 天", "1 天", "2 天及以上"];
-type Page = "starter" | "verify" | "resume" | "repair" | 6 | 7 | 8 | 9 | 10;
+type Page = "starter" | "verify" | "resume" | "repair" | "notices" | 6 | 7 | 8 | 9 | 10;
 type AnnualIssue = { action: "report" | "verify" | "read" | "blocked" | "screening" | "other" | "incomplete"; message: string };
 type AnnualResult = { status: "matched" | "other" | "incomplete" | "pending"; date?: string };
 type Props = PreparationCallbacks &
   (
-    | { fresh: NewPreparation; source?: never; onBack: () => void; onRestart: () => void }
-    | { source: ResumeSource; fresh?: never; onBack?: never; onRestart?: never }
+    | { fresh: NewPreparation; source?: never; onBack: () => void; onRestart: () => void; notices?: ConsentNotice[] }
+    | { source: ResumeSource; fresh?: never; onBack?: never; onRestart?: never; notices?: never }
   );
 
 function answersOf(input: IntakeProfileInput, field: string, choice: string) {
@@ -78,6 +84,7 @@ export function PreparationWizard({
   onRecheck,
   onCreated,
   onBack,
+  notices,
   onRestart,
   onReconcile,
 }: Props) {
@@ -130,13 +137,19 @@ export function PreparationWizard({
   const [reviewAttempt, setReviewAttempt] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const acting = useRef(false);
   const [restart, setRestart] = useState(false);
   const [pause, setPause] = useState(false);
   const [bed, setBed] = useState("");
   const mounted = useRef(true);
   const edited = useRef(false);
   const top = useRef<HTMLDivElement>(null);
+  const editSavedGear = useRef<HTMLButtonElement>(null);
   const { code, answers, birth, timezone } = input;
+  // 使用实际选定计划的场地。试点不改变代管、稳定期、历史补办和成人以外的流程。
+  const grouped = !repair && !isManaged && !answers.direct && isAdult(saved?.newAge ?? saved?.age ?? fresh?.age) &&
+    (answers.venue === "home" || answers.venue === "bw");
+  const showBasics = step === 8 || (grouped && step === 7);
   const targetZone = newZone.trim();
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const product = answers.direct ? (saved?.product ?? answers.product) : answers.product;
@@ -243,6 +256,14 @@ export function PreparationWizard({
     top.current?.scrollIntoView({ block: "start" });
   }, [step, annualIssue, clockChanged]);
   const firstAnnualCheck = useRef(false);
+  const returning = useRef(false);
+  useEffect(() => {
+    // 仅用户明确选择“没有变化”后，在本次服务端核对通过时跳过纯回看页。
+    // 有待办、需要改答或主动返回查看时，不代替用户前进。
+    if (step !== 6 || !returning.current || !check) return;
+    returning.current = false;
+    if (canEvaluate && !wrongDate && !missingOriginal) setStep(input.body && gearComplete ? 9 : 7);
+  }, [step, check, canEvaluate, wrongDate, missingOriginal, input.body, gearComplete]);
   useEffect(() => {
     if (!firstAnnualCheck.current || step !== 6 || !annual || !check || !form) return;
     firstAnnualCheck.current = false;
@@ -349,7 +370,8 @@ export function PreparationWizard({
   }, [input.wake, answers.stage]);
 
   const act = async (fn: () => Promise<void>) => {
-    if (busy) return;
+    if (acting.current) return;
+    acting.current = true;
     setBusy(true);
     setError("");
     try {
@@ -360,6 +382,7 @@ export function PreparationWizard({
       setError(annual && err instanceof ApiError && err.code === "DAY_CHANGED" ? "" : formatApiError(err));
       top.current?.scrollIntoView({ block: "start" });
     } finally {
+      acting.current = false;
       if (mounted.current) setBusy(false);
     }
   };
@@ -377,7 +400,7 @@ export function PreparationWizard({
       } catch (err) {
         // 换区被拒时原时区未变，保留本页让本人修改；这里不走实际跨午夜的重核。
         if (err instanceof ApiError && err.code === "DAY_CHANGED") throw new Error(err.message);
-        if (!(err instanceof ApiError) || err.status >= 500) setLostResponse(true);
+        if (responseUncertain(err)) setLostResponse(true);
         throw err;
       }
     });
@@ -475,7 +498,7 @@ export function PreparationWizard({
             noticeAccepted: true,
           },
         }).catch((e) => {
-          if (!(e instanceof ApiError) || e.status >= 500)
+          if (responseUncertain(e))
             setAnnualIssue({ action: "read", message: "还没收到条件保存结果。请先重新读取，核对原档的条件。" });
           throw e;
         });
@@ -512,7 +535,7 @@ export function PreparationWizard({
         method: "POST",
         body: { expectedVersion: repair.version, recheckTicket: repair.recheckTicket },
       }).catch((e) => {
-        if (e instanceof ApiError && e.status < 500) {
+        if (e instanceof ApiError && !responseUncertain(e)) {
           setAnnualIssue({
             action: e.code === "VERSION_CONFLICT" ? "screening" : "blocked",
             message: "未能报告变化。请先暂停测试和训练，回到本档案核对安全筛查。",
@@ -538,7 +561,7 @@ export function PreparationWizard({
           method: "POST",
           body: { version, partial },
         }).catch((err) => {
-          if (!(err instanceof ApiError) || err.status >= 500) setLostResponse(true);
+          if (responseUncertain(err)) setLostResponse(true);
           throw err;
         });
         if (!mounted.current) return;
@@ -653,7 +676,7 @@ export function PreparationWizard({
         .catch((err) => {
           if (controller.signal.aborted) return;
           handleError(err);
-          setPreview({ key: reviewKey, error: formatApiError(err), retryable: !(err instanceof ApiError) || err.status >= 500 });
+          setPreview({ key: reviewKey, error: formatApiError(err), retryable: responseUncertain(err) });
         });
     }, 100);
     return () => {
@@ -678,7 +701,7 @@ export function PreparationWizard({
       )
         return;
       if (annual && action === "start") submittedTicket.current = review?.reviewTicket;
-      const res = await apiRequest<{ id: string }>(preparePath, {
+      const res = await apiRequest<{ id: string; code?: string; hasEntry?: boolean }>(preparePath, {
         method: "POST",
         body: progress
           ? { ...payload, input: { ...payload.input, training: undefined }, ticket: check.ticket, action }
@@ -694,7 +717,7 @@ export function PreparationWizard({
                 : {}),
             },
       }).catch((e) => {
-        if (!(e instanceof ApiError) || e.status >= 500) {
+        if (responseUncertain(e)) {
           if (annual)
             setAnnualIssue(
               action === "start"
@@ -706,20 +729,25 @@ export function PreparationWizard({
         throw e;
       });
       if (!mounted.current) return;
+      if (grouped && (typeof res?.id !== "string" || !res.id || (saved && saved.id !== res.id)
+          || (action === "save" && (res.code !== code || res.hasEntry !== !progress)))) {
+        setLostResponse(true);
+        return;
+      }
       if (action === "save" && repairId) {
         if (onRepairSaved) onRepairSaved(repairId);
         else onCancel();
-      } else if (action === "save") onSaved(code);
+      } else if (action === "save") onSaved(code, undefined, grouped ? (progress ? "preparation" : "assessment") : undefined);
       else if (annual && res?.id !== repairId)
         setAnnualIssue({ action: "verify", message: "没有收到本档案的完成记录。请先核对办理结果。" });
-      else onCreated(res.id, code, null);
+      else onCreated(res.id, code, null, grouped ? check.today : undefined);
     });
   const screenNext = (canEvaluate || (candidate && goalBlocked && check?.gate.canTest)) && !form?.blocked;
   const canNext =
     step === 6
       ? screenNext && (!annual || gearComplete)
       : step === 7
-        ? freshForm && gearComplete
+        ? freshForm && gearComplete && (!grouped || (!!input.body && canEvaluate))
         : step === 8
           ? freshForm && !!input.body && (!answers.direct || input.focus?.includes("训练"))
           : step === 9
@@ -739,6 +767,10 @@ export function PreparationWizard({
       return;
     }
     if (step === 6) {
+      if (grouped && notices) {
+        setStep("notices");
+        return;
+      }
       if (onBack) {
         if (!Object.keys(answers.screening ?? {}).length || window.confirm("返回安全须知会清空本次未保存的筛查和评估，确定返回？"))
           onBack();
@@ -749,15 +781,20 @@ export function PreparationWizard({
       setStep(6);
       return;
     }
+    if (grouped && step === 9) {
+      setStep(7);
+      return;
+    }
     // 仅返回查看时保留同日结果，只有已绑定的条件改变时才清空。
     if (typeof step === "number") setStep((step - 1) as Page);
   };
 
   const needCheckup = saved?.age === "a40" && (!gate.prereqs?.checkup || !gate.checkupReady);
-  const needPressure = saved?.age === "a40" && !(gate.prereqs?.bpOk || (gate.prereqs?.bpOk === false && gate.bpMeasured));
+  const needPressure = (form?.age ?? saved?.age) === "a40" && !(gate.prereqs?.bpOk || (gate.prereqs?.bpOk === false && gate.bpMeasured));
   const pendingOpinions = saved?.pendingOpinions ?? [];
   const resumePending = needCheckup || needPressure || pendingOpinions.length > 0;
   const resumeSame = (target = "") => {
+    returning.current = grouped && !target && !candidate;
     setUnchanged(true);
     setDestination(target);
     setStep(candidate ? 10 : 6);
@@ -939,6 +976,25 @@ export function PreparationWizard({
           </div>
         </div>
       )}
+      {step === "notices" && notices && onBack && (
+        <section class="section stack">
+          <PreparationProgress step={5} />
+          <h2>回看已确认的告知</h2>
+          <p>已选 {answers.stage}，{product}。回看不会清空本次填写，也不用重复确认。</p>
+          {notices.map((notice) => (
+            <details key={notice.kind}>
+              <summary>{notice.kind === "健康信息" ? "健康信息及准备说明" : "安全须知"}</summary>
+              <ConsentReader notice={notice} checked readOnly label="" hint="" onChange={() => {}} />
+            </details>
+          ))}
+          <div class="row">
+            <button class="btn primary" disabled={busy} onClick={() => setStep(6)}>返回安全筛查</button>
+            <button class="btn" disabled={busy} onClick={() => {
+              if (window.confirm("回去修改会清空本次未保存的筛查、条件和评估。确定返回修改？")) onBack();
+            }}>返回修改</button>
+          </div>
+        </section>
+      )}
       {step === "starter" && (
         <ConfirmPreparation
           saved={{
@@ -1017,6 +1073,11 @@ export function PreparationWizard({
           <p>
             筛查于 {saved.screeningDate}。准备记录保留至 {saved.expiresOn}。第 1 周还没开始。
           </p>
+          {grouped && !candidate && !saved.reviewRequired && !saved.pendingPrereqs && needsRecheck && (
+            <p class="notice plain">上次只保留了评估前的资料。{resumePending
+              ? "请先看下方待办，按实际情况更新。"
+              : "核对变化后，从仍需办理的项目继续。实测前还要核对今天的要求。"}</p>
+          )}
           <details>
             <summary>调整档案时区</summary>
             <p>现在按 {timezone} 计算今天。换区后系统按新时区重新核对今天和适用阶段，已保存的筛查、意见和评估日期不变。</p>
@@ -1192,7 +1253,7 @@ export function PreparationWizard({
       )}
       {inWizard && (
         <div class="wizard">
-          {!annual && (
+          {grouped ? <PreparationProgress step={step} /> : !annual && (
             <aside class="stepper" aria-label="准备进度">
               {steps.map((name, i) => (
                 <div
@@ -1235,7 +1296,7 @@ export function PreparationWizard({
               {step === 6 && form?.screening && (
                 <>
                   <div>
-                    {!annual && <div class="eyebrow2">第 6 步，共 10 步</div>}
+                    {!annual && !grouped && <div class="eyebrow2">第 6 步，共 10 步</div>}
                     <h2>{annual ? "核对入门前提" : "安全筛查"}</h2>
                     {!annual && !(freshForm && form.blocked) && <p class="muted">{form.screening.rule}</p>}
                   </div>
@@ -1274,6 +1335,7 @@ export function PreparationWizard({
                     </div>
                   ) : (
                     <AdultScreening
+                      guided={grouped}
                       questions={form.screening}
                       values={answers.screening}
                       uncertain={uncertain}
@@ -1304,7 +1366,7 @@ export function PreparationWizard({
                         已保存的前提若不再满足，或将已核实的意见改为“尚未取得”，原资格会立即暂停。请重新核对筛查，之前的结果不能直接使用。
                       </p>
                     )}
-                  {!form.blocked && form.age === "a40" && (
+                  {!form.blocked && form.age === "a40" && (!grouped || !missingOriginal) && (
                     <fieldset class="entry-dependents stack" disabled={frozen}>
                       <fieldset class="qrow entry-dependents" disabled={!!repair}>
                         <span class="q">医生有没有说过你骨量低或者骨质疏松</span>
@@ -1373,10 +1435,17 @@ export function PreparationWizard({
                           ? gearComplete && "入门前提已核对。下一步进行入门评估。"
                           : candidate
                             ? "这一步已完成。接下来核对实际开始日期。"
-                            : "这一步已完成。接下来核对训练条件和器材。")}
+                            : grouped ? "初筛和适用前提已核对。下一步核对训练条件、器材和基本信息。" : "这一步已完成。接下来核对训练条件和器材。")}
                       {!completeRisk && <p>请先保存进度，稍后由本人在“待开始 → 继续准备”阅读安全须知并确认。</p>}
                       {wrongDate && <p>请核对意见的适用事项和实际日期。尚未取得时可先留空。</p>}
                       {!check.gate.canTest && check.gate.blockers.map((m) => <div key={m}>{m}</div>)}
+                      {grouped && !check.gate.canTest && !wrongDate && (
+                        <p>可以先保存，回来点“继续准备”。
+                          {form.age === "a40" && (!gate.prereqs?.checkup || !gate.checkupReady) && "拿到结果后点“更新体检结果”。"}
+                          {form.age === "a40" && needPressure && "血压情况核实后点“核对血压前提”。"}
+                          {check.gate.matters.some((m) => !m.date) && "有对应意见后点“核对这项意见”。"}
+                        </p>
+                      )}
                     </div>
                   )}
                 </>
@@ -1384,7 +1453,7 @@ export function PreparationWizard({
               {step === 7 && form && (
                 <>
                   <div>
-                    <div class="eyebrow2">第 7 步，共 10 步</div>
+                    {!grouped && <div class="eyebrow2">第 7 步，共 10 步</div>}
                     <h2>训练条件和器材</h2>
                     <p class="muted">训练条件没确认时按保守版本安排。变更后需重新核对。</p>
                   </div>
@@ -1392,7 +1461,7 @@ export function PreparationWizard({
                     <p class="notice plain">现在使用原档案的条件和器材。若有变化，先回“家庭与档案 → {code} 的设置”修改并保存。</p>
                   )}
                   {lockTraining && (
-                    <button type="button" class="btn" onClick={() => void recheck(true, 7)}>
+                    <button ref={editSavedGear} type="button" class="btn" onClick={() => void recheck(true, 7)}>
                       修改已保存的训练条件和器材
                     </button>
                   )}
@@ -1436,15 +1505,15 @@ export function PreparationWizard({
                   </fieldset>
                 </>
               )}
-              {step === 8 && form && (
+              {showBasics && form && (
                 <>
                   <div>
-                    <div class="eyebrow2">第 8 步，共 10 步</div>
+                    {!grouped && <div class="eyebrow2">第 8 步，共 10 步</div>}
                     <h2>基本信息</h2>
                   </div>
-                  <div class="notice plain">
+                  {!grouped && <div class="notice plain">
                     出生年月 {birth}　所在时区 {timezone}。正式开始时再确定第 1 周的日期。
-                  </div>
+                  </div>}
                   <label class="field2">
                     平时几点起床（选填）
                     <input
@@ -1456,7 +1525,7 @@ export function PreparationWizard({
                   </label>
                   {bed && <div class="notice plain">按成品计算的上床时间　{bed}</div>}
                   {frozen && saved?.input.body && (
-                    <button type="button" class="btn" onClick={() => void recheck(true, 8)}>
+                    <button type="button" class="btn" onClick={() => void recheck(true, grouped ? 7 : 8)}>
                       重新选择身体数据记录方式
                     </button>
                   )}
@@ -1508,7 +1577,7 @@ export function PreparationWizard({
               {step === 9 && (
                 <>
                   <div>
-                    {!annual && <div class="eyebrow2">第 9 步，共 10 步</div>}
+                    {!annual && !grouped && <div class="eyebrow2">第 9 步，共 10 步</div>}
                     <h2>入门评估</h2>
                   </div>
                   {form?.age === "a40" && (
@@ -1543,7 +1612,9 @@ export function PreparationWizard({
                           </button>
                         </div>
                       )}
-                      {pause && <p class="notice warn">今天先不测试。没有开始第 1 周，也不会记录暂停原因。</p>}
+                      {pause && <p class="notice warn">今天先不测试。没有开始第 1 周，也不会记录暂停原因。
+                        {grouped && "请点下方“保存进度，稍后继续”。下次从入门评估继续，重新核对当天要求。"}
+                      </p>}
                       <div class="row">
                         {pause ? (
                           <button class="btn" onClick={() => setPause(false)}>
@@ -1747,7 +1818,7 @@ export function PreparationWizard({
                       ，按真实入门结果核对培训。
                     </label>
                   )}
-                  <p>第 1 周按档案时区计算。开始后，到“排课中心”选训练日并手动发布。手机同步后可查看。</p>
+                  <p>第 1 周按档案时区计算。{grouped ? "开始后点“安排第一练”，核对时段并发布到手机。" : "开始后，到“排课中心”选训练日并手动发布。手机同步后可查看。"}</p>
                 </>
               )}
             </fieldset>
@@ -1783,7 +1854,13 @@ export function PreparationWizard({
                     还有 {missing.length} 项没填，请先核对“{missing[0].label}”
                   </span>
                 )}
-                {step === 8 && !input.body && <span class="muted">请选择体重和腰围记不记</span>}
+                {grouped && step === 7 && freshForm && !gearComplete ? (
+                  <button type="button" class="btn small" disabled={busy} onClick={() => {
+                    const gear = editSavedGear.current ?? top.current?.querySelector<HTMLButtonElement>('[aria-label="能用的器材"] button:not(:disabled)');
+                    gear?.focus({ preventScroll: true });
+                    gear?.scrollIntoView({ block: "center" });
+                  }}>{lockTraining ? "去修改已保存的器材" : "去选还缺的器材"}</button>
+                ) : showBasics && !input.body && <span class="muted">请选择体重和腰围记不记</span>}
                 {step === 8 && answers.direct && !input.focus?.includes("训练") && (
                   <span class="muted">直接进入需选择训练方向</span>
                 )}
@@ -1813,6 +1890,7 @@ export function PreparationWizard({
                       setError("");
                       if (step === 6 && annual) setStep(9);
                       else if (step === 6 && candidate) setStep(10);
+                      else if (grouped && step === 7) setStep(9);
                       else setStep((step + 1) as Page);
                     }}
                   >

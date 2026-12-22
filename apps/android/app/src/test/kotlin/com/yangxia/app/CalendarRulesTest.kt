@@ -6,6 +6,8 @@ import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.DayCache
 import com.yangxia.app.storage.PendingDay
 import com.yangxia.app.ui.screens.WarmupConfirmation
+import com.yangxia.app.ui.screens.emptyMessage
+import com.yangxia.app.ui.screens.focusableSlots
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -50,6 +52,59 @@ class CalendarRulesTest {
         QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { DayRules(it).body() }
     }
     private fun pending(e: DayEvent) = PendingDay(e.id, "p", "owner", e.wire().toString(), 0, true)
+
+    @Test fun anEmptyListIsNotEvidenceOfRestOrOfAnUnpublishedDraft() {
+        val online = calendar.copy(pilot = true, canManage = true, hintDate = today, todayHint = "draft", assignments = emptyList())
+        assertTrue(online.emptyMessage(today, false, false).contains("草稿"))
+        for (message in listOf(online.emptyMessage(today, true, false),
+            online.emptyMessage(today, false, true), online.emptyMessage(tomorrow, false, false),
+            online.copy(pendingChange = true).emptyMessage(today, false, false),
+            online.copy(canManage = false).emptyMessage(today, false, false))) {
+            assertFalse(message, message.contains("草稿") || message.contains("休息") || message.contains("还没排课"))
+        }
+        assertTrue(online.copy(todayHint = "rest").emptyMessage(today, false, false).contains("计划休息"))
+        assertTrue(online.copy(todayHint = null).emptyMessage(today, false, false).contains("还没排课"))
+        assertTrue(online.copy(todayHint = "expired").emptyMessage(today, false, false).contains("重新发布"))
+    }
+
+    @Test fun malformedTimeNeverOffersOrTruncatesAnActivity() {
+        for (bad in listOf(lunch.copy(start = ""), lunch.copy(start = "10:77"), lunch.copy(end = lunch.start))) {
+            val view = day.copy(state = state.copy(calendar = calendar.copy(pilot = true, assignments = listOf(bad))))
+            assertNull(view.recoveryLesson(bad.id))
+            assertFalse(view.needsMoreTime(bad))
+            assertTrue(view.state.focusableSlots().isEmpty())
+        }
+    }
+
+    @Test fun onlyEligibleTimesCanBeFocusedAndCompletedOrSkippedSlotsStaySeparate() {
+        val plan = calendar.copy(pilot = true)
+        val base = state.copy(calendar = plan)
+        assertEquals(setOf(lunch, dinner, course), base.focusableSlots().toSet())
+        assertEquals(listOf(course), base.copy(calendar = plan.copy(assignments =
+            listOf(lunch.copy(completed = true), dinner.copy(activityState = "skipped"), course))).focusableSlots())
+        for (stopped in listOf(base.copy(conflict = true), base.copy(pendingIds = listOf("pending")),
+            base.copy(calendar = plan.copy(pendingChange = true)), base.copy(starts = listOf(start), closedStartIds = listOf(start.id)))) {
+            assertTrue(stopped.focusableSlots().isEmpty())
+        }
+        val closed = base.copy(starts = listOf(start), completedStartIds = listOf(start.id), closedStartIds = listOf(start.id))
+        assertEquals(setOf(lunch, dinner), closed.focusableSlots().toSet())
+        assertTrue(closed.copy(decision = "精简版").focusableSlots().isEmpty())
+    }
+
+    @Test fun existingVersionUsesTheActualDayAndCannotOverrideSafetyOrNewAnswers() {
+        val v = day.copy(spec = spec.copy(variants = listOf(Variant("short", "精简版", day = "A"))),
+            state = state.copy(decision = "精简版", allowedVariants = listOf("short")))
+        val normal = Decision("照常", Symptoms(), variants = listOf(""), relax = emptyList(), notices = emptyList(), optionalRest = false)
+        assertEquals(listOf("short"), v.continuingDecision(normal, emptySet(), "A").variants)
+        assertEquals(emptyList<String>(), v.continuingDecision(normal, emptySet(), "B").variants)
+        assertSame(normal, v.continuingDecision(normal, setOf("time"), "A"))
+        val stop = normal.copy(decision = "今天不练", variants = emptyList())
+        assertSame(stop, v.continuingDecision(stop, emptySet(), "A"))
+        for (locked in listOf(v.state.copy(blocked = true), v.state.copy(recoveries = listOf(Recovery("before", today, "adult"))),
+            v.state.copy(pendingIds = listOf("old")))) {
+            assertSame(normal, v.copy(state = locked).continuingDecision(normal, emptySet(), "A"))
+        }
+    }
 
     @Test fun allBundledProductsUseTheirOwnStepsAndIndependentOptions() {
         val products = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())

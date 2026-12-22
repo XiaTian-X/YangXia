@@ -25,6 +25,7 @@ import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
+import com.yangxia.app.ui.practiceTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -51,7 +52,7 @@ class PlaybackRecoveryDeviceTest {
     private val b = "00000000-0000-4000-8000-00000000000b"
     private val fixtureToken = "playback-fixture-"
     private val bus = WorkoutPlaybackBus
-    private enum class Interruption { LOCK, LOCK_WITH_SYMPTOMS, LEAVE_SUMMARY, REOPEN_AND_PROCESS_CLEAR, AFTER_ACK }
+    private enum class Interruption { LOCK, LOCK_WITH_SYMPTOMS, LEAVE_SUMMARY, REOPEN_AND_PROCESS_CLEAR, AFTER_ACK, PREVIOUS_DAY }
 
     @Test fun syncedPartContinues() = runBlocking { exercise(201) }
     @Test fun invalidatedDayStopsNextPartAfterSuccessfulRetry() = runBlocking { exercise(200) }
@@ -71,6 +72,9 @@ class PlaybackRecoveryDeviceTest {
     }
     @Test fun savedWorkoutAndConcurrentStopSurviveExitBeforeClosingSummary() = runBlocking {
         exercise(201, interruption = Interruption.AFTER_ACK)
+    }
+    @Test fun priorDayPauseWithStaleCourseGoesOnlyToOriginalSummaryAndSavesOnce() = runBlocking {
+        exercise(201, interruption = Interruption.PREVIOUS_DAY)
     }
     @Test fun queuedPartContinues() = runBlocking { exercise(503) }
     @Test fun withdrawalStopsNextPart() = runBlocking {
@@ -174,6 +178,12 @@ class PlaybackRecoveryDeviceTest {
             if (interruption != null) {
                 val requests = checkNotNull(server).log
                 when (interruption) {
+                    Interruption.PREVIOUS_DAY -> {
+                        checkNotNull(server).close()
+                        reopenPriorDay(repo)
+                        assertEquals(1, requests.count { it.path == "/api/mobile/day-events" })
+                        assertTrue(requests.none { it.path == "/api/mobile/sessions" })
+                    }
                     Interruption.AFTER_ACK -> {
                         reopenAfterAck(repo, checkNotNull(server))
                         assertEquals(1, requests.count { it.path == "/api/mobile/sessions" })
@@ -259,6 +269,11 @@ class PlaybackRecoveryDeviceTest {
         assertEquals(v.creds.value!!.owner(a), active.originalOwner)
         assertTrue(active.startEventId.isNotBlank())
         if (interruption == Interruption.REOPEN_AND_PROCESS_CLEAR) return
+        if (interruption == Interruption.PREVIOUS_DAY) {
+            WorkoutPlaybackBus.togglePause(app)
+            await(v, "暂停并保留同一断点") { bus.state.value.status == WorkoutPhaseStatus.PAUSED }
+            return
+        }
         if (interruption == Interruption.AFTER_ACK) {
             inst.runOnMainSync { v.finishWorkoutEarly() }
             await(v, "已停播并进入总结") { v.screen.value == AppScreen.SUMMARY && !foreground() }
@@ -288,6 +303,46 @@ class PlaybackRecoveryDeviceTest {
             draft.note.value = "不可带回的样例备注"
             repeat(2) { v.recordSymptom(draft, "头晕") }
             // 不等本机写入完成就销毁 Activity，下一次打开仍必须能看到停止信号。
+        }
+    }
+
+    /** 隔离包内仅回拨合成断点，故意保留可练缓存，验证即使同一编号也不能续播。 */
+    private suspend fun reopenPriorDay(repo: YangXiaRepository) = withTimeout(30_000) {
+        app.stopService(android.content.Intent(app, WorkoutPlaybackService::class.java))
+        while (foreground()) delay(30)
+        bus.resetToIdle()
+        val store = repo.checkpointStore
+        val paused = checkNotNull(store.load())
+        assertTrue(paused.canResume)
+        val earlier = Instant.parse(paused.record.startedAtIso).minusSeconds(3 * 86400L).toString()
+        val original = paused.record.copy(startedAtIso = earlier)
+        val time = checkNotNull(practiceTime(earlier, original.originalTimezone))
+        store.clear(original.startEventId)
+        store.saveSession(original, paused.progress)
+        ActivityScenario.launch(MainActivity::class.java).use { host ->
+            lateinit var v: AppViewModel
+            host.onActivity { v = ViewModelProvider(it)[AppViewModel::class.java] }
+            await(v, "隔日断点只进入原总结") { v.screen.value == AppScreen.SUMMARY && !v.busy.value }
+            val state = bus.state.value
+            assertTrue(state.early && state.status == WorkoutPhaseStatus.COMPLETED)
+            assertEquals(original.startEventId, state.startEventId)
+            assertEquals(earlier, state.startedAtIso)
+            assertEquals(time.day.toString(), state.previousTrainingDate())
+            assertNull(state.endedAtIso)
+            assertFalse(foreground())
+            host.onActivity {
+                repeat(2) { v.submitSummary(emptyList(), "正好", "", emptyMap(), continueNextPart = true) }
+            }
+            await(v, "补存原课并回到今天") { v.screen.value == AppScreen.TODAY && !v.busy.value }
+            assertNull(v.focusCourseId.value)
+            assertNull(store.load())
+            assertTrue(v.message.value.orEmpty().contains("原训练日 ${time.slot}"))
+            assertFalse(v.message.value.orEmpty().contains("练后整理"))
+            val saved = repo.db.pendingSessionDao().listAll().single()
+            assertEquals(original.startEventId, saved.startEventId)
+            assertEquals(earlier, saved.startedAt)
+            assertEquals(false, saved.completed)
+            assertFalse(org.json.JSONObject(saved.sessionJson).has("endedAt"))
         }
     }
 
@@ -517,6 +572,7 @@ class PlaybackRecoveryDeviceTest {
         await(v, "第一部分自然播完") { v.screen.value == AppScreen.SUMMARY && bus.state.value.status == WorkoutPhaseStatus.COMPLETED }
         assertEquals(bus.state.value.plan!!.timeline.events.indices.toList(), bus.state.value.playedEventIndices)
         val endedAt = checkNotNull(bus.state.value.endedAtIso)
+        val started = checkNotNull(practiceTime(bus.state.value.startedAtIso, bus.state.value.originalTimezone)).slot
         assertEquals(endedAt, v.repo.checkpointStore.load()?.progress?.endedAtIso)
         val originalOwner = v.creds.value!!.owner(a)
         if (lostProfile != null) {
@@ -538,12 +594,13 @@ class PlaybackRecoveryDeviceTest {
             assertEquals(originalOwner, pending.owner)
             assertEquals(true, pending.completed)
             assertEquals(b, v.devicePrefs.value.activeProfileId)
+            assertFalse(v.message.value.orEmpty().contains(started))
             assertTrue(v.summarySetsDone.value.isEmpty())
             assertTrue(v.repo.db.courseDao().listByProfile(a).isEmpty())
             assertEquals(WorkoutPhaseStatus.IDLE, bus.state.value.status)
         } else if (code == 200) {
             await(v, "同步成功但整天已作废") { !v.busy.value && v.screen.value == AppScreen.TODAY && !foreground() }
-            assertEquals("第 1 部分记录已保存并同步至服务端", v.message.value)
+            assertEquals("原训练日 $started\n第 1 部分记录已保存并同步至服务端", v.message.value)
             assertTrue(v.repo.db.pendingSessionDao().listAll().isEmpty())
             assertTrue(v.repo.db.courseDao().listByProfile(a).none { it.status == "active" })
             assertEquals(2, v.repo.db.courseDao().listByProfile(b).count { it.status == "active" })
@@ -551,12 +608,13 @@ class PlaybackRecoveryDeviceTest {
             assertNull(bus.pendingStartPayload)
         } else if (code == 409) {
             await(v, "撤回停课") { !v.busy.value && v.screen.value == AppScreen.TODAY && !foreground() }
-            assertEquals("已经撤回同意，第 1 部分记录留在本机", v.message.value)
+            assertEquals("已经撤回同意，第 1 部分记录留在本机。请回原档案核对授权，保留这台手机上的记录。", v.message.value)
             assertLocked(v)
         } else {
             await(v,"下一部分必须再核对") { !v.busy.value && v.screen.value == AppScreen.TODAY }
             assertEquals(WorkoutPhaseStatus.IDLE,bus.state.value.status)
             val queue = v.repo.db.pendingSessionDao().listAll()
+            assertTrue(v.message.value.orEmpty().contains("原训练日 $started"))
             if (code == 201) {
                 assertTrue(v.message.value.orEmpty().contains("第 1 部分记录已保存并同步至服务端"))
                 assertTrue(queue.isEmpty())

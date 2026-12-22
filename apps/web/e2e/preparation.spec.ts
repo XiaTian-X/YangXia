@@ -210,6 +210,11 @@ test("代管成人缺风险确认只保存，重开后由本人补齐才能准�
     await expect(page.getByRole("heading", { name: /健身房版 · 安全须知/ })).toBeVisible();
     await expect(page.getByText(/已答完/)).toHaveCount(0);
     await readNotice(page, /安全须知全文/);
+    await page.route("**/api/intake/receipt", route => route.fulfill({ json: {} }), { times: 1 });
+    await btn(page, "确认并继续").click();
+    await expect(page.getByRole("alert")).toContainText("确认回执");
+    await expect(btn(page, "确认并继续")).toBeDisabled();
+    await page.locator(".consent-check input").check();
     await btn(page, "确认并继续").click();
     await btn(page, "更新体检结果").click();
     await select(page, /近一年内做过体检吗/, "是，已拿到结果");
@@ -282,6 +287,342 @@ const younger: Persona = {
   entry: fillStarterTests,
   startDate: "2026-11-02",
 };
+
+test("建档回执缺失或日期无效时，原位提示并允许本人重新确认", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    await page.getByRole("button", { name: /^我自己/ }).click();
+    await page.getByLabel("档案代号").fill("重读癸");
+    await page.getByRole("button", { name: /^18–39 岁/ }).click();
+    await page.getByRole("button", { name: /什么器械都没有/ }).click();
+    await next(page);
+    const retry = async (region: RegExp, json: object) => {
+      await page.route("**/api/intake/receipt", route => route.fulfill({ json }), { times: 1 });
+      await page.getByRole("region", { name: region }).evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        el.dispatchEvent(new Event("scroll"));
+      });
+      const check = page.locator(".consent-check input");
+      await check.click();
+      await expect(page.getByRole("alert")).toContainText("确认回执");
+      await expect(check).not.toBeChecked();
+      await expect(btn(page, "下一步")).toBeDisabled();
+      await check.check();
+      await next(page);
+    };
+    await retry(/健康信息告知全文/, { today: "2026-11-02" });
+    await page.getByRole("button", { name: /18-39岁-纯徒手版/ }).click();
+    await page.getByLabel(/出生年月/).fill("1995-07");
+    await page.getByLabel(/所在时区/).fill("Asia/Shanghai");
+    await next(page);
+    await retry(/安全须知全文/, { receipt: "partial", today: "2026-02-31" });
+    await expect(page.locator('.entry-questions [role="group"]')).toHaveCount(12);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("建档告知缺失、正文不全或范围错误时只能重取当前原文", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    const seen: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().endsWith("/api/intake/receipt")) seen.push(req.postDataJSON().consent.kind);
+    });
+    const notices = "**/api/consents/notice?*";
+    await page.route(notices, (route) => route.fulfill({ json: {} }), { times: 1 });
+    await page.getByRole("button", { name: /^我自己/ }).click();
+    await page.getByLabel("档案代号").fill("重取壬");
+    await page.getByRole("button", { name: /^18–39 岁/ }).click();
+    await page.getByRole("button", { name: /什么器械都没有/ }).click();
+    await next(page);
+    const retry = async () => {
+      await expect(page.getByRole("alert")).toContainText("未能取得完整的告知原文");
+      await expect(page.locator(".consent-check input")).toHaveCount(0);
+      await expect(btn(page, "下一步")).toBeDisabled();
+      await btn(page, "再取一次").click();
+    };
+    await retry();
+    expect(seen).toEqual([]);
+    await readNotice(page, /健康信息告知全文/);
+    await next(page);
+    let attempts = 0;
+    await page.route(notices, async (route) => {
+      const response = await route.fetch();
+      const { notice } = await response.json();
+      // 三次都必须拒绝，不能让错误原文、空版本或空正文进入阅读框。
+      const fault = [{ scope: "菜单" }, { version: "" }, { text: " " }][attempts++];
+      await route.fulfill({ response, json: { notice: { ...notice, ...fault } } });
+    }, { times: 3 });
+    await page.getByRole("button", { name: /18-39岁-纯徒手版/ }).click();
+    await page.getByLabel(/出生年月/).fill("1995-07");
+    await page.getByLabel(/所在时区/).fill("Asia/Shanghai");
+    await next(page);
+    for (let i = 0; i < 3; i++) await retry();
+    expect(seen).toEqual(["健康信息"]);
+    await readNotice(page, /安全须知全文/);
+    await next(page);
+    await expect(page.locator('.entry-questions [role="group"]')).toHaveCount(12);
+    expect(seen).toEqual(["健康信息", "风险告知"]);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("服务端已保存或启用后网页收到 408，先重读原结果且不能重复提交", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    const writes: string[] = [];
+    await page.route("**/api/intake/prepare", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST") return route.continue();
+      const action = req.postDataJSON().action;
+      if (action !== "save" && action !== "start") return route.continue();
+      writes.push(action);
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.fulfill({ status: 408, json: { message: "请求超时" } });
+    });
+    await createProfileByWizard(page, {
+      ...younger, atReview: async () => {
+        await btn(page, "以后再开始").click();
+        return "exit";
+      },
+    });
+    const reconcile = async () => {
+      await expect(page.getByRole("alert")).toContainText("不要重复提交");
+      await expect(btn(page, "以后再开始")).toHaveCount(0);
+      await expect(btn(page, "今天开始第 1 周")).toHaveCount(0);
+      await btn(page, "重新读取档案和准备记录").click();
+    };
+    await reconcile();
+    await expect(page.getByText("准备已完成")).toBeVisible();
+    await btn(page, "继续准备").click();
+    await btn(page, "没有变化，继续").click();
+    await btn(page, "今天开始第 1 周").click();
+    await reconcile();
+    await expect(page.getByLabel("切换当前档案")).toContainText(younger.code);
+    expect((await api(page, "/api/profiles")).profiles).toHaveLength(1);
+    expect((await api(page, "/api/intake/prepare")).items).toHaveLength(0);
+    expect(writes).toEqual(["save", "start"]);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("开始回执指向同账号的另一份档案，不能把安排第一练带到错档", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    let starts = 0;
+    let resume!: () => void;
+    const reading = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/api/intake/prepare", async route => {
+      const req = route.request();
+      if (req.method() !== "POST" || req.postDataJSON().action !== "start") return route.continue();
+      starts++;
+      const response = await route.fetch();
+      expect(response.ok()).toBeTruthy();
+      await route.fulfill({ response, json: { ...await response.json(), id: "another-profile" } });
+    });
+    await page.route("**/api/profiles", async route => {
+      const response = await route.fetch();
+      const { profiles } = await response.json();
+      if (profiles.length) {
+        await reading;
+        profiles.push({ ...profiles[0], id: "another-profile", code: "另一份", isManaged: true });
+      }
+      await route.fulfill({ response, json: { profiles } });
+    });
+    await createProfileByWizard(page, {
+      ...younger, atReview: async () => {
+        await btn(page, "今天开始第 1 周").click();
+        return "exit";
+      },
+    });
+    try {
+      await expect(page.getByText("正在核对建档结果…")).toBeVisible();
+      await expect(btn(page, "新建档案")).toHaveCount(0);
+    } finally {
+      resume();
+    }
+    await expect(page.getByText(/未能核对「起始丁」的开始结果/)).toBeVisible();
+    await expect(page.getByLabel("切换当前档案")).not.toHaveValue("another-profile");
+    await expect(page.getByText(/已建档「起始丁」/)).toHaveCount(0);
+    await expect(btn(page, "安排第一练")).toHaveCount(0);
+    expect(starts).toBe(1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("本人居家按四段办理，重读缺失的原文和回看筛查都不重复确认，启用后直达第一练", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  const receipts: string[] = [];
+  const actions: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() !== "POST") return;
+    if (req.url().endsWith("/api/intake/receipt")) receipts.push(req.postDataJSON().consent.kind);
+    if (req.url().endsWith("/api/intake/prepare")) actions.push(req.postDataJSON().action);
+  });
+  try {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await init(page, srv);
+    const progress = page.locator(".preparation-progress");
+    await expect(progress.getByRole("button", { name: /第 1 段 · 给谁用/ })).toBeVisible();
+    await page.getByRole("button", { name: /^我自己/ }).click();
+    await expect(page.getByRole("group", { name: "使用者处于哪个阶段" })).toHaveCount(0);
+    await page.getByLabel("档案代号").fill("核对甲");
+    await page.getByRole("button", { name: /^18–39 岁/ }).click();
+    await page.getByRole("button", { name: /家里有 2.5kg 哑铃和动感单车/ }).click();
+    await expect(page.getByLabel("档案代号")).toHaveValue("核对甲");
+    await next(page);
+    await progress.getByRole("button", { name: /第 2 段 · 选计划/ }).click();
+    await expect(progress.getByRole("listitem")).toHaveCount(4);
+    await expect(page.getByLabel(/出生年月/)).toHaveCount(0);
+    await readNotice(page, /健康信息告知全文/);
+    await next(page);
+    await page.route("**/api/consents/notice?*", (route) => route.abort(), { times: 1 });
+    await page.getByRole("button", { name: /18-39岁-居家版/ }).click();
+    await page.getByLabel(/出生年月/).fill("1998-09");
+    await page.getByLabel("所在时区", { exact: false }).fill("Asia/Shanghai");
+    await next(page);
+    await expect(btn(page, "下一步")).toBeDisabled();
+    await btn(page, "再取一次").click();
+    await readNotice(page, /安全须知全文/);
+    await next(page);
+    await expect(progress.getByRole("button", { name: /第 3 段 · 核对条件/ })).toBeVisible();
+    const groups = page.locator('.entry-questions [role="group"]');
+    await expect(groups).toHaveCount(12);
+    for (const [i, g] of (await groups.all()).entries())
+      await g.getByRole("button", { name: i === 3 ? "拿不准" : "否", exact: true }).click();
+    await expect(btn(page, "保存进度，稍后继续")).toBeDisabled();
+    await expect(page.getByText(/还有 1 项未核对/)).toBeVisible();
+    await btn(page, "去第一项未答").click();
+    await expect(page.locator("#entry-item-3")).toBeFocused();
+    await btn(page, "上一步").click();
+    await page.getByText("安全须知", { exact: true }).click();
+    await expect(page.getByRole("region", { name: "安全须知全文" })).toBeVisible();
+    await expect(page.locator(".consent-check input")).toHaveCount(0);
+    await btn(page, "返回安全筛查").click();
+    await expect(groups.nth(3).getByRole("button", { name: "拿不准" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("已答 11 / 12")).toBeVisible();
+    await groups.nth(3).getByRole("button", { name: "否", exact: true }).click();
+    await next(page);
+    await select(page, /体重、腰围记不记/, "不记");
+    await expect(btn(page, "下一步")).toBeDisabled();
+    await btn(page, "去选还缺的器材").click();
+    await page.getByRole("button", { name: /桌下反向划船/ }).click();
+    await next(page);
+    await expect(progress.getByRole("button", { name: /第 4 段 · 评估与开始/ })).toBeVisible();
+    await expect(page.locator(".entry-test-method")).toHaveCount(0);
+    await btn(page, "已核对今天的要求，继续").click();
+    await expect(page.locator(".entry-test-method")).toHaveCount(1);
+    await select(page, /最近 3 个月平均每周几天力量练习/, "0 天");
+    await page.getByLabel("做的是第几级").selectOption({ label: "第 2 级 · 上斜俯卧撑" });
+    await page.getByLabel("做了几次").fill("8");
+    await next(page);
+    await expect(btn(page, "今天开始第 1 周")).toBeEnabled();
+    await btn(page, "今天开始第 1 周").evaluate((el) => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
+    await expect(page.getByText(/已建档「核对甲」。第 1 周从 2026-11-02 开始，尚未发布课程/)).toBeVisible();
+    expect(receipts).toEqual(["健康信息", "风险告知"]);
+    expect(actions.filter((a) => a === "start")).toHaveLength(1);
+    await btn(page, "安排第一练").click();
+    await expect(page.getByRole("heading", { name: "安排第一练" })).toBeVisible();
+    const [{ id }] = (await api(page, "/api/profiles")).profiles;
+    await expect(page.getByLabel("切换当前档案")).toHaveValue(id);
+    expect((await api(page, "/api/profiles/" + id + "/schedule")).activeCourses).toHaveLength(0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("40–64 岁本人纯徒手暂不测试，跨日只补实测，完整评估再开不重测", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  const opened: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().endsWith("/api/intake/prepare") && req.postDataJSON().action === "open")
+      opened.push(req.postDataJSON().asOf);
+  });
+  try {
+    await init(page, srv);
+    await createProfileByWizard(page, {
+      ...younger, code: "准备己", stage: gym.stage, birth: gym.birth, product: "40-64岁-纯徒手版",
+      atDayCheck: async () => {
+        await btn(page, "暂不测试").click();
+        await expect(page.getByText(/下次从入门评估继续/)).toBeVisible();
+        await btn(page, "保存进度，稍后继续").click();
+        return "exit";
+      },
+    });
+    await expect(page.getByText(/只保留前面的资料，未完成的实测不保存/)).toBeVisible();
+    await loginAt(page, srv, "2026-11-03");
+    await btn(page, "继续准备").click();
+    await btn(page, "没有变化，继续").click();
+    await expect(page.getByText(/已核对近一年体检和结果/)).toBeVisible();
+    expect(opened).toEqual([]);
+    await btn(page, "已核对今天的要求，继续").click();
+    await fillStarterTests(page);
+    await next(page);
+    await btn(page, "以后再开始").click();
+    await expect(page.getByText(/完整入门评估已保留/)).toBeVisible();
+    await loginAt(page, srv, "2026-11-04");
+    await btn(page, "继续准备").click();
+    await btn(page, "没有变化，继续").click();
+    await expect(page.getByText(/实际筛查日.*2026-11-02/)).toBeVisible();
+    await expect(page.getByText(/入门评估日.*2026-11-03/)).toBeVisible();
+    await expect(page.getByText(/第 1 周开始日.*2026-11-04/)).toBeVisible();
+    await expect(btn(page, "今天开始第 1 周")).toBeEnabled();
+    expect(opened).toEqual(["2026-11-03"]);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("40–64 岁本人居家等报告，提交后回执缺失须回读，跨日直达原档体检前提", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  let saves = 0;
+  try {
+    await init(page, srv);
+    await page.route("**/api/intake/prepare", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST" || req.postDataJSON().action !== "save") return route.continue();
+      saves++;
+      const response = await route.fetch();
+      await route.fulfill({ response, json: {} });
+    });
+    await createProfileByWizard(page, {
+      ...gym, code: "等结果庚", venue: "家里有 2.5kg 哑铃和动感单车", product: "40-64岁-居家版",
+      afterScreen: async () => {
+        await select(page, /近一年内做过体检吗/, "是，等结果");
+        await select(page, /量过血压/, "是");
+        await expect(page.getByText(/拿到结果后点“更新体检结果”/)).toBeVisible();
+        await expect(btn(page, "下一步")).toBeDisabled();
+        await btn(page, "保存进度，稍后继续").click();
+        return "exit";
+      },
+    });
+    await expect(page.getByRole("alert")).toContainText("不要重复提交");
+    await expect(btn(page, "保存进度，稍后继续")).toHaveCount(0);
+    await btn(page, "重新读取档案和准备记录").click();
+    await expect(page.getByText("还需准备")).toBeVisible();
+    expect(saves).toBe(1);
+    await loginAt(page, srv, "2026-11-03");
+    await btn(page, "继续准备").click();
+    await btn(page, "更新体检结果").click();
+    await expect(page.locator("#entry-checkup")).toBeFocused();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("40-64岁-居家版");
+    await expect(page.getByText("已答完 12 题")).toBeVisible();
+    await select(page, /近一年内做过体检吗/, "是，已拿到结果");
+    await expect(btn(page, "下一步")).toBeEnabled();
+    expect((await api(page, "/api/profiles")).profiles).toHaveLength(0);
+  } finally {
+    await srv.close();
+  }
+});
 
 test("只在实测前核对当天，暂停不取表，跨午夜不能登记昨天的未提交测试", async ({ page }) => {
   const srv = await startLiveTestServer();
