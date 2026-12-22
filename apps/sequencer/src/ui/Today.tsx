@@ -19,6 +19,7 @@ interface Props {
   figuresReady: number;
   issues: Issue[];
   notice: string;
+  alternateVoiceHint: string;
   breathWarning: string;
   figureIssue: string;
   edited: boolean;
@@ -140,7 +141,7 @@ export function Today(p: Props) {
             </div>
           </section>
 
-          {items.some(({ it }) => it.alternate) && <p class="note">左右交替的动作每次换边，语音报总数，不念左右。开始前先看哪边先做。</p>}
+          {items.some(({ it }) => it.alternate) && <p class="note">左右交替时，先看清从哪边开始，每做一次换一边。{p.alternateVoiceHint}</p>}
           {course.offlineFollow?.length ? <section class="card" data-follow>
             <h2 class="h2">照成品另做</h2>
             <p>这些项目不在自动播放和计组里。请先看顺序和本次用量，练到对应位置时自行暂停。</p>

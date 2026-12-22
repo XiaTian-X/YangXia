@@ -1,5 +1,6 @@
 // v4 阶段 8a、8b：报数时机和呼吸提示的设置（分段按钮）、设置记在本机、65 岁以上的下限、档案里的播放偏好优先。
 import { expect, test, type Page } from "@playwright/test";
+import { timedCourse } from "./timed-course.ts";
 import type { Course } from "@yangxia/course-core";
 import { APP, loadCourse, openSettings, option, pressed } from "./ui.ts";
 
@@ -18,22 +19,27 @@ async function load(page: Page, course: unknown, name: string) {
 }
 const value = (page: Page, key: string) => pressed(page, key).getAttribute("data-value");
 
-test("计时动作的换气只靠人声时，关语音后在设置、今天和导出提示核对", async ({ page }) => {
+test("关闭人声后按原方向补齐计时换气，开关往返不改领呼设置，三处不再误报缺声", async ({ page }) => {
   await page.goto(APP);
-  await load(page, { ...COURSE, coaching: { timedFloor: "pluck", prefs: { breathLead: 2, breathAfter: "quiet" } },
-    blocks: [{ kind: "sets", items: [{ exercise: "plank", name: "计时测试", mode: "timed", duration: 30, sets: 1, rest: 0, quote: ["样例"] }] }],
-  }, COURSE.name);
+  const course = timedCourse();
+  await load(page, course, course.name);
   const warning = page.locator("[data-breath-warning]");
   await expect(warning).toHaveCount(0);
-  await page.locator('[data-setting="voiceBake"]').uncheck();
-  await expect(warning).toContainText("设置 → 语音");
-  await page.locator('[data-nav="today"]').click();
-  await expect(warning).toBeVisible();
-  await page.locator("[data-open-export]").click();
-  await expect(warning).toBeVisible();
-  await openSettings(page);
-  await page.locator('[data-setting="voiceBake"]').check();
-  await expect(warning).toHaveCount(0);
+  const voice = page.getByRole("checkbox", { name: "语音报数", exact: true });
+  const hint = page.getByText("保留节拍和课程要求的换气提示音。");
+  for (const enabled of [false, true, false]) {
+    await voice.setChecked(enabled);
+    await expect(hint).toHaveCount(enabled ? 0 : 1);
+    await expect(page.locator(".reps-viz .voice")).toHaveCount(enabled ? 2 : 0);
+    await expect(pressed(page, "breathAfter")).toHaveAttribute("data-value", "quiet");
+    await expect(pressed(page, "breathLead")).toHaveAttribute("data-value", "2");
+    await expect(warning).toHaveCount(0);
+    await page.locator('[data-nav="today"]').click();
+    await expect(warning).toHaveCount(0);
+    await page.locator("[data-open-export]").click();
+    await expect(warning).toHaveCount(0);
+    await openSettings(page);
+  }
 });
 
 test("报数默认开始时报；呼吸提示的设置记在本机；65 岁以上不能选安静；档案偏好优先", async ({ page }) => {

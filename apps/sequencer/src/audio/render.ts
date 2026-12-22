@@ -7,9 +7,13 @@ import {
 import type { VoiceBank } from "./voice-bank.ts";
 import { SAMPLE_RATE } from "./voice-synth.ts";
 
-export interface RenderInput {
-  timeline: Timeline;
+interface BreathInput {
   settings: PlaybackSettings;
+  timedPluckOnly: boolean;
+}
+
+export interface RenderInput extends BreathInput {
+  timeline: Timeline;
   bank: VoiceBank;
   /** 导入的背景音乐（已重采样到 44.1kHz）；没有时"导入音乐"模式退回鼓点。 */
   music?: AudioBuffer | null;
@@ -82,14 +86,35 @@ export function cloneBuffer(ctx: BaseAudioContext, buf: AudioBuffer): AudioBuffe
   return out;
 }
 
+/** 全局下限和培训呼吸已由核心库处理。仅计时下限的领呼拍可能只有人声，关报数后按原方向补响。 */
+export function effectivePluck(ev: TimelineEvent, input: BreathInput): TimelineEvent["breathPluck"] {
+  if (ev.breathPluck) return ev.breathPluck;
+  // 不能用 opts.voice 判断开关，实时系统朗读时内置人声也会关闭。
+  if (!input.timedPluckOnly || input.settings.voiceBake !== false ||
+      ev.state !== "action" || !ev.isTimedMode || ev.view.done || !ev.view.lead) return null;
+  const direction = ev.view.breath;
+  return direction === "inhale" || direction === "exhale" ? { direction, isRestPhase: false } : null;
+}
+
+/** 提醒按实际调度核对，普通打点不算换气提示。方向缺失时保留提醒，不从显示文字猜。 */
+export function missingBreathCue(ev: TimelineEvent, input: BreathInput, floor: boolean): boolean {
+  const practice = ev.state === "breathing" && !!ev.view.practice && ev.isCountJumpBeat;
+  if (!practice && !floor && !(ev.isTimedMode && input.timedPluckOnly)) return false;
+  if (!(practice || ev.view.lead || ev.breathPluck)) return false;
+  const { settings } = input;
+  if (effectivePluck(ev, input) && settings.breathVolume > 0) return false;
+  return !settings.voiceBake || !settings.voiceVolume || !ev.voice || !ev.voiceVolScale;
+}
+
 /** 一个事件的打点、换气提示音、语音（离线渲染和实时播放共用）。 */
 export function scheduleEventSounds(ctx: BaseAudioContext, dest: AudioNode, at: number, ev: TimelineEvent, input: RenderInput,
   opts: { voice: boolean; breathDest?: AudioNode; voiceDest?: AudioNode; breathGain?: number; voiceGain?: number }): void {
   const { settings, bank } = input;
   scheduleCueSound(ctx, dest, at, ev.cueType, settings.sound, ev.isLastThree, ev.isSetFinalRep);
-  if (ev.breathPluck) {   // 响不响提示音由时间轴按呼吸提示的设置定
-    scheduleBreathRhythmPluck(ctx, opts.breathDest ?? dest, at + 0.015, ev.breathPluck.direction,
-      opts.breathGain ?? settings.breathVolume / 100, ev.breathPluck.isRestPhase);
+  const pluck = effectivePluck(ev, input);
+  if (pluck) {
+    scheduleBreathRhythmPluck(ctx, opts.breathDest ?? dest, at + 0.015, pluck.direction,
+      opts.breathGain ?? settings.breathVolume / 100, pluck.isRestPhase);
   }
   if (opts.voice && ev.voice) {
     scheduleVoiceWaveform(ctx, opts.voiceDest ?? dest, Math.max(0.005, at + (ev.voiceOffset || 0)), bank.phrase(ev.voice),
