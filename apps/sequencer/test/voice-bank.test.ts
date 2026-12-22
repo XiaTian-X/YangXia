@@ -1,6 +1,9 @@
 // 自己录的报数声：整句优先；能全部用录音拼出来才拼；拼不全整句用合成音，一句话不混用两种声音。
 import { describe, expect, it } from "vitest";
+import { buildTimeline } from "@yangxia/course-core";
+import { eventWaveform } from "../src/audio/render.ts";
 import { VoiceBank } from "../src/audio/voice-bank.ts";
+import { timedCourse } from "../e2e/timed-course.ts";
 
 const rng = () => 0.5;
 const fresh = () => new VoiceBank("female", 60, rng);
@@ -8,6 +11,28 @@ const wave = (n: number, v: number) => new Float32Array(n).fill(v);
 const same = (a: Float32Array | null, b: Float32Array | null) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
 
 describe("VoiceBank：自己录的报数声", () => {
+  it("末次数字超出原时窗就整句用内置音，不裁录音或复用旧完成词", () => {
+    const bank = fresh();
+    const recorded = wave(4 * 44100, 0.15);
+    bank.custom.set("15，全部完成", wave(44100, 0.25));
+    bank.custom.set("15", recorded);
+    expect(bank.seconds("15，全部完成")).toBe(1);
+    const course = timedCourse();
+    course.blocks = [{ kind: "sets", items: [{ exercise: "squat", name: "计次样例", mode: "reps",
+      sets: 1, reps: 15, tempo: { start: "down", down: 2, up: 1 }, rest: 0, quote: ["样例"] }] }];
+    const timeline = buildTimeline(course, { settings: { countTiming: "on-rep" }, voiceDuration: bank.seconds });
+    const last = timeline.events.at(-1)!;
+    expect(last.voice).toBe("15");
+    expect(same(eventWaveform({ timeline, bank }, last), fresh().phrase("15"))).toBe(true);
+    expect(bank.phrase("15")).toBe(recorded);
+    expect(bank.phrase("15", 4)).toBe(recorded);
+    expect(bank.own("15，全部完成")).toBe(bank.custom.get("15，全部完成"));
+    const short = wave(22050, 0.2);
+    bank.custom.set("15", short);
+    bank.clearPhraseCache();
+    expect(eventWaveform({ timeline, bank }, last)).toBe(short);
+  });
+
   it("整句录过就用整句", () => {
     const bank = fresh();
     const mine = wave(800, 0.3);
