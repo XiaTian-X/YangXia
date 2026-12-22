@@ -25,6 +25,7 @@ class BreathingLessonTest {
         val coaching = CoachingDto(training = true, breathing = original)
         val stand = ManualStandDto("stand", "手动卡", 1, 1, 1, 1, CuesDto(), emptyList())
         assertNull(CourseDto().automaticLesson())
+        assertNull(CourseDto(coaching = coaching.copy(training = false)).automaticLesson())
         assertNull(CourseDto(coaching = coaching.copy(manualStand = stand)).automaticLesson())
         assertNull(CourseDto(coaching = coaching.copy(breathing = original.copy(text = ""))).automaticLesson())
         assertSame(original, CourseDto(coaching = coaching).automaticLesson())

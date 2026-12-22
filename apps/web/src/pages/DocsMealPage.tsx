@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { DocumentPreview } from "../components/DocumentPreview.tsx";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
@@ -10,6 +10,7 @@ const names = { plan: "个人计划单", menu: "菜单", monthly_summary: "月�
 type Kind = keyof typeof names;
 type Editable = Exclude<Kind, "plan">;
 type Navigate = (tab: TabId) => void;
+export type DocumentHint = string | { topic: "sleep" | "food" };
 interface SavedDoc {
   id: string;
   docType: string;
@@ -33,58 +34,98 @@ interface Library {
 export function DocsMealPage({profile, initialDocHint, onNavigate, readHistory}: {
   readHistory?:boolean;
   profile: ProfileSummary | null;
-  initialDocHint?: string | null;
+  initialDocHint?: DocumentHint | null;
   onNavigate: Navigate;
 }) {
+  const topic = typeof initialDocHint === "object" && initialDocHint?.topic;
   return <div class="stack" style={{ gap:"18px" }}>
     <h1 class="h1">档案资料、饮食与模板</h1>
+    {topic && <div class="row-between">
+      <strong>{topic === "sleep" ? "先看作息" : "先看饮食"} · 浏览原文不会建档或开始训练</strong>
+      <button class="btn" onClick={() => onNavigate("schedule")}>返回排课中心</button>
+    </div>}
     {initialDocHint && <Templates hint={initialDocHint} />}
     {profile
       ? <ProfileDocs readHistory={readHistory} key={profile.id} profile={profile} onNavigate={onNavigate} />
-      : <p>选定档案后，这里会显示个人资料。</p>}
+      : topic ? null : <p>选定档案后，这里会显示个人资料。</p>}
     {!readHistory && !initialDocHint && <Templates />}
   </div>;
 }
 
-function Templates({hint}: {hint?: string}) {
+function Templates({hint}: {hint?: DocumentHint}) {
+  const topic = typeof hint === "object" ? hint.topic : null;
   const [meta, setMeta] = useState<{version:string; docs:string[]} | null>(null);
   const [selected, setSelected] = useState("");
   const [content, setContent] = useState("");
   const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  const reader = useRef<HTMLDivElement>(null);
+  const [found, setFound] = useState(false);
 
   useEffect(() => {
     let current = true;
+    setError("");
+    setContent("");
+    setMeta(null);
+    setSelected("");
     apiRequest<NonNullable<typeof meta>>("/api/templates/meta").then(m => {
       if (!current) return;
+      if (!Array.isArray(m.docs) || !m.docs.every(name => typeof name === "string")) throw Error("模板目录无法读取。");
       setMeta(m);
-      setSelected(hint && m.docs.includes(hint) ? hint : m.docs[0] ?? "");
+      // 未选年龄段或找不到指定材料时只给目录，不取其他人的默认成品。
+      setSelected(topic === "food" ? m.docs.find(name => /^全家餐饮模板(?:\.md)?$/.test(name)) ?? ""
+        : topic === "sleep" ? "" : typeof hint === "string" && m.docs.includes(hint) ? hint : m.docs[0] ?? "");
     }).catch(e => { if (current) setError(formatApiError(e)); });
     return () => { current = false; };
-  }, [hint]);
+  }, [hint, reload]);
 
   useEffect(() => {
     if (!selected) return;
     let current = true;
     setError("");
     apiRequest<{content:string}>(`/api/templates/docs/${encodeURIComponent(selected)}`)
-      .then(d => { if (current) setContent(d.content); })
+      .then(d => {
+        if (!current) return;
+        if (!d.content?.trim()) throw Error("未能读取模板正文。");
+        setContent(d.content);
+      })
       .catch(e => { if (current) setError(formatApiError(e)); });
     return () => { current = false; };
   }, [selected]);
+
+  useLayoutEffect(() => {
+    const view = reader.current;
+    if (!view) return;
+    const heading = topic === "sleep" && content && Array.from(view.querySelectorAll("h2")).find(h => h.textContent?.includes("每日作息"));
+    setFound(!!heading);
+    // 只在正文容器里定位。保留完整原文以及顶部的模板选择、版本和声明。
+    view.scrollTop = heading ? view.scrollTop + heading.getBoundingClientRect().top - view.getBoundingClientRect().top : 0;
+  }, [content, topic]);
 
   return <section class="card" style={{minWidth:0}}>
     <div class="row-between">
       <div>
         <h2 class="h2">计划模板原文（只读 · 版本 {meta?.version ?? "-"}）</h2>
-        <div class="muted">含家长版、热身和放松、附册、官方食养指南与全家餐饮模板。</div>
+        <div class="muted">{topic === "sleep" ? "请选择对应年龄段和场地的计划，查看“每日作息”。" :
+          topic === "food" ? "在这里浏览全家餐饮模板。保存个人菜单前需选择可管理的档案，核对人数和菜单须知。" :
+          "含家长版、热身和放松、附册、官方食养指南与全家餐饮模板。"}</div>
       </div>
       <select aria-label="选择模板" style={{width:"100%",maxWidth:"340px"}} value={selected}
         onChange={e => { setContent(""); setSelected(e.currentTarget.value); }}>
+        {!selected && <option value="" disabled>{meta ? "选择模板" : "读取目录中"}</option>}
         {meta?.docs.map(name => <option key={name}>{name}</option>)}
       </select>
     </div>
-    {error && <div role="alert" class="banner danger">{error}</div>}
-    <div style={{maxHeight:"620px",overflow:"auto"}}>
+    {error && <div role="alert" class="banner danger">{error}
+      <div><button class="btn small" onClick={() => setReload(n => n + 1)}>重新读取模板目录</button></div>
+    </div>}
+    {meta && (!meta.docs.length || topic === "food" && !selected) && <div role="status">
+      {meta.docs.length ? "未找到全家餐饮模板，可在目录里选择其他资料。" : "当前模板目录为空，请核对已加载的模板。"}
+    </div>}
+    {topic === "sleep" && content && (found
+      ? <div role="status">已定位到每日作息。<button class="btn small" onClick={() => reader.current?.scrollTo({top:0})}>回到原文开头</button></div>
+      : <div role="status">未找到“每日作息”章节。请查看原文，或从上方目录另选计划。</div>)}
+    <div ref={reader} style={{maxHeight:"620px",overflow:"auto"}}>
       {content && <MarkdownView content={content} />}
     </div>
   </section>;

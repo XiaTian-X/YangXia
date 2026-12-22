@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 import type { CalendarEntry, ScheduleCalendar, ScheduleCheckItem, ScheduleCheckResponse, ScheduleResponse } from "../types.ts";
-import { MorningNotice, WeekComposer, weekSuggestion } from "./WeekComposer.tsx";
+import { FinishTime, MorningNotice, WeekComposer, weekSuggestion } from "./WeekComposer.tsx";
 import { DailyActivities, NextWeekActivities } from "./DailyActivities.tsx";
 import { MoveLesson } from "./MoveLesson.tsx";
 import { ModelSchedule } from "./ModelSchedule.tsx";
@@ -33,6 +33,7 @@ type Proposal = {
 };
 interface Props {
   data: ScheduleResponse;
+  firstLesson?: boolean;
   edits: CalendarEdits;
   holds: Hold[];
   setHolds: (holds: Hold[]) => void;
@@ -283,6 +284,8 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
           {[...new Set(data.activeCourses.map(c => c.envelope.course.name))].join("、")}</>}
       </div>}
     {publishing && <div>仅发布下列安排，其他日期不变。任一项未通过，本次全部不发布。</div>}
+    {publishing && props.firstLesson && <strong>{data.code} · 正式课 {formal.length} 节 · 独立活动 {recoveryOf(entries).length} 项
+      {entries.some(row => row.kind === "empty") && " · 留空 " + entries.filter(row => row.kind === "empty").length + " 天"}</strong>}
     {publishing && !formal.length && recoveryOf(entries).length > 0 &&
       <strong>这次发布的安排里没有正式课。</strong>}
     {proposal.moving && <div>两天合计仍为 1 节正式课。原有独立活动 {recoveryOf(dates.flatMap(d => on(cal.published, d))).length} 项，本次保留 {recoveryOf(entries).length} 项。</div>}
@@ -493,6 +496,10 @@ export function WeeklySchedule(props: Props) {
   const forWeek = editable.filter(d => edits[d] || drafts[d]).flatMap(entries);
   const suggestion = weekSuggestion(cal, week, forWeek, today);
   const suggestions = suggestion.formal.filter(e => !suggestion.alongside.has(e.date));
+  // 只显示服务端实际给出的建议，且不覆盖草稿或明确留空。用户选择后才在本页填入。
+  const starting = props.firstLesson && weekKnown && !next && !forWeek.length;
+  const first = starting && suggestions.find(e => within(e.date) && e.day && data.days.includes(e.day) && unplanned(e.date));
+  const manualDate = starting && editable.find(d => within(d) && (d !== today || !skipMainToday(cal)) && unplanned(d));
   const conflict = formalConflict(cal, forWeek.filter(e => within(e.date)));
   const notReleased = byDate(forWeek.filter(e => draftOnly(cal, e)));
   const withdrawable = week.filter(d => !within(d) && cal.withdrawableDates?.includes(d));
@@ -543,6 +550,28 @@ export function WeeklySchedule(props: Props) {
         <button class="btn small" disabled={disabled} onClick={() => propose("暂停这份训练计划", "pause")}>暂停计划</button>
       </div>}
     </div>
+    {starting && !cal.paused && !moving && <section class="banner ok" aria-label="安排第一练">
+      <h3 class="h2">安排第一练</h3>
+      {first ? <>
+        {first.date !== today && <span>今天没有建议的正式课。{suggestion.skipped.get(today)}</span>}
+        <strong>建议 {first.date} · {weekday(first.date)} · {describe(first)}</strong>
+        <div class="row">
+          <button class="btn primary" type="button" disabled={disabled} onClick={() => {
+            applyEdits(group([first]));
+            changeDate(first.date);
+          }}>{first.date === today ? "只排今天" : "只排 " + shortDate(first.date)}</button>
+          <button class="btn" type="button" disabled={disabled} onClick={showSettings}>按建议安排整周</button>
+        </div>
+        <small>填好时段再核对发布。只排一天时，其他日期仍可单独安排。</small>
+      </> : manualDate ? <>
+        <span>这周剩余日期没有建议的正式课。点日期，在“正式课”里手选，或只排活动。</span>
+        <div><button class="btn" disabled={disabled} onClick={() => changeDate(manualDate)}>查看 {shortDate(manualDate)} 的选项</button></div>
+      </> : <>
+        <span>本周没有可新排正式课的日期。{locked(today) ? lockedReason(schedule, today) :
+          suggestion.skipped.get(today) ?? "请先查看本周预览中的日期和限制。"}</span>
+        <div><button class="btn" onClick={showOverview}>核对本周预览</button></div>
+      </>}
+    </section>}
     {weekKnown && <div class="row week-counts">
       <span>处方周 {cal.weekStart} 至 {cal.weekEnd}</span>
       <span>正式训练最多 <b>{cal.target}</b> 次{occupied != null && `，已占 ${occupied} 次`}</span>
@@ -797,6 +826,9 @@ export function WeeklySchedule(props: Props) {
                       }}/>
                   </label>)}
                 </div>
+                {props.firstLesson && row.kind === "formal" && row.day && within(selected) && !row.half && !Object.keys(row.picks ?? {}).length &&
+                  <FinishTime start={row.start} end={row.end} minutes={data.dayPreview[row.day]?.budgetMinutes} disabled={formalReadOnly}
+                    fill={end => change(rows.map(x => row === x ? { ...x, end } : x))}/>}
               </div>;
             })}
             {timeIssues(rows, cal, holds).map(issue => <span class="week-issue" key={issue}>{issue}</span>)}

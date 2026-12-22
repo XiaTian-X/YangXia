@@ -727,7 +727,7 @@ class TrainingUiDeviceTest {
         }
         rule.waitForIdle()
         rule.onNodeWithText("第 1／2 部分播放结束").assertExists()
-        rule.onNodeWithText("正好").performClick()
+        rule.onNodeWithText("正好").performScrollTo().assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onNodeWithText("保存，接着练第 2 部分").assertExists()
         rule.onNodeWithText("约 21 分钟 · 先答练前确认").assertExists()
@@ -743,7 +743,7 @@ class TrainingUiDeviceTest {
         // 有不适：只给"今天不练第 2 部分"
         early = false
         rule.waitForIdle()
-        rule.onNodeWithText("头晕").performClick()
+        rule.onNodeWithText("头晕").performScrollTo().assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onNodeWithText("保存，今天不练第 2 部分").assertExists()
         assertTrue("有不适不给接着练", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("summary-continue")).fetchSemanticsNodes().isEmpty())

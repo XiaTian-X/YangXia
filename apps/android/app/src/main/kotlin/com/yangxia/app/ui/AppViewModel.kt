@@ -14,6 +14,7 @@ import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.consent.ConsentStep
 import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.LoginRefreshException
+import com.yangxia.app.data.PendingSafetyReport
 import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.VoiceSetting
@@ -282,19 +283,25 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     private val writing = mutableSetOf<DayWriteKey>()
     private var failedDayWrite: Pair<DayWriteKey, String>? = null
 
-    private fun record(v: DayView, key: DayWriteKey, saved: () -> Unit = {}, make: suspend () -> DayEvent) {
+    private fun record(v: DayView, key: DayWriteKey, saved: () -> Unit = {}, report: PendingSafetyReport? = null, make: suspend () -> DayEvent) {
         if (activePid != v.profileId) return
         viewModelScope.launch {
             if (!writing.add(key)) return@launch
+            val held = report?.let { dayWrites.safetyReports.getOrPut(it.id) { it } }
             _busy.value = true
             try {
                 dayWrite.withLock {
+                    if (held != null && held.original.identity != v.identity) {
+                        repo.recordHeldSafety(v, held) { dayWrites.safetyReports[held.id] === held }
+                        return@withLock
+                    }
                     val event = make()
                     val stop = dayWrites.guideStops[v.guideIdentity]
                     if (stop != null && event === stop.event && event.date < v.date) {
                         repo.recordHeldGuideStop(v, stop) { dayWrites.guideStops[v.guideIdentity] === stop }
                     } else repo.recordDay(v, event)
                 }
+                if (held != null) dayWrites.safetyReports.remove(held.id, held)
                 saved()
                 failedDayWrite?.takeIf { it.first == key }?.let { (_, previous) ->
                     _error.compareAndSet(previous, null)
@@ -302,7 +309,10 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 }
                 if (activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
             } catch (e: Exception) {
-                if (e is com.yangxia.app.data.SportSafetySaved) dayWrites.sportStops.remove(v.identity,e.report)
+                if (e is com.yangxia.app.data.SportSafetySaved) {
+                    dayWrites.sportStops.remove(held?.original?.identity ?: v.identity, e.report)
+                    if (held != null) dayWrites.safetyReports.remove(held.id, held)
+                }
                 if (activePid == v.profileId) {
                     val reason = readable(e) ?: "没有记好，请核对后重试"
                     failedDayWrite = key to reason
@@ -363,14 +373,19 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             event.guide != null -> DayWriteKey(v.identity, action = event.copy(id = ""))
             else -> DayWriteKey(v.identity, event.id)
         }
-        record(v, key, saved) { event }
+        val report = if (dayWrites.guideStops[v.guideIdentity]?.event === event) null
+            else dayWrites.safetyReports[event.id] ?: PendingSafetyReport.capture(v, event)
+        record(v, report?.let { DayWriteKey(it.original.identity, it.id) } ?: key, saved, report) { event }
     }
 
     fun saveDay(v: DayView, event: DayEvent) = record(v, DayWriteKey(v.identity, action = event.copy(id = ""))) { event }
 
-    fun answerDay(v: DayView, choice: DaySelection, saved: () -> Unit) = record(v, DayWriteKey(v.identity, choice.id), saved) {
-        repo.dayRules.answerEvent(v, choice.yes, choice.fall, choice.day, choice.id).also {
-            if (it.pending == true) RelaxTimerService.stop(getApplication())
+    fun answerDay(v: DayView, choice: DaySelection, saved: () -> Unit) {
+        val report = dayWrites.safetyReports[choice.id] ?: PendingSafetyReport.capture(v, choice)
+        record(v, DayWriteKey(report?.original?.identity ?: v.identity, choice.id), saved, report) {
+            repo.dayRules.answerEvent(v, choice.yes, choice.fall, choice.day, choice.id).also {
+                if (it.pending == true) RelaxTimerService.stop(getApplication())
+            }
         }
     }
 
@@ -646,7 +661,11 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             return false
         }
         if (storedPid() != rec.profileId) repo.selectProfile(rec.profileId, creds)
-        val playable = stored.canResume && try {
+        // 即使仍能查到同一课次的缓存，换日也只允许按原日期保存实际练习。
+        val originalDay = practiceTime(rec.startedAtIso, rec.originalTimezone)
+        val previous = originalDay != null && (originalDay.day != originalDay.today ||
+            dayView != null && dayView.date != originalDay.day.toString())
+        val playable = !previous && stored.canResume && try {
             repo.stillPlayable(rec.profileId, rec.courseRecordId, rec.courseSnapshotHash, rec.startEventId, rec.gear)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }
@@ -675,7 +694,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         } else {
             val completed = stored.toCompletedSessionState(
                 defaultStopReason = if (prog.status != WorkoutProgressCheckpoint.STATUS_COMPLETED) {
-                    "档案、日期或可练范围有变化。请先保存上次实际已练部分。"
+                    if (previous) "训练日期已变，不能继续上次的课。请保存实际已练部分。"
+                    else "档案、日期或可练范围有变化。请先保存上次实际已练部分。"
                 } else null,
             )
             repo.checkpointStore.updateProgress(
@@ -1525,6 +1545,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             val st = workoutState.value
             if (draft == null || draft !== summaryFor(st) || draft.submitting || _busy.value) return@launch
             draft.submitting = true
+            draft.saveFailed = false
             // 点击到回调之间也可能刚报告不适。照本次已选的全部情况保存。
             val reported = (symptoms + draft.symptoms).distinct()
             _busy.value = true
@@ -1560,16 +1581,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     note = note,
                     perItemJson = com.yangxia.app.ui.screens.perItemToJson(perItem),
                 )
-                val part = course.coaching?.part?.takeIf { it.of > 1 }
                 // 练习已入队。即便无法查询下一部分也不能重新保存同一次练习。
-                val nextPart = runCatching findNext@{
-                    if (storageLocked || part == null || !continueNextPart || !completed || part.n >= part.of) return@findNext null
-                    val cur = repo.db.courseDao().getByRecordId(st.courseRecordId)?.takeIf { it.status == "active" }
-                        ?: return@findNext null
-                    repo.db.courseDao().listByProfile(st.profileId).firstOrNull {
-                        it.status == "active" && it.sameGroup(cur) && it.part == part.n + 1
-                    }
-                }.getOrNull()
                 if (draft !== summaryFor(workoutState.value)) return@runCatching
                 draft.awaitSupplements()
                 if (draft !== summaryFor(workoutState.value)) return@runCatching
@@ -1578,6 +1590,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     navigate(AppScreen.LOST)
                     return@runCatching
                 }
+                _focusCourseId.value = null
                 navigate(AppScreen.TODAY)
                 if (report.authLost || pendingLost) {
                     // 记录已按开练时身份保存，失效后不能重新打开原档案。
@@ -1585,30 +1598,51 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     return@runCatching
                 }
                 // 保存成功与当前能否继续是两件事。回执可能同时带回撤回、整批作废或暂停。
-                val savedMessage = report.current.message(part?.n)
+                if (activePid != st.profileId || st.originalOwner == null ||
+                    _creds.value?.ownerOrNull(st.profileId) != st.originalOwner) {
+                    // 仍在总结上时本人可能已失权。不能把原档日期和课次带到其他档案。
+                    _message.value = "本次记录已按开练时的身份保存。请在原设备核对原档案的同步状态，不用重记。"
+                    return@runCatching
+                }
+                val savedMessage = st.receipt(report.current)
                 _message.value = savedMessage
                 runCatching { repo.refreshTodayForProfile(st.profileId) }
                 if (draft.symptoms.isNotEmpty() || !completed || st.stopReason != null ||
                     report.current == SaveResult.WITHDRAWN || report.current == SaveResult.CLOCK ||
-                    storageLocked || storedPid() != st.profileId) return@runCatching
-                val canGuide = runCatching guide@{
+                    draft.leftTrainingDay || storageLocked || storedPid() != st.profileId) return@runCatching
+                // 只用刷新后仍匹配原开练编号的同日资料。缺少整理组合不妨碍核对下一部分。
+                val (nextPart, guide) = runCatching after@{
                     val view = repo.requireDay(st.profileId)
+                    val time = practiceTime(st.startedAtIso, st.originalTimezone) ?: return@after null
+                    if (view.cache.owner != st.originalOwner || view.date != time.day.toString() ||
+                        time.day != time.today || st.startEventId !in view.state.completedStartIds) return@after null
                     val rows = repo.db.courseDao().listByProfile(st.profileId)
-                    val row = view.completedPart(rows) ?: return@guide false
-                    row.courseRecordId == st.courseRecordId && row.snapshotHash == st.courseSnapshotHash &&
-                        view.state.calendar?.stretched?.contains(row.courseRecordId) != true &&
-                        checkEnvelope(row, rows, view.spec).course.id == course.id
-                }.getOrDefault(false)
-                if (canGuide && _message.value == savedMessage && _screen.value == AppScreen.TODAY && activePid == st.profileId) {
-                    if (nextPart != null) _focusCourseId.value = nextPart.courseRecordId
-                    _message.value = savedMessage + if (nextPart != null)
-                        "。请先核对本部分的练后整理，继续前重新自查和热身。"
-                    else "。请核对本次适用的练后整理。"
+                    val row = view.completedPart(rows) ?: return@after null
+                    if (row.courseRecordId != st.courseRecordId || row.snapshotHash != st.courseSnapshotHash) return@after null
+                    val envelope = checkEnvelope(row, rows, view.spec)
+                    if (envelope.course.id != course.id) return@after null
+                    val next = if (continueNextPart && row.part < row.parts && !view.state.cannotStart) rows.singleOrNull {
+                        view.permitsCourse(it) && it.sameGroup(row) && it.part == row.part + 1
+                    } else null
+                    val canGuide = view.state.calendar?.stretched?.contains(row.courseRecordId) != true &&
+                        (view.afterPractice(rows)?.ordered() != null || view.spec.manualAfter(row, envelope.followItems()) != null)
+                    next to canGuide
+                }.getOrNull() ?: return@runCatching
+                if (_message.value == savedMessage && _screen.value == AppScreen.TODAY && activePid == st.profileId &&
+                    _creds.value?.ownerOrNull(st.profileId) == st.originalOwner) {
+                    _focusCourseId.value = nextPart?.courseRecordId
+                    val hint = when {
+                        nextPart != null && guide -> "请先核对本部分的练后整理，继续前重新自查和热身。"
+                        nextPart != null -> "继续第 ${nextPart.part} 部分前，请重新自查和热身。"
+                        guide -> "请核对本次适用的练后整理。"
+                        else -> null
+                    }
+                    if (hint != null) _message.value = savedMessage + "\n" + hint
                 }
             }.onFailure { e ->
                 if (draft === summaryFor(workoutState.value)) {
                     draft.submissionFailed()
-                    _error.value = readable(e) ?: "保存练习记录失败"
+                    _error.value = readable(e) ?: "如果仍无法保存，请检查手机存储空间。"
                 }
             }
             _busy.value = false

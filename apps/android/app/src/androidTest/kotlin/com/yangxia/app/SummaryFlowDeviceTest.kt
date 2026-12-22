@@ -10,6 +10,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import com.yangxia.app.storage.WorkoutCheckpointStore
 import com.yangxia.app.storage.WorkoutSessionRecord
+import com.yangxia.app.storage.PendingSessionEntity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -65,6 +66,10 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithText("确认不保存").assertIsDisplayed()
     }
 
+    private fun toggleDetails() {
+        rule.onNodeWithTag("summary-details").performScrollTo().performClick()
+    }
+
     @Test fun returningFromDiscardKeepsTheAnswersAndAllowsOneRealSave() {
         var saves = 0
         rule.setContent {
@@ -79,7 +84,11 @@ class SummaryFlowDeviceTest {
             }
         }
         rule.onNodeWithText("吃力").performScrollTo().performClick()
+        rule.onNodeWithTag("summary-note").assertDoesNotExist()
+        toggleDetails()
         rule.onNodeWithTag("summary-note").performScrollTo().performTextReplacement("样例备注")
+        toggleDetails()
+        rule.onNodeWithTag("summary-note").assertDoesNotExist()
         requestDiscard()
         rule.onNodeWithText("不保存第 1 部分的练习记录？").assertIsDisplayed()
         rule.onNodeWithText("开练记录会保留", substring = true)
@@ -148,6 +157,7 @@ class SummaryFlowDeviceTest {
             }
         }
         rule.onNodeWithText("正好").performScrollTo().performClick()
+        toggleDetails()
         fullyVisible("summary-note")
         val note = rule.onNodeWithTag("summary-note").fetchSemanticsNode()
         val bottom = rule.onNodeWithTag("summary-bottom").fetchSemanticsNode()
@@ -267,11 +277,13 @@ class SummaryFlowDeviceTest {
             vm = beginSummary(state)
             show()
             rule.onNodeWithText("吃力").performScrollTo().performClick()
+            toggleDetails()
             rule.onNodeWithText(ITEM_FEELS.first()).performScrollTo().performClick()
             rule.onNodeWithTag("summary-note").performScrollTo().performTextReplacement("样例备注")
             rule.onNodeWithText("头晕").performScrollTo().performClick()
             scenario.recreate()
             show()
+            rule.onNodeWithTag("summary-note").assertTextContains("样例备注")
             rule.onNodeWithTag("summary-continue").assertDoesNotExist()
             rule.onNodeWithText("不保存").assertDoesNotExist()
             val submit = rule.onNodeWithTag("summary-save")
@@ -365,6 +377,61 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithTag("summary-save").assertExists()
     }
 
+    @Test fun optionalDetailsDoNotHideMissingSetsOrRequireADefaultFeelingOnRetry() {
+        val draft = SummaryDraft()
+        var attempts = 0
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("示例", split.copy(coaching = null), listOf(0), false, draft = draft,
+                    trainingDate = "2026-11-02", timeLabel = "原训练日 2026-11-02 23:48\n今天 2026-11-04",
+                    onSubmit = { _, feeling, _, _ ->
+                        assertEquals("轻松", feeling)
+                        if (++attempts == 1) draft.submissionFailed()
+                    }, onDiscard = { error("不应放弃") })
+            }
+        }
+        rule.onNodeWithTag("summary-status").assertTextContains("还没保存", substring = true)
+        rule.onNodeWithTag("summary-time").assertTextContains("今天 2026-11-04", substring = true)
+        rule.onNodeWithTag("summary-incomplete").assertTextContains("样例动作 0 / 1 组", substring = true)
+        rule.onNodeWithTag("summary-note").assertDoesNotExist()
+        rule.onNodeWithTag("summary-save").assertIsNotEnabled()
+        rule.onNodeWithText("轻松").performScrollTo().performClick()
+        val submit = rule.onNodeWithTag("summary-save")
+        if (!submit.isDisplayed()) submit.performScrollTo()
+        submit.performClick()
+        rule.onNodeWithTag("summary-failure").performScrollTo().assertTextContains("先别退出", substring = true)
+        submit.performScrollTo().assertTextEquals("重试保存原记录").performClick()
+        rule.runOnIdle { assertEquals(2, attempts) }
+    }
+
+    @Test fun queueRetainsEachOriginalTimeUntilItsOwnReceiptAndHidesDetailWithoutVerifiedDay() {
+        val first = PendingSessionEntity("key-1", "fixture", "record", "id", "hash", "2026-11-02T15:59:00Z",
+            "绝不展示备注", null, null, 0, 0L, owner = "original")
+        val second = first.copy(idempotencyKey = "key-2", startedAt = "2026-11-02T16:01:00Z")
+        val sessions = androidx.compose.runtime.mutableStateOf(listOf(first, second))
+        val zone = androidx.compose.runtime.mutableStateOf<String?>("Asia/Shanghai")
+        var requests = 0
+        rule.setContent {
+            YangXiaTheme {
+                PendingPracticeCard(sessions.value, emptyList(), zone.value, false) { requests++ }
+            }
+        }
+        rule.onNodeWithText("2026-11-02 23:59").assertExists()
+        rule.onNodeWithText("2026-11-03 00:01").assertExists()
+        rule.onNodeWithText("绝不展示备注", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("立即同步").performClick()
+        rule.runOnIdle { assertEquals(1, requests) }
+        rule.onNodeWithText("2026-11-02 23:59").assertExists()
+        rule.runOnIdle { sessions.value = listOf(first) }
+        rule.onNodeWithText("2026-11-02 23:59").assertExists()
+        rule.onNodeWithText("2026-11-03 00:01").assertDoesNotExist()
+        rule.runOnIdle { zone.value = null }
+        rule.onNodeWithText("2026-11-02 23:59").assertDoesNotExist()
+        rule.onNodeWithText("原账号或配对身份", substring = true).assertExists()
+        rule.runOnIdle { sessions.value = emptyList() }
+        rule.onNodeWithTag("practice-pending").assertDoesNotExist()
+    }
+
     @Test fun endingASplitEarlyDoesNotOfferAnotherSessionOrClaimItWasUploaded() {
         rule.setContent {
             YangXiaTheme {
@@ -394,6 +461,7 @@ class SummaryFlowDeviceTest {
             }
         }
         rule.onNodeWithText("正好").assertIsNotEnabled()
+        toggleDetails()
         rule.onNodeWithText(ITEM_FEELS.first()).assertIsNotEnabled()
         rule.onNodeWithTag("summary-note").assertIsNotEnabled()
         rule.onNodeWithTag("summary-continue").assertIsNotEnabled()

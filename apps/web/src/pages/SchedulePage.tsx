@@ -7,8 +7,9 @@ import { useScheduleCheck } from "../lib/schedule-check.ts";
 import type { ScheduleTask } from "../components/ScheduleTask.tsx";
 import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { usePreparations } from "./PreparationList.tsx";
+import type { DocumentHint } from "./DocsMealPage.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
-import { focusWeekTarget, verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
+import { focusName, focusWeekTarget, verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
 import { WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
 
 const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
@@ -28,19 +29,46 @@ function CourseChecks({ checks }: { checks: import("@yangxia/course-core").Cours
   </>;
 }
 
+function PhonePickup({ data, receipt, hasEdits, pair }: {
+  data: ScheduleResponse; receipt: CalendarReceipt; hasEdits: boolean; pair: () => void;
+}) {
+  const cal = data.calendar!;
+  const rows = receipt.entries.filter(e => e.kind !== "empty")
+    .sort((a,b) => a.date.localeCompare(b.date) || (a.start ?? "").localeCompare(b.start ?? ""));
+  const [first] = rows;
+  if (!first) return <span>本次仅发布留空。请让手机联网刷新，核对原安排已撤回。</span>;
+  const name = first.kind === "formal" ? focusName(data, first) || first.day + " 日" :
+    [...cal.trainingOptions, ...cal.recoveryOptions].find(o => o.id === first.relaxId)?.label ?? "独立活动";
+  return <>
+    <span>核对代号「{data.code}」和{rows.length > 1 ? "首项" : "时段"} · {first.date} {first.start}–{first.end} {name}</span>
+    <span>手机已连接？打开养夏“今天 → 刷新”。{first.date !== data.date && "安排在对应日期显示。"}开练前按当时状态核对。</span>
+    <details>
+      <summary>手机还没连接</summary>
+      <div class="stack">
+        <span>先核对家庭站点。可在手机用本人账号登录，选择「{data.code}」。也可以在网页“家庭与档案 → {data.code} → 手机扫码绑定”取码。</span>
+        <span>手机选“扫码 / 绑定码”。同一台手机可以复制绑定码，不用相机。一次性码 5 分钟内有效，仅绑定本档，不授予网页管理权。</span>
+        {hasEdits ? <span>还有未保存的安排。离开前请先保存或放弃修改。</span> :
+          <div><button class="btn" onClick={pair}>去本档案的手机绑定入口</button></div>}
+      </div>
+    </details>
+  </>;
+}
+
 export function SchedulePage({
-  canPrepare, canChangePlan, onOpenTask, onResume, historyTask,
+  canPrepare, canChangePlan, onOpenTask, onResume, historyTask, hasProfiles, self,
   profile,
   onNavigate,
   onRefreshProfiles,
 }: {
   canPrepare: boolean;
+  hasProfiles: boolean;
+  self: boolean;
   historyTask?: ScheduleTask;
   canChangePlan: boolean;
   onOpenTask:(tab:"profiles"|"assess",item:ScheduleCheckItem)=>void;
   onResume:(id:string)=>void;
   profile: ProfileSummary | null;
-  onNavigate: (tab: TabId, docHint?: string) => void;
+  onNavigate: (tab: TabId, docHint?: DocumentHint) => void;
   onRefreshProfiles: () => void;
 }) {
   const [data, setData] = useState<ScheduleResponse | null>(null);
@@ -60,6 +88,7 @@ export function SchedulePage({
   const [edits, setEdits] = useState<CalendarEdits>({});
   const [holds, setHolds] = useState<Hold[]>([]);
   const uncertainCalendar = useRef<CalendarReceipt>();
+  const [published, setPublished] = useState<CalendarReceipt>();
   const [focusTarget,setFocusTarget] = useState("");
   const list = usePreparations(canPrepare);
   const [day, setDay] = useState("");
@@ -115,7 +144,16 @@ export function SchedulePage({
       if (sched.calendar && sched.date) {
         const {calendar,date} = sched;
         setHolds(old => calendar.pilot ? old.filter(h => h.date >= date && h.date <= calendar.through) : []);
-        const matched = uncertainCalendar.current && verifiedDates(uncertainCalendar.current, sched);
+        const pending = uncertainCalendar.current;
+        const matched = pending && verifiedDates(pending, sched);
+        if (pending?.action === "publish" && pending.calendar.pilot && matched?.size) {
+          // 丢失响应后只读核对原操作，完整匹配再给取课入口。
+          setPublished(pending);
+          setUnconfirmed(false);
+          setError(null);
+          setAction(undefined);
+          setNotice(null);
+        }
         uncertainCalendar.current = undefined;
         // 只保留原日期仍可编辑的选择。新一天绝不把昨天的未保存内容平移到今天。
         setEdits(old => Object.fromEntries(Object.entries(old)
@@ -132,6 +170,7 @@ export function SchedulePage({
     }
   };
   const reload=()=>{
+    setPublished(undefined);
     setNotice(null);setUnconfirmed(false);
     setError(null);setAction(undefined);
     setFocusTarget("");
@@ -156,11 +195,12 @@ export function SchedulePage({
     };
   },[profile?.id, busy]);
   const attention=useRef<HTMLDivElement>(null);
+  const delivery=published && data && !notice && !error && verifiedDates(published, data).size ? published : undefined;
   useEffect(()=>{
-    if(!error && !notice) return;
+    if(!error && !notice && !delivery) return;
     attention.current?.focus({preventScroll:true});
     attention.current?.scrollIntoView({block:"center"});
-  },[error,notice]);
+  },[error,notice,delivery]);
   const reach=(id:string)=>{
     const target=document.getElementById(id)??document.getElementById("day-overview");
     if (!target) return;
@@ -243,6 +283,9 @@ export function SchedulePage({
   </section> : !list.items ? <div role="status">正在读取准备进度…</div> :
     resumable.length ? <section class="banner info">
       <strong>{resumable.length===1 ? resumable[0].code+" · 待开始" : "有 "+resumable.length+" 份待开始的准备记录"}</strong>
+      {resumable.length>1 && <ul class="pending-codes">{resumable.map(item =>
+        <li key={item.id}>{item.code} · {item.agedOut ? "按长者要求核对" : item.reviewRequired ? "核对变化" :
+          item.hasEntry ? "核对后开始第 1 周" : "继续准备资料和入门评估"}</li>)}</ul>}
       <span>请本人核对准备资料，确认开始第 1 周后再排课。{profile && "这是另存的准备记录。补办当前档案请按该档的提示操作。"}</span>
       <div><button class="btn small primary" onClick={()=>resumable.length===1 ? onResume(resumable[0].id) : onNavigate("profiles")}>继续准备</button></div>
     </section> : list.items.length ? <section class="banner info">
@@ -252,10 +295,36 @@ export function SchedulePage({
     </section> : null;
   if (!profile) {
     if (pendingEntry) return pendingEntry;
+    if (canPrepare && !hasProfiles) return <section class="card first-visit">
+      <header>
+        <h2 class="muted">尚未建立或选择档案</h2>
+        <h1 class="h1">想先从哪里开始？</h1>
+        <svg viewBox="0 0 460 92" preserveAspectRatio="none" aria-hidden="true">
+          <path fill="#bad8b1" d="M0 66 Q93 44 190 66 T354 52 Q401 28 460 12 V92 H0Z"/>
+          <path fill="#74aa87" d="M0 68 Q82 52 189 73 T364 65 Q417 42 460 31 V92 H0Z"/>
+          <path fill="#347f62" d="M0 87 Q82 70 201 81 T392 72 L460 53 V92 H0Z"/>
+          <path fill="#ffebbb" d="M393 61 Q339 78 391 92 H347 Q307 75 393 61"/>
+        </svg>
+      </header>
+      <button type="button" class="btn first-start" aria-labelledby="first-action" aria-describedby="first-purpose"
+        onClick={() => onNavigate("profiles")}>
+        <span id="first-purpose"><strong>开始锻炼</strong><small>从建档到第一练，按自己的进度来。</small></span>
+        <span id="first-action">去建档</span>
+      </button>
+      <div class="grid-2">
+        <button type="button" class="btn" onClick={() => onNavigate("docs", { topic: "sleep" })}>
+          <span><strong>先看作息</strong><small>查看计划里的作息说明</small></span>
+        </button>
+        <button type="button" class="btn" onClick={() => onNavigate("docs", { topic: "food" })}>
+          <span><strong>先看饮食</strong><small>浏览全家餐饮模板</small></span>
+        </button>
+      </div>
+      <small class="muted">之前办过？请先核对站点和登录账号，或请管理这份档案的家人核对关联，不必重新建档。</small>
+    </section>;
     return <div class="card">
       <h2 class="h2">尚未建立或选择档案</h2>
-      <p class="muted">{canPrepare?"第一次使用可从档案页开始。补办找不到原档时先核对站点和登录账号，或请管理这份档案的家人当面打开，不必重新建档。":"请监护人核对关联账号。当前账号只能查看已关联的档案。"}</p>
-      <button class="btn primary" onClick={() => onNavigate("profiles")}>{canPrepare?"去建档":"查看账号与关联"}</button>
+      <p class="muted">{canPrepare?"请在上方“选择正式档案”中选原代号。找不到时先核对站点、登录账号和授权。":"请监护人核对关联账号。当前账号只能查看已关联的档案。"}</p>
+      <button class="btn primary" onClick={() => onNavigate("profiles")}>{canPrepare?"核对家庭与档案":"查看账号与关联"}</button>
     </div>;
   }
   const paused=!!profile.withdrawRequestedAt || !!profile.adultPending;
@@ -267,7 +336,7 @@ export function SchedulePage({
   const failAction=(err:unknown,which:"plan"|"publish"|"calendar"|"invalidate")=>{
     setAction(which);
     if(err instanceof ApiError && err.code==="DAY_CHANGED"){setNoFallFor("");void load(true);}
-    const unknown = !(err instanceof ApiError) || err.status >= 500;
+    const unknown = !(err instanceof ApiError) || err.status === 408 || err.status >= 500;
     setUnconfirmed(unknown);
     setError(formatApiError(err));
     // 回执不明时先保留未保存的选择。断网时立即重读档案会因无法核实权限而关闭页面。
@@ -281,6 +350,7 @@ export function SchedulePage({
     if (!canManage || entryRequired || !data?.calendar || !data.date || !data.templateHash || busy || loading || unconfirmed) return;
     const sent: CalendarReceipt = { action: write.action, entries: write.entries ?? [], profileId: data.profileId,
       calendar: data.calendar, templateHash: data.templateHash, date: data.date, version: data.version + 1 };
+    setPublished(undefined);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -295,10 +365,10 @@ export function SchedulePage({
       const saved = readBack ? verifiedDates(sent, await load(true)) : new Set(sent.entries.map(entry => entry.date));
       if (readBack && !saved.size) throw Error("未能完整核对这次调整，请刷新并核对全部涉及日期。");
       setEdits(old => Object.fromEntries(Object.entries(old).filter(([date]) => !saved.has(date))));
-      setNotice({
+      if (readBack && write.action === "publish") setPublished(sent);
+      else setNotice({
         save: "已保存草稿，未发布到手机。",
-        publish: data.calendar.pilot ? "已发布日期安排。请回手机“养夏 → 今天 → 刷新”核对新安排。开练前再按当时状态选择。" :
-          "已发布日期安排，请让手机联网同步。更新个人计划单后可查看新安排。",
+        publish: "已发布日期安排，请让手机联网同步。更新个人计划单后可查看新安排。",
         pause: "已暂停计划。请让各台手机联网同步，保留实际完成量和不适记录。",
         resume: "已恢复计划。请逐日核对并重新发布，原课程不会自动恢复。",
       }[write.action]);
@@ -306,7 +376,7 @@ export function SchedulePage({
       onRefreshProfiles();
       if (!readBack) await load(true);
     } catch (err) {
-      if (!(err instanceof ApiError) || err.status >= 500) uncertainCalendar.current = sent;
+      if (!(err instanceof ApiError) || err.status === 408 || err.status >= 500) uncertainCalendar.current = sent;
       failAction(err, "calendar");
       if (err instanceof ApiError && err.status === 409 && err.code !== "DAY_CHANGED") await load(true);
     } finally {
@@ -316,6 +386,7 @@ export function SchedulePage({
 
   const handleGeneratePlan = async () => {
     if(!canPlan || busy || !data) return;
+    setPublished(undefined);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -343,6 +414,7 @@ export function SchedulePage({
 
   const handlePublish = async () => {
     if (!canPublish || busy || !data?.currentSegment || !day || pending) return;
+    setPublished(undefined);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -387,6 +459,7 @@ export function SchedulePage({
     setAction(undefined);
     const reason = window.prompt(`作废${what}？手机下次同步时会撤回，作废后不能恢复。\n写一句原因：`, "");
     if (reason === null) return;
+    setPublished(undefined);
     if (!reason.trim()) {
       setError("作废要写一句原因");
       return;
@@ -496,6 +569,14 @@ export function SchedulePage({
         <div><button class="btn small" onClick={reload}>重新读取并检查</button></div>
       </div>}
       {notice && <div ref={attention} class="banner ok" tabIndex={-1} role="status">{notice}</div>}
+      {delivery && canManage && data &&
+        <div ref={attention} class="banner ok" tabIndex={-1} role="status">
+          <strong>已发布日期安排</strong>
+          {self && canChangePlan
+            ? <PhonePickup data={data} receipt={delivery} hasEdits={Object.keys(edits).length > 0}
+                pair={() => onOpenTask("profiles", {code:"PAIR_DEVICE", role:"本人", target:"profile", level:"notice", affects:[], message:"核对原档并绑定手机"})}/>
+            : <span>请回手机“养夏 → 今天 → 刷新”核对新安排。开练前再按当时状态选择。</span>}
+        </div>}
       {pendingEntry}
       {docLoading && !data && !paused && <p role="status">正在核对本周资料…</p>}
       {readError && !paused && planDoc && <section class="card"><h2>本周个人计划单</h2><MarkdownView content={planDoc}/></section>}
@@ -515,6 +596,10 @@ export function SchedulePage({
       {/* 发布跟练课程卡片 */}
       {data.supportedForWorkout && canManage && !entryRequired && data.calendar && data.date && data.templateHash &&
         <WeeklySchedule data={data} holds={holds} setHolds={setHolds} edits={edits} setEdits={setEdits} disabled={loading || busy || unconfirmed}
+          firstLesson={self && check?.publish === "checked" && !profile.consentBlocked && !data.hasConflict &&
+            data.calendar.pilot && data.currentSegment?.phase === "起始" && data.currentSegment.n === 1 && data.currentSegment.week === 1 &&
+            !data.calendar.managed && !data.calendar.completed && !data.activeCourses.length &&
+            !data.invalidatedCourses.length && !data.recentSessions.length}
           blocked={profile.consentBlocked || data.hasConflict || !check || check.publish === "unchecked"}
           submit={writeCalendar} openTask={openTask} go={onNavigate} refresh={reload} showDayOverview={() => reach("day-overview")}
           confirmedNoFall={confirmedNoFall} setNoFall={value=>setNoFallFor(value ? scope : "")}/>}

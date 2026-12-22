@@ -37,6 +37,78 @@ async function lateDelete(page: Page) {
   await expect(page.locator(".grid-3 .card", { hasText: adult.code })).toBeVisible();
 }
 
+test("空档先看作息和饮食，按模板目录定位，不先填健康问题，不默认挑选年龄段", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.setViewportSize({ width: 320, height: 680 });
+    await init(page, srv);
+    const written: string[] = [];
+    page.on("request", req => {
+      if (req.method() !== "GET" && /\/api\/(intake|profiles)\b/.test(req.url())) written.push(req.url());
+    });
+    await page.route("**/api/templates/meta", r => r.fulfill({json:{version:"示例",docs:["成人样例","其他资料","全家餐饮模板"]}}));
+    await page.route("**/api/templates/docs/*", r => {
+      const name = decodeURIComponent(new URL(r.request().url()).pathname.split("/").at(-1)!);
+      const content = name === "成人样例" ? "# 测试计划\n" + "需先看完整原文\n\n".repeat(50) + "## 一、每日作息\n\n" + "合成样例\n\n".repeat(40)
+        : "# " + name;
+      return r.fulfill({json:{content}});
+    });
+    await expect(page.getByRole("heading", { name: "想先从哪里开始？" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.getByRole("button", {name:/先看作息/}).click();
+    const picker = page.getByRole("combobox", {name:"选择模板"});
+    await expect(picker).toHaveValue("");
+    await expect(page.getByLabel("档案代号")).toHaveCount(0);
+    await picker.selectOption("成人样例");
+    await expect(page.getByRole("heading",{name:"一、每日作息"})).toBeInViewport();
+    await button(page,"回到原文开头").click();
+    await expect(page.getByRole("heading",{name:"测试计划"})).toBeInViewport();
+    await picker.selectOption("其他资料");
+    await expect(page.getByText(/未找到“每日作息”章节/)).toBeVisible();
+    await button(page,"返回排课中心").click();
+    await page.getByRole("button", {name:/先看饮食/}).click();
+    await expect(picker).toHaveValue("全家餐饮模板");
+    await expect(page.getByRole("heading",{name:"全家餐饮模板"})).toBeVisible();
+    await expect(page.getByRole("button",{name:"检查并保存菜单"})).toHaveCount(0);
+    await button(page,"返回排课中心").click();
+    await page.route("**/api/templates/meta", r => r.fulfill({json:{version:"示例",docs:["其他资料"]}}), {times:1});
+    await page.getByRole("button", {name:/先看饮食/}).click();
+    await expect(page.getByText(/未找到全家餐饮模板/)).toBeVisible();
+    await expect(picker).toHaveValue("");
+    expect(written).toEqual([]);
+  } finally { await srv.close(); }
+});
+
+test("多份准备记录先核对代号再选择，读取失败或只能删除时不自动开始", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page,srv);
+    const items = [
+      {id:"one", code:"样例甲", product:"居家", hasEntry:true},
+      {id:"two", code:"样例乙", product:"徒手", reviewRequired:true},
+      {id:"other", code:"保留丙", deleteOnly:true},
+    ];
+    await page.route("**/api/intake/prepare", r => r.fulfill({json:{items}}));
+    await page.reload();
+    await expect(page.getByText("样例甲 · 核对后开始第 1 周")).toBeVisible();
+    await expect(page.getByText("样例乙 · 核对变化")).toBeVisible();
+    await expect(page.getByText(/保留丙/)).toHaveCount(0);
+    await expect(button(page,"去建档")).toHaveCount(0);
+    await button(page,"继续准备").click();
+    await expect(button(page,"继续准备")).toHaveCount(2);
+    await expect(page.getByText("仅可删除")).toBeVisible();
+    await expect(page.getByLabel("档案代号")).toHaveCount(0);
+    items.splice(0,2);
+    await page.reload();
+    await expect(page.getByText("准备记录由原办理账号继续")).toBeVisible();
+    await expect(button(page,"继续准备")).toHaveCount(0);
+    await page.route("**/api/intake/prepare", r => r.fulfill({json:{}}), {times:1});
+    await page.reload();
+    await expect(page.getByText("未能读取待开始记录")).toBeVisible();
+    await expect(button(page,"去建档")).toHaveCount(0);
+  } finally { await srv.close(); }
+});
+
 test("另一页已启用，删除最后一份准备记录后保留正式档案和按身份区分的处理路径", async ({ page, browser }) => {
   const srv = await startLiveTestServer();
   const member = await browser.newPage();
