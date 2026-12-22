@@ -101,6 +101,8 @@ internal fun SchedulePreview(
             a.kind == "formal" && opened.isNotEmpty() -> when {
                 opened.any { it.id in v.state.closedStartIds && it.id !in v.state.completedStartIds } -> " · 已提前结束"
                 opened.size == opened.first().parts && opened.all { it.id in v.state.completedStartIds } -> " · 已完成"
+                opened.size < opened.first().parts && opened.all { it.id in v.state.completedStartIds } ->
+                    " · 已记录 ${opened.size}／${opened.first().parts} 部分"
                 else -> " · 已开练"
             }
             a.completed -> " · 已完成"
@@ -276,7 +278,7 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
     val guide = v.afterPractice(rows)?.takeIf { runCatching { it.ordered() }.isSuccess }
     val manual = v.spec.manualAfter(row, env.followItems())
     val label = if (row.parts > 1) "跟做第 ${row.part} 部分练后整理" else "跟做本次练后整理"
-    Panel(if (row.parts > 1) "已保存第 ${row.part} 部分" else "已保存本次训练") {
+    Panel(if (row.parts > 1) "已保存第 ${row.part} 部分" else "本次主课已保存") {
         Text("先核对是否仍适合整理，出现不适先停。退出整理不会丢失已保存的记录。")
         val supervision = if (policy != null) key(v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash) {
             ManualSeniorFields(policy, retained, enabled = !busy) { selected ->

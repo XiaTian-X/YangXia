@@ -7,6 +7,7 @@ import type { ProfileSummary, ScheduleCheckItem, TabId } from "../types.ts";
 import { AssessPanel } from "./AssessPanel.tsx";
 import { ChangePlanPanel } from "./ChangePlanPanel.tsx";
 import { NextSegmentCard } from "./NextSegmentCard.tsx";
+import type { ReviewHandoff } from "./review-handoff.ts";
 import { ReviewPanel } from "./ReviewPanel.tsx";
 
 export function AssessReviewPage({
@@ -14,6 +15,7 @@ export function AssessReviewPage({
   isAdmin,
   canChangePlan,
   onRefreshProfiles,
+  onReviewSchedule,
   onOpenPlan,
   onEntryTask,
   onNavigate,
@@ -25,6 +27,7 @@ export function AssessReviewPage({
   canChangePlan: boolean;
   onRefreshProfiles: () => void;
   /** 看这一周的计划单（在排课中心）。 */
+  onReviewSchedule?: (handoff?: ReviewHandoff) => void;
   onOpenPlan?: () => void;
   onEntryTask?: (item:ScheduleCheckItem)=>void;
   /** 开下一段以后去排课中心发课、开不了时打开助手。 */
@@ -131,7 +134,7 @@ export function AssessReviewPage({
           <button type="button" class="btn small" onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>
         </div>
       ) : part === "review" ? (
-        <ReviewPanel key={profile.id + ":" + openKey} task={review} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
+        <ReviewPanel onSchedule={onReviewSchedule} key={profile.id + ":" + openKey} task={review} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
       ) : (
         <AssessPanel task={assess} onEntryTask={onEntryTask} onGoProfiles={()=>onNavigate?.("profiles")} key={profile.id + ":" + openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => setPart("review")} />
       )}

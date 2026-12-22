@@ -174,6 +174,7 @@ fun SummaryScreen(
     trainingDate: String? = null,
     followItems: List<Pair<String, String>> = emptyList(),
     timeLabel: String? = null,
+    followKnown: Boolean = true,
 ) {
     val part = course.coaching?.part?.takeIf { it.of > 1 }
     val more = part != null && part.n < part.of
@@ -242,7 +243,7 @@ fun SummaryScreen(
                     part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
                     part != null -> "第 ${part.n}／${part.of} 部分播放结束"
                     course.coaching?.manualAlternate != null || course.coaching?.manualStand != null ||
-                        course.coaching?.seniorGuide != null || followItems.isNotEmpty() -> "自动播放结束"
+                        course.coaching?.seniorGuide != null || !followKnown || followItems.isNotEmpty() -> "自动播放结束"
                     else -> "播放结束，请核对本次练习"
                 }
                 Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
@@ -266,13 +267,12 @@ fun SummaryScreen(
 
             if (course.coaching?.manualAlternate != null) Text("这里只统计自动跟练部分。肩点手动组数不写进记录，已做过的不用重复。")
             stopReason?.let { Text(it, color = YangXiaColors.Danger) }
-            Section("练的时候有没有这些情况") {
+            Section("练的时候有没有这些情况", sub = "按实际情况补报。点选后立即停练，不能撤销。") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SYMPTOM_OPTIONS.forEach { s ->
                         val on = s in symptoms
-                        Toggle(s, on, danger = true, modifier = Modifier.weight(1f)) {
+                        Toggle(s, on, danger = true, enabled = !on, modifier = Modifier.weight(1f)) {
                             if (s !in symptoms) { symptoms.add(s); onSymptom?.invoke(s) }
-                            else if (onSymptom == null && !draft.submitting) symptoms.remove(s)
                         }
                     }
                 }
@@ -287,6 +287,14 @@ fun SummaryScreen(
                 }
             }
 
+            Section("整体感受 · 必选") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FEELING_OPTIONS.forEach { f ->
+                        Toggle(f, feeling == f, enabled = editable, modifier = Modifier.weight(1f)) { draft.edit { feeling = f } }
+                    }
+                }
+            }
+
             if (part != null && !endedEarly && trainingDate == null && stopReason == null && symptoms.isEmpty()) {
                 Text(when {
                     !allSets -> "本部分有未计入的组或轮，请保存实际记录，回到「今天」核对。"
@@ -298,8 +306,8 @@ fun SummaryScreen(
                 Text("下列项目不计入自动跟练，请对照原安排核对，做过的不用重复。")
                 FollowCard(followItems, emptyList())
             }
-            if (trainingDate == null && allSets && !endedEarly && stopReason == null && symptoms.isEmpty()) {
-                Text("保存后回到「今天」核对可做的项目。已做过的不用重复。", color = YangXiaColors.Ink2)
+            if (!followKnown && trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty()) {
+                Text("未能核实另做项目清单。请按原安排核对，做过的不用重复。", color = YangXiaColors.WarnInk)
             }
             if (course.coaching?.manualStand != null) Text("这里只统计自动跟练部分。坐站起按实际情况复盘，已做过的不用重复。")
             val balance = course.coaching?.seniorGuide?.balance.orEmpty()
@@ -341,14 +349,6 @@ fun SummaryScreen(
             if (trainingDate == null && endedEarly && gripText != null && symptoms.isEmpty() && stopReason == null) {
                 if (gripPrompt != null) GripCard(gripPrompt, blocked, onAdvanceGrip, onCloseGrip)
                 else Text("当前无法确认剩余整组，先停下。仅握力累时可核对成品 D 日说明和本次安排，不沿用划船报数。")
-            }
-
-            Section("整体感受") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FEELING_OPTIONS.forEach { f ->
-                        Toggle(f, feeling == f, enabled = editable, modifier = Modifier.weight(1f)) { draft.edit { feeling = f } }
-                    }
-                }
             }
 
             if (!allSets) {
@@ -464,18 +464,18 @@ fun SummaryScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (failure) Text("还没保存，先别退出。保留这份总结，重试保存原记录。",
+                if (failure) Text("还没存到这台手机，先别退出。已保留本次填写，请重试保存原记录。",
                     color = YangXiaColors.Danger, modifier = Modifier.testTag("summary-failure")
                         .bringIntoViewRequester(feedback).semantics { liveRegion = LiveRegionMode.Assertive })
                 if (error != null && editable) Text(error, color = YangXiaColors.Danger, fontSize = 14.sp)
-                if (trainingDate != null && symptoms.isEmpty()) {
+                if (trainingDate != null) {
                     Text((if (endedEarly) "这次提前结束，" else "") + "原课不再继续。记录仍归原训练日，保存后回到今天页核对新安排。",
                         fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2,
                         modifier = Modifier.testTag(if (endedEarly) "summary-early" else "summary-previous"))
                 } else if (part != null && endedEarly && symptoms.isEmpty()) {
                     Text("本部分已提前结束，今天不再开练。", fontSize = 13.sp, lineHeight = 20.sp, color = YangXiaColors.Ink2, modifier = Modifier.testTag("summary-early"))
                 }
-                if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty()) {
+                if (canContinue && onSubmitAndContinue != null && symptoms.isEmpty() && !failure) {
                     // 拆成几部分、还有下一部分：接着练（要当天练完）；也可以先存着，今天晚点再练
                     Button(
                         onClick = { if (symptoms.isEmpty()) feeling?.let { onSubmitAndContinue(emptyList(), it, note, notes.toMap()) } },
@@ -485,8 +485,8 @@ fun SummaryScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = YangXiaColors.Accent),
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (blocked) "正在保存…" else if (feeling == null) "先选整体感受" else "保存，接着练第 ${part.n + 1} 部分", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            if (feeling != null && !blocked) Text(listOfNotNull(nextPartMinutes?.let { "约 $it 分钟" }, if (nextPartAsks) "先答练前确认" else "先做呼吸练习").joinToString(" · "), fontSize = 12.sp)
+                            Text(if (blocked) "正在保存…" else if (feeling == null) "先选整体感受" else "保存，核对第 ${part.n + 1} 部分", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            if (feeling != null && !blocked) Text(listOfNotNull(nextPartMinutes?.let { "约 $it 分钟" }, if (nextPartAsks) "重新自查和热身" else "先核对练前条件").joinToString(" · "), fontSize = 12.sp)
                         }
                     }
                     OutlinedButton(
@@ -507,8 +507,10 @@ fun SummaryScreen(
                             when {
                                 blocked -> "正在保存…"
                                 feeling == null -> "先选整体感受"
-                                trainingDate == null && more && symptoms.isNotEmpty() -> "保存，今天不练第 ${part.n + 1} 部分"
                                 failure -> "重试保存原记录"
+                                trainingDate != null -> "补存 ${trainingDate.takeLast(5).replace('-', '/')} 的练习记录"
+                                symptoms.isNotEmpty() -> "保存记录，今天停练"
+                                endedEarly || !allSets || stopReason != null -> "保存实际记录"
                                 else -> "保存本次练习记录"
                             },
                             fontSize = 18.sp,

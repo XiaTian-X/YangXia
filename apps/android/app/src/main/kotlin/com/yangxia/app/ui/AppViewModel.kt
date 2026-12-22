@@ -19,7 +19,6 @@ import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.VoiceSetting
 import com.yangxia.app.data.voiceScope
-import com.yangxia.app.data.SaveResult
 import com.yangxia.app.data.samePlayback
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.serverBase
@@ -1039,6 +1038,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun clearBanner() {
+        dayWrites.justSaved = null
         failedDayWrite = null
         _error.value = null
         _message.value = null
@@ -1604,41 +1604,14 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     _message.value = "本次记录已按开练时的身份保存。请在原设备核对原档案的同步状态，不用重记。"
                     return@runCatching
                 }
-                val savedMessage = st.receipt(report.current)
-                _message.value = savedMessage
+                // 保存回执和当天去向分开。页面按正在显示的档案日、课表和课次定位，后台刷新不发起新选择。
+                val result = st.savedPractice(
+                    report.current, completed, continueNextPart, draft.leftTrainingDay,
+                    draft.symptoms.isNotEmpty(), draft.warning != null,
+                )
+                dayWrites.justSaved = result
+                _message.value = result.receipt
                 runCatching { repo.refreshTodayForProfile(st.profileId) }
-                if (draft.symptoms.isNotEmpty() || !completed || st.stopReason != null ||
-                    report.current == SaveResult.WITHDRAWN || report.current == SaveResult.CLOCK ||
-                    draft.leftTrainingDay || storageLocked || storedPid() != st.profileId) return@runCatching
-                // 只用刷新后仍匹配原开练编号的同日资料。缺少整理组合不妨碍核对下一部分。
-                val (nextPart, guide) = runCatching after@{
-                    val view = repo.requireDay(st.profileId)
-                    val time = practiceTime(st.startedAtIso, st.originalTimezone) ?: return@after null
-                    if (view.cache.owner != st.originalOwner || view.date != time.day.toString() ||
-                        time.day != time.today || st.startEventId !in view.state.completedStartIds) return@after null
-                    val rows = repo.db.courseDao().listByProfile(st.profileId)
-                    val row = view.completedPart(rows) ?: return@after null
-                    if (row.courseRecordId != st.courseRecordId || row.snapshotHash != st.courseSnapshotHash) return@after null
-                    val envelope = checkEnvelope(row, rows, view.spec)
-                    if (envelope.course.id != course.id) return@after null
-                    val next = if (continueNextPart && row.part < row.parts && !view.state.cannotStart) rows.singleOrNull {
-                        view.permitsCourse(it) && it.sameGroup(row) && it.part == row.part + 1
-                    } else null
-                    val canGuide = view.state.calendar?.stretched?.contains(row.courseRecordId) != true &&
-                        (view.afterPractice(rows)?.ordered() != null || view.spec.manualAfter(row, envelope.followItems()) != null)
-                    next to canGuide
-                }.getOrNull() ?: return@runCatching
-                if (_message.value == savedMessage && _screen.value == AppScreen.TODAY && activePid == st.profileId &&
-                    _creds.value?.ownerOrNull(st.profileId) == st.originalOwner) {
-                    _focusCourseId.value = nextPart?.courseRecordId
-                    val hint = when {
-                        nextPart != null && guide -> "请先核对本部分的练后整理，继续前重新自查和热身。"
-                        nextPart != null -> "继续第 ${nextPart.part} 部分前，请重新自查和热身。"
-                        guide -> "请核对本次适用的练后整理。"
-                        else -> null
-                    }
-                    if (hint != null) _message.value = savedMessage + "\n" + hint
-                }
             }.onFailure { e ->
                 if (draft === summaryFor(workoutState.value)) {
                     draft.submissionFailed()

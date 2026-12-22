@@ -1,6 +1,7 @@
 package com.yangxia.app.ui.screens
 
 import com.yangxia.app.data.REVIEW_CONFLICT
+import com.yangxia.app.data.SaveResult
 import com.yangxia.app.day.EntryAction
 import com.yangxia.app.day.sameGroup
 import androidx.compose.ui.platform.testTag
@@ -107,6 +108,10 @@ fun TodayScreen(
     val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
     val invalidatedCourses = courses.filter { it.profileId == activeProfile?.profileId && it.status != "active" }
     val day = dayActions?.screen?.view?.takeIf { it.profileId == activeProfile?.profileId }
+    val saved = dayActions?.writes?.justSaved?.takeIf { it.receipt == message }
+    val hidden = saved != null && (saved.profileId != activeProfile?.profileId ||
+        day != null && day.cache.owner != saved.owner || gate != com.yangxia.app.consent.TodayGate.OPEN ||
+        saved.result == SaveResult.WITHDRAWN)
     // 从网页回来先看到核对结果。只切换滚动位置，保留回答、待写记录和前后台监听。
     val scroll = key(activeProfile?.profileId, day?.cache?.owner, day?.date, day?.state?.calendar?.pendingChange == true) {
         rememberScrollState()
@@ -149,7 +154,17 @@ fun TodayScreen(
                 )
             }
             if (!error.isNullOrBlank()) Banner(title = null, body = error, bg = YangXiaColors.DangerSoft, fg = YangXiaColors.Danger)
-            if (!message.isNullOrBlank()) Banner(title = null, body = message, bg = YangXiaColors.AccentSoft, fg = YangXiaColors.AccentStrong)
+            if (hidden) {
+                Banner(title = null, body = if (saved?.result == SaveResult.WITHDRAWN)
+                    "已撤回同意，练习记录留在本机。请回原档案核对授权。"
+                else "练习记录已按原身份保存。请在原档案核对授权和同步状态，不用重记。",
+                    bg = YangXiaColors.WarnSoft, fg = YangXiaColors.WarnInk)
+            } else if (!message.isNullOrBlank()) {
+                Banner(title = null, body = message, bg = YangXiaColors.AccentSoft, fg = YangXiaColors.AccentStrong)
+                saved?.noticeOn(day?.date)?.let {
+                    Banner(title = null, body = it, bg = YangXiaColors.WarnSoft, fg = YangXiaColors.WarnInk)
+                }
+            }
 
             if (pendingSessions.isNotEmpty()) {
                 PendingPracticeCard(
@@ -179,6 +194,7 @@ fun TodayScreen(
                         isMobileBound -> EntryAction.REVIEW_ON_WEB
                         else -> entryAction
                     },
+                    saved = saved,
                 )
                 else -> InfoCard("还不能开练", "请先选择档案并联网刷新")
             }

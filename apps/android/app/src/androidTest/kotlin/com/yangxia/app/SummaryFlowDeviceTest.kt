@@ -163,7 +163,7 @@ class SummaryFlowDeviceTest {
         val bottom = rule.onNodeWithTag("summary-bottom").fetchSemanticsNode()
         assertTrue("备注被操作栏挡住", note.positionInRoot.y + note.size.height <= bottom.positionInRoot.y + 1f)
         fullyVisible("summary-continue")
-        for (label in listOf("保存，接着练第 2 部分", "约 21 分钟 · 先做呼吸练习")) {
+        for (label in listOf("保存，核对第 2 部分", "约 21 分钟 · 先核对练前条件")) {
             val node = rule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
             val out = mutableListOf<TextLayoutResult>()
             node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(out)
@@ -360,6 +360,31 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithTag("summary-save").assertExists()
     }
 
+    @Test fun missingListDoesNotImplyAllDoneAndAReportSurvivesAnUnsavedAttempt() {
+        val draft = SummaryDraft()
+        val reported = mutableListOf<String>()
+        rule.setContent {
+            YangXiaTheme {
+                SummaryScreen("样例", split.copy(coaching = null), listOf(1), false, draft = draft, followKnown = false,
+                    onSubmit = { _, _, _, _ -> draft.submissionFailed() }, onDiscard = { error("不应丢弃") },
+                    onSymptom = { reported += it })
+            }
+        }
+        rule.onNodeWithTag("summary-title").assertTextEquals("自动播放结束")
+        rule.onNodeWithText("未能核实另做项目清单", substring = true).assertExists()
+        rule.onNodeWithText("轻松").performScrollTo().performClick()
+        val submit = rule.onNodeWithTag("summary-save")
+        if (!submit.isDisplayed()) submit.performScrollTo()
+        submit.assertIsDisplayed().assertIsEnabled().performClick()
+        rule.onNodeWithText("疼痛").performScrollTo().performClick()
+        rule.onNodeWithText("疼痛").assertIsNotEnabled()
+        rule.onNodeWithTag("summary-failure").assertTextContains("还没存到这台手机", substring = true)
+        rule.onNodeWithTag("summary-save").assertTextEquals("重试保存原记录")
+        rule.onNodeWithText("未能核实另做项目清单", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("不保存").assertDoesNotExist()
+        assertEquals(listOf("疼痛"), reported)
+    }
+
     @Test fun previousDaySummaryNeverOffersToContinueYesterday() {
         val early = androidx.compose.runtime.mutableStateOf(true)
         rule.setContent {
@@ -372,6 +397,8 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithTag("summary-continue").assertDoesNotExist()
         rule.runOnIdle { early.value = false }
         rule.onNodeWithTag("summary-previous").assertTextContains("回到今天页", substring = true)
+        rule.onNodeWithText("正好").performScrollTo().performClick()
+        rule.onNodeWithTag("summary-save").assertTextEquals("补存 11/02 的练习记录")
         rule.onNodeWithTag("summary-continue").assertDoesNotExist()
         rule.onNodeWithTag("summary-later").assertDoesNotExist()
         rule.onNodeWithTag("summary-save").assertExists()
@@ -444,7 +471,7 @@ class SummaryFlowDeviceTest {
         rule.onNodeWithTag("summary-continue").assertDoesNotExist()
         rule.onNodeWithTag("summary-later").assertDoesNotExist()
         rule.onNodeWithText("正好").performScrollTo().performClick()
-        rule.onNodeWithTag("summary-save").assertTextEquals("保存本次练习记录").assertIsEnabled()
+        rule.onNodeWithTag("summary-save").assertTextEquals("保存实际记录").assertIsEnabled()
         rule.onNodeWithText("已同步", substring = true).assertDoesNotExist()
     }
 

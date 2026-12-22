@@ -243,7 +243,8 @@ function TestMethod({ title, method }: { title: string; method: NonNullable<Form
 }
 
 /** 渲染整张表单：每节一张卡；showIf 不成立的项不显示。 */
-export function FormRenderer({ sections, values, onChange, skip = [], task }: {
+export function FormRenderer({ sections, values, onChange, skip = [], task, markFields }: {
+  markFields?: boolean;
   sections: FormSection[];
   task?: ScheduleTask;
   values: FormValues;
@@ -262,8 +263,11 @@ export function FormRenderer({ sections, values, onChange, skip = [], task }: {
             {s.notes.length > 0 && <div class="sub">{s.notes.join("；")}</div>}
             {s.entryMethod && <TestMethod title={s.title} method={s.entryMethod} />}
             <div class="stack" style={{ gap: "12px" }}>
-              {fields.map((f) => <FieldInput key={f.key} field={f} task={f.key === "reasons" ? task : undefined}
-                value={values[f.key]} onChange={(v) => onChange(f.key, v)} />)}
+              {fields.map(f => {
+                const input = <FieldInput key={f.key} field={f} task={f.key === "reasons" ? task : undefined}
+                  value={values[f.key]} onChange={v => onChange(f.key, v)} />;
+                return markFields ? <div key={f.key} data-review-field={f.key}>{input}</div> : input;
+              })}
             </div>
           </section>
         );
