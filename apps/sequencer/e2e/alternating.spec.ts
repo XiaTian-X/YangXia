@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type { Course } from "@yangxia/course-core";
-import { APP, liveButton, loadCourse, openMore, startLive } from "./ui.ts";
+import { APP, liveButton, loadCourse, openMore, openSettings, startLive } from "./ui.ts";
 
 const sample = (): Course => JSON.parse(readFileSync(new URL("../../../contracts/fixtures/courses/alternating.json", import.meta.url), "utf8"));
 
@@ -14,6 +14,26 @@ test("器材专属课程和旧低杠动作只在能现场核对的手机上开�
     await loadCourse(page, c);
     await expect(page.getByText(/请在新版安卓端选课/)).toBeVisible();
     await expect(page.locator("[data-start]")).toHaveCount(0);
+  }
+});
+
+test("交替动作的今天和导出页随报数开关更新，始终保留起始侧", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto(APP);
+  const c = sample();
+  await loadCourse(page, c, c.name);
+  const voice = page.getByText(/语音报总数，不念左右/);
+  for (const enabled of [false, true, false]) {
+    await openSettings(page);
+    await page.getByRole("checkbox", { name: "语音报数", exact: true }).setChecked(enabled);
+    await page.locator('[data-nav="today"]').click();
+    await expect(page.getByText(/每侧 12 次，共 24 次.*先右腿配左手/)).toBeVisible();
+    await expect.soft(voice).toHaveCount(enabled ? 1 : 0);
+    await expect(page.getByText(/先看清从哪边开始，每做一次换一边/)).toBeVisible();
+    await page.locator("[data-open-export]").click();
+    await expect(page.getByText(/每次换边，先右腿配左手/)).toBeVisible();
+    await expect.soft(voice).toHaveCount(enabled ? 1 : 0);
+    await expect(page.getByText(/已关闭语音报数/)).toHaveCount(enabled ? 0 : 1);
   }
 });
 

@@ -5,6 +5,18 @@ import { cloneBuffer, effectiveMusic, type RenderInput, scheduleEventSounds } fr
 import { createMasterChain, scheduleSingleBeatGroove } from "./sounds.ts";
 import { pickVoice, speak, stopSpeaking, ttsAvailable, ttsChinese } from "./tts.ts";
 
+/** 部分安卓设备用默认输出时音频时钟会在第一拍前停住。只在构造参数不受支持时回退，已创建的音轨不重开。 */
+function liveAudioContext(): AudioContext {
+  if (/\bAndroid\b/i.test(navigator.userAgent)) {
+    try {
+      return new AudioContext({ latencyHint: "playback" });
+    } catch (err) {
+      if (!(err instanceof TypeError) && !(err instanceof DOMException && err.name === "NotSupportedError")) throw err;
+    }
+  }
+  return new AudioContext();
+}
+
 export interface LiveCallbacks {
   onEvent: (ev: TimelineEvent, index: number) => void;
   onEnd: (completed: boolean, earned: ReadonlySet<number>) => void;
@@ -66,7 +78,7 @@ export class LivePlayer {
 
   async start(): Promise<void> {
     const { settings, timeline, music } = this.input;
-    const ctx = new AudioContext();
+    const ctx = liveAudioContext();
     this.ctx = ctx;
     if (ctx.state === "suspended") await ctx.resume().catch(() => undefined);
     const master = createMasterChain(ctx);
