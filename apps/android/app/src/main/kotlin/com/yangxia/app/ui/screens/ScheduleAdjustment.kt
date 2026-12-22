@@ -107,10 +107,10 @@ internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, 
     var asking by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    val started = slot.activityState == "started"
+    val started = slot.activityState == "started" || slot.id in actions.writes.localStarts[view.identity].orEmpty()
     TextButton({ asking = true }, enabled = !busy && !saving && timer?.assignmentId != slot.id,
         modifier = Modifier.testTag("skip-${slot.id}")) {
-        Text(if (slot.activityState == "started") "结束这次，不记完成" else "只跳过这次")
+        Text(if (started) "结束这次，不记完成" else "只跳过这次")
     }
     if (asking) AlertDialog(
         onDismissRequest = { asking = false },
@@ -140,8 +140,12 @@ internal fun ScheduledTimer(view: DayView, slot: Assignment?, actions: DayAction
     var failed by remember { mutableStateOf(false) }
     val currentStart by rememberUpdatedState(start)
     OutlinedButton({
-        if (slot == null || view.state.calendar?.pilot != true || actions.offline) start()
-        else if (!sending) {
+        if (slot == null || view.state.calendar?.pilot != true) start()
+        else if (actions.offline) {
+            start()
+            val starts = actions.writes.localStarts
+            starts[view.identity] = starts[view.identity].orEmpty() + slot.id
+        } else if (!sending) {
             sending = true
             scope.launch {
                 try {
