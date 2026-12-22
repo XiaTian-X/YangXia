@@ -2,6 +2,14 @@
 import { addDays, formalProblem, timelineIssue } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
+/** 导航换行时按实际高度避开顶部固定栏。 */
+export function focusWeekTarget(node: HTMLElement) {
+  const bar = document.querySelector(".appbar");
+  if (bar) node.style.scrollMarginTop = Math.ceil(bar.getBoundingClientRect().height + 12) + "px";
+  node.focus({ preventScroll: true });
+  node.scrollIntoView({ block: "start" });
+}
+
 export type CalendarEdits = Record<string, CalendarEntry[]>;
 export type Schedule = ScheduleResponse & { calendar: ScheduleCalendar; date: string };
 export type Hold = { date: string; start: string; end: string };
@@ -211,6 +219,32 @@ export function activityChange(cal: ScheduleCalendar, date: string, rows: Calend
   const rest = rows.filter(e => e !== old);
   const items = normalize(date, action === "remove" ? rest : [...rest, { date, kind: "recovery", relaxId: id, ...slot }]);
   return { items, reason: timeIssues(items, cal, holds)[0] ?? "" };
+}
+
+/** 只有同一种日型能同时安排午、晚两项时才提供合选。 */
+export function canPairWalks(cal: ScheduleCalendar) {
+  return !!cal.pilot && [cal.recoveryOptions, cal.trainingOptions].some(options =>
+    options.some(o => o.id === "lunch") && options.some(o => o.id === "walk")) &&
+    !cal.exclusiveGroups.some(group => group.includes("lunch") && group.includes("walk"));
+}
+
+/** 只把两项都能加入的整天交给预览。第二项也要与第一项核对时段。 */
+export function addWalkPair(cal: ScheduleCalendar, date: string, rows: CalendarEntry[], holds: Hold[],
+  lunch: Pick<Hold, "start" | "end">, evening: Pick<Hold, "start" | "end">) {
+  const refuse = (reason: string) => ({ reason, items: [] as CalendarEntry[] });
+  if (!canPairWalks(cal)) return refuse("这份计划未开放两次散步");
+  if (cal.locked.includes(date)) return refuse("已锁定");
+  if (cal.staleDates?.includes(date)) return refuse("原安排待重核");
+  if (rows[0]?.kind === "empty" || cal.clearedDates?.includes(date)) return refuse("已明确留空");
+  // 草稿可能删掉了手机仍在使用的某次散步，不能借合选悄悄重排该项。
+  const hidden = cal.published.find(e => e.date === date && e.kind === "recovery" &&
+    (e.relaxId === "lunch" || e.relaxId === "walk") && !rows.some(row => row.relaxId === e.relaxId));
+  if (hidden) return refuse(`已发布${hidden.relaxId === "lunch" ? "午间" : "晚间"}散步，和预览不同，请点日期核对`);
+  const first = activityChange(cal, date, rows, holds, "add", "lunch", lunch);
+  if (first.reason) return refuse("午间散步 · " + first.reason);
+  const second = activityChange(cal, date, first.items, holds, "add", "walk", evening);
+  if (second.reason) return refuse("晚间散步 · " + second.reason);
+  return second;
 }
 
 /** 仅从本周本人逐项选中的活动预填下周同星期。无隐式续订，不覆盖下周的手工例外。 */

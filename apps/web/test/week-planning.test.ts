@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { addDays } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../src/types.ts";
 import {
-  activityChange, focusName, lockedReason, moveOptions, normalize, on, preserveActivities, reuseActivities, savedDraft,
+  activityChange, addWalkPair, canPairWalks, focusName, lockedReason, moveOptions, normalize, on, preserveActivities, reuseActivities, savedDraft,
   skipMainToday, timeIssues, verifiedDates,
   type CalendarReceipt, type Schedule,
 } from "../src/pages/week-planning.ts";
@@ -202,5 +202,56 @@ describe("成人周预览", () => {
     expect(activityChange(cal, day(4), items, [], "add", "mindful", slot).reason).toContain("替代");
     expect(activityChange(cal, day(4), normalize(day(4), []), [], "add", "lunch", slot).reason).toContain("留空");
     expect(activityChange(cal, day(4), items, [], "remove", "walk", slot).items).toEqual([lunch, source]);
+  });
+
+  it("合选只在试点同一日型允许两项时提供，按具体日期核对适用项目和时长", () => {
+    const cal = schedule([source]).calendar;
+    const noon = { start: "12:30", end: "12:45" };
+    const night = { start: "20:00", end: "20:15" };
+    const add = (rows: CalendarEntry[]) => addWalkPair(cal, day(4), rows, [], noon, night);
+    expect(canPairWalks(cal)).toBe(true);
+    expect(add([source]).items).toEqual([lunch, source, walk]);
+    expect(add([]).reason).toContain("20 分钟");
+    expect(add([]).items).toEqual([]);
+    cal.pilot = false;
+    expect(canPairWalks(cal)).toBe(false);
+    expect(add([source]).items).toEqual([]);
+    cal.pilot = true;
+    cal.trainingOptions = cal.trainingOptions.filter(o => o.id !== "walk");
+    expect(canPairWalks(cal)).toBe(true);
+    expect(add([source]).items).toEqual([]);
+    cal.recoveryOptions = cal.recoveryOptions.filter(o => o.id !== "lunch");
+    expect(canPairWalks(cal)).toBe(false);
+  });
+
+  it("合选遇到已排、锁定、留空、占位或活动冲突时，整天都不填入", () => {
+    const cal = schedule([]).calendar;
+    const noon = { start: "12:30", end: "13:00" };
+    const night = { start: "20:00", end: "20:30" };
+    const add = (rows: CalendarEntry[], evening = night) => addWalkPair(cal, day(4), rows, [], noon, evening);
+    expect(add([]).items.map(i => i.relaxId)).toEqual(["lunch", "walk"]);
+    const rejected = (result: ReturnType<typeof addWalkPair>, reason: string) => {
+      expect(result.items).toEqual([]);
+      expect(result.reason).toContain(reason);
+    };
+    rejected(add([lunch]), "午间散步 · 已有");
+    rejected(add([source, walk]), "晚间散步 · 已有");
+    rejected(add(normalize(day(4), [])), "留空");
+    rejected(add([source], { start: "18:30", end: "20:00" }), "重叠");
+    rejected(add([], { start: "12:45", end: "13:30" }), "重叠");
+    rejected(add([activity(4, "mindful", "14:00", "14:30")]), "替代");
+    rejected(addWalkPair(cal, day(4), [], [{ date: day(4), ...night }], noon, night), "保留");
+    cal.published = schedule([lunch, source]).calendar.published;
+    rejected(add([source]), "已发布午间散步");
+    cal.published = schedule([walk, source]).calendar.published;
+    rejected(add([source]), "已发布晚间散步");
+    cal.published = [];
+    cal.clearedDates = [day(4)];
+    rejected(add([]), "留空");
+    rejected(add([source]), "留空");
+    cal.staleDates = [day(4)];
+    rejected(add([source]), "重核");
+    cal.locked = [day(4)];
+    rejected(add([]), "锁定");
   });
 });

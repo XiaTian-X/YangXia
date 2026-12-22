@@ -152,15 +152,22 @@ internal fun DailyAdjustments(
         else -> " · 可多选，再点取消"
     }
     if (!locked || adjustable.isNotEmpty()) Text(title + hint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-    FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
-        if (selected.isEmpty()) {
-            FilterChip(selected = false, onClick = apply, enabled = !busy && result != null,
-                label = { Text(if (age == "a13") "没有上述情况，状态如常" else "没有上述情况，精力和时间都够") },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("day-arrange"))
+    FlowRow(horizontalArrangement = gap, verticalArrangement = gap) { adjustable.forEach { Choice(it) } }
+    // 空选择只作预览，不能替本人作答。预览采用当前可用课程和已保存限制的交集。
+    if (selected.isEmpty()) {
+        val answer = when {
+            locked -> "没有新增情况"
+            age == "a13" || adjustable.isEmpty() -> "没有上述情况，状态如常"
+            else -> "没有上述情况，精力和时间都够"
         }
-        adjustable.forEach { Choice(it) }
-    }
-    if (selected.isNotEmpty() && info != null && result != null) {
+        FilterChip(selected = false, onClick = apply, enabled = !busy && info != null,
+            label = { Column {
+                Text(answer, lineHeight = 20.sp)
+                if (info != null) Text("查看安排 · ${info.title}", color = C.Ink2, fontSize = 14.sp, lineHeight = 20.sp,
+                    modifier = Modifier.testTag("day-plan-preview"))
+            } },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("day-arrange"))
+    } else if (info != null && result != null) {
         RecommendationText(info, result)
         Action(info.action, !busy, "day-apply", apply)
     }
