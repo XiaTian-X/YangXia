@@ -59,14 +59,18 @@ export class VoiceBank {
     return waves.length && waves.every((w) => w) ? crossfadeConcatFloat32(waves as Float32Array[], 0.012) : null;
   }
 
-  /** 一句话的波形：自己录的优先，否则用合成音；说不出来返回 null。 */
-  phrase(text: string): Float32Array | null {
+  private builtIn(text: string): Float32Array | null {
+    const tokens = voiceTokens(text);
+    return tokens ? crossfadeConcatFloat32(tokens.map((k) => this.token(k)), 0.012) : null;
+  }
+
+  /** 窗口放不下时只为这一拍改用完整内置数字，保留原件和其他拍的录音缓存。 */
+  phrase(text: string, maxSeconds = Infinity): Float32Array | null {
     if (!this.phrases.has(text)) {
-      const mine = this.own(text);
-      const tokens = mine ? null : voiceTokens(text);
-      this.phrases.set(text, mine ?? (tokens ? crossfadeConcatFloat32(tokens.map((k) => this.token(k)), 0.012) : null));
+      this.phrases.set(text, this.own(text) ?? this.builtIn(text));
     }
-    return this.phrases.get(text)!;
+    const wave = this.phrases.get(text)!;
+    return wave && wave.length / SAMPLE_RATE > maxSeconds ? this.builtIn(text) : wave;
   }
 
   /** 一句话有多长（秒），给时间轴算总时长、给背景音乐算压低时间。 */

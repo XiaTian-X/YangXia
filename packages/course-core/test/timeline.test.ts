@@ -37,10 +37,13 @@ describe("时间轴：计时规则照原版", () => {
     expect(reps).toEqual([8.37, 11.37, 14.37]);
     expect(tl.events.find((e) => e.cueType === "rep")!.voice).toBe("最后三次");
   });
-  it("最后一组后没有休息，最后一次报\"全部完成\"", () => {
+  it("最后一组后没有休息，末拍只报原数字，前一组的完成词不变", () => {
     const tl = buildTimeline(course([item()]), { settings: { countTiming: "on-rep" } });
     const last = tl.events.filter((e) => e.cueType === "rep").at(-1)!;
-    expect(last.voice).toBe("3，全部完成");
+    expect(last.voice).toBe("3");
+    expect(tl.events.find(e => e.voice === "3，本组完成")).toBeDefined();
+    expect(last.label).toBe("第 3 次");
+    expect(last.breathText).toBe("最后一次");
     expect(tl.events.filter((e) => e.state === "rest").length).toBe(10);
   });
   it("每侧：左右各做一遍，中间换边不休息", () => {
@@ -56,11 +59,11 @@ describe("时间轴：计时规则照原版", () => {
     expect(restRuns).toBe(1);
     expect(tl.events.filter((e) => e.state === "rest").length).toBe(20);
   });
-  it("计时动作：每秒一拍，开头报秒数，最后报完成", () => {
+  it("计时动作：每秒一拍，开头报秒数，归零保留结束音", () => {
     const tl = buildTimeline(course([item({ mode: "timed", duration: 20, reps: undefined, tempo: undefined, sets: 1 })]));
     const action = tl.events.filter((e) => e.state === "action");
     expect(action[0].voice).toBe("20秒");
-    expect(action.at(-1)!.voice).toBe("全部完成");
+    expect(action.at(-1)).toMatchObject({ voice: null, cueType: "rep", isSetFinalRep: true, label: "徒手深蹲 · 计时结束" });
   });
   it("所有语音都在内置词表里", () => {
     for (const name of ["ok-a18-home-w1-a.json", "ok-a18-home-w1-d-circuit.json"]) {

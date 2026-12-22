@@ -83,13 +83,13 @@ describe("跟练页显示", () => {
     expect(f.over).toContain("准备第 2 组");
   });
 
-  it("计时：大字是还剩几秒，最后一段说做完就练完了", () => {
+  it("计时：大字是还剩几秒，最后一段只提示自动跟练范围", () => {
     const i = at((k) => tl.events[k].state === "action" && tl.events[k].isTimedMode === true);
     const f = liveFrame(course, tl, i, tl.events[i].time);
     expect(f.small).toBe("秒");
     expect(Number(f.big)).toBeGreaterThan(0);
     expect(f.title).toBe("平板支撑");
-    expect(f.next).toBe("最后一段，做完就练完了");
+    expect(f.next).toBe("自动跟练的最后一段");
   });
 
   it("整节课列表的名字", () => {

@@ -33,6 +33,15 @@ export function isSubCue(ev: TimelineEvent): boolean {
   return ev.cueType === "sub" || ev.cueType === "hold";
 }
 
+/** 只用于估算伴奏压低时间。文件末句缩短后仍按原合读长度留白，不能把旧词交给发声器。 */
+export function duckVoiceSeconds(events: TimelineEvent[], ev: TimelineEvent, seconds: (text: string) => number): number {
+  if (ev === events[events.length - 1] && ev.state === "action" && ev.cueType === "rep" && ev.isSetFinalRep) {
+    if (!ev.voice) return seconds("全部完成");
+    if (/^\d+$/.test(ev.voice)) return seconds(`${ev.voice}，全部完成`);
+  }
+  return ev.voice ? seconds(ev.voice) : 0;
+}
+
 /** 打点和说话时把背景音乐压低的时间窗（相邻的合并）。照原版 scheduleOfflineFullBgm 移植。 */
 export function duckWindows(
   events: TimelineEvent[],
@@ -41,9 +50,9 @@ export function duckWindows(
   if (opts.depth <= 0) return [];
   const raw: DuckWindow[] = [];
   for (const ev of events) {
-    const hasVoice = opts.voice && !!ev.voice && opts.voiceDuration(ev.voice) > 0;
+    const vDur = opts.voice ? duckVoiceSeconds(events, ev, opts.voiceDuration) : 0;
+    const hasVoice = vDur > 0;
     if (!(isPrimaryCue(ev) || hasVoice || (opts.includeSub && isSubCue(ev)))) continue;
-    const vDur = hasVoice ? opts.voiceDuration(ev.voice!) : 0;
     const hold = Math.max(ev.isSetFinalRep ? 0.52 : 0.08, vDur);
     raw.push({ start: ev.time, holdEnd: ev.time + hold, releaseEnd: ev.time + hold + 0.22,
       depth: isSubCue(ev) && !hasVoice ? opts.depth * 0.55 : opts.depth });

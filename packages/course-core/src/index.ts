@@ -13,7 +13,7 @@ export { repBeats, holdBreathText, type Beat } from "./tempo.ts";
 export { buildTimeline, itemSpec, type CueType, type Stage, type Timeline, type TimelineEvent, type TimelineOptions } from "./timeline.ts";
 export { buildSrt, srtCues, srtTimecode, type SrtCue } from "./srt.ts";
 export { courseClips, courseItems, motionAt, MOTIONS_FORMAT, spanAt, usableClip, type FigureFrame, type MotionClip, type MotionNote, type MotionSpan, type MotionsData } from "./figure-motion.ts";
-export { barTarget, duckWindows, isPrimaryCue, isSubCue, type DuckWindow } from "./motion.ts";
+export { barTarget, duckVoiceSeconds, duckWindows, isPrimaryCue, isSubCue, type DuckWindow } from "./motion.ts";
 export { redlineHits, failedRedlineCases, type RedlineRules, type RedlineCase } from "./redlines.ts";
 export { SOURCE_KEYS, sourceIssues, validateCourse } from "./validate.ts";
 export { blockingGaps, channelName, CONSENT_AGES, CONSENT_BYS, CONSENT_KINDS, CONSENT_PHRASE, CONSENT_VIAS, CONSENTS_FORMAT, consentGaps, consentIssues, gapMessage, HEALTH_TEXT_VERSION, healthNoticeText, healthVersion, isConsentPhrase, MENU_PRODUCT, recordedItems, requiredConsents, RISK_TEXT_VERSION, riskNoticeText, riskVersion, safetySection, validateConsentsFile, type ConsentBy, type ConsentChannel, type ConsentContext, type ConsentGap, type ConsentGate, type ConsentKind, type ConsentNeed, type ConsentRecord, type ConsentRegion, type ConsentScope, type ConsentsFile, type ConsentVia } from "./consent.ts";

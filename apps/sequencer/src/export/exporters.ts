@@ -2,7 +2,8 @@
 // WebM：先离线渲染 48kHz 音轨，再按 60FPS 虚拟时钟逐帧画面；编码、封装交给 Mediabunny。
 import { buildSession, buildSrt, type Course, type SessionInput, type Timeline } from "@yangxia/course-core";
 import { AudioBufferSource, BufferTarget, canEncodeAudio, canEncodeVideo, CanvasSource, Output, WebMOutputFormat } from "mediabunny";
-import { renderOffline, type RenderInput } from "../audio/render.ts";
+import { eventWaveform, renderOffline, type RenderInput } from "../audio/render.ts";
+import { SAMPLE_RATE as VOICE_RATE } from "../audio/voice-synth.ts";
 import { audioBufferToWav } from "../audio/sounds.ts";
 import { applyEvent, drawHud, HUD_HEIGHT, HUD_WIDTH, initialHud, stepHud, type HudFigure, type HudState } from "../hud/draw.ts";
 
@@ -86,7 +87,8 @@ export async function exportWebm(input: RenderInput, opts: WebmOptions): Promise
         applyEvent(hud, ev);
         if (input.settings.voiceBake && ev.voice) {
           hud.voiceText = ev.voice;
-          voiceClear = ev.time + Math.max(0.28, input.bank.seconds(ev.voice) || 0.35);
+          const seconds = (eventWaveform(input, ev)?.length ?? 0) / VOICE_RATE;
+          voiceClear = ev.time + Math.max(0.28, seconds || 0.35);
         }
         last = cursor++;
       }

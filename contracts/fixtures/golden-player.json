@@ -614,11 +614,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组完成)",
-              "label": "🎉 靠墙静蹲 30 秒完成",
+              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组)",
+              "label": "靠墙静蹲 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(靠墙静蹲 30秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 靠墙静蹲 · 第2/2组】计时结束（30 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -648,9 +648,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -1948,7 +1946,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -2106,7 +2104,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -2262,9 +2260,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "靠墙静蹲 30 秒完成",
+              "phase": "靠墙静蹲 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -3080,11 +3078,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组完成)",
-              "label": "🎉 靠墙静蹲 30 秒完成",
+              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组)",
+              "label": "靠墙静蹲 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(靠墙静蹲 30秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 靠墙静蹲 · 第2/2组】计时结束（30 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -3114,9 +3112,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -4414,7 +4410,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -4572,7 +4568,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -4728,9 +4724,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "靠墙静蹲 30 秒完成",
+              "phase": "靠墙静蹲 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -5510,11 +5506,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组完成)",
-              "label": "🎉 靠墙静蹲 30 秒完成",
+              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组)",
+              "label": "靠墙静蹲 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(靠墙静蹲 30秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 靠墙静蹲 · 第2/2组】计时结束（30 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -5544,9 +5540,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -6844,7 +6838,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -7002,7 +6996,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -7158,9 +7152,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "靠墙静蹲 30 秒完成",
+              "phase": "靠墙静蹲 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -7934,11 +7928,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组完成)",
-              "label": "🎉 靠墙静蹲 30 秒完成",
+              "tag": "动作 4/4 · 靠墙静蹲 (第 2/2 组)",
+              "label": "靠墙静蹲 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(靠墙静蹲 30秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 靠墙静蹲 · 第2/2组】计时结束（30 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -7968,9 +7962,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -9268,7 +9260,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -9426,7 +9418,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -9582,9 +9574,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "靠墙静蹲 30 秒完成",
+              "phase": "靠墙静蹲 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 15,
@@ -10305,10 +10297,10 @@
               "state": "action",
               "display": "8 / 8",
               "tag": "动作 2/2 · 扶墙俯卧撑 (第 1/1 组)",
-              "label": "🔔 第 8 次完成",
+              "label": "第 8 次",
               "breathText": "💨 发力呼气",
-              "srtText": "🏆 全部完成！(扶墙俯卧撑 8/8)",
-              "voice": "全部完成",
+              "srtText": "【动作 2/2 · 扶墙俯卧撑 · 第1/1组】第 8/8 次",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.015,
               "breathPluck": {
@@ -10341,9 +10333,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -10777,7 +10767,7 @@
               "breath": "inhale",
               "phase": "下放控制 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 1,
               "stageIndex": 3,
@@ -10827,7 +10817,7 @@
               "breath": "inhale",
               "phase": "继续下放 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 1,
               "stageIndex": 3,
@@ -10875,9 +10865,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "第 8 次完成 · 呼气",
+              "phase": "第 8 次 · 呼气",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 1,
               "stageIndex": 3,
@@ -11647,11 +11637,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 5/5 · 平板支撑 (第 3/3 轮完成)",
-              "label": "🎉 平板支撑 30 秒完成",
+              "tag": "动作 5/5 · 平板支撑 (第 3/3 轮)",
+              "label": "平板支撑 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(平板支撑 30秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 5/5 · 平板支撑 · 第3/3轮】计时结束（30 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -11681,9 +11671,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -13467,7 +13455,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 4,
               "stageIndex": 17,
@@ -13643,7 +13631,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 4,
               "stageIndex": 17,
@@ -13817,9 +13805,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "平板支撑 30 秒完成",
+              "phase": "平板支撑 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 4,
               "stageIndex": 17,
@@ -16024,11 +16012,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 农夫行走 (第 1/1 组完成)",
-              "label": "🎉 农夫行走 6 秒完成",
+              "tag": "动作 4/4 · 农夫行走 (第 1/1 组)",
+              "label": "农夫行走 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(农夫行走 6秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 农夫行走 · 第1/1组】计时结束（6 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -16058,9 +16046,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -17625,7 +17611,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 9,
@@ -17736,7 +17722,7 @@
               "breath": "exhale",
               "phase": "呼气",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 9,
@@ -17847,7 +17833,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 9,
@@ -17956,9 +17942,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "农夫行走 6 秒完成",
+              "phase": "农夫行走 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 9,
@@ -18672,10 +18658,10 @@
               "state": "action",
               "display": "3 / 3",
               "tag": "哑铃划船 (第 1/1 组 · 右侧)",
-              "label": "🔔 第 3 次完成",
-              "breathText": "🔔 完成一次",
-              "srtText": "🏆 全部完成！(哑铃划船 3/3)",
-              "voice": "全部完成",
+              "label": "第 3 次",
+              "breathText": "最后一次",
+              "srtText": "【哑铃划船 · 第1/1组 · 右侧】第 3/3 次",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.015,
               "breathPluck": null,
@@ -18705,9 +18691,7 @@
                 "explain": null,
                 "breath": null
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -18854,7 +18838,7 @@
               "breath": "exhale",
               "phase": "发力 · 呼气",
               "phaseSec": "1 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -18886,7 +18870,7 @@
               "breath": "inhale",
               "phase": "下放控制 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -18918,7 +18902,7 @@
               "breath": null,
               "phase": "顶点停住",
               "phaseSec": "1 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -18950,7 +18934,7 @@
               "breath": null,
               "phase": "换右侧，不休息",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -18982,7 +18966,7 @@
               "breath": "exhale",
               "phase": "发力 · 呼气",
               "phaseSec": "1 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -19014,7 +18998,7 @@
               "breath": null,
               "phase": "顶点停住",
               "phaseSec": "1 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -19046,7 +19030,7 @@
               "breath": "inhale",
               "phase": "下放控制 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -19076,9 +19060,9 @@
               "over": "",
               "ring": 1,
               "breath": null,
-              "phase": "第 3 次完成",
+              "phase": "第 3 次",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 1,
@@ -20078,11 +20062,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 平板 (第 2/2 轮完成)",
-              "label": "🎉 平板 6 秒完成",
+              "tag": "动作 4/4 · 平板 (第 2/2 轮)",
+              "label": "平板 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(平板 6秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 平板 · 第2/2轮】计时结束（6 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -20112,9 +20096,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -22555,7 +22537,7 @@
               "breath": "exhale",
               "phase": "呼气",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 18,
@@ -22722,7 +22704,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 18,
@@ -22887,9 +22869,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "平板 6 秒完成",
+              "phase": "平板 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 18,
@@ -24249,11 +24231,11 @@
               "cueType": "rep",
               "state": "action",
               "display": "0s ✓",
-              "tag": "动作 4/4 · 平板 (第 2/2 轮完成)",
-              "label": "🎉 平板 6 秒完成",
+              "tag": "动作 4/4 · 平板 (第 2/2 轮)",
+              "label": "平板 · 计时结束",
               "breathText": "💨 放松呼气",
-              "srtText": "🏆 全部完成！(平板 6秒)",
-              "voice": "全部完成",
+              "srtText": "【动作 4/4 · 平板 · 第2/2轮】计时结束（6 秒）",
+              "voice": null,
               "voiceVolScale": 1,
               "voiceOffset": -0.01,
               "breathPluck": null,
@@ -24283,9 +24265,7 @@
                 "explain": null,
                 "breath": "exhale"
               },
-              "voiceTokens": [
-                "全部完成"
-              ]
+              "voiceTokens": null
             }
           }
         ],
@@ -26726,7 +26706,7 @@
               "breath": "exhale",
               "phase": "呼气",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 18,
@@ -26893,7 +26873,7 @@
               "breath": "exhale",
               "phase": "呼气 2 秒",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 18,
@@ -27058,9 +27038,9 @@
               "over": "",
               "ring": 1,
               "breath": "exhale",
-              "phase": "平板 6 秒完成",
+              "phase": "平板 · 计时结束",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 3,
               "stageIndex": 18,
@@ -27933,10 +27913,10 @@
               "state": "action",
               "display": "24 / 24",
               "tag": "【死虫式 · 第2/2组】",
-              "label": "全部完成",
+              "label": "两侧各 12 次",
               "breathText": "自然呼吸",
-              "srtText": "【死虫式 · 第2/2组】两侧各 12 次，全部完成",
-              "voice": "24，全部完成",
+              "srtText": "【死虫式 · 第2/2组】两侧各 12 次（共 24 次）",
+              "voice": "24",
               "voiceVolScale": 1,
               "voiceOffset": 0,
               "breathPluck": null,
@@ -27968,8 +27948,7 @@
               "voiceTokens": [
                 "2",
                 "10_short",
-                "4",
-                "全部完成"
+                "4"
               ]
             }
           }
@@ -28499,7 +28478,7 @@
               "breath": "inhale",
               "phase": "收回 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 3,
@@ -28549,7 +28528,7 @@
               "breath": "inhale",
               "phase": "收回 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 3,
@@ -28599,7 +28578,7 @@
               "breath": "inhale",
               "phase": "收回 · 吸气",
               "phaseSec": "2 秒",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 3,
@@ -28647,9 +28626,9 @@
               "over": "",
               "ring": 1,
               "breath": null,
-              "phase": "全部完成",
+              "phase": "两侧各 12 次",
               "phaseSec": "",
-              "next": "最后一段，做完就练完了",
+              "next": "自动跟练的最后一段",
               "nextItem": null,
               "itemIndex": 0,
               "stageIndex": 3,
