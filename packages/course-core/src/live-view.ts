@@ -214,7 +214,7 @@ export function liveFrame(course: Course, tl: Timeline, idx: number, t: number):
   // 准备段（含休息末尾的准备）：接下来就是这一段要做的那一组
   if (ev.state === "prep" && nextOfStage && nextOfStage.kind === "set" && info.kind !== "set") {
     frame.next = `${items[nextOfStage.itemIndex]?.name ?? ""} · 第 ${nextOfStage.set} ${units[nextOfStage.itemIndex] ?? "组"}`;
-  } else if (!nextStage || !nInfo) frame.next = "最后一段，做完就练完了";
+  } else if (!nextStage || !nInfo) frame.next = "自动跟练的最后一段";
   else if (nInfo.kind === "explain") frame.next = `讲解：${items[nInfo.itemIndex]?.name ?? ""}`;
   else if (nInfo.kind === "prep") frame.next = `${items[nInfo.itemIndex]?.name ?? ""} · 第 ${nInfo.set || 1} ${units[nInfo.itemIndex] ?? "组"}`;
   else if (nInfo.kind === "rest") {

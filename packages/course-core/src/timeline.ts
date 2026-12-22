@@ -113,7 +113,7 @@ export interface TimelineOptions {
   settings?: Partial<PlaybackSettings>;
   /** 一句语音的真实时长（秒）；编排器传合成波形的长度，不传就估算。 */
   voiceDuration?: (text: string) => number;
-  /** 只给和原版比对的测试用：报数那一拍不拼呼吸口令（原版会把口令降成提示音）。 */
+  /** 只给和原版比对的测试用：保留旧结束词，报数那一拍不拼呼吸口令。 */
   legacy?: boolean;
 }
 
@@ -283,6 +283,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     const total = seg.setTotal;
     const u = unit(seg);
     const isVeryLast = segIdx === segments.length - 1;
+    const playbackEnd = isVeryLast && !opts.legacy;
     const spec = itemSpec(item, total);
 
     // ---- 培训期：开头的呼吸练习、第一个动作（循环是整块）的讲解 ----
@@ -403,9 +404,11 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
         addMotion({ kind: "timed", itemIndex, start: timedStart, end: t, note: "doing" });
         if (lastSide) {
           const done = isVeryLast ? "全部完成" : "本组完成";
-          push({ time: t, beatDur: 1, cueType: "rep", state: "action", display: "0s ✓", tag: `${exPrefix} (第 ${s}/${total} ${u}完成)`,
-            label: `🎉 ${exName} ${duration} 秒完成`, breathText: "💨 放松呼气",
-            srtText: isVeryLast ? `🏆 全部完成！(${exName} ${duration}秒)` : `🎉 ${exName} · 第 ${s}/${total} ${u} (${duration}秒) 完成`,
+          push({ time: t, beatDur: 1, cueType: "rep", state: "action", display: "0s ✓",
+            tag: `${exPrefix} (第 ${s}/${total} ${u}${playbackEnd ? "" : "完成"})`,
+            label: playbackEnd ? `${exName} · 计时结束` : `🎉 ${exName} ${duration} 秒完成`, breathText: "💨 放松呼气",
+            srtText: playbackEnd ? `${setPrefix}计时结束（${duration} 秒）` :
+              isVeryLast ? `🏆 全部完成！(${exName} ${duration}秒)` : `🎉 ${exName} · 第 ${s}/${total} ${u} (${duration}秒) 完成`,
             voice: done, voiceVolScale: 1, voiceOffset: -0.01, breathPluck: null, isLastThree: false, isSetFinalRep: true, isCountJumpBeat: true,
             isTimedMode: true, timedProgressRatio: 1, timedNextRatio: 1, dotIdx: 3, totalDots: 4, barProgress: 100,
             actionBeatIdx: actionBeatCounter++, phaseGroup: stageId, itemIndex, view: { secLeft: 0, done: true } });
@@ -463,12 +466,15 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
               } else if (spoken || afterPluck) pluck = beat.breath;
             }
             const voice = mainVoice ?? breathVoice;
+            // 普通计次的末拍刚开始，须走完 beat.dur 才计组。保留方向和原来的报数位置。
+            const lastRep = playbackEnd && isSetFinalRep && beat.type === "rep";
             let srt: string;
             const action = alternate ? (beat.phase === "up" ? "伸出" : "收回") : beat.label;
             if (alternate) {
               srt = `${setPrefix}第 ${r}/${reps} 次 · ${currentSide} · ${action}${beat.phase === "up" ? "呼气" : "吸气"}`;
             } else if (beat.type === "rep") {
-              if (isSetFinalRep) srt = isVeryLast ? `🏆 全部完成！(${exName} ${r}/${reps})` : `🎉 ${exName} · 第 ${s}/${total} ${u}完成 (${r}/${reps})`;
+              if (lastRep) srt = `${setPrefix}第 ${r}/${reps} 次`;
+              else if (isSetFinalRep) srt = isVeryLast ? `🏆 全部完成！(${exName} ${r}/${reps})` : `🎉 ${exName} · 第 ${s}/${total} ${u}完成 (${r}/${reps})`;
               else if (isFinalRep) srt = `${setPrefix}完成 ${r}/${reps}`;
               else if (isThirdFromLast) srt = `${setPrefix}🔥 最后三次！完成第 ${r}/${reps} 次`;
               else srt = `${setPrefix}🔔 完成第 ${r}/${reps} 次`;
@@ -477,9 +483,10 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             } else {
               srt = `${setPrefix}第 ${r} 次 · ${beat.label} (${beat.breathText})`;
             }
-            const breathText = alternate ? (beat.phase === "up" ? "伸出呼气" : "收回吸气") : beat.breathText;
+            const breathText = alternate ? (beat.phase === "up" ? "伸出呼气" : "收回吸气")
+              : lastRep && beat.breath === "none" ? "最后一次" : beat.breathText;
             push({ time: t, beatDur: beat.dur, cueType: beat.type, state: "action", display, tag: `${exPrefix} (第 ${s}/${total} ${u}${alternate ? " · " + currentSide : sideTxt})`,
-              label: alternate ? action : beat.type === "rep" ? `🔔 第 ${r} 次完成` : `${isLastThree ? "🔥 " : ""}第 ${r} 次 · ${beat.label}`,
+              label: lastRep ? `第 ${r} 次` : alternate ? action : beat.type === "rep" ? `🔔 第 ${r} 次完成` : `${isLastThree ? "🔥 " : ""}第 ${r} 次 · ${beat.label}`,
               breathText: breathVoice ? `🗣️ 领呼"${breathVoice}"` : breathText, srtText: srt, voice,
               voiceVolScale: mainVoice ? 1 : Math.min(0.85, bVol * 0.95), voiceOffset: -0.015,
               breathPluck: pluck ? { direction: pluck, isRestPhase: false } : null, isLastThree, isSetFinalRep, isCountJumpBeat,
@@ -498,7 +505,8 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
           const voice = st.countTiming === "on-rep" ? `${reps}，${label}` : label;
           const dur = Math.max(1.95, voiceDur(voice));
           push({ time: t, beatDur: dur, cueType: "rep", state: "action", display: `${reps} / ${reps}`,
-            tag: setPrefix, label, breathText: "自然呼吸", srtText: `${setPrefix}两侧各 ${item.reps} 次，${label}`,
+            tag: setPrefix, label: playbackEnd ? `两侧各 ${item.reps} 次` : label, breathText: "自然呼吸",
+            srtText: playbackEnd ? `${setPrefix}两侧各 ${item.reps} 次（共 ${reps} 次）` : `${setPrefix}两侧各 ${item.reps} 次，${label}`,
             voice, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false, isSetFinalRep: true,
             isCountJumpBeat: true, dotIdx: 0, totalDots: 1, barProgress: 100, phaseGroup: stageId, itemIndex,
             view: { rep: { n: reps, of: reps }, done: true } });
@@ -604,6 +612,13 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     if (end > maxEnd) maxEnd = end;
   }
   const totalDuration = Math.max(t + 1.2, maxEnd + 0.9);
+  // 先按原句确定合读、换气音、交替结束拍和尾部留白，再去掉末句的完成宣告。
+  // 只改当前文件的最后一拍。播放器随后用实际发声文字生成离线词元。
+  const end = events[events.length - 1];
+  if (!opts.legacy && end?.state === "action" && end.cueType === "rep" && end.isSetFinalRep) {
+    if (end.voice === "全部完成") end.voice = null;
+    else if (end.voice) end.voice = end.voice.replace(/^(\d+)，全部完成$/, "$1");
+  }
   for (const ev of events) ev.setProgress = Math.min(100, Math.round((ev.time / t) * 100));
   if (motion.length) {
     const first = motion[0];

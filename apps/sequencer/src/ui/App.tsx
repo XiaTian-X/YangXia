@@ -645,7 +645,7 @@ export function App() {
         <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。{alternateVoiceHint}</p>)}
       {(course.coaching?.part || course.coaching?.manualAlternate || course.offlineFollow?.length || (course.source.plan && !course.offlineFollow)) ?
         <div class="issue warning" data-media-scope>
-          <div>音频、视频和字幕只含本部分自动跟练。“全部完成”只指自动播放结束。</div>
+          <div>音频、视频和字幕只含本部分自动跟练。请先到「今天」核对原安排的顺序和用量。</div>
           {course.coaching?.manualAlternate && <div>平板肩点请到「今天」看手动卡和顺序。</div>}
           {!!course.offlineFollow?.length && <div>请保留原课，到「今天 → 照成品另做」核对顺序和本次用量。</div>}
           {course.source.plan && !course.offlineFollow && <div>旧课可能缺少另做项目，请重新导出课程。</div>}

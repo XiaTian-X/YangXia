@@ -1,6 +1,6 @@
 // 实时跟练播放：每 16ms 往前看一小段，把打点、换气、鼓点、压低、语音排进 AudioContext；
 // 画面按事件刷新。照原版 startLivePlayback 的调度移植（去掉了实时录制：导出视频改用离线高速合成）。
-import { PlayedSets, isPrimaryCue, isSubCue, type TimelineEvent } from "@yangxia/course-core";
+import { PlayedSets, duckVoiceSeconds, isPrimaryCue, isSubCue, type TimelineEvent } from "@yangxia/course-core";
 import { cloneBuffer, effectiveMusic, type RenderInput, scheduleEventSounds } from "./render.ts";
 import { createMasterChain, scheduleSingleBeatGroove } from "./sounds.ts";
 import { pickVoice, speak, stopSpeaking, ttsAvailable, ttsChinese } from "./tts.ts";
@@ -155,7 +155,8 @@ export class LivePlayer {
     const depth = settings.duckDepth / 100;
     const hasVoice = settings.voiceBake && !!ev.voice;
     if (depth <= 0 || !(isPrimaryCue(ev) || hasVoice || (settings.duckSubBeats && isSubCue(ev)))) return;
-    const hold = Math.max(ev.isSetFinalRep ? 0.48 : 0.08, hasVoice ? bank.seconds(ev.voice!) : 0);
+    const hold = Math.max(ev.isSetFinalRep ? 0.48 : 0.08,
+      settings.voiceBake ? duckVoiceSeconds(this.input.timeline.events, ev, bank.seconds) : 0);
     const eff = isSubCue(ev) && !hasVoice ? depth * 0.55 : depth;
     for (const [node, ratio] of [[this.duck, Math.max(0.02, 1 - eff)], [this.kickDuck, Math.max(0.76, 1 - eff * 0.2)]] as const) {
       if (!node) continue;

@@ -261,7 +261,7 @@ object LiveViewMath {
         val next = when {
             ev.state == "prep" && nextOfStage != null && nextOfStage.kind == "set" && info.kind != "set" ->
                 "${items.getOrNull(nextOfStage.itemIndex)?.name ?: ""} · 第 ${nextOfStage.set} ${units.getOrElse(nextOfStage.itemIndex) { "组" }}"
-            nextStage == null || nInfo == null -> "最后一段，做完就练完了"
+            nextStage == null || nInfo == null -> "自动跟练的最后一段"
             nInfo.kind == "explain" -> "讲解：${items.getOrNull(nInfo.itemIndex)?.name ?: ""}"
             nInfo.kind == "prep" -> "${items.getOrNull(nInfo.itemIndex)?.name ?: ""} · 第 ${if (nInfo.set != 0) nInfo.set else 1} ${units.getOrElse(nInfo.itemIndex) { "组" }}"
             nInfo.kind == "rest" -> {
