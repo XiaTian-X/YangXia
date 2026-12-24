@@ -33,7 +33,7 @@ import { assessmentForm } from "./assess-form.ts";
 import { checkCourse } from "./check.ts";
 import { CONSENT_PHRASE, isConsentPhrase } from "./consent.ts";
 import { appendConsent, CONSENTS_FILE, cliConsentBlock, cliConsentTodo, planConsent } from "./consent-file.ts";
-import { ACTIVITY_FORMAT, DAY_FORMAT, dayEventBlock, gymSlotForMove, hasSymptoms, priorProblem, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
+import { ACTIVITY_FORMAT, DAY_FORMAT, isTeenSafetyReady, moveDayNotice, dayEventBlock, gymSlotForMove, hasSymptoms, priorProblem, safetyOnly, validateDayEvent, type DayEvent } from "./day.ts";
 import { daySafetyIssues, familyRequiredFor, profileDayState, readinessFor } from "./day-profile.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import {
@@ -388,7 +388,7 @@ async function exportCmd(dir: string, weekArg: string, dayArg: string, rest: str
   if (spec) {
     console.log("练前须按成品逐项核对今天的状态。离线课程不能自动切换，不能照常练时请暂停。");
     for (const q of spec.questions) console.log("  " + q.text + "  " + q.notice);
-    console.log(isLessonProduct(profile.product) ? spec.moveDay.replace("周一的 A 日", "周一的腿臀训练") : spec.moveDay);
+    console.log(moveDayNotice(spec.moveDay));
     console.log("离线编排器不能同步当天限制或证明病后首次半量已完成。病后恢复和课程调整请使用自托管版。");
     const state = profileDayState(bundle, t, dateInZone(new Date(), resolveTimeZone(undefined, profile)));
     if (state.blocked || state.starts.length || state.decision !== "照常") console.log("今天已有限制或已开练，不再开这节课。导出供之后使用，开练前重新核对。");
@@ -789,6 +789,18 @@ async function importCmd(dir: string, args: string[]): Promise<number> {
       if (event.schema === ACTIVITY_FORMAT && hasSymptoms(event.symptoms) && dayEventBlock(state,event) && !sameJson(prior,event)) {
         console.log("这一天不能再登记训练类活动。只保留不适和停练结论。");
         event = safetyOnly(event);
+      }
+      if (!sameJson(prior, event) && event.schema === DAY_FORMAT && event.checkedIds?.length) {
+        if (event.teenSafetyChecked && profile.age !== "a13") { reject("这份档案不适用青少年补答"); continue; }
+        if (profile.age === "a13" && (!event.teenSafetyChecked || !isTeenSafetyReady(readinessFor(templates, profile.product)))) {
+          const { checkedIds, priorId, priorDate, teenSafetyChecked, ...facts } = event;
+          if (facts.decision === "照常" && !facts.courseRecordId && !facts.allowedVariants && !facts.allowedRelax) {
+            reject("旧答复不能解除青少年待核限制，请在新版手机上补完原题。");
+            continue;
+          }
+          console.log("只保留实际记录和限制。青少年待核问题请在新版手机上补完。");
+          event = facts;
+        }
       }
       if (prior) {
         if (sameJson(prior, event)) console.log("已导入过，跳过");

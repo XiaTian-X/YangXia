@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addDays, courseIdFor } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../src/types.ts";
+import { weekSuggestion } from "../src/pages/WeekComposer.tsx";
 import {
   activityChange, addWalkPair, canPairWalks, cardioNotice, editableDrafts, formalConflict, lockedReason, moveOptions, normalize, on, plannedLesson, preserveActivities, reuseActivities, savedDraft,
   skipMainToday, timeIssues, verifiedDates,
@@ -151,6 +152,29 @@ describe("成人周预览", () => {
     expect(savedDraft(cal, lunch.date)).toEqual([lunch]);
   });
 
+  it("旧青少年模板撤回按日发布，回读须同时核对留空和同日草稿", () => {
+    const data = schedule([]);
+    const draft = formal(4, "B");
+    const date = draft.date;
+    const before = { ...data.calendar, policy: undefined, pilot: false, staleDates: [date], withdrawableDates: [date],
+      savedDraftDates: [date], drafts: [draft] };
+    const product = "13-17岁-纯徒手版";
+    const sent: CalendarReceipt = {
+      action: "publish", profileId: "test", product, date, version: 3, templateHash: "old",
+      entries: [{ date, kind: "empty" }], calendar: before,
+    };
+    const after = { ...before, staleDates: [], withdrawableDates: [], clearedDates: [date] };
+    const verify = (cal: ScheduleCalendar) => verifiedDates(sent, {
+      ...data, calendar: cal, age: "a13", profileId: "test", version: 3, templateHash: "old",
+      currentSegment: { ...data.currentSegment!, product },
+    });
+    expect([...verify(after)]).toEqual([date]);
+    expect(verify({ ...after, drafts: [], savedDraftDates: [] }).size).toBe(0);
+    expect(verify({ ...after, drafts: [formal(4, "A")] }).size).toBe(0);
+    expect(verify({ ...after, clearedDates: [] }).size).toBe(0);
+    expect(verify({ ...after, staleDates: [date] }).size).toBe(0);
+  });
+
   it("八份成品按当前训练单显示中文和分类。合练只出现在减量段，半量、轮换和未放行日期分开", () => {
     const data = schedule([]);
     for (const age of ["18-39岁", "40-64岁"]) for (const venue of ["居家版", "纯徒手版"]) for (const phase of ["", "（稳定期）"]) {
@@ -263,6 +287,38 @@ describe("成人周预览", () => {
     const option = moveOptions(data, day(4), dates, {}).at(-1)!;
     expect(option.conflict).toBeFalsy();
     expect(option.rows).toEqual([{ date: day(4), kind: "empty" }, formal(8, "C")]);
+  });
+
+  it("周六改周日时，周一的建议、意向和已发课程分别提醒或拦截", () => {
+    const data = schedule([formal(6, "D"), { ...lunch, date: day(7) }]);
+    const cal = data.calendar;
+    cal.policy!.product = data.currentSegment!.product;
+    const monday = formal(8, "A");
+    const move = () => moveOptions(data, day(6), [day(6), day(7)], {})[0];
+    expect(move().notice).toContain("如果 2026-12-21 周一要练腿臀训练");
+    expect(move().conflict).toBeFalsy();
+    cal.drafts = [monday];
+    expect(move().notice).toContain("草稿");
+    expect(move().conflict).toBeFalsy();
+    expect(move().rows).toContainEqual({ ...lunch, date: day(7) });
+    cal.knownFormal!.push([monday.date, "A"]);
+    cal.drafts = [{ date: monday.date, kind: "empty" }];
+    expect(move().conflict).toMatch(/12-20.*12-21.*空日.*跳过/);
+  });
+
+  it("下周预排不把周日已发或已选的全身循环和周一腿臀连排，另一天留空时保留建议", () => {
+    const sunday = formal(7, "D"), monday = formal(8, "A");
+    const cal = schedule([]).calendar;
+    cal.suggestions = [monday];
+    const suggest = (rows: CalendarEntry[]) => weekSuggestion(cal, [monday.date], [], day(6), { [sunday.date]: rows });
+    expect(suggest([sunday]).formal).toEqual([]);
+    expect(suggest([sunday]).skipped.get(monday.date)).toMatch(/草稿.*12-20.*12-21.*间隔/);
+    const cleared = [{ date: sunday.date, kind: "empty" } as const];
+    expect(suggest(cleared).formal).toEqual([monday]);
+    cal.knownFormal!.push([sunday.date, "D"]);
+    expect(suggest(cleared).formal).toEqual([]);
+    cal.suggestions = [];
+    expect(suggest(cleared).skipped.get(monday.date)).toMatch(/12-20.*12-21.*间隔/);
   });
 
   it("本地保留时段只能约束预览，不能变成提交的课程", () => {

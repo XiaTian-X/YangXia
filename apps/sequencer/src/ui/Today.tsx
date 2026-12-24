@@ -122,6 +122,7 @@ export function Today(p: Props) {
             <div class="eyebrow">{eyebrow}</div>
             <h1 class="h1" style={{ overflowWrap: "anywhere" }}>{title}</h1>
             {details && <div class="eyebrow" data-course-details>{details}</div>}
+            {course.age === "a13" && <p class="issue warning">练前先核对当天状态。今天撞过头就不练，告诉家长，按成品核对就医和恢复要求。天热时别照整量练，请到新版安卓端「今天」核对能否少做一组。</p>}
             {needsReview && <details class="note" style={{ overflowWrap: "anywhere" }}>
               <summary>查看原资料</summary>原文件课名「{course.name}」。请先核对原安排。
             </details>}

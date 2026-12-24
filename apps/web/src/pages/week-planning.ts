@@ -1,5 +1,5 @@
 // 只在管理网页中使用的预览。发布前仍由服务端按当前权限、原训练周和实练事实校验。
-import { addDays, courseIdFor, formalProblem, isLessonProduct, lessonLabel, MAX_PARTS, timelineIssue } from "@yangxia/course-core";
+import { addDays, adjacentFormalProblem, courseIdFor, formalProblem, isLessonProduct, lessonLabel, MAX_PARTS, suggestedDay, timelineIssue, weekday } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
 /** 导航换行时按实际高度避开顶部固定栏。 */
@@ -48,6 +48,11 @@ export function sameEntries(a: CalendarEntry[], b: CalendarEntry[]) {
 export function savedDraft(cal: ScheduleCalendar, date: string) {
   if (!(cal.savedDraftDates?.includes(date) ?? !cal.staleDates?.includes(date))) return [];
   return on(cal.drafts, date);
+}
+
+/** 旧青少年模板仅提供原训练周边界以便撤回，不提供新排课规则。 */
+export function withdrawalOnly({ age, calendar }: Pick<ScheduleResponse, "age" | "calendar">) {
+  return age === "a13" && !!calendar?.weekStart && !!calendar.weekEnd && !calendar.policy;
 }
 
 /** 选课、半量和轮换只适用于原成品。重选前只保留时段和独立活动。 */
@@ -99,6 +104,9 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
       read.date !== sent.date || read.version !== sent.version || !!cal.pilot !== !!sent.calendar.pilot) return none;
   if (cal.pilot && sent.action === "publish" && (!cal.managed || cal.paused || cal.entryRequired ||
       cal.weekStart !== sent.calendar.weekStart || cal.weekEnd !== sent.calendar.weekEnd)) return none;
+  const retain = sent.action === "publish" && withdrawalOnly({ age: read.age, calendar: sent.calendar });
+  if (retain && (!withdrawalOnly(read) || !cal.managed || cal.paused ||
+      sent.entries.some(e => e.kind !== "empty" || !sent.calendar.withdrawableDates?.includes(e.date)))) return none;
   const dates = byDate(sent.entries);
   for (const d of dates) {
     const items = on(sent.entries, d);
@@ -109,7 +117,8 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
     }
     const actual = on(cal.published, d);
     const saved = cal.clearedDates?.includes(d) ? [...actual, empty(d)] : actual;
-    if (draft.length || cal.staleDates?.includes(d) || !sameEntries(items, saved)) return none;
+    if (!sameEntries(draft, retain ? savedDraft(sent.calendar, d) : []) ||
+        cal.staleDates?.includes(d) || !sameEntries(items, saved)) return none;
     if (!cal.pilot) continue;
     for (const row of actual) {
       if (!row.id || row.kind === "formal" && !hasPublishedCourse(read, row)) return none;
@@ -140,6 +149,35 @@ export function formalConflict(cal: ScheduleCalendar, entries: CalendarEntry[]) 
   if (unconfirmed) return unconfirmed.date + " 的原安排来自其他成品，请先重新选择正式课";
   if (!cal.policy || !entries.some(row => row.kind !== "empty")) return;
   return formalProblem(cal.policy, withChanges(cal, entries));
+}
+
+/** 相邻自然周的草稿也要提醒，但不能替换实练和已发布记录，更不能据此拒绝本周发布。 */
+export function draftFormals(cal: ScheduleCalendar, edits: CalendarEdits) {
+  const drafts = { ...group(editableDrafts(cal)), ...edits };
+  return new Map(Object.entries(drafts).flatMap(([date, rows]) => {
+    if (cal.locked.includes(date) || !edits[date] && !savedDraft(cal, date).length) return [];
+    const day = formalOf(rows)?.day;
+    return day ? [[date, day] as const] : [];
+  }));
+}
+
+export function adjacentNotice(cal: ScheduleCalendar, row: CalendarEntry, edits: CalendarEdits, batch: CalendarEntry[]) {
+  const { policy } = cal;
+  if (!cal.pilot || !policy || !row.day) return;
+  const known = withChanges(cal, batch);
+  const drafts = draftFormals(cal, edits);
+  for (const item of batch) drafts.delete(item.date);
+  const issue = adjacentFormalProblem(policy, known, row.date, row.day);
+  if (issue) return issue;
+  const intent = adjacentFormalProblem(policy, drafts, row.date, row.day);
+  if (intent) return "请同时核对另一天的草稿。" + intent;
+  if (weekday(row.date) !== 7) return;
+  const next = addDays(row.date, 1);
+  if (batch.some(e => e.date === next) || known.has(next) || cal.locked.includes(next) || cal.clearedDates?.includes(next) ||
+      edits[next] || cal.drafts.some(e => e.date === next) || cal.published.some(e => e.date === next)) return;
+  const monday = suggestedDay(policy, next);
+  if (!monday || !adjacentFormalProblem(policy, new Map([[next, monday]]), row.date, row.day)) return;
+  return `如果 ${next} 周一要练${lessonLabel(policy.product, monday)?.title ?? "正式课"}，就不能把这次排在周日。请另选可用空日，挪不开就跳过这次`;
 }
 
 /** 本次候选才用当前成品。历史和已发版本按各自的课程快照展示。 */
@@ -256,7 +294,8 @@ export function moveOptions(data: Schedule, date: string, dates: string[], edits
         cal.clearedDates?.includes(to) ? "已明确留空休息。" :
         formalOf(target) ? "已有正式课。" : undefined);
     const conflict = protectedDay || formalConflict(cal, rows);
-    return { date: to, rows, conflict };
+    const notice = conflict ? undefined : adjacentNotice(cal, { ...lesson, date: to }, edits, rows);
+    return { date: to, rows, conflict, notice };
   });
 }
 

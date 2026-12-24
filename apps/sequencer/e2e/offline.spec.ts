@@ -470,6 +470,7 @@ test("平衡只在最后一部分完成后核对，不能放松，离开或跨�
       await page.clock.setFixedTime(new Date(begin));
     }
   }
+  await expect(page.getByText("喝了酒的当天不做平衡练习。", { exact: true })).toBeVisible();
   await prompt.click();
   await modal.getByRole("checkbox").check();
   await expect(modal.getByLabel("我选择本次独练")).toHaveCount(0);

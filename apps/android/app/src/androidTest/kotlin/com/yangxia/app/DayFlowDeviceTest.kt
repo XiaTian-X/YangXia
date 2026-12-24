@@ -17,6 +17,7 @@ import com.yangxia.app.data.GuideStop
 import com.yangxia.app.data.PendingSafetyReport
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.day.*
+import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.player.*
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.security.CredentialState
@@ -29,6 +30,8 @@ import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.ui.screens.guideIdentity
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -36,7 +39,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.takeWhile
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject
@@ -629,6 +635,149 @@ class DayFlowDeviceTest {
         Assert.assertTrue(runCatching { start() }.isFailure)
         Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
         Assert.assertTrue(repo.requireDay(id).state.blocked)
+    }
+
+    private fun teenRules(): kotlinx.serialization.json.JsonObject {
+        val raw = InstrumentationRegistry.getInstrumentation().context.assets.open("data/rules.json").bufferedReader().use {
+            dayJson.parseToJsonElement(it.readText()).jsonObject.getValue("readiness").jsonObject
+                .getValue("byProduct").jsonObject.getValue("13-17岁-纯徒手版")
+        }
+        return kotlinx.serialization.json.JsonObject(raw.jsonObject + ("version" to kotlinx.serialization.json.JsonPrimitive(1)))
+    }
+
+    @Test fun precomputedRefusalBlocksSameVersionTeenCacheUntilFullRefresh() = runBlocking {
+        val full = teenRules()
+        val state = dayJson.encodeToString(blankDay())
+        fun row(key: String) = """{"id":"$key","day":"A","batchId":"batch-$key","snapshotHash":"hash-$key",
+            "envelope":{"profileId":"$id","snapshotHash":"hash-$key","checks":[{"kind":"readiness"}],
+            "course":{"id":"$key","name":"合成样例","age":"a13","source":{"day":"A"}}}}"""
+        val rejection = AtomicReference<String?>(null)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        setup { req ->
+            val code = rejection.get()
+            when (req.path) {
+                "/api/mobile/today" -> {
+                    val ids = if (code == null) listOf("row") else listOf("row", "first", "denied", "unused")
+                    200 to """{"profile":{"id":"$id","age":"a13","timezone":"Asia/Shanghai","version":2},
+                        "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                        "readiness":$full,"dayState":$state,"activeCourses":[${ids.joinToString { row(it) }}]}"""
+                }
+                "/api/mobile/courses/denied" -> {
+                    check(req.query == "withTimeline=1")
+                    if (code == "late") {
+                        entered.countDown()
+                        check(release.await(10, TimeUnit.SECONDS))
+                    }
+                    if (code == "UPGRADE_REQUIRED") 426 to """{"code":"UPGRADE_REQUIRED","message":"请升级"}"""
+                    else 409 to """{"code":"READINESS_UNAVAILABLE","message":"规则缺失"}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        val old = repo.prefsStore.prefsFlow.first().useServerPrecomputed
+        try {
+            repo.prefsStore.update { it.copy(useServerPrecomputed = true) }
+            repo.refreshTodayForProfile(id)
+            val normal = repo.requireDay(id)
+            val original = checkNotNull(repo.db.courseDao().getByRecordId("row"))
+            val answers = DayAnswers(normal.identity, safetyChecked = true, teenSafetyChecked = true, warmup = { true })
+            Assert.assertFalse(normal.state.cannotStart)
+            // 后发的完整刷新已经落地时，旧请求迟到的拒绝不能撤销新结果。
+            rejection.set("late")
+            val stale = async(Dispatchers.IO) { repo.refreshTodayForProfile(id) }
+            Assert.assertTrue(entered.await(10, TimeUnit.SECONDS))
+            rejection.set(null)
+            repo.refreshTodayForProfile(id)
+            release.countDown()
+            stale.await()
+            Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+            for ((code, reason) in listOf("READINESS_UNAVAILABLE" to REFRESH_TEEN, "UPGRADE_REQUIRED" to REFRESH_DAY)) {
+                rejection.set(code)
+                val error = runCatching { repo.refreshTodayForProfile(id) }.exceptionOrNull()
+                Assert.assertEquals(code, (error as? ApiHttpException)?.code)
+                Assert.assertEquals(reason, repo.db.dayDao().cache(id)?.blocked)
+                Assert.assertNull(repo.db.courseDao().getByRecordId("first"))
+                Assert.assertNull(repo.db.courseDao().getByRecordId("denied"))
+                Assert.assertTrue(server!!.log.none { it.path == "/api/mobile/courses/unused" })
+                if (code == "UPGRADE_REQUIRED") server!!.close()
+                Assert.assertEquals(reason, runCatching { repo.requireDay(id) }.exceptionOrNull()?.message)
+                Assert.assertEquals(reason, runCatching { repo.startChecked(original, answers) {} }.exceptionOrNull()?.message)
+                Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+                if (code == "READINESS_UNAVAILABLE") {
+                    rejection.set(null)
+                    repo.refreshTodayForProfile(id)
+                    Assert.assertFalse(repo.requireDay(id).state.cannotStart)
+                }
+            }
+        } finally {
+            release.countDown()
+            repo.prefsStore.update { it.copy(useServerPrecomputed = old) }
+        }
+    }
+
+    @Test fun oldTeenCacheStopsPlaybackAndRetainsUnsentSafetyUntilFullRefresh() = runBlocking {
+        val full = teenRules()
+        val spec = dayJson.decodeFromJsonElement(Readiness.serializer(), full)
+        val old = spec.copy(questions = spec.questions.filterNot { it.id == "head-medical" })
+        val state = blankDay().copy(starts = listOf(Start("opened", "row", "batch", "", false, 1, 1)))
+        var supplied = dayJson.encodeToString(old)
+        setup { req ->
+            if (req.path == "/api/mobile/today")
+                200 to """{"profile":{"id":"$id","age":"a13","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":$supplied,"dayState":${dayJson.encodeToString(state)}}"""
+            else 200 to "{}"
+        }
+        val cache = dayFixture(id, "a13", owner, state).cache.copy(spec = dayJson.encodeToString(old))
+        val dao = repo.db.dayDao()
+        dao.store(cache)
+        Assert.assertEquals(REFRESH_TEEN, runCatching { repo.stillPlayable(id, "row", "hash", "opened") }.exceptionOrNull()?.message)
+        val stop = DayEvent(state.date, Symptoms(dizzy = true), decision = "今天不练", pending = true)
+        val pending = PendingDay(stop.id, id, owner, stop.wire().toString(), 0, true)
+        dao.add(pending)
+        repo.refreshTodayForProfile(id)
+        val held = withTimeout(5_000) { repo.dayScreen(id).first() }
+        Assert.assertNull(held.view)
+        Assert.assertEquals(REFRESH_TEEN, held.problem)
+        Assert.assertEquals(1, held.pendingDayCount)
+        supplied = full.toString()
+        repo.refreshTodayForProfile(id)
+        val fresh = repo.requireDay(id)
+        Assert.assertTrue(fresh.state.cannotStart && fresh.state.symptoms.dizzy)
+        Assert.assertEquals(listOf(stop.id), fresh.state.pendingIds)
+        Assert.assertEquals(listOf(pending), dao.list(owner))
+        Assert.assertTrue(runCatching { repo.recordDay(fresh.copy(cache = cache), DayEvent(fresh.date, decision = "照常")) }.isFailure)
+    }
+
+    @Test fun missingTeenRulesAcknowledgeFactsButOldAnswersNeverClearPendingReview() = runBlocking {
+        val day = blankDay()
+        val stop = DayEvent(day.date, Symptoms(dizzy = true), decision = "今天不练", pending = true)
+        val oldAnswer = DayEvent(day.date, decision = "照常", priorId = stop.id, priorDate = day.date, checkedIds = listOf(stop.id))
+        val locked = day.copy(blocked = true, decision = "今天不练", symptoms = stop.symptoms, pendingIds = listOf(stop.id),
+            pendingDates = mapOf(stop.id to day.date), recheckOn = day.date, calendar = PlanCalendar(false, false, emptyList()))
+        val received = java.util.concurrent.CopyOnWriteArrayList<DayEvent>()
+        setup { req ->
+            if (req.path == "/api/mobile/day-events") {
+                received += dayJson.decodeFromJsonElement(DayEvent.serializer(), dayJson.parseToJsonElement(req.body).jsonObject.getValue("event"))
+                200 to """{"ok":true,"status":"accepted","activeCourseRecordIds":[],"canCollectDayEvents":true,"readiness":null,
+                    "profileVersion":${received.size + 1},"recheckRequired":true,"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(locked)}}"""
+            } else 409 to """{"code":"READINESS_UNAVAILABLE","message":"规则缺失"}"""
+        }
+        val dao = repo.db.dayDao()
+        dao.store(dayFixture(id, "a13", owner, day).cache)
+        listOf(stop, oldAnswer).forEachIndexed { index, event ->
+            dao.add(PendingDay(event.id, id, owner, event.wire().toString(), index.toLong(), true))
+        }
+        Assert.assertEquals(2, repo.flushPendingSessions().syncedCount)
+        Assert.assertEquals(listOf(stop, oldAnswer), received.toList())
+        Assert.assertTrue(dao.list(owner).isEmpty())
+        val after = checkNotNull(dao.cache(id))
+        Assert.assertEquals(REFRESH_TEEN, after.blocked)
+        val saved = dayJson.decodeFromString<DayState>(after.state)
+        Assert.assertTrue(saved.cannotStart && saved.symptoms.dizzy)
+        Assert.assertEquals(listOf(stop.id), saved.pendingIds)
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
     }
 
     @Test fun missingH3RemovesOfflinePermissionEvenAfterRestart() = runBlocking {

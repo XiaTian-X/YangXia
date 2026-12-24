@@ -67,7 +67,12 @@ describe("已开放的成人入门测试说明", () => {
       expect(push.how).toHaveLength(plan.ladders.pushup.length);
       expect(push.text.includes("还剩 1–2 次余力就停")).toBe(plan.age === "a40");
       expect(push.text.includes("再也做不出一个标准动作")).toBe(plan.age === "a18");
-      if (plan.venue === "bw") expect(sections[1].entryMethod!.text).toContain("撑到姿势快保持不住");
+      if (plan.venue === "bw") {
+        const wall = sections[1].entryMethod!.text;
+        expect(wall).toMatch(/姿势快保持不住.*就停/);
+        expect(wall).toContain("有高血压或没确认的，靠墙静蹲测试最多 30 秒");
+        expect(wall).toContain("月末复测也一样");
+      }
     }
   });
 });

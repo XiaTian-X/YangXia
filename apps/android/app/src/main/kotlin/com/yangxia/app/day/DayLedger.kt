@@ -67,8 +67,10 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
 
     suspend fun today(id: String, owner: String, r: MobileTodayResponse, canRebase: Boolean): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
-        if (r.screeningRequired) {
-            val message = SCREEN_REQUIRED
+        val missingTeenRules = r.profile.age == "a13" && r.supported && r.readiness == null &&
+            r.consentRequired == null && r.consentSuggested?.items?.none { it.needsHealthUpdate } != false
+        if (r.screeningRequired || missingTeenRules) {
+            val message = if (r.screeningRequired) SCREEN_REQUIRED else REFRESH_TEEN
             if (old != null) dao.block(id, message)
             else dao.store(DayCache(id, owner, r.profile.timezone, System.currentTimeMillis(), SystemClock.elapsedRealtime(),
                 r.profile.version, "", "", message))
@@ -84,17 +86,28 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString(), r.dayState, r.activeCourses.map { it.id }, true, canRebase)
+        val spec = JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString()
+        val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, spec, r.dayState,
+            r.activeCourses.map { it.id }, fresh = true, authoritative = canRebase, age = r.profile.age)
         return saved && rollback
     }
 
     suspend fun ack(id: String, owner: String, r: SessionSyncResponse): Boolean {
-        val old = dao.cache(id)?.takeIf { it.owner == owner } ?: return false
-        if ((r.timezone != null && r.timezone != old.timezone) || r.screeningRequired || !r.canCollectDayEvents || r.dayState == null || r.profileVersion == null) {
+        val cached = dao.cache(id)
+        if (cached != null && cached.owner != owner) return false
+        if ((r.timezone != null && cached != null && r.timezone != cached.timezone) || r.screeningRequired || !r.canCollectDayEvents || r.dayState == null || r.profileVersion == null) {
             dao.block(id, REFRESH_DAY)
             return false
         }
-        val previous = runCatching { dayJson.parseToJsonElement(old.spec).jsonObject }.getOrNull().orEmpty()
+        val previous = cached?.let { runCatching { dayJson.parseToJsonElement(it.spec).jsonObject }.getOrNull() }.orEmpty()
+        // 缺规则时服务端仍可收下已发生的事实。这种回执只更新限制，不能延续旧规则的开练资格。
+        if (r.readiness == null && r.activeCourseRecordIds?.isEmpty() == true &&
+            (previous["age"] == JsonPrimitive("a13") || db.profileDao().getById(id)?.age == "a13")) {
+            val zone = cached?.timezone ?: r.timezone ?: return false
+            return save(id, owner, r.profileVersion, r.serverNow, zone, cached?.spec.orEmpty(),
+                r.dayState, emptyList(), fresh = false, teenReceiptOnly = true)
+        }
+        val old = cached ?: return false
         if (r.readiness != null && JsonObject(previous - "week") != r.readiness) {
             dao.block(id, REFRESH_DAY)
             return false
@@ -102,14 +115,20 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         return save(id, owner, r.profileVersion, r.serverNow, old.timezone, old.spec, r.dayState, r.activeCourseRecordIds.orEmpty(), false)
     }
 
-    private suspend fun save(id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject, ids: List<String>, fresh: Boolean, authoritative: Boolean = false): Boolean {
+    private suspend fun save(
+        id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject,
+        ids: List<String>, fresh: Boolean, authoritative: Boolean = false, age: String? = null,
+        teenReceiptOnly: Boolean = false,
+    ): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         val next = runCatching {
+            if (!teenReceiptOnly) rules.supportedSpec(spec, age)
             val time = Instant.parse(now)
             val date = time.atZone(ZoneId.of(zone)).toLocalDate().toString()
             require(raw.keys.containsAll(listOf("medicalIds","fallIds","closedStartIds","completedStartIds")))
             val incoming = dayJson.decodeFromJsonElement<DayState>(raw)
             incoming.calendar?.checkSupported()
+            if (teenReceiptOnly) require(incoming.recheckOn == date && incoming.calendar?.assignments?.isEmpty() == true)
             // 补传回执能立即收紧。延长离线期限前，须完整刷新课程、限制和对应规则。
             val previous = old?.state?.takeIf { !fresh && it.isNotEmpty() }?.let { dayJson.decodeFromString<DayState>(it) }
             val state = incoming.copy(
@@ -120,11 +139,18 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             )
             require(state.date == date && state.decision in decisions)
             require(!state.conflict || state.conflictIds.isNotEmpty())
-            dayJson.decodeFromString<Readiness>(spec).checkSupported()
             DayCache(id, owner, zone, time.toEpochMilli(), SystemClock.elapsedRealtime(), version, spec, dayJson.encodeToString(state),
-                if (fresh) null else old?.blocked)
+                when {
+                    teenReceiptOnly -> REFRESH_TEEN
+                    fresh -> null
+                    else -> old?.blocked
+                })
         }.getOrElse {
-            dao.block(id, REFRESH_DAY)
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            val why = (it as? DayUnavailable)?.message ?: REFRESH_DAY
+            if (why == REFRESH_TEEN && fresh && old == null)
+                dao.store(DayCache(id, owner, zone, System.currentTimeMillis(), SystemClock.elapsedRealtime(), version, "", "", why))
+            else dao.block(id, why)
             return false
         }
         val rollback = old != null && version < old.version
@@ -166,6 +192,8 @@ data class DayAnswers(
     val warmup: (() -> Boolean)? = null,
     val stillCurrent: () -> Boolean = { true },
     val offeredLesson: OfferedLesson? = null,
+    // 本次已显示并核对青少年撞头、天热规则。只在当前页面有效，不记逐题答案。
+    val teenSafetyChecked: Boolean = false,
 )
 
 /** 表示本次核对页提供了原文，不能当成已听完或已确认。 */
@@ -187,6 +215,7 @@ internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
         "请重新核对本次热身，完成后再开始正式训练"
     }
     check(view.spec.age == env.course.age) { "年龄段已变化，请刷新" }
+    if (view.spec.age == "a13") check(teenSafetyChecked) { "请重新核对撞头情况和天气" }
     if (view.spec.age == "a65") {
         val mode = supervision?.invoke()
         check(view.seniorPolicy(env.course)?.allows(mode) == true) { "请重新核对这次陪护条件" }

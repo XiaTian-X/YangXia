@@ -17,6 +17,19 @@ test("器材专属课程和旧低杠动作只在能现场核对的手机上开�
   }
 });
 
+test("青少年离线课提醒撞头与天热，天热调整课不能在离线端开始或导出", async ({ page }) => {
+  const c: Course = JSON.parse(readFileSync(new URL("../../../contracts/fixtures/courses/ok-a13-bw-w1-a.json", import.meta.url), "utf8"));
+  await page.goto(APP);
+  c.source.variant = "hot";
+  await loadCourse(page, c);
+  await expect(page.getByText(/天热少一组需要核对今天的安排/)).toBeVisible();
+  await expect(page.locator("[data-start],[data-open-export]")).toHaveCount(0);
+  delete c.source.variant;
+  await loadCourse(page, c);
+  await expect(page.getByText(/今天撞过头就不练.*天热时别照整量练/)).toBeVisible();
+  await expect(page.locator("[data-start]")).toBeEnabled();
+});
+
 test("交替动作的今天和导出页随报数开关更新，始终保留起始侧", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.goto(APP);

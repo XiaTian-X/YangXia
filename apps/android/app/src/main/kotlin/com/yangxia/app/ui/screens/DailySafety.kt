@@ -26,6 +26,7 @@ import com.yangxia.app.day.Readiness
 import com.yangxia.app.ui.theme.YangXiaColors as C
 
 internal enum class SafetyTopic(val tag: String, val title: String) {
+    HEAD("head", "撞头与恢复"),
     PAIN("pain", "疼痛与肿胀"),
     DIZZY("dizzy", "头晕与晕倒"),
     CHEST("chest", "胸口与呼吸"),
@@ -37,6 +38,7 @@ internal enum class SafetyTopic(val tag: String, val title: String) {
 /** 只分组展示。题目、阳性项编号和停练判定仍来自本人成品。 */
 internal fun Readiness.safetyTopics() = questions.filter { it.safety }.groupBy {
     when (it.id) {
+        "hit-head", "head-medical" -> SafetyTopic.HEAD
         "calf", "painMedical", "pain" -> SafetyTopic.PAIN
         "dizzyMedical", "dizzy" -> SafetyTopic.DIZZY
         "illChest", "chest" -> SafetyTopic.CHEST
@@ -95,8 +97,11 @@ internal fun DailySafety(
     val topics = remember(spec) { spec.safetyTopics() }
     var expanded by remember(spec) { mutableStateOf(emptySet<SafetyTopic>()) }
     Text(
-        if (expanded.isEmpty()) "点开任一组可看原题。逐题答案只在本机临时使用。"
-        else "只报告符合的情况，今天不能改回。拿不准先停下。",
+        when {
+            expanded.isNotEmpty() -> "只报告符合的情况，今天不能改回。拿不准先停下。"
+            SafetyTopic.HEAD in topics -> "撞头两题可直接报告，今天不能改回。点开其他组可看原题。逐题答案只在本机临时使用。"
+            else -> "点开任一组可看原题。逐题答案只在本机临时使用。"
+        },
         color = if (expanded.isEmpty()) C.Ink2 else C.WarnInk,
         fontSize = 14.sp, lineHeight = 20.sp,
     )
@@ -107,8 +112,11 @@ internal fun DailySafety(
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((topic, questions) in topics) {
-            val open = topic in expanded
-            Row(
+            // 撞头当天停练和须获医生同意才能恢复是两个不同的报告。原题直接显示，不折叠。
+            val fixed = topic == SafetyTopic.HEAD
+            val open = fixed || topic in expanded
+            if (fixed) Text(topic.title, color = C.AccentStrong, fontWeight = FontWeight.Bold)
+            else Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                     .background(if (open) C.AccentSoft else C.Ground)
                     .testTag("day-topic-${topic.tag}")
@@ -142,9 +150,10 @@ internal fun DailySafety(
         } else if (canProceed && topics.isNotEmpty()) {
             SafetyOption("身体平稳，\n没有这些情况", "day-safe", !busy) { if (expanded.isEmpty()) onStable() }
         }
-        if (expanded.size < topics.size) {
+        val collapsible = topics.keys - SafetyTopic.HEAD
+        if (expanded.size < collapsible.size) {
             val label = if (canProceed && expanded.isEmpty()) "有情况或拿不准" else "查看全部原题"
-            SafetyOption(label, "day-safety-details", !busy) { expanded = topics.keys }
+            SafetyOption(label, "day-safety-details", !busy) { expanded = collapsible }
         }
     }
 }

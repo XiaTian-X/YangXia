@@ -186,7 +186,7 @@ export function weekDaySummary(bundle: Pick<ProfileBundle, "dayEvents" | "sessio
     falls: linkedFallDates(bundle.assessments ?? [], bundle.dayEvents ?? []).filter(inside).length,
     nearFalls: distinct(e => e.schema === DAY_FORMAT && e.fall === "near"),
     minimumTrainings: trainingCount(dated.filter(x => String(x.raw.course?.source?.variant).startsWith("minimum-"))),
-    shortTrainings: trainingCount(dated.filter(x => ["short", "pe", "lower"].includes(x.raw.course?.source?.variant)))
+    shortTrainings: trainingCount(dated.filter(x => ["short", "pe", "lower", "hot"].includes(x.raw.course?.source?.variant)))
   };
 }
 
