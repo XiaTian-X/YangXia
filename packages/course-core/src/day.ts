@@ -60,7 +60,7 @@ export interface ExternalMove {
   source: string;
   reason: string;
   moveId?: string;
-  locations?: { product: string; day: string; order: number; kind?: string; requirement?: string; minRound?: number }[];
+  locations?: { product: string; day: string; lesson?: string; order: number; kind?: string; requirement?: string; minRound?: number }[];
   hint?: string;
 }
 export interface VariantRule {

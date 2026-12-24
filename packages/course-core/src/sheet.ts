@@ -2,6 +2,7 @@
 // 由命令生成（npm run course -- plan），不手写；内容全部来自训练单、规则参数和档案，开头带声明。
 // 只生成现在这一周的单子；profile check 把现在这一周和以前几周的单子都按档案重新生成、逐字比对
 // （以前几周的按那一周、生成时的进度重新生成；对不上就删掉——以前几周的单子不用留）。
+import { lessonLabel } from "./lesson-label.ts";
 import { type AssessContext, assessRules, fallRiskList, productInfo } from "./assess.ts";
 import { bedtimeNote } from "./intake.ts";
 import { addDays } from "./date.ts";
@@ -37,7 +38,12 @@ export const progressDate = (profile: Obj) => {
 };
 
 /** 现在这一周（档案 segments 最后一项）的计划单。 */
-export function buildSheet(ctx: AssessContext): { text: string | null; issues: Issue[] } {
+export function buildSheet(ctx: AssessContext) {
+  return renderSheet(ctx, false);
+}
+
+// 旧单只允许整份按旧排版原样重建，不替换送检文本或放松逐字校验。
+function renderSheet(ctx: AssessContext, legacy: boolean): { text: string | null; issues: Issue[] } {
   const issues: Issue[] = [];
   const { profile, manifest, plans, rules } = ctx;
   const seg = currentSegment(profile);
@@ -49,6 +55,10 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
   const cur = entries[entries.length - 1];
   const stable = seg.phase === "稳定";
   // 给人看的单子：动作写中文名（导出结果里的提示带的是动作编号）
+  const heading = (day: string | undefined) => {
+    const label = legacy ? undefined : lessonLabel(seg.product, day);
+    return label ? `${label.title} · ${label.category}` : `${day} 日`;
+  };
   const names = new Map(manifest.exercises.map((e) => [e.id, e.name]));
   const named = (x: string) => x.replace(/[a-z][a-z0-9]*(?:-[a-z0-9]+)*/g, (id) => names.get(id) ?? id);
   const lines: string[] = [
@@ -87,7 +97,7 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
     else for(const item of planned) {
       const hasCourse=planned.some(e=>e.date===item.date && e.kind==="formal");
       const choices=hasCourse?spec?.schedule?.trainingOptions:spec?.relax;
-      const label=item.kind==="formal" ? `正式训练 · ${item.day} 日${(item as {half?:boolean}).half?"（半量）":""}`
+      const label=item.kind==="formal" ? `正式训练 · ${heading(item.day)}${(item as {half?:boolean}).half?"（半量）":""}`
         : choices?.find(o=>o.id===item.relaxId)?.label??"独立活动";
       lines.push(`- ${item.date}　${item.start}–${item.end}　${label}`);
     }
@@ -102,8 +112,8 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
     let cardioShown = false;
     for (const day of planDays(p, planType(seg), w)) {
       const r = exportCourse({ plans, rules, manifest, profile, week: w, day, ...dayContext(ctx, w, day) });
-      for (const i of r.issues.filter((x) => x.level === "error")) issues.push({ ...i, path: `${day} 日 ${i.path}` });
-      lines.push(`### ${day} 日`, "");
+      for (const i of r.issues.filter((x) => x.level === "error")) issues.push({ ...i, path: `${heading(day)} ${i.path}` });
+      lines.push(`### ${heading(day)}`, "");
       const parts = r.parts ?? (r.course ? [r.course] : []);
       if (r.parts) lines.push(`这一天拆成 ${parts.length} 部分，要当天练完（算一次训练），每部分都做热身、呼吸练习和拉伸：`, "");
       const show = (f: typeof r.follow[number]) => {
@@ -113,7 +123,16 @@ export function buildSheet(ctx: AssessContext): { text: string | null; issues: I
       if (!parts.length) r.follow.forEach(show);
       parts.forEach((course, k) => {
         if (r.parts) lines.push(`第 ${k + 1} 部分：`);
-        const follow = localFollow(r.follow, parts, k);
+        const local = localFollow(r.follow, parts, k);
+        // 只移动训练单明确列在第一部分开头的有氧，避免在循环标题下被误读成每轮都做。
+        const separate = !legacy && k === 0 && lessonLabel(seg.product, day)?.category === "综合"
+          && local.some(f => f.at === 0 && f.cardio);
+        if (separate) {
+          lines.push("**循环前另做的有氧不计入循环轮数，也不在自动跟练中。半量课跳过，不补做。精简课按本次清单核对。**");
+          local.filter(f => f.at === 0).forEach(show);
+          lines.push("");
+        }
+        const follow = separate ? local.filter(f => f.at !== 0) : local;
         let at = 0;
         for (const b of course.blocks) {
           if (b.kind === "circuit") lines.push(`循环 ${b.rounds} 轮（每轮之间休息 ${b.restBetweenRounds ?? 0} 秒）：`);
@@ -205,9 +224,10 @@ export function checkSheet(ctx: AssessContext, name: string, text: string): Issu
   const snap = { ...ctx.profile, progressLog: snapLog };
   const okSnap = count <= log.length && progressDate(snap) === mark.progress;
   const thenProgress = okSnap ? progressOn(snap, ctx.plans, ctx.rules, mark.progress.split("/")[0], ctx.now, ctx.timeZone) : null;
-  const madeThen = thenProgress ? buildSheet({ ...ctx, profile: at({ ...snap, progress: thenProgress }) }).text : null;
+  const legacy = /^### [A-D](?:\+C)? 日$/m.test(text);
+  const madeThen = thenProgress ? renderSheet({ ...ctx, profile: at({ ...snap, progress: thenProgress }) }, legacy).text : null;
   if (!isNow) return madeThen === text ? [] : err(`以前几周的计划单和按当时的档案重新生成的不一样（手改过，或者条件、复盘、筛查后来变了）：${drop}`);
-  const madeNow = buildSheet(ctx).text;
+  const madeNow = renderSheet(ctx, legacy).text;
   if (madeNow === text) return [];
   if (mark.progress !== progressDate(ctx.profile) && madeThen === text) {
     // 之后往下调过（减量、退回、重来、找级降级）：旧单子比现在重，不能只提醒
