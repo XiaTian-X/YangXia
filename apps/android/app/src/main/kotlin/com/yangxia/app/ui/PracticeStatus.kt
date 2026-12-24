@@ -1,6 +1,8 @@
 package com.yangxia.app.ui
 
 import com.yangxia.app.data.SaveResult
+import com.yangxia.app.day.historyLabel
+import com.yangxia.app.day.lessonName
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.PendingSessionEntity
@@ -34,7 +36,8 @@ internal fun WorkoutSessionState.receipt(result: SaveResult): String {
     val time = practiceTime(startedAtIso, originalTimezone)
     val whenStarted = time?.let { "原训练日 ${it.slot}" } ?: "原训练日期待核对"
     val next = if (result == SaveResult.PENDING) "。请用原手机联网同步，不用重记。" else ""
-    return "$whenStarted\n$status$next"
+    val lesson = course?.lessonName()?.let { "\n${it.label}" }.orEmpty()
+    return "$whenStarted$lesson\n$status$next"
 }
 
 /** 待传表没有保存原时区。仅按当前已核实的档案时区显示，不读练习备注或健康内容。 */
@@ -44,8 +47,7 @@ internal fun PendingSessionEntity.practiceLabel(timezone: String, courses: List<
         it.profileId == profileId && it.courseRecordId == courseRecordId && it.courseId == courseId &&
             it.snapshotHash.isNotBlank() && it.snapshotHash == courseSnapshotHash
     } ?: return time
-    return listOfNotNull(time, row.courseName.takeIf(String::isNotBlank),
-        if (row.parts > 1) "第 ${row.part} 部分" else null).joinToString(" · ")
+    return "$time · ${row.historyLabel()}"
 }
 
 /** 只在原「今天」页面定位。保存时不缓存整理、下一部分或下一时段的准入结论。 */

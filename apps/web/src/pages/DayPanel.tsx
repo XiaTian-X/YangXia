@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ExternalMove, ReadinessSpec, weekDaySummary } from "@yangxia/course-core";
+import { lessonDayText, type ExternalMove, type ReadinessSpec, type weekDaySummary } from "@yangxia/course-core";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 
 type Choice = { id: string; name: string; part: number; group: string };
@@ -12,6 +12,11 @@ type Overview = {
   conflicts: { date:string; key: string; options: Choice[] }[];
 };
 const relaxNames: Record<string, string> = { walk: "散步", stretch: "拉伸", breathe: "呼吸放松", ride: "慢骑", warmup: "热身" };
+
+// 缺旧开练回执时 part 可能默认为 1，不能覆盖按课程编号还原的分段，也不改冲突核对依据。
+function choiceTitle({ name, part }: Choice) {
+  return /第\s*\d+\s*部分/.test(name) ? name : `${name} · 第 ${part} 部分`;
+}
 
 function Resolve({ id, issue, version, saved }: {
   id: string; issue: Overview["conflicts"][number]; version: number; saved: () => void;
@@ -46,7 +51,7 @@ function Resolve({ id, issue, version, saved }: {
       <input type="checkbox" checked={keep.includes(o.id)}
         disabled={busy || selected.some(x => x.id !== o.id && (x.group !== o.group || x.part === o.part))}
         onChange={e => setKeep(e.currentTarget.checked ? [...keep, o.id] : keep.filter(x => x !== o.id))} />
-      记录 {i + 1} · {o.name} · 第 {o.part} 部分
+      记录 {i + 1} · {choiceTitle(o)}
     </label>)}
     <button type="button" class="btn" disabled={busy || (unmatched && !noTraining)} onClick={submit}>
       {unmatched ? "确认当天未练" : keep.length ? "只计所选记录" : "核对完毕，这一天均不计训练"}
@@ -127,7 +132,7 @@ export function DayPanel({ id, onChanged, readOnly, revisionKey, reloading }: { 
       {w.activityDaysAt60 != null && <small>仅按其他运动，累计满 60 分钟的有 {w.activityDaysAt60} 天。和当天实际活动合并核对，不能重复算。</small>}
       {!!w.activities.length && <small>其他运动单列，不抵计划训练。{data.school ? "按当天实际活动时间核对每日打卡。" : ""}</small>}
     </>}
-    {data.moveDay && <p>{data.moveDay}</p>}
+    {data.moveDay && <p><strong>成品原文 · 调整训练日</strong><br/>{data.moveDay}</p>}
     {data.school && <details><summary>考试周、高中和体测前怎么排</summary>
       {[data.school.exam, data.school.highSchool, data.school.beforeTest, data.school.movePE].map(t => <p key={t}>{t}</p>)}
     </details>}
@@ -169,7 +174,7 @@ export function MoveSearch({ id }: { id: string }) {
     {matches?.length === 0 && <p>本成品没有匹配记录。不能据此自行替换训练。</p>}
     {matches?.map(m => <div key={m.name}><h3>{m.name} · {m.status}</h3><p>{m.reason}</p><small>{m.source}</small>
       {m.locations?.map(l => <p key={l.product + l.day + l.order + l.kind}>
-        {l.product} · {l.kind === "addOn" ? "稳定期加项" : l.kind === "optional" ? "选做说明" : l.day + " 日第 " + l.order + " 项"}
+        {l.product} · {l.kind === "addOn" ? "稳定期加项" : l.kind === "optional" ? "选做说明" : (l.lesson ?? lessonDayText(l.product, l.day)) + " 第 " + l.order + " 项"}
         {l.requirement && " · " + l.requirement}
       </p>)}
     </div>)}

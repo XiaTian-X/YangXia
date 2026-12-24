@@ -364,6 +364,25 @@ describe("当天状态按档案合并，记录与练习分开", () => {
       readiness: null, activeCourseRecordIds: [] });
   });
 
+  it("最低可行的历史课名取本次快照，摘要不匹配时不借其他动作", async () => {
+    const f = await fixture();
+    restorePreTrainingFixture(f);
+    await f.publish();
+    const choice = (await f.get()).activeCourses.find((x: any) => x.variant === "minimum-push");
+    const selected = choice.envelope.course.blocks[0].items[0].name + " · 最低可行";
+    await f.post({ ...stop, decision: "最低可行", allowedVariants: ["minimum-push"] });
+    await f.post({ ...f.start(choice), decision: "最低可行" });
+    await f.save(choice, "one");
+    const getName = async () => (await f.request(f.path + "/schedule")).recentSessions[0].displayTitle;
+    expect(await getName()).toBe(selected);
+    expect(loadProfileState(f.db, f.id).bundle.sessions[0].displayTitle).toBe(selected);
+    // 早期无开练事件的补传可能只按课程编号查到重发后的快照。
+    f.db.prepare("UPDATE workout_sessions SET start_event_id=NULL WHERE profile_id=?").run(f.id);
+    expect(await getName()).toBe("最低可行 · 待核对具体动作");
+    f.db.prepare("UPDATE workout_sessions SET start_event_id='one', course_snapshot_hash='old' WHERE profile_id=?").run(f.id);
+    expect(await getName()).toBe("最低可行 · 待核对具体动作");
+  });
+
   it("同批发布不同强度，不能混用，作废任一版本会撤下同批全部课程", async () => {
     const f = await fixture();
     // 培训机制启用前的合成旧档，第一周也能检验各版本的身份和重发。
@@ -373,12 +392,31 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     const r = await f.get();
     const short = r.activeCourses.find((c: any) => c.variant === "short");
     expect(short.batchId).toBe(pub.batchId);
+    expect(short.envelope.course).toMatchObject({ name: "腿臀训练 · 精简版", source: { day: "A" } });
+    const schedule = await f.request(f.path + "/schedule");
+    expect(schedule.dayPreview.D.beforeCardio).toMatch(/单车/);
     expect(short.envelope.course.source.variant).toBe("short");
     expect(short.courseId).not.toBe(pub.envelope.course.id);
     await f.post({ ...stop, decision: "精简版", allowedVariants: ["short"] });
     await f.post(f.start(r.activeCourses.find((c: any) => !c.variant)), 409);
     await f.post({ ...f.start(short), decision: "精简版" });
     await f.request(f.path + "/courses/" + short.id + "/invalidate", { reason: "整批核对" });
+    const removed = (await f.get()).invalidatedCourses;
+    const retired = removed.find((x: any) => x.id === short.id);
+    expect(retired).toMatchObject({ displayTitle: "腿臀训练 · 精简版", day: "A" });
+    const main = r.activeCourses.find((x: any) => !x.variant);
+    const push = r.activeCourses.find((x: any) => x.variant === "minimum-push");
+    expect(removed.find((x: any) => x.id === main.id).displayTitle).toBe("腿臀训练");
+    expect(removed.find((x: any) => x.id === push.id).displayTitle)
+      .toBe(push.envelope.course.blocks[0].items[0].name + " · 最低可行");
+    expect(retired).not.toHaveProperty("course_json");
+    const web = await f.request(f.path + "/schedule");
+    expect(web.invalidatedCourses.find((x: any) => x.id === short.id).displayTitle).toBe("腿臀训练 · 精简版");
+    f.db.prepare("UPDATE consents SET version='旧风险告知' WHERE profile_id=? AND kind='风险告知'").run(f.id);
+    const blocked = await f.get();
+    expect(blocked.activeCourses).toEqual([]);
+    expect(blocked.invalidatedCourses.some((x: any) => x.id === short.id)).toBe(true);
+    for (const x of blocked.invalidatedCourses) expect(x).not.toHaveProperty("displayTitle");
     expect((await f.get()).activeCourses).toEqual([]);
   });
 
@@ -438,6 +476,11 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     await f.save(r, "two", date, true, 1);
     const o = await f.request(f.path + "/day-overview");
     expect(o.conflicts[0].options).toHaveLength(2);
+    expect(o.conflicts[0].options[0].name).toMatch(/^腿臀训练/);
+    const recent = (await f.request(f.path + "/schedule")).recentSessions[0];
+    expect(recent.displayTitle).toMatch(/^腿臀训练/);
+    expect(recent).not.toHaveProperty("session_json");
+    expect((await f.request(f.path + "/reviews")).sessions[0].displayTitle).toBe(recent.displayTitle);
     expect(o.conflicts[0].date).toBe(date);
     const unresolved = await f.request(f.path + "/schedule/check", { expectedVersion: o.version, day: "A" });
     expect(unresolved.items).toContainEqual(expect.objectContaining({ code: "DAY_CONFLICT", start: date, target: "day" }));

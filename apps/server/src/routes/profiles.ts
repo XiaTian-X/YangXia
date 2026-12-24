@@ -1,4 +1,5 @@
 // 档案管理、评估、复盘、计划单、饮食文档、段归档、扫码绑定码生成与排课发布端点。
+import { recordedTitle } from "@yangxia/course-core";
 import { intakeClock } from "../domain/entry-receipts.ts";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -50,7 +51,7 @@ import type {
 import type { ServerContext } from "../context.ts";
 import { generatePairingCode, newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
-import { loadProfileState, type CourseDbRow, type DocumentDbRow } from "../db/bundle.ts";
+import { loadProfileState, storedLessonTitle, type CourseDbRow, type DocumentDbRow } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
 import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
@@ -787,17 +788,21 @@ export function registerProfileRoutes(
         reviewMd: r.review_md,
         updatedAt: r.updated_at,
       })),
-      sessions: sessions.map((s) => ({
-        id: s.id,
-        courseId: s.course_id,
-        startedAt: s.started_at,
-        endedAt: s.ended_at,
-        hasSymptoms: s.has_symptoms === 1,
-        edited: s.edited === 1,
-        staleCourse: s.stale_course === 1,
-        legacyPath: s.legacy_path,
-        record: JSON.parse(String(s.session_json)),
-      })),
+      sessions: sessions.map((s) => {
+        const record = JSON.parse(String(s.session_json));
+        return {
+          id: s.id,
+          courseId: s.course_id,
+          startedAt: s.started_at,
+          endedAt: s.ended_at,
+          hasSymptoms: s.has_symptoms === 1,
+          edited: s.edited === 1,
+          staleCourse: s.stale_course === 1,
+          legacyPath: s.legacy_path,
+          displayTitle: storedLessonTitle(db, id, String(s.id), record),
+          record,
+        };
+      }),
     });
   });
 
@@ -1072,9 +1077,9 @@ export function registerProfileRoutes(
     const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
     const recentSessions = db
       .prepare(
-        "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
+        "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path, session_json FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
       )
-      .all(id) as unknown as ScheduleResponse["recentSessions"];
+      .all(id) as unknown as (ScheduleResponse["recentSessions"][number] & {session_json: string})[];
 
     return c.json({
       declaration: DECLARATION,
@@ -1099,6 +1104,7 @@ export function registerProfileRoutes(
         .map((r) => ({
           id: r.id,
           courseId: r.course_id,
+          displayTitle: recordedTitle(JSON.parse(r.course_json)),
           segment: r.segment,
           week: r.week,
           day: r.day,
@@ -1108,7 +1114,9 @@ export function registerProfileRoutes(
           invalidatedReason: r.invalidated_reason,
           updatedAt: r.updated_at,
         })) : [],
-      recentSessions: manager ? recentSessions : [],
+      recentSessions: manager ? recentSessions.map(({ session_json, ...summary }) => {
+        return { ...summary, displayTitle: storedLessonTitle(db, id, summary.id, JSON.parse(session_json)) };
+      }) : [],
     } satisfies ScheduleResponse);
   });
 

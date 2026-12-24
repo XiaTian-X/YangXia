@@ -4,6 +4,12 @@ import com.yangxia.app.data.REVIEW_CONFLICT
 import com.yangxia.app.data.SaveResult
 import com.yangxia.app.day.EntryAction
 import com.yangxia.app.day.sameGroup
+import com.yangxia.app.day.historyLabel
+import com.yangxia.app.day.lessonName
+import com.yangxia.app.day.circuitNotice
+import com.yangxia.app.day.displayFollowItems
+import com.yangxia.app.day.hasFollowList
+import com.yangxia.app.day.CHECK_FOLLOW
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -106,11 +112,15 @@ fun TodayScreen(
     entryAction: EntryAction? = null,
 ) {
     val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
-    val invalidatedCourses = courses.filter { it.profileId == activeProfile?.profileId && it.status != "active" }
     val day = dayActions?.screen?.view?.takeIf { it.profileId == activeProfile?.profileId }
+    // 受限回执不会带回课程详情。本机可能仍有旧信封，不能用它补出作废课名或待传详情。
+    val canDescribe = gate == com.yangxia.app.consent.TodayGate.OPEN && activeProfile?.supportedForWorkout == true &&
+        day != null && day.cache.blocked == null && day.spec.age == activeProfile.age
+    val invalidatedCourses = if (canDescribe)
+        courses.filter { it.profileId == activeProfile?.profileId && it.status == "invalidated" } else emptyList()
     val saved = dayActions?.writes?.justSaved?.takeIf { it.receipt == message }
-    val hidden = saved != null && (saved.profileId != activeProfile?.profileId ||
-        day != null && day.cache.owner != saved.owner || gate != com.yangxia.app.consent.TodayGate.OPEN ||
+    val hidden = saved != null && (!canDescribe || saved.profileId != activeProfile?.profileId ||
+        day?.cache?.owner != saved.owner ||
         saved.result == SaveResult.WITHDRAWN)
     // 从网页回来先看到核对结果。只切换滚动位置，保留回答、待写记录和前后台监听。
     val scroll = key(activeProfile?.profileId, day?.cache?.owner, day?.date, day?.state?.calendar?.pendingChange == true) {
@@ -170,7 +180,7 @@ fun TodayScreen(
                 PendingPracticeCard(
                     pendingSessions, courses,
                     day?.cache?.takeIf { cache ->
-                        gate == com.yangxia.app.consent.TodayGate.OPEN &&
+                        canDescribe &&
                             pendingSessions.all { it.profileId == cache.profileId && it.owner == cache.owner }
                     }?.timezone,
                     busy, onSyncPending,
@@ -204,7 +214,7 @@ fun TodayScreen(
                 Text("作废了的课（不能再练）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink2)
                 invalidatedCourses.forEach { ic ->
                     Banner(
-                        title = "第 ${ic.week} 周 ${ic.day} 日${if (ic.parts > 1) " · 第 ${ic.part} 部分" else ""}",
+                        title = remember(ic) { "${ic.historyLabel()} · 第 ${ic.week} 周" },
                         body = "作废原因：${ic.invalidatedReason ?: "档案进度或模板改过了，用新发的课"}",
                         bg = YangXiaColors.WarnSoft, fg = YangXiaColors.Warn,
                     )
@@ -280,23 +290,26 @@ private fun TodayHeader(activeProfile: CachedProfileEntity?, busy: Boolean, onRe
 @Composable
 internal fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, minutes: Int?, trainingTag: Pair<String, Boolean>? = null, totalLabel: Boolean = false) {
     val src = env?.course?.source
+    val lesson = remember(course, env) { course.lessonName(env) }
     val items = env?.course?.allItems().orEmpty()
     val sets = env?.course?.blocks.orEmpty().filter { it.kind != "circuit" }.flatMap { b -> b.items.map { it.sets ?: 1 } }.distinct()
     val phase = src?.phase?.takeIf { it.isNotBlank() }?.let { if (it.endsWith("期")) it else "${it}期" } ?: "起始期"
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            listOfNotNull("今天", src?.product?.takeIf { it.isNotBlank() }, "${phase}第 ${course.segment} 段").joinToString(" · "),
+            listOfNotNull("今天", src?.product?.takeIf { it.isNotBlank() }, "${phase}第 ${course.segment} 段",
+                if (lesson != null) "第 ${course.week} 周" else null).joinToString(" · "),
             fontSize = 13.sp,
             color = YangXiaColors.Ink2,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                "第 ${course.week} 周 · ${course.day} 日${if (course.half) "（半量）" else ""}",
+                lesson?.title ?: if (env?.course?.edited == true) env.course.name
+                    else "第 ${course.week} 周 · ${course.day} 日${if (course.half) "（半量）" else ""}",
                 fontSize = 30.sp,
                 lineHeight = 36.sp,
                 fontWeight = FontWeight.Black,
                 color = YangXiaColors.Ink,
-                modifier = Modifier.align(Alignment.CenterVertically),
+                modifier = Modifier.align(Alignment.CenterVertically).testTag("today-lesson-title"),
             )
             if (trainingTag != null) {
                 val (label, solid) = trainingTag
@@ -313,8 +326,21 @@ internal fun CourseHead(course: CachedCourseEntity, env: DeliveryEnvelopeDto?, m
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (lesson != null) {
+            Text(lesson.details(teacher = if (trainingTag == null) lesson.training else null),
+                color = YangXiaColors.AccentStrong, fontWeight = FontWeight.Bold,
+                modifier = Modifier.testTag("today-lesson-details"))
+            if (env != null) {
+                val notice = remember(course, env) {
+                    if (!course.hasFollowList()) CHECK_FOLLOW else env.circuitNotice(row = course)
+                }
+                if (notice != null) Text(notice, color = YangXiaColors.WarnInk, fontWeight = FontWeight.Bold)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (lesson != null) Text("自动跟练", fontSize = 14.sp, color = YangXiaColors.Ink2)
             if (minutes != null) Text(if (totalLabel) "一共约 $minutes 分钟" else "约 $minutes 分钟", fontSize = 14.sp, color = YangXiaColors.Ink2)
+            else if (lesson != null) Text("时长待核对", fontSize = 14.sp, color = YangXiaColors.Ink2)
             if (items.isNotEmpty()) Text("${items.size} 个跟练动作", fontSize = 14.sp, color = YangXiaColors.Ink2)
             if (sets.size == 1 && items.isNotEmpty()) Text("每个 ${sets[0]} 组", fontSize = 14.sp, color = YangXiaColors.Ink2)
         }
@@ -506,7 +532,7 @@ private fun BeatPill(label: String, kind: Beat) {
 }
 
 @Composable
-internal fun FollowCard(followItems: List<Pair<String, String>>, notes: List<String>) {
+internal fun FollowCard(followItems: List<Pair<String, String>>, notes: List<String>, halfCircuit: Boolean = false) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -517,7 +543,7 @@ internal fun FollowCard(followItems: List<Pair<String, String>>, notes: List<Str
     ) {
         if (followItems.isNotEmpty()) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("照成品做", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
+                Text(if (halfCircuit) "本次半量限制" else "照成品做", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)
                 Text("不在跟练里", fontSize = 13.sp, color = YangXiaColors.Ink2)
             }
             followItems.forEach { (name, reason) ->
@@ -654,7 +680,7 @@ internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, don
             val isDone = c.courseRecordId in done
             val isNext = i == nextIdx
             val locked = !isDone && !isNext
-            val follow = env?.followItems().orEmpty().map { listOf(it.first, it.second).filter(String::isNotBlank).joinToString(" · ") }.filter { it.isNotBlank() }
+            val follow = env?.displayFollowItems(row = c).orEmpty().map { listOf(it.first, it.second).filter(String::isNotBlank).joinToString(" · ") }.filter { it.isNotBlank() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -673,7 +699,7 @@ internal fun PartsCard(parts: List<CachedCourseEntity>, minutes: List<Int?>, don
                     Text(if (isDone) "✓" else if (locked) "锁" else "${c.part}", fontSize = if (locked) 11.sp else 14.sp, fontWeight = FontWeight.Bold, color = if (isNext) Color.White else if (isDone) YangXiaColors.AccentStrong else YangXiaColors.Muted)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("第 ${c.part} 部分${minutes.getOrNull(i)?.let { " · 约 $it 分钟" } ?: ""}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (locked) YangXiaColors.Ink2 else YangXiaColors.Ink)
+                    Text("第 ${c.part} 部分${minutes.getOrNull(i)?.let { " · 自动跟练约 $it 分钟" } ?: ""}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (locked) YangXiaColors.Ink2 else YangXiaColors.Ink)
                     if (moves.isNotBlank()) Text(moves, fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
                     if (follow.isNotEmpty()) Text("照成品做：${follow.joinToString("、")}", fontSize = 12.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
                     // 锁住的那一部分：原因单独一行放在动作下面，不和动作名抢一行的宽度（K60 上挤得把"平板"断成两行）

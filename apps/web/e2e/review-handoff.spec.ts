@@ -92,9 +92,9 @@ test("周三起算，原周补答后回到周四草稿，只改这一天并明�
     await expect(page.locator(".review-receipt")).toContainText("进入第 2 周 · 2026-12-23 至 2026-12-29");
     await expect(page.getByRole("heading", { name: /第 2 周复盘/ })).toHaveCount(0);
     await button(page, "核对 12/24 的草稿").click();
-    await expect(page.getByLabel("C 日开始时间")).toHaveValue("18:30");
-    await page.getByLabel("C 日开始时间").fill("19:00");
-    await page.getByLabel("C 日结束时间").fill("20:30");
+    await expect(page.getByLabel("背部与手臂开始时间")).toHaveValue("18:30");
+    await page.getByLabel("背部与手臂开始时间").fill("19:00");
+    await page.getByLabel("背部与手臂结束时间").fill("20:30");
     await button(page, "按日发布").click();
     const preview = page.getByRole("region", { name: "核对调整" });
     await expect(preview).toContainText("青禾");
@@ -156,9 +156,9 @@ test("保存响应丢失只读原周，匹配后无草稿可选择下一练，�
     await button(page, "安排下一练").click();
     const suggestion = page.getByRole("region", { name: "安排下一练" });
     await expect(suggestion).toContainText("2026-12-24");
-    await expect(suggestion).toContainText("上肢拉与背部");
+    await expect(suggestion).toContainText("背部与手臂");
     await button(page, "将建议加入预览").click();
-    await expect(page.getByLabel("C 日开始时间")).toHaveValue("");
+    await expect(page.getByLabel("背部与手臂开始时间")).toHaveValue("");
     expect(writes).toBe(1);
     expect((await read()).calendar?.published).toEqual([]);
     expect((await read()).calendar?.drafts).toEqual([]);
@@ -236,7 +236,7 @@ test("周历改动未保存先询问，取消后仍在原日，复盘后已过�
   try {
     await fixture(page, srv);
     await page.getByRole("button", { name: /^2026-12-24 / }).click();
-    await page.getByLabel("C 日开始时间").fill("19:00");
+    await page.getByLabel("背部与手臂开始时间").fill("19:00");
     let asked = false;
     page.once("dialog", async dialog => {
       asked = dialog.message().includes("先保存草稿");
@@ -244,7 +244,7 @@ test("周历改动未保存先询问，取消后仍在原日，复盘后已过�
     });
     await button(page, "查看复盘条件").click();
     expect(asked).toBeTruthy();
-    await expect(page.getByLabel("C 日开始时间")).toHaveValue("19:00");
+    await expect(page.getByLabel("背部与手臂开始时间")).toHaveValue("19:00");
     await button(page, "放弃当天修改").click();
     await open(page);
     await complete(page);
@@ -260,7 +260,7 @@ test("周历改动未保存先询问，取消后仍在原日，复盘后已过�
     });
     await button(page, "核对 12/24 的草稿").click();
     await expect(page.getByText(/2026-12-24 已过/)).toBeVisible();
-    await expect(page.getByLabel("C 日开始时间")).toHaveCount(0);
+    await expect(page.getByLabel("背部与手臂开始时间")).toHaveCount(0);
     await expect(button(page, "确认发布 12/24")).toHaveCount(0);
   } finally { await srv.close(); }
 });
@@ -402,7 +402,7 @@ test("切换档案只问一次，取消保留周课表改动，确认切换后�
     const { id, other } = await fixture(page, srv, true, "2026-12-23", true);
     const profile = page.getByLabel("切换当前档案");
     const date = page.getByRole("button", { name: /^2026-12-24 / });
-    const time = page.getByLabel("C 日开始时间");
+    const time = page.getByLabel("背部与手臂开始时间");
     await date.click();
     await time.fill("19:00");
     const prompts: string[] = [];

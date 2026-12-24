@@ -18,22 +18,13 @@ import com.yangxia.app.ui.theme.YangXiaColors as C
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal fun DayView.mainTitle(day: String?, half: Boolean) = when (day) {
-    "A" -> "A · 下肢与臀部"
-    "B" -> "B · 上肢推与核心"
-    "C" -> "C · 上肢拉与背部"
-    "B+C" -> "B+C · 上肢推与拉"
-    "D" -> if (half) "D · 全身循环" else if (spec.venue == "home") "D · 单车与全身循环" else "D · 徒手有氧与全身循环"
-    else -> "正式课 · ${day.orEmpty()} 日"
-}
-
 internal fun changeBrowserUrl(address: String): String? =
     serverBase(address)?.takeIf { it.startsWith("https://") }?.let { "$it/#/reschedule" }
 
 /** 进浏览器前核对服务器上的原安排，不把 App 身份、日期或答案放进地址。 */
 @Composable
 internal fun ScheduleAdjustment(
-    view: DayView, actions: DayActions, busy: Boolean, pendingAnswer: Boolean, moving: Boolean,
+    view: DayView, actions: DayActions, lesson: String?, busy: Boolean, pendingAnswer: Boolean, moving: Boolean,
     request: () -> Unit, cancel: () -> Unit,
 ) {
     val slot = view.state.training ?: view.state.appointments.firstOrNull {
@@ -67,7 +58,7 @@ internal fun ScheduleAdjustment(
     )
     if (moving && !pendingAnswer) AlertDialog(
         onDismissRequest = { if (!writing) cancel() },
-        title = { Text(if (main) "调整 ${view.date} · ${slot.day} 日" else "调整 ${view.date} 剩余活动") },
+        title = { Text(if (main) "调整 ${view.date} · ${lesson ?: UNKNOWN_LESSON}" else "调整 ${view.date} 剩余活动") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (!canManage) Text("手机可核对和同步记录。请由有管理权限的家人登录原网页办理。")

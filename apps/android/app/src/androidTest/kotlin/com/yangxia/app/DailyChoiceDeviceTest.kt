@@ -428,7 +428,9 @@ class DailyChoiceDeviceTest {
         return base.copy(view = base.view.copy(spec = spec), rows = (1..2).map { part ->
             val key = "p$part"
             val course = dayJson.decodeFromString<DeliveryEnvelopeDto>(original.envelopeJson)
-            val env = course.copy(snapshotHash = key, course = course.course.copy(id = key, coaching = CoachingDto(part = PartDto(part, 2))))
+            val env = course.copy(snapshotHash = key, course = course.course.copy(id = key,
+                source = course.course.source.copy(plan = "yangxia.plans/1", type = "标准", segment = 1),
+                coaching = CoachingDto(part = PartDto(part, 2))))
             original.copy(part = part, parts = 2, courseRecordId = key, courseId = key, snapshotHash = key,
                 envelopeJson = dayJson.encodeToString(env))
         })
@@ -448,6 +450,9 @@ class DailyChoiceDeviceTest {
         absent("day-safe", "day-start", "warmup-confirm")
         tap("practice-next")
         rule.onNodeWithText("继续第 2 部分前，身体有变化吗？").assertIsDisplayed()
+        rule.onNodeWithTag("day-selected-slot").assertTextContains("腿臀训练", substring = true)
+            .assertTextContains("共 2 部分", substring = true)
+        rule.onNodeWithTag("day-selected-slot").assert(!hasText("第 1 部分", substring = true))
         rule.onNodeWithTag("day-safe").assertIsEnabled()
         assertTrue(starts.isEmpty())
         assertTrue(attempts.isEmpty())
@@ -985,8 +990,14 @@ class DailyChoiceDeviceTest {
     @Test fun halfDDoesNotPromiseCardio() {
         val half = Assignment("half", today.date, "formal", "D", "batch-D", start = "15:00", end = "17:00", half = true)
         val plan = PlanCalendar(true, false, listOf(half), pilot = true)
-        show(sample(day = "D", state = today.copy(calendar = plan)))
-        rule.onNodeWithText("D · 全身循环 · 半量", substring = true).assertExists()
+        val model = sample(day = "D", state = today.copy(calendar = plan))
+        val row = model.rows.single { it.variant.isEmpty() }
+        val env = dayJson.decodeFromString<DeliveryEnvelopeDto>(row.envelopeJson)
+        val course = env.course.copy(source = env.course.source.copy(plan = "yangxia.plans/1", half = true))
+        show(model.copy(rows = listOf(row.copy(half = true, envelopeJson = dayJson.encodeToString(
+            env.copy(course = course, half = true))))))
+        rule.onNodeWithTag("day-slot-half").assertTextContains("全身循环", substring = true)
+            .assertTextContains("主课 · 综合 · 半量", substring = true)
         rule.onNodeWithText("单车", substring = true).assertDoesNotExist()
     }
 

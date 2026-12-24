@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseDto
+import com.yangxia.app.day.lessonName
 import com.yangxia.app.player.ManualAlternateDto
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
@@ -88,6 +89,7 @@ internal fun manualAlternateAction(
         title = { Text(if (atEnd) "手动换侧 · 播放已结束" else "手动换侧 · 已暂停", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                course.lessonName()?.let { Text(it.label, color = YangXiaColors.AccentStrong) }
                 Text(position(course, card), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = YangXiaColors.AccentStrong)
                 ManualInstructions(card)
                 Text("两侧都做完一组，回到安全姿势再点。这里只帮你记组数，不自动打卡或作为进阶依据。", fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)

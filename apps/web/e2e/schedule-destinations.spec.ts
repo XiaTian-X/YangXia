@@ -53,7 +53,7 @@ test("排课直达缺题，核对保存后不再自动打开，返回时重新�
     await expect(page.getByText("完成入门评估后再排课")).toBeVisible();
     await expect(page.getByRole("region", { name: "按日期安排课程" })).toHaveCount(0);
     await expect(button(page, "暂停计划")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /发布第 .* 日课程/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /发布第 .*课程/ })).toHaveCount(0);
     await button(page, "去家庭与档案核对").click();
     await expect(focused).toContainText("还缺首次入门评估");
     await expect(focused).toBeFocused();

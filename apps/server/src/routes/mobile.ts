@@ -2,7 +2,7 @@
 import { registerMobileVoices } from "./mobile-voices.ts";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
+import { courseLabel, recordedTitle, type Course, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } from "../auth/permissions.ts";
 import { requireClientVersion, requireIdentityClient, supportsGymSwaps } from "../auth/client-version.ts";
@@ -17,6 +17,14 @@ import { ChangeTarget, changeNotice, confirmChange } from "../domain/change-plan
 import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
 import { withdrawalsPath } from "../domain/withdraw.ts";
 import { courseRowToEnvelope, submitMobileSessionOp, trainingWeekNow, updatePlaybackOp } from "../domain/profile-ops.ts";
+
+// 作废列表不下发原信封。半量与分段由手机按独立字段标注，其他调整要随标题保留。
+function invalidatedTitle(snapshot: string): string | undefined {
+  const course = JSON.parse(snapshot) as Course;
+  const label = courseLabel(course);
+  if (!label) return;
+  return course.source.variant ? recordedTitle({ ...course, coaching: undefined }) : label.title;
+}
 
 const MotionsBatchSchema = z.object({
   ids: z.array(z.string().min(1).max(80)).max(60),
@@ -303,7 +311,7 @@ export function registerMobileRoutes(
           .all(profileId) as unknown as CourseDbRow[]).filter(r=>daily.activeCourseRecordIds.includes(r.id));
     const invalidatedRows = db
       .prepare(
-        "SELECT id, course_id, segment, week, day, half, part, parts, invalidated_reason, snapshot_hash, updated_at FROM courses WHERE profile_id = ? AND status = 'invalidated' ORDER BY updated_at DESC LIMIT 30",
+        "SELECT id, course_id, segment, week, day, half, part, parts, invalidated_reason, snapshot_hash, updated_at, course_json FROM courses WHERE profile_id = ? AND status = 'invalidated' ORDER BY updated_at DESC LIMIT 30",
       )
       .all(profileId) as Record<string, unknown>[];
 
@@ -351,6 +359,7 @@ export function registerMobileRoutes(
         return { ...entry, envelope: { ...entry.envelope, minutes, revertible } };
       }),
       invalidatedCourses: invalidatedRows.map((r) => ({
+        displayTitle: consent.blocked || !daily.readiness ? undefined : invalidatedTitle(String(r.course_json)),
         id: r.id,
         courseId: r.course_id,
         segment: r.segment,

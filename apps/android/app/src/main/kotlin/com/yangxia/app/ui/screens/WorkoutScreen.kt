@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +61,8 @@ import com.yangxia.app.player.FigureFrame
 import com.yangxia.app.player.LiveFrame
 import com.yangxia.app.player.LiveNextItem
 import com.yangxia.app.player.LiveViewMath
+import com.yangxia.app.day.lessonName
+import com.yangxia.app.day.originalGuide
 import com.yangxia.app.player.MotionClipMetaDto
 import com.yangxia.app.player.TimelineDto
 import com.yangxia.app.service.WorkoutPhaseStatus
@@ -115,12 +118,37 @@ fun WorkoutScreen(
     onGripStop: () -> Unit = onFinish,
     manualSets: androidx.compose.runtime.MutableIntState? = null,
 ) {
+    // 与动作、讲解、暂停和专项热身共用一行，不参与时间轴，也不随每秒倒计时抢读。
+    val lesson = remember(state.course) { state.course?.lessonName() }
+    Column(Modifier.fillMaxSize().background(YangXiaColors.WorkoutGround)) {
+        if (lesson != null) Text(lesson.label, color = YangXiaColors.WorkoutAccent, fontSize = 13.sp,
+            lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 3.dp)
+                .horizontalScroll(rememberScrollState()).testTag("workout-lesson"))
+        Box(Modifier.weight(1f)) {
+            WorkoutContent(state, motionRawMap, motionMetaMap, onTogglePause, onPrevStage, onNextStage,
+                onFinish, onGripStop, manualSets)
+        }
+    }
+}
+
+@Composable
+private fun WorkoutContent(
+    state: WorkoutSessionState,
+    motionRawMap: Map<String, String>,
+    motionMetaMap: Map<String, MotionClipMetaDto>,
+    onTogglePause: () -> Unit,
+    onPrevStage: () -> Unit,
+    onNextStage: () -> Unit,
+    onFinish: () -> Unit,
+    onGripStop: () -> Unit,
+    manualSets: androidx.compose.runtime.MutableIntState?,
+) {
     val pending = state.specificPending
     if (pending != null && state.status == WorkoutPhaseStatus.PAUSED) {
         Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("专项热身 · ${state.course?.allItems()?.getOrNull(pending)?.name.orEmpty()}", fontWeight = FontWeight.Bold, fontSize = 21.sp)
-            Text(state.specific[pending].orEmpty(), fontSize = 18.sp, lineHeight = 26.sp)
+            Text(originalGuide(state.course?.source?.product, state.specific[pending].orEmpty()), fontSize = 18.sp, lineHeight = 26.sp)
             Text("正式组已暂停。按成品核对本项，已做过的无需重复。有不适请停止，保存记录并如实补报。")
             Button(onClick = onTogglePause, modifier = Modifier.fillMaxWidth()) { Text("已按原文核对，继续正式训练") }
             OutlinedButton(onClick = onFinish, modifier = Modifier.fillMaxWidth()) { Text("停止并记录实际练习") }

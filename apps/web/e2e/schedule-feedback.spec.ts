@@ -44,7 +44,7 @@ test("手机窄屏下读失败可恢复，发布响应丢失先核对，计划�
     await createProfileByWizard(page, younger);
     await page.route("**/schedule/check", (route) => route.abort(), { times: 1 });
     await page.reload();
-    const publish = page.getByRole("button", { name: /发布第 1 周 .* 日课程/ });
+    const publish = page.getByRole("button", { name: /发布第 1 周 腿臀训练课程/ });
     await expect(page.getByText("部分排课条件还未核实")).toBeVisible();
     await expect(publish).toBeDisabled();
     await btn(page, "重试检查").click();
@@ -98,7 +98,10 @@ test("同一档案恢复前台保留待核记录，换日不带入上次发课�
         json: {
           ...(await res.json()),
           medical: { count: 1, key: "m" },
-          conflicts: [{ date: "2026-11-01", key: "r", options: [{ id: "x", name: "合成", part: 1, group: "g" }] }],
+          conflicts: [{ date: "2026-11-01", key: "r", options: [
+            { id: "x", name: "合成", part: 1, group: "g" },
+            { id: "old", name: "腿臀训练 · 第 2 部分，共 3 部分", part: 1, group: "old" },
+          ] }],
         },
       });
     });
@@ -106,6 +109,8 @@ test("同一档案恢复前台保留待核记录，换日不带入上次发课�
     const fall = page.locator("#option-noFall");
     const keep = page.getByRole("checkbox", { name: /记录 1 · 合成/ });
     const entered = page.getByLabel("医生同意恢复的实际日期");
+    await expect(keep).toHaveAccessibleName("记录 1 · 合成 · 第 1 部分");
+    await expect(page.getByRole("checkbox", { name: /记录 2/ })).toHaveAccessibleName("记录 2 · 腿臀训练 · 第 2 部分，共 3 部分");
     await keep.check();
     await entered.fill("2026-11-02");
     await fall.check();
@@ -244,7 +249,7 @@ test("点单份作废要先看清同批所有版本，回执不全先重读而�
     await init(page,srv);
     await createProfileByWizard(page,younger);
     await btn(page,"安排第一练").click();
-    await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
+    await page.getByRole("button", { name: /发布第 1 周 腿臀训练课程/ }).click();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
     let ids: string[] = [];
     let requests = 0;
@@ -283,7 +288,7 @@ test("作废后断网不自动刷新档案，周课表保留未保存的编辑�
     await init(page, srv);
     await createProfileByWizard(page, younger);
     await btn(page, "安排第一练").click();
-    await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
+    await page.getByRole("button", { name: /发布第 1 周 腿臀训练课程/ }).click();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
     const sunday = page.getByRole("button", { name: /^2026-11-08 / });
     await sunday.click();

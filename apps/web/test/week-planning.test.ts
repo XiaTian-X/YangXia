@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { addDays, courseIdFor } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../src/types.ts";
 import {
-  activityChange, addWalkPair, canPairWalks, focusName, lockedReason, moveOptions, normalize, on, preserveActivities, reuseActivities, savedDraft,
+  activityChange, addWalkPair, canPairWalks, cardioNotice, editableDrafts, formalConflict, lockedReason, moveOptions, normalize, on, plannedLesson, preserveActivities, reuseActivities, savedDraft,
   skipMainToday, timeIssues, verifiedDates,
   type CalendarReceipt, type Schedule,
 } from "../src/pages/week-planning.ts";
@@ -39,7 +39,7 @@ function schedule(rows: CalendarEntry[]): Schedule {
         reduced: [], adjacent: [["A","B"]], fixed: false, manualBefore: {}, manualAfter: {}, guideVariants: [] },
     },
   };
-  return { calendar: cal, date: day(4), currentSegment: { product: "18-39岁-居家版" } } as Schedule;
+  return { calendar: cal, days: ["A", "B", "C", "D"], dayPreview: {}, date: day(4), currentSegment: { product: "18-39岁-居家版", type: "标准" } } as Schedule;
 }
 
 describe("成人周预览", () => {
@@ -50,7 +50,7 @@ describe("成人周预览", () => {
     const moved = formal(5, "C");
     const sent: CalendarReceipt = {
       action: "publish", entries: [lunch, { ...moved, half: false, picks: {} }], calendar: old.calendar,
-      profileId: "profile", date: day(4), version: 8, templateHash: "sample",
+      profileId: "profile", date: day(4), version: 8, templateHash: "sample", product: old.currentSegment!.product,
     };
     const read = { ...schedule([lunch, moved]), profileId: sent.profileId, templateHash: sent.templateHash, version: sent.version };
     const [kept, added] = read.calendar.published;
@@ -91,6 +91,8 @@ describe("成人周预览", () => {
     expect(verifiedDates(sent, { ...read, date: day(5) }).size).toBe(0);
     expect(verifiedDates(sent, { ...read, profileId: "other" }).size).toBe(0);
     expect(verifiedDates(sent, { ...read, templateHash: "other" }).size).toBe(0);
+    expect(verifiedDates({ ...sent, product: "18-39岁-纯徒手版" }, read).size).toBe(0);
+    expect(verifiedDates({ ...sent, product: "18-39岁-居家版（稳定期）" }, read).size).toBe(0);
     added.batchId = "old";
     expect(verifiedDates(sent, read).size).toBe(0);
     added.batchId = "new-batch";
@@ -149,14 +151,67 @@ describe("成人周预览", () => {
     expect(savedDraft(cal, lunch.date)).toEqual([lunch]);
   });
 
-  it("按场地和本次版本显示重点，非试点没有推断", () => {
+  it("八份成品按当前训练单显示中文和分类。合练只出现在减量段，半量、轮换和未放行日期分开", () => {
     const data = schedule([]);
-    expect(focusName(data, formal(6, "D"))).toContain("单车");
-    data.currentSegment!.product = "40-64岁-纯徒手版";
-    expect(focusName(data, formal(6, "D"))).toContain("徒手");
-    expect(focusName(data, { ...formal(6, "D"), half: true })).not.toContain("有氧");
+    for (const age of ["18-39岁", "40-64岁"]) for (const venue of ["居家版", "纯徒手版"]) for (const phase of ["", "（稳定期）"]) {
+      data.currentSegment!.product = age + "-" + venue + phase;
+      data.currentSegment!.type = "标准";
+      data.days = ["A", "B", "C", "D"];
+      expect(data.days.map(day => plannedLesson(data, { day }).text))
+        .toEqual(["腿臀训练 · 力量", "胸肩与核心 · 力量", "背部与手臂 · 力量", "全身循环 · 综合"]);
+      expect(plannedLesson(data, { day: "B+C" }).title).toBe("待核对的课程");
+      expect(plannedLesson(data, { ...source, picks: { 原动作: "保留 A 和 B" } }).text).toBe("背部与手臂 · 力量 · 保留 A 和 B");
+      if (!phase) {
+        data.currentSegment!.type = "减量";
+        data.days = ["A", "B+C", "D"];
+        expect(plannedLesson(data, { ...formal(4, "B+C"), half: true }).text).toBe("上肢推拉合练 · 力量 · 减量 · 半量");
+        expect(plannedLesson(data, formal(8, "A")).text).toBe("腿臀训练 · 力量");
+        expect(plannedLesson(data, source).title).toBe("待核对的课程");
+      }
+    }
     data.calendar.pilot = false;
-    expect(focusName(data, source)).toBe("");
+    for (const product of ["18-39岁-健身房版", "13-17岁-纯徒手版", "65岁以上-椅子辅助版"]) {
+      data.currentSegment!.product = product;
+      expect(plannedLesson(data, source).text).toBe("C 日");
+    }
+    data.currentSegment = null;
+    expect(plannedLesson(data, source).title).toBe("待核对的课程");
+  });
+
+  it("全身循环的另做项目必须来自本次预览，缺项不猜，半量不补做", () => {
+    const data = schedule([]);
+    const preview = { training: false, parts: null, moves: [], minutes: 10, follow: ["播放前核对"] };
+    const whole = plannedLesson(data, formal(6, "D"));
+    expect(cardioNotice(whole, preview)).toContain("未能核对");
+    expect(cardioNotice(whole, { ...preview, beforeCardio: "动感单车", follow: [] })).toContain("未能核对");
+    expect(cardioNotice(whole, { ...preview, beforeCardio: "动感单车" })).toContain("先另做单车有氧");
+    expect(cardioNotice(whole, { ...preview, beforeCardio: "动感单车" }, true)).toContain("跳过有氧，不补做");
+    data.currentSegment!.product = "40-64岁-纯徒手版";
+    expect(cardioNotice(plannedLesson(data, formal(6, "D")), { ...preview, beforeCardio: "徒手有氧" })).toContain("先另做徒手有氧");
+    expect(cardioNotice(plannedLesson(data, source), preview)).toBeUndefined();
+  });
+
+  it("同键跨成品的草稿保留原时间和独立活动，未重选不使用当前成品套名", () => {
+    const data = schedule([]);
+    const cal = data.calendar;
+    cal.unknownFormalDates = [source.date];
+    cal.drafts = [lunch, { ...source, half: true, picks: { 轮换: "原选择" } }, walk, formal(6, "D")];
+    const drafts = editableDrafts(cal);
+    expect(drafts).toEqual([lunch, { ...source, day: undefined }, walk, formal(6, "D")]);
+    expect(plannedLesson(data, drafts[1]).title).toBe("待核对的课程");
+    expect(formalConflict(cal, drafts)).toContain("重新选择");
+    expect(timeIssues(on(drafts, source.date), cal)).toEqual([expect.stringContaining("重新选择")]);
+    expect(savedDraft(cal, source.date)).toEqual([lunch, { ...source, half: true, picks: { 轮换: "原选择" } }, walk]);
+    expect(cal.drafts[1].day).toBe("C");
+    const sent: CalendarReceipt = {
+      action: "save", entries: savedDraft(cal, source.date), calendar: cal, product: data.currentSegment!.product,
+      profileId: data.profileId, date: data.date, version: data.version, templateHash: data.templateHash!,
+    };
+    expect(verifiedDates(sent, data).size).toBe(0);
+    cal.unknownFormalDates = [];
+    expect(verifiedDates(sent, data).size).toBe(1);
+    data.currentSegment!.product = "18-39岁-居家版（稳定期）";
+    expect(verifiedDates(sent, data).size).toBe(0);
   });
 
   it("移动主课不交换其他活动，已完成项保留原时长，未开始项按新日型重算", () => {

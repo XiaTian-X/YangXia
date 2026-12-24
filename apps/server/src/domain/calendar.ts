@@ -78,13 +78,16 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
     ].sort((a,b) => (a.date+a.start).localeCompare(b.date+b.start));
   }
   const locked = [...locks].filter(d => d >= today && d <= through);
-  const drafts = intents(db, id, "draft", today, through).map(r => r.entry);
+  const draftRows = intents(db, id, "draft", today, through);
   const saved = intents(db, id, "published", today, through);
   // 留空是本人对日期的选择。模板更新只会令旧课失效，不自动把休息日当成待排的空位。
   const clearedDates = saved.filter(r => r.entry.kind === "empty").map(r => r.entry.date);
   const pending = saved.filter(r => r.entry.kind !== "empty" && !published.some(p => p.id === r.id));
-  const drafted = new Set(drafts.map(e => e.date));
-  for (const r of pending) if (!drafted.has(r.entry.date)) drafts.push(r.entry);
+  const drafted = new Set(draftRows.map(r => r.entry.date));
+  const displayed = [...draftRows, ...pending.filter(r => !drafted.has(r.entry.date))];
+  const drafts = displayed.map(r => r.entry);
+  const unknownFormalDates = displayed.filter(r => r.entry.kind === "formal" && r.product !== available?.seg.product)
+    .map(r => r.entry.date);
   const suggestions: CalendarEntry[] = [];
   const notes: string[] = [];
   if (pending.length) notes.push("部分安排已失效，原意向仍保留。请按当前模板和实际周次重新核对。");
@@ -122,7 +125,7 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
     weekStart, weekEnd, target: policy?.target ?? 0, completed: summary?.completed ?? 0, recoveryCompleted: summary?.recoveryCompleted ?? 0,
     recoveryOptions: available?.spec.relax.filter(r => schedule?.recoveries.includes(r.id)).map(duration) ?? [],
     trainingOptions: schedule?.trainingOptions.map(duration) ?? [], exclusiveGroups: schedule?.exclusiveGroups ?? [],
-    published, drafts, locked, notes, suggestions, ...resume
+    published, drafts, ...(unknownFormalDates.length ? { unknownFormalDates } : {}), locked, notes, suggestions, ...resume
   };
 }
 

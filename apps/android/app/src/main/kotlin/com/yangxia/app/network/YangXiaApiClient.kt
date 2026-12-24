@@ -144,6 +144,7 @@ data class MobileInvalidatedCourseDto(
     val parts: Int = 1,
     val invalidatedReason: String? = null,
     val updatedAt: String = "",
+    val displayTitle: String? = null,
 )
 
 @Serializable

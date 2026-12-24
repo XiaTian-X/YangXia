@@ -1,4 +1,4 @@
-import { DECLARATION } from "@yangxia/course-core";
+import { courseLabel, DECLARATION, type Course } from "@yangxia/course-core";
 import type { ScheduleResponse, TabId } from "../types.ts";
 
 export interface PendingCard {
@@ -184,7 +184,8 @@ export function confirmationReceipt(card: PendingCard, decision: Decision, respo
 }
 
 interface CourseLookup {
-  activeCourses: Pick<ScheduleResponse["activeCourses"][number], "id" | "status" | "batchId" | "week" | "day">[];
+  activeCourses: (Pick<ScheduleResponse["activeCourses"][number], "id" | "status" | "batchId" | "week"> &
+    { envelope?: { course: Course } })[];
   invalidatedCourses: { id: string }[];
   calendar?: { managed: boolean; paused: boolean; published: { batchId?: string; date: string }[] };
   date?: string;
@@ -201,5 +202,6 @@ export function courseStatus(course: NonNullable<Receipt["course"]>, schedule: C
   if (schedule.calendar?.paused) return "计划仍暂停，请到排课中心核对恢复条件。";
   const entry = schedule.calendar?.published.find(c => c.batchId === first.batchId);
   if (schedule.calendar?.managed && !entry) return "未在周课表中找到本次安排，请重新核对。";
-  return [entry?.date, `第 ${first.week} 周 ${first.day} 日`, entry && entry.date !== schedule.date ? "不在今天" : ""].filter(Boolean).join(" · ");
+  const label = first.envelope?.course && courseLabel(first.envelope.course);
+  return [entry?.date, `第 ${first.week} 周`, label?.title, label?.category, entry && entry.date !== schedule.date ? "不在今天" : ""].filter(Boolean).join(" · ");
 }

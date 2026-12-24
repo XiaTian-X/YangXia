@@ -19,6 +19,7 @@ import {
   screeningFor, weekDaySummary,
   type Issue,
 } from "@yangxia/course-core";
+import { lessonDay, recordedTitle } from "@yangxia/course-core";
 import { assertProfileAccess, canPerformOnProfile } from "../../auth/permissions.ts";
 import { reviewWorkspace } from "../../domain/review-history.ts";
 import { loadProfileState } from "../../db/bundle.ts";
@@ -1049,7 +1050,7 @@ const publishCourseTool: BusinessToolDef<{
   confirmedNoFall?: boolean;
 }> = {
   name: "publish_course",
-  description: "按当前档案与训练单发布指定周次的跟练课程交付信封供手机端拉取；65 岁以上传 confirmedNoFall: true 时必须走确认卡由本人/家人确认。",
+  description: "按当前档案与训练单发布指定周次的跟练课程交付信封供手机端拉取。成人居家和纯徒手的 day 可传本周中文课名。65 岁以上传 confirmedNoFall: true 时必须走确认卡由本人/家人确认。",
   parameters: z.object({
     week: z.number().int().min(1).max(12),
     day: z.string().min(1).max(20),
@@ -1063,6 +1064,7 @@ const publishCourseTool: BusinessToolDef<{
       const db = tctx.ctx.getDb();
       const meta = assertProfileAccess(db, tctx.actor, pid, "manage");
       const profile = JSON.parse(meta.profile_json) as Obj;
+      const day = lessonDay(currentSegment(profile)?.product ?? profile.product, args.day);
       const isSeniorNoFall = profile.age === "a65" && args.confirmedNoFall === true;
 
       const commit = (): ToolExecutionResult => {
@@ -1073,14 +1075,14 @@ const publishCourseTool: BusinessToolDef<{
           tctx.ctx.templates.current(),
           tctx.actor,
           pid,
-          { ...args, expectedVersion: tctx.expectedVersion },
+          { ...args, day, expectedVersion: tctx.expectedVersion },
           tctx.ctx.now(),
         );
         return {
           ok: true,
           data: {
             courseRecordId: res.id,
-            courseName: res.envelope.course.name,
+            courseName: recordedTitle(res.envelope.course),
             declaration: res.envelope.declaration,
             follow: res.envelope.follow,
             notes: res.envelope.notes,
@@ -1088,7 +1090,7 @@ const publishCourseTool: BusinessToolDef<{
             warnings: res.warnings,
             // 阶段 9：一天拆成几部分的，每一部分的名称、照成品做的项（拆成几部分、要当天练完，照这个转告）
             ...(res.parts.length > 1
-              ? { parts: res.parts.map((p) => ({ courseRecordId: p.id, courseName: p.envelope.course.name, follow: p.envelope.follow, notes: p.envelope.notes })), partsNote: `这一天拆成 ${res.parts.length} 部分，要当天按顺序练完，算一次训练` }
+              ? { parts: res.parts.map((p) => ({ courseRecordId: p.id, courseName: recordedTitle(p.envelope.course), follow: p.envelope.follow, notes: p.envelope.notes })), partsNote: `这一天拆成 ${res.parts.length} 部分，要当天按顺序练完，算一次训练` }
               : {}),
           },
         };
