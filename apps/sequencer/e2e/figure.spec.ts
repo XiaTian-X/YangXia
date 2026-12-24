@@ -51,7 +51,7 @@ test("动作示意：显示、不显示、动起来，不访问外部地址", as
   await page.goto(APP);
 
   // 导入课程后显示第一个动作的起始姿势；"今天"的动作列表也画出起始姿势的小图
-  await loadCourse(page, COURSE, "动图测试");
+  await loadCourse(page, COURSE, "待核对的课程");
   await expect(page.locator('[data-move="0"] .thumb canvas')).toBeVisible();
   await openMore(page, "export");
   await expect.poll(() => shown(page), { timeout: 20_000 }).toBe(true);
@@ -200,7 +200,7 @@ test("动图引擎加载失败：不显示图，跟练和导出照常；导入�
     WebAssembly.compile = fail as typeof WebAssembly.compile;
   });
   await page.goto(APP);
-  await loadCourse(page, COURSE, "动图测试");
+  await loadCourse(page, COURSE, "待核对的课程");
   await expect(page.locator("[data-figure-issue]")).toContainText("不显示动图", { timeout: 20_000 });
   await openMore(page, "export");
   expect(await shown(page)).toBe(false);
@@ -237,7 +237,7 @@ test("动图数据解不开：载入课程后提示还在，导出写明视频�
   });
   await page.goto(APP);
   await expect(page.locator("[data-figure-issue]")).toContainText("动作示意加载失败");
-  await loadCourse(page, COURSE, "动图测试");
+  await loadCourse(page, COURSE, "待核对的课程");
   await page.waitForTimeout(500);
   await expect(page.locator("[data-figure-issue]")).toContainText("动作示意加载失败");
   await openMore(page, "export");

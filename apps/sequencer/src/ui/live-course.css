@@ -1,0 +1,69 @@
+/* 课名随课程固定，动作和组数另行显示。窄屏优先让状态换行。 */
+.live .live-head { gap: 4px; }
+.live-course {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+  gap: 2px 10px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.live-course h1 {
+  color: var(--accent);
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+}
+.live .live-head .top { align-items: center; min-width: 0; }
+.live .live-head .sub { line-height: 1.3; overflow-wrap: anywhere; }
+.live .live-head .title {
+  line-height: 1.25;
+  margin: 0;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+/* 手写标题过长时保留原文，允许在名称内滚动，避免挤出计时和控制。 */
+.live-course h1, .live .live-head .title {
+  max-height: 2.6em;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 480px) {
+  .live .head-tools .paused { max-width: 6em; padding: 4px 6px; margin: 0; white-space: normal; line-height: 1.25; text-align: center; }
+  .live .head-tools .end { width: 60px; padding: 0 5px; white-space: normal; line-height: 1.2; }
+  .live .live-head .title { font-size: 18px; }
+}
+
+/* 矮屏手机优先给当前动作和换气环留空间。 */
+@media (orientation: portrait) and (max-height: 600px) {
+  .live:not([data-lesson]) { gap: 4px; padding: max(6px, env(safe-area-inset-top)) 12px max(6px, env(safe-area-inset-bottom)); }
+  .live .live-head { gap: 2px; }
+  .live .live-head .sub { font-size: 12px; }
+  .live .live-foot .disc { line-height: 1.35; }
+  .live .live-next { padding: 4px 10px; }
+}
+
+/* 宽屏让课名与当前动作并排，进度和时钟仍占完整一行。 */
+@media (min-width: 560px), (orientation: landscape) {
+  .live .live-head {
+    display: grid;
+    grid-template-columns: minmax(0, 34%) minmax(0, 1fr);
+    gap: 3px 14px;
+    align-items: center;
+  }
+  .live-course {
+    display: block;
+    padding-right: 10px;
+    border-right: 1px solid var(--line);
+  }
+  .live-head .segs-row { grid-column: 1 / -1; min-width: 0; }
+}
+@media (orientation: landscape) and (max-height: 360px) {
+  .live:not([data-lesson]) { padding-block: 6px; row-gap: 4px; }
+  .live .live-side { gap: 4px; }
+}

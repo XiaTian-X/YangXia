@@ -122,6 +122,16 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .today { grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); gap: 28px; align-items: start; }
   .h1 { font-size: 40px; }
 }
+/* 手机横屏用列间距分隔提示，避免再叠加段落的默认边距。 */
+@media (min-width: 600px) and (max-width: 1023px) and (max-height: 479px) {
+  .today-main { gap: 12px; }
+  .today-main > [data-follow-notice] { margin: 0; }
+}
+/* 高度有限时先看练前提示和开始按钮，非交互的顺序条紧随其后。 */
+@media (min-width: 600px) and (max-width: 1023px) and (max-height: 459px) {
+  .today-main > .today-order { order: 1; }
+  .today-main > .dock ~ * { order: 2; }
+}
 .compbar { display: flex; gap: 3px; height: 12px; }
 .compbar > div { border-radius: 6px; min-width: 4px; }
 .compbar .act { background: var(--accent); }

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type Dispatch, type StateUpdater } from "preact/hooks";
+import { lessonLabel } from "@yangxia/course-core";
 import { startMic } from "../audio/trial-mic.ts";
 import {
   assemble, decodeTrial, fits, importParts, partNumber, SCRIPT, secondsFor, trialWav, TRIAL_SECONDS, WINDOWS, type TrialPart,
@@ -10,6 +11,7 @@ import { useAudition } from "./useAudition.ts";
 type Work = "等待麦克风" | "录音中" | "正在导入";
 export type TrialProps = { parts: TrialPart[]; onChange: Dispatch<StateUpdater<TrialPart[]>> };
 const mixName = SCRIPT + "-试听稿.wav";
+const lesson = lessonLabel("18-39岁-居家版", "A");
 const seconds = (v: number) => (Math.ceil(v * 100) / 100).toString();
 const partStatus = (p: TrialPart, i: number) => p.pending ? "正在处理" : p.failure ? "录音失败" :
   p.take ? (fits(i, p.take) ? "待复听" : "超时") : p.saved ? "已采用" : "未录";
@@ -164,10 +166,11 @@ export function TrialRecorder({ parts, onChange, onBack }: TrialProps & { onBack
 
   return <div class="studio">
     <div class="studio-line">
-      <div><h2 class="h2">徒手深蹲</h2><small>讲解试录 · T022</small></div>
+      <div><h2 class="h2">徒手深蹲</h2><small>{lesson && `${lesson.title} · `}讲解试录</small></div>
       <button class="btn" onClick={onBack}>返回节奏试听</button>
     </div>
     <p class="note">只在本机试读，不会替换正式课的声音，也不会上传。要发布讲解，请由管理员本人录制。</p>
+    <p class="note">安卓自录讲解仅适用于成人居家、纯徒手起始期培训首周的一级徒手深蹲，限标准全量、未拆分、无替换的匹配课程。</p>
     <div class="studio-line"><b>已采用 {total} / 7</b><small>共 50 秒 · {complete ? "可单独重录" : "七段都采用后可下载试听稿"}</small></div>
     <div class="trial-parts" role="group" aria-label="讲解分段">
       {parts.map((p, i) => {
