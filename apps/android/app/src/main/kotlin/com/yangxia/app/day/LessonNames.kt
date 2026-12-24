@@ -36,6 +36,14 @@ internal data class LessonName(
 private val unknown = LessonName(UNKNOWN_LESSON, "查看原资料")
 private val oldDayReference = Regex("""(?<![A-Za-z+])(B\+C|[A-D]) 日""")
 
+/** 旧缓存把周日当作空档，缺少跨周核对。不改原件，不替本人决定新日期。 */
+internal fun Readiness.moveDayGuide(product: String): String {
+    if (age in setOf("a18", "a40") && ("这一练挪到周日" in moveDay ||
+            "周末集中" in moveDay && "跨周也要看" !in moveDay))
+        return "改期前请在周课表核对前后两练，跨周也要看。只选符合间隔要求的空日，挪不开就跳过。请联网刷新，核对新版模板。"
+    return originalGuide(product, moveDay)
+}
+
 /** 只给旧版说明加出处，不改引文、动作名、朗读内容和缓存。 */
 internal fun originalGuide(product: String?, text: String): String {
     val table = catalog[product] ?: return text

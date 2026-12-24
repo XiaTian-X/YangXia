@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildSession, evaluateAssessment, inspectEndSummary, type Course } from "@yangxia/course-core";
-import { createTestServer, extractSessionCookie, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
+import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildSession, decideReadiness, evaluateAssessment, inspectEndSummary, type Course } from "@yangxia/course-core";
+import { createTestServer, extractSessionCookie, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
+import type { TemplatesSnapshot } from "../src/templates/manager.ts";
 
 const date = "2026-11-02";
 const symptoms = { pain: false, dizzy: false, chest: false };
@@ -10,8 +11,8 @@ const activity = { schema: ACTIVITY_FORMAT, id: "activity", date, category: "游
 let server: TestServerHandle;
 afterEach(() => server?.cleanup());
 
-async function fixture(bw = false, calendar = false) {
-  const s = server = await createTestServer({ now: new Date(date + "T06:00:00Z") });
+async function fixture(bw = false, calendar = false, customReloadLoader?: () => Promise<TemplatesSnapshot>) {
+  const s = server = await createTestServer({ now: new Date(date + "T06:00:00Z"), customReloadLoader });
   const headers = { "Content-Type": "application/json", ...(calendar ? {"X-YangXia-Calendar":"1"}:{}) };
   const init = await s.req("/api/setup/init", {
     method: "POST", headers, body: JSON.stringify({
@@ -539,6 +540,268 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     await f.request(f.path, { expectedVersion: form.version, patch: { screening } }, 200, "PATCH");
     expect(loadProfileState(f.db, f.id).bundle.profile.screening.doctorCleared).toBe(false);
     await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 422);
+  });
+});
+
+describe("青少年练前核对", () => {
+  const hot = { schema: DAY_FORMAT, date, id: "limit", decision: "精简版", allowedVariants: ["hot"], symptoms };
+  const regular = { schema: DAY_FORMAT, date, id: "warmup", decision: "照常", symptoms };
+  async function teen(customReloadLoader?: () => Promise<TemplatesSnapshot>) {
+    const f = await fixture(false, true, customReloadLoader);
+    const profile = makeA13Profile(f.s.ctx.templates.current().manifest);
+    const { id } = await f.request("/api/profiles", {
+      isManaged: true, profile: { ...profile, segments: [{ ...profile.segments[0], training: false }] },
+      initialAssessment: { schema: ASSESS_FORMAT, date, kind: "入门", base: 2, tests: [], conclusion: {} },
+    }, 201);
+    const path = "/api/profiles/" + id;
+    const { code } = await f.request(path + "/pairing-code", {}, 201);
+    const { token } = await f.request("/api/auth/pair", { code }, 201);
+    const grant = String(f.db.prepare("SELECT grant_id FROM profiles WHERE id=?").get(id)?.grant_id);
+    const mobile = (current: boolean) => async (url: string, body?: object, status = 200, headers = {}) => {
+      const r = await f.s.req("/api/mobile/" + url, {
+        token, method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+        headers: { "Content-Type": "application/json", "X-YangXia-Grant": grant,
+          "X-YangXia-Calendar": "1", "X-YangXia-Activities": "1",
+          ...(current ? { "X-YangXia-Teen-Safety": "1" } : {}), ...headers },
+      });
+      const result = await r.json();
+      expect(r.status, url + " " + JSON.stringify(result).slice(0, 250)).toBe(status);
+      return result;
+    };
+    const phone = mobile(true), old = mobile(false);
+    const publish = (half = false, status = 201) => f.request(path + "/courses/publish", { day: "A", week: 1, half }, status);
+    const post = (event: object, status = 201) => phone("day-events", { event }, status);
+    const read = () => f.request(path + "/schedule");
+    const calendar = async (action: string, entries?: object[], status = 200) => {
+      const { version, templateHash } = await read();
+      return f.request(path + "/calendar", { action, entries, date, expectedVersion: version, templateHash, confirmReplace: true }, status);
+    };
+    return { ...f, id, path, profile, phone, old, publish, post, read, calendar, version: "profiles/" + id + "/version" };
+  }
+
+  it("课程协议 4 的旧手机不能取课、用缓存或开练，补传只回传限制，仍能报告不适和撤回", async () => {
+    const f = await teen();
+    await f.calendar("publish", [{ date, kind: "formal", day: "A", start: "15:00", end: "17:00" }]);
+    const today = await f.phone("today");
+    const row = today.activeCourses.find((r: any) => !r.variant);
+    const assignmentId = today.dayState.calendar.assignments[0].id;
+    expect((await f.phone(f.version)).version).toBe(today.profile.version);
+    expect((await f.old("profiles")).profiles[0].id).toBe(f.id);
+    for (const url of ["today", f.version, "courses/" + row.id, "courses/" + row.id + "?withTimeline=1"])
+      expect(await f.old(url, undefined, 426)).toMatchObject({ code: "UPGRADE_REQUIRED", message: expect.stringContaining("青少年") });
+    await f.phone("today", undefined, 426, { "X-YangXia-Course": "3" });
+    await f.phone("today", undefined, 426, { "X-YangXia-Teen-Safety": "0" });
+    await f.old("day-events", { profileId: f.id, activityAction: { expectedVersion: today.profile.version, date, assignmentId, action: "start" } }, 426);
+    const start = f.start(row);
+    for (const event of [start, ...["warmup", "stretch"].map(guide => ({ ...regular, guide, guideCourseRecordId: row.id })),
+      { ...regular, recoveryAssignmentId: assignmentId },
+      { ...regular, decision: "按非训练日过", relax: ["stretch"], relaxIds: ["stretch"] }])
+      await f.old("day-events", { event }, 426);
+    expect(loadProfileState(f.db, f.id).bundle.dayEvents).toEqual([]);
+    const restricted = { readiness: null, canCollectDayEvents: true, activeCourseRecordIds: [],
+      dayState: { recheckOn: date, calendar: { assignments: [] } } };
+    const receipt = await f.old("day-events", { event: start, offline: true }, 201);
+    expect(receipt).toMatchObject(restricted);
+    expect(receipt.dayState.starts[0].id).toBe(start.id);
+    expect(await f.phone("day-events", { event: start, offline: true }, 200, { "X-YangXia-Calendar": "" })).toMatchObject(restricted);
+    const session = buildSession(row.envelope.course, {
+      startedAt: new Date(date + "T03:00Z"), endedAt: new Date(date + "T03:25Z"), feeling: "正好", symptoms, setsDone: { 0: 1 },
+    });
+    const upload = { idempotencyKey: "prior", session, startEventId: start.id, courseRecordId: row.id, courseSnapshotHash: row.snapshotHash };
+    expect(await f.old("sessions", upload, 201)).toMatchObject({ ...restricted, status: "accepted" });
+    expect(await f.old("sessions", upload)).toMatchObject({ ...restricted, status: "duplicate" });
+    const pain = await f.old("day-events", { event: { ...stop, symptoms: { ...symptoms, pain: true } } }, 201);
+    expect(pain).toMatchObject(restricted);
+    expect(pain.dayState).toMatchObject({ blocked: true, symptoms: { pain: true } });
+    expect((await f.phone("today")).activeCourses).toEqual([]);
+    expect(await f.old("withdraw", {})).toMatchObject({ ok: true });
+  });
+
+  it("撞头当日停练，需就医时跨日保留限制，不保存原题和个人原因", async () => {
+    const f = await teen();
+    const row = await f.publish();
+    const today = await f.phone("today");
+    const report = (id: string, questions: string[]) => {
+      const { decision, medical, symptoms } = decideReadiness(today.readiness, questions, "A");
+      return f.post({ schema: DAY_FORMAT, id, date, decision, medical, symptoms });
+    };
+    const same = await report("first", ["hit-head"]);
+    expect(same.dayState).toMatchObject({ blocked: true, decision: "今天不练", medicalIds: [] });
+    await f.post(f.start(today.activeCourses.find((r: any) => r.id === row.id)), 409);
+    await f.post({ ...regular, guide: "warmup", guideCourseRecordId: row.id }, 409);
+    const later = await report("second", ["head-medical", "hot"]);
+    expect(later.dayState.medicalIds).toEqual(["second"]);
+    expect(later.activeCourseRecordIds).toEqual([]);
+    expect(loadProfileState(f.db, f.id).bundle.dayEvents).toEqual([
+      { ...stop, id: "first" }, { ...stop, id: "second", medical: true },
+    ]);
+    f.s.setNow(new Date("2026-11-03T03:00Z"));
+    expect((await f.phone("today")).dayState.medicalIds).toEqual(["second"]);
+    await f.publish(false, 422);
+    const overview = await f.request(f.path + "/day-overview");
+    await f.request(f.path + "/day-clearances", { expectedVersion: overview.version, key: overview.medical.key, doctorDate: date, coversAll: true });
+    expect((await f.phone("today")).dayState.medicalIds).toEqual([]);
+    await f.publish();
+  });
+
+  it("风险告知换版后旧端仍能补传并核对回执，但缺本人健康信息确认就不能收新记录", async () => {
+    const f = await teen();
+    await f.publish();
+    f.db.prepare("UPDATE consents SET version='R1-prior' WHERE profile_id=? AND kind='风险告知'").run(f.id);
+    const today = await f.phone("today");
+    expect(today).toMatchObject({ activeCourses: [], readiness: null, dayState: null, canCollectDayEvents: false });
+    expect(today.consentRequired.items.filter((i: any) => i.status === "过期")).toHaveLength(2);
+    const report = { event: { ...stop, medical: true }, offline: true };
+    for (const status of [201, 200]) expect(await f.old("day-events", report, status)).toMatchObject({
+      readiness: null, activeCourseRecordIds: [], canCollectDayEvents: true,
+      dayState: { blocked: true, medicalIds: ["stop"], recheckOn: date, calendar: { assignments: [] } },
+    });
+    f.db.prepare("DELETE FROM consents WHERE profile_id=? AND kind='健康信息' AND by_whom='本人'").run(f.id);
+    expect((await f.old("day-events", { event: { ...stop, id: "new" }, offline: true }, 409)).code).toBe("CONSENT_REQUIRED");
+    expect(loadProfileState(f.db, f.id).bundle.dayEvents).toHaveLength(1);
+  });
+
+  it("新手机补传旧题也不清待核，仅当前规则、能力和当次核对凭据都齐才解除", async () => {
+    const f = await teen();
+    await f.publish();
+    const row = (await f.phone("today")).activeCourses.find((r: any) => !r.variant);
+    await f.old("day-events", { event: { ...stop, pending: true }, offline: true }, 201);
+    const tomorrow = "2026-11-03";
+    f.s.setNow(new Date(tomorrow + "T03:00Z"));
+    const prior = { date: tomorrow, priorId: stop.id, priorDate: date, checkedIds: [stop.id] };
+    const legacy = { ...regular, ...prior, id: "old" };
+    const marked = { ...legacy, id: "updated", teenSafetyChecked: true };
+    for (const reply of [
+      await f.old("day-events", { event: legacy, offline: true }, 201),
+      await f.phone("day-events", { event: legacy, offline: true }, 201),
+      await f.old("day-events", { event: { ...marked, id: "no-header" }, offline: true }, 201),
+      await f.post(legacy),
+    ]) expect(reply).toMatchObject({ recheckRequired: true, dayState: { pendingIds: [stop.id] } });
+    expect(loadProfileState(f.db, f.id).bundle.dayEvents).toHaveLength(1);
+    await f.post(f.start(row, "unverified", tomorrow), 409);
+    const done = await f.phone("day-events", { event: marked, offline: true }, 201);
+    expect(done.dayState).toMatchObject({ pendingIds: [], proofIds: [stop.id] });
+    await f.post(f.start(row, "current", tomorrow));
+    // 历史上服务端已接受的旧核销不受重复补传影响，不回写或重新开启原记录。
+    f.db.prepare("UPDATE day_events SET event_json=json_remove(event_json,'$.teenSafetyChecked') WHERE profile_id=? AND id=?").run(f.id, marked.id);
+    const old = await f.old("day-events", { event: { ...legacy, id: marked.id }, offline: true }, 200);
+    expect(old).toMatchObject({ status: "duplicate", dayState: { pendingIds: [] } });
+  });
+
+  it("旧端合并补答只保留限制和不适，不得连带清掉未核项", async () => {
+    const f = await teen();
+    await f.post({ ...stop, pending: true });
+    const event = { ...stop, id: "merged", medical: true, symptoms: { ...symptoms, dizzy: true }, checkedIds: [stop.id] };
+    for (const status of [201, 200]) {
+      const receipt = await f.phone("day-events", { event, offline: true }, status);
+      expect(receipt.recheckRequired).toBe(true);
+      expect(receipt.dayState).toMatchObject({ pendingIds: [stop.id], medicalIds: [event.id], symptoms: { dizzy: true } });
+    }
+    const events = loadProfileState(f.db, f.id).bundle.dayEvents!;
+    expect(events).toHaveLength(2);
+    expect(events.at(-1)).not.toHaveProperty("checkedIds");
+    await f.post({ ...regular, id: "current-check", priorId: stop.id, priorDate: date, checkedIds: [stop.id], teenSafetyChecked: true });
+    const retry = await f.phone("day-events", { event, offline: true }, 200);
+    expect(retry.dayState).toMatchObject({ pendingIds: [], medicalIds: [event.id] });
+    expect(retry).not.toHaveProperty("recheckRequired");
+  });
+
+  it("天热版和原课同批，仅各动作少一组。已有天热限制不放原课、半量或其他精简版", async () => {
+    const f = await teen();
+    const full = await f.publish();
+    expect(full.variants).toContain("hot");
+    expect((await f.read()).dayPreview.A.variants).toContain("天热少一组");
+    expect((await f.publish(true)).variants).toEqual([]);
+    const today = await f.phone("today");
+    const rows = today.activeCourses;
+    const reduced = rows.find((r: any) => r.variant === "hot");
+    const lesson = (await f.phone("courses/" + reduced.id + "?withTimeline=1")).envelope.course as Course;
+    expect(reduced.batchId).toBe(full.batchId);
+    expect(lesson.source.variant).toBe("hot");
+    const items = (c: Course) => c.blocks.flatMap(b => b.items).map(i => [i.exercise, i.reps, i.sets]);
+    expect(items(lesson)).toEqual(items(full.envelope.course).map(([move, reps, sets]) => [move, reps, Number(sets) - 1]));
+    expect((await f.post(hot)).dayState.allowedVariants).toEqual(["hot"]);
+    for (const row of rows.filter((r: any) => r.variant !== "hot")) {
+      const decision = row.variant ? hot.decision : regular.decision;
+      await f.post({ ...f.start(row), decision }, 409);
+      await f.post({ ...regular, decision, guide: "warmup", guideCourseRecordId: row.id,
+        allowedVariants: row.variant ? [row.variant] : undefined }, 409);
+    }
+    const start = { ...f.start(reduced), decision: hot.decision };
+    await f.post({ ...start, variant: "short" }, 422);
+    await f.post({ ...start, batchId: "other" }, 422);
+    await f.post({ ...start, half: true }, 422);
+    await f.post({ ...start, allowedVariants: ["hot", "short"] }, 422);
+    await f.post({ ...hot, id: "valid-guide", guide: "warmup", guideCourseRecordId: reduced.id });
+    expect((await f.post(start)).dayState.starts[0].variant).toBe("hot");
+  });
+
+  it("同号热重载缺题时整批撤课，旧端仍可补传。旧题不能恢复计划或重新发课", async () => {
+    let next!: TemplatesSnapshot;
+    const f = await teen(async () => next);
+    const original = f.s.ctx.templates.current();
+    next = { ...original, rules: structuredClone(original.rules) };
+    const spec = next.rules!.readiness!.byProduct[f.profile.product];
+    spec.questions = spec.questions.filter(q => q.id !== "hit-head");
+    await f.publish();
+    const today = await f.phone("today");
+    const row = today.activeCourses.find((r: any) => !r.variant);
+    const reload = () => f.request("/api/admin/templates/reload", {});
+    expect((await reload()).coursesInvalidated).toBe(today.activeCourses.length);
+    for (const url of ["today", f.version, "courses/" + row.id])
+      expect((await f.phone(url, undefined, 409)).code).toBe("READINESS_UNAVAILABLE");
+    expect((await f.post(f.start(row), 409)).code).toBe("READINESS_UNAVAILABLE");
+    expect((await f.publish(false, 422)).code).toBe("READINESS_UNAVAILABLE");
+    expect((await f.read()).dayPreview).toEqual({});
+    await f.calendar("pause");
+    await f.calendar("resume", undefined, 409);
+    const receipt = await f.old("day-events", { event: { ...stop, pending: true }, offline: true }, 201);
+    expect(receipt).toMatchObject({ canCollectDayEvents: true, readiness: null, activeCourseRecordIds: [], dayState: { recheckOn: date, blocked: true } });
+    const marked = { ...regular, priorId: stop.id, priorDate: date, checkedIds: [stop.id], teenSafetyChecked: true };
+    expect((await f.phone("day-events", { event: marked, offline: true }, 201)).dayState.pendingIds).toEqual([stop.id]);
+    next = original;
+    await reload();
+    expect(await f.phone("today")).toMatchObject({ activeCourses: [], dayState: { blocked: true } });
+  });
+
+  it("天热和其他条件没有共同版本时，不能退回原课或其中一个版本，仍收不适", async () => {
+    const f = await teen();
+    await f.publish();
+    const today = await f.phone("today");
+    const result = decideReadiness(today.readiness, ["hot", "exam"], "A");
+    expect(result.variants).toEqual([]);
+    await f.post({ ...hot, decision: result.decision, allowedVariants: result.variants });
+    for (const row of today.activeCourses) {
+      await f.post({ ...f.start(row), decision: row.variant ? "精简版" : "照常" }, 409);
+    }
+    const report = await f.post({ ...stop, symptoms: { ...symptoms, dizzy: true } });
+    expect(report).toMatchObject({ dayState: { blocked: true, symptoms: { dizzy: true } }, activeCourseRecordIds: [] });
+  });
+
+  it("旧课模板标识、来源版本或同批原课对不上时不交付整批", async () => {
+    const f = await teen();
+    for (const change of ["template_hash='old'", "variant='unknown'", "batch_id='other'"]) {
+      await f.publish();
+      const row = (await f.phone("today")).activeCourses.find((r: any) => r.variant === "hot");
+      f.db.prepare("UPDATE courses SET " + change + " WHERE id=?").run(row.id);
+      expect((await f.phone("courses/" + row.id, undefined, 409)).code).toBe("COURSE_INVALIDATED");
+      expect((await f.phone("today")).activeCourses).toEqual([]);
+    }
+  });
+
+  it("成人不需要青少年能力，也不能套用天热版本。热身预览保留猫牛式原文退路", async () => {
+    const f = await fixture();
+    const raw = (await f.get()).readiness.warmups.A;
+    const step = raw.steps.find((x: any) => x.name === "猫牛式");
+    expect(step.text).toContain("换站姿版");
+    for (const preview of [(await f.request(f.path + "/schedule")).dayPreview.A, (await f.request(f.path + "/schedule/preview", { day: "A" })).preview]) {
+      expect(preview.warmup[0]).toBe(raw.source);
+      expect(preview.warmup.filter((x: string) => x.includes("猫牛式"))).toEqual([step.name + " · " + step.text]);
+    }
+    await f.post(hot, 422);
+    await f.post({ ...regular, priorId: stop.id, priorDate: date, checkedIds: [stop.id], teenSafetyChecked: true }, 422);
+    await f.publish();
+    expect((await f.get()).activeCourses.length).toBeGreaterThan(0);
   });
 });
 

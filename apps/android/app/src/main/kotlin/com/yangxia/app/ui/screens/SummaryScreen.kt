@@ -324,6 +324,7 @@ fun SummaryScreen(
                     balancePolicy == null ->
                         Text("日期、课程或当前限制无法核准，已收起平衡练习。仍可保存本次记录。")
                     else -> {
+                        Text("喝了酒的当天不做平衡练习。", color = YangXiaColors.WarnInk)
                         Text("平衡练习只做一次。继续前重新核对陪护和扶法，已做过的不用重复。")
                         val context = LocalContext.current
                         val check = key(draft) {

@@ -106,6 +106,17 @@ class CalendarRulesTest {
         }
     }
 
+    @Test fun oldAdultGuidesCannotPromiseASundayMoveOrHideMissingKneelingFallback() {
+        val old = spec.copy(moveDay = "晚归，这一练挪到周日（本来空着的那天）")
+        val warning = old.moveDayGuide("样例")
+        assertFalse("挪到周日" in warning)
+        assertTrue("前后两练" in warning && "跨周" in warning && "跳过" in warning && "联网刷新" in warning)
+        val step = StretchStep("猫牛式", "四足跪姿")
+        val message = old.warmupText(step)
+        assertTrue(message.startsWith("跪姿不适先停止") && "联网刷新" in message && step.text in message)
+        assertEquals(step.text, old.copy(age = "a13").warmupText(step))
+    }
+
     @Test fun allBundledProductsUseTheirOwnStepsAndIndependentOptions() {
         val products = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
             .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject
@@ -124,6 +135,14 @@ class CalendarRulesTest {
             }
             val sample = day.copy(spec = rules)
             if (rules.age in listOf("a18","a40")) {
+                assertEquals(name, originalGuide(name, rules.moveDay), rules.moveDayGuide(name))
+                val catCow = rules.warmups.values.flatMap { it.ordered() }.filter { it.step.name == "猫牛式" }
+                assertTrue(name, catCow.isNotEmpty())
+                for (position in catCow) {
+                    val text = position.step.text
+                    assertEquals(name, text, rules.warmupText(position.step))
+                    assertTrue(name, "垫子" in text && "跪着膝盖还是疼" in text && "站姿版" in text && "长凳或桌沿" in text)
+                }
                 assertEquals(name, 900, sample.recoveryLesson(lunch.id)?.seconds)
                 assertEquals(name, 900, sample.recoveryLesson(dinner.id)?.seconds)
                 assertNull(name, sample.scheduledOption(dinner.copy(relaxId = "stretch")))

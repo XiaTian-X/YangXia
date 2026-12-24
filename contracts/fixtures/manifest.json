@@ -16,7 +16,7 @@
    "venue_note": "健身房",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "0ab9b0ecee33768b5bbb4a3322054c19676ff494521584e3fefe48bcd61b1cd1",
+   "contentSha256": "e94801dec679eaa92771902cb1cc6f5b5cb2ed543a05bde687dad26421e2eafb",
    "review": "原健身房版（多轮自查）经 v1.2 独立审查修订，未经专业审核",
    "sections": [
     {
@@ -46,8 +46,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "72c9a32d406ef5a265e2dba4b2b3774bef74c477318a952a1acc55027e8b8dd1",
-     "dependenciesSha256": "8ddcc55b11f3616ce9a15e182fd23fa72dcbc4884f3735370e00e8a2bb0ebbd6"
+     "contentSha256": "5dc4d08b2e28f21062f1ce8d01650590897ab365681eb2a78ea170b9771152aa",
+     "dependenciesSha256": "5901a12cfde3f81de6107edee016c6b9e1665ac007786569b63d17d340c77280"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -56,7 +56,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "894723e22ea884fbf171118141dd369eb9fde20621074ce212dd7a65394793cd",
+     "contentSha256": "f0ef1f38e9d547b3e55df6f0de8c856e62832c18a74f08c0bd174df27e77a280",
      "dependenciesSha256": "f86da48297731b2aa0e314f368811d91c2168b001f6e06770a705806cab25f8e"
     },
     {
@@ -66,18 +66,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "b6e1167ecf1ebe0f070c00952c77153c32523dba8eb70ab1a982d5e4a56ed8de",
-     "dependenciesSha256": "4eb2b0a76b7f045b874e097a599f05f5769852e30e8c16fb057fb0bd080ed3ff"
+     "contentSha256": "5a1e025cd68304280cb1ec632e63474876727e9e6fcb3068b24760bdd9674ae4",
+     "dependenciesSha256": "d0d6eb1ac3ebd12b653433f57aa29df25da924aa3716478a74c156882e7cafb0"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "3ff969376d22715f103b44553ef4067c6c972fa7506bbb15cda7f4dd2ea7f206",
-     "dependenciesSha256": "a92a093bf12d41faa6b08c164386c3e0763606fdff586aae3e6eda4986013ed4"
+     "contentSha256": "3e34ad073b519ce89d2844711c3048cc63b716da50045e2437a7e26da8963206",
+     "dependenciesSha256": "9a9542218562e5257fc18f4797aea5a3b340a85895cbd146eabb87df2344bf9e"
     },
     {
      "title": "七、动作库（做法 · 器械 · 常见错误）",
-     "contentSha256": "0cea7c0887437c33a31876e0a08e7746c8a118bcfa67160f2b713c3c38e19880",
-     "dependenciesSha256": "ffdd5b6a40e5570ebcb530c023fb7a3ceeafceb9f78b13d853904f07ebede1e6"
+     "contentSha256": "9cd9d5597af49de73a80a7b217ba6f4080f28576fd07a3e4aa62952aebc32199",
+     "dependenciesSha256": "1d8f8d73000eaabf4890ceff8d7db538f9d010b7764c79927613a5b24c378d8b"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -91,8 +91,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "80dbfe6bfe82e7641ce765c6be45956a945ff715a5d0d105e9110a920d7898d4",
-     "dependenciesSha256": "e52f80f52da89ceb7eadd2146109c7abf35f6fdd118d849c7410f10038a271ae"
+     "contentSha256": "9ef7a99a3d9301f3b759e067d464db7a37525f60fa36a1e36f3236b6a935ab9c",
+     "dependenciesSha256": "8844bc4015ddd3ca9e95a21ed078007371554f8ff18414272e7d5e4a7d814a2f"
     },
     {
      "title": "十一、记录表",
@@ -101,13 +101,13 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "d1bdee08b3a2cb547bd362204881972d72746a880a3b65f7ac0b9c501403a15f",
-     "dependenciesSha256": "17862b52867a3f56d5ae9c0cf3ef50ecf3ca501b526f28204f30ebf3d2bd0c50"
+     "contentSha256": "7e2a882744a27affe668986ccf8ccee51d9705ecbc30e093009dd4f9ccbb1fa5",
+     "dependenciesSha256": "f3077ca3c923d79b444cabca1acfd9052b9165499599be336c03412a1e2b504c"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "5bf744651b1334528a8da38993f533547fe72b76aa9767d56dda16c868f6cf0b",
-     "dependenciesSha256": "313afd52d957a530ccc0fc0bb1619576376f0e2d91bad65552a3494c6fe31934"
+     "contentSha256": "ab2d471c33e43674fc8793d5b7bfb42aa45b849d4b0f71999ba555cb0927e429",
+     "dependenciesSha256": "34da2f1c7d9a7b98fed055a0a143b00879d83773a2ed40428d1951332234df03"
     },
     {
      "title": "十四、下一轮的方向（第 4 周结束后填）",
@@ -116,7 +116,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "7d645d0dd8b56358451c09db468aba4976200f43f43ca8bc46ea98d9b13899bd",
+     "contentSha256": "a05d9d8924a1dad51eb2d534711e6957b5ce29b506a9ab4a425a0a5d3be23085",
      "dependenciesSha256": "5fff9db03aeb2bf492e49f7f239ff1c1f9e11b6f21404b23cb74eac666cc1b03"
     },
     {
@@ -204,7 +204,7 @@
    "venue_note": "健身房",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "0eb900b587eda13333b2d37c6d8cc264b77c569d31cafe900bed336d541cf4f7",
+   "contentSha256": "2f272e864995dbb4a5a59033920e165862632e0c97b52986f868d5e092053922",
    "review": "稳定期：每周照起始期第 4 周练、重量按原文的双进阶加，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
@@ -214,8 +214,8 @@
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "8b49092e8eb5271b1461eaff494613e3b68dfc545d73b0750652669480c0e3f5",
-     "dependenciesSha256": "5f70c048a28fb55f42078f89a6ff860f9e16ab54e6f4a202446421e058607513"
+     "contentSha256": "f10f616a75fa84192c165f022c20c1c623738c745d061dc85e54c41321389833",
+     "dependenciesSha256": "9f25b5478cdafd343c1c62a07e79cfe90335100af698dd02149483feda1fc1e9"
     },
     {
      "title": "安全须知（开始前先读这一页）",
@@ -234,8 +234,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "69988fb72251483399ce0141549cf166b5d0e97c909aea0b13b1aea6257666eb",
-     "dependenciesSha256": "53b84563ce48db6515b71160cbce34d2eec8d1fa45ffbfb146a1fcdad45b1246"
+     "contentSha256": "9213ecc195045f3c249151ee92443a251ad2695151f73b7da929359d98258fa8",
+     "dependenciesSha256": "499d3e548a182e7a322e6f2a1aa6f528f581d76ccec0811462f4714dc0e7e53c"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -244,7 +244,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "2d365fba3666832f8d3067322bdbc54f8ec639a3d240b468c9151d352879efed",
+     "contentSha256": "bc1ffe7dd8f6329d18c60c594412ef4c2c63d84464adecba7f58de9b017e9f52",
      "dependenciesSha256": "75c517106eb0d3afedac79bda6123b183833711ae915b345011c337253d60c2c"
     },
     {
@@ -254,18 +254,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "91a2f36b4a320ee085e1c637f16bc350b9a527791997f36756d5e1376c58c8ce",
-     "dependenciesSha256": "22bedd1a293f1056a27a91bd7976a2e71c3fc2bbc8eb61dde100d24ea9fb740e"
+     "contentSha256": "75946be68cef11095d87b0fc24906afcfa63bed4ccaabe04969ba36bc21fb515",
+     "dependenciesSha256": "1e4a9d1a5b48a866638728c0b5164d86b4bae7f0c8b0ae63f0d6aa5b9f044f91"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "700eae2a1faf4c06579c05b27ccdab50e4b565da6924a83b4e576eacab2986b8",
-     "dependenciesSha256": "6b105d30ee255bba5e89152f19a1ea46707d58d94f7f0fbfdd723d721af6dc51"
+     "contentSha256": "f414cce659dd42b98a35f2233475f10a5c9f080bc8370ae621eac9bde3f2f744",
+     "dependenciesSha256": "aa9dca5f6f8af4217756040b30ef04c37c930e13f79f3143e4341f7f797d13dd"
     },
     {
      "title": "七、动作库（做法 · 器械 · 常见错误）",
-     "contentSha256": "cd9e2e2efc32529560e5b2ae917f2b0613c977fcbfda69f07ba3acb94fa28975",
-     "dependenciesSha256": "0110878a95fe7aedc7dada43b1d4baaf30cdca739699411394131f88d7e8c2b1"
+     "contentSha256": "dc0f4965bd06c56156d12ed3b9938847f4973e4d46423dec1861daab4859f8c7",
+     "dependenciesSha256": "35b4f1021bdd6f4346c7ef4066d8caa64ec597e84536f4d5d42d619fb6785872"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -279,8 +279,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "1c915f99930b2487a42ffa7a70472e2fb4933ef0518af91efd359e69b892eb78",
-     "dependenciesSha256": "ecff6e148b455e9edf0c75143bcc474054668e31140b79520d86350954aa6f3c"
+     "contentSha256": "4ad7d7e6d055af513c8d90311d4d563525023807d5877b49695d72d10740e63d",
+     "dependenciesSha256": "ef765e503d100784a765fd7e6720d779a414755ceb34f5b283a90e0d0e8f758a"
     },
     {
      "title": "十一、记录表",
@@ -289,17 +289,17 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "c6e3cbc29044db22d460e4602add1fd49912091325b6a068e79722a57f91dcb9",
-     "dependenciesSha256": "40b8569a8be95cbdc9e4c863be686566ed8096c7813f938adb16d9f86f240dcd"
+     "contentSha256": "b8804d607f9d3f8fe9d49b346d72c47ce3b9b944a6a27cadfd0d821f06cc23fb",
+     "dependenciesSha256": "df0922a1f8ce478af84f086c5dc2164c0e93314d0ef5747002cce703807ca73f"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "c59d6d349f715c86483d0ee21ac9089d24e865418bdad058031149d8eaff7308",
-     "dependenciesSha256": "dd8631818004b60957b1b2b2e097d2b22cce42e267f16d2ef2161e011158cea3"
+     "contentSha256": "03dc803e8dcedbf0b60e20698d3d92d90d0540e7578fe1549a13b52f11fd16be",
+     "dependenciesSha256": "3caa6e71853a48d7d8d464b6b7461d1e22a91b0ea1b57130f5571d83208dd442"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "157c2d6e4369ca1add4d4c901496897f96f02f19eae539bc89f019269835c232",
+     "contentSha256": "517b1ab99f1b42db3c04d344f97dba3b778a8a80b2663ed863ee45d67cf16f2a",
      "dependenciesSha256": "3c25374810b5a87baab3c808aaacb375ab508031ce61053861d8121979c45330"
     },
     {
@@ -395,7 +395,7 @@
    "venue_note": "居家：徒手 + 2.5kg 哑铃 + 动感单车",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "9a0f7edf65135b13d70f8df843688828a290d50bd6e846643cc02ab977cdd5cc",
+   "contentSha256": "888739e48e60e330c878fd2e01a02158fe61a01a6e6a5c98cfc3fdb32673aa17",
    "review": "原居家版（多轮自查）经 v1.2 独立审查修订，未经专业审核",
    "sections": [
     {
@@ -430,8 +430,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "c02db2b15ba76059842362e768305b647a408b85ce980ab5cc29c5aeb6dcfb14",
-     "dependenciesSha256": "2f193221d3a40e5328e105b393c8a4198757a3de2ff3fe26ccf048edf5724999"
+     "contentSha256": "55d4dd70523f1cd4677d11f11c0854b8986e992ef0d8f791f0cfd2dfefd87c9c",
+     "dependenciesSha256": "e01f913d3c013ba32163ab19640a3132bb858e6b904c8084744ca612f489fa81"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -440,7 +440,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "c0857f062f40f9b77d6f11122e56b01bd82b9f32f744e082230e7f36a5e8c397",
+     "contentSha256": "462f96c6c5224450579634d6676216bc8892a66a4358457513359bc0b6cef3a6",
      "dependenciesSha256": "d7b9866df22c595bcec71dc63f44044dba1c0b4356e7419f102dcfcd331f09cc"
     },
     {
@@ -450,18 +450,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "fff4842d89dbc052a08883f74bfd1c0684a150a248210c8f7f167af3bbca1fd3",
-     "dependenciesSha256": "37b5abaa72373022a0432b12c3ad75fc1f6a2ee6a7ee3bf065243b7125a7edc0"
+     "contentSha256": "0ed2c879f1dc06229fca2336a688c2bf63d41ef1bf8faaf5982840f879df9934",
+     "dependenciesSha256": "48bab458e9ae65b34a960568bf84a469b21f66916956be0ad7f86488766d6fab"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "599b96772ddc8822712a7883c2aa51e8bfb4580ccfd9a3c551e9c7eda54b1895",
-     "dependenciesSha256": "61452837d01969c3d3ea39dfb5b88e38de3bf640219a4cb29d0e42a983506089"
+     "contentSha256": "4023b80af20a93b0730978cb8550a335e8160da986300ff6431ef1a3339d30cf",
+     "dependenciesSha256": "0fcfff6d0f418fc96391bd08d2c034c3c2e26c56873131f309c1a182b3bd7bc3"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "ddf31edb12cd64c535ef68af41d4006df056170bfbe7ec207683e7cd44b0284b",
-     "dependenciesSha256": "fda439adf1dc52acd0124c82dfa76cc73d444450f216996ce8b9bfd8ff9e1a4f"
+     "contentSha256": "bd230e03e608491bc5f76a715fb555cd68aceb5b68e4f79692382d98ff43d128",
+     "dependenciesSha256": "524c6ce68eb69e6d9bae410d484e4a8e6f35affc9f747fb101edb59f5ee98865"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -475,8 +475,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "a3f2a11df1bf0f3ad0b330358416e811b91b998f501948c45e733cdfdd016594",
-     "dependenciesSha256": "35fe4444f4a7e23946a9cc451382681ac1611e13bee846b75bf1a6f71e85ef17"
+     "contentSha256": "cfa01656d364718214387a3e243b9cda63d0307484001f0fa1ee6c265546f2be",
+     "dependenciesSha256": "613bebafe7745a616b6478000309c68a9451338464b93972060170df79461f36"
     },
     {
      "title": "十一、记录表",
@@ -485,13 +485,13 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "3390374cc2c8e79452ad23b2ce2368e1e7111ceecbbbe6c75668039fd8c12c84",
-     "dependenciesSha256": "402c846038adbea4fbb5105c9eaef27a534f76db577665825278da07e4fc752b"
+     "contentSha256": "eb95a471aa56530c972f5bec73592baa2132e2335d9b96509e513e861d2857d8",
+     "dependenciesSha256": "168b2cadd0824da01e68ed39836eb66d51c0548164cdf805a0b45cad6722f411"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "dc5c76bd5ae3963eeef2d3e257ef4d8013cbc716f69178268cddfdbee3ce9919",
-     "dependenciesSha256": "b3446fcf337728bc291e98d03bac09d1cd99be7a4870d1513398adb4896e65dd"
+     "contentSha256": "c4afb26400d0b16a8a109b656b1944ce2582ad204bf84f5f202b4bc5c7d92d58",
+     "dependenciesSha256": "2dd699691a8f4516e42d76a349f9191534f5f3be4b009889e5b448fb39c040e4"
     },
     {
      "title": "十四、下一轮的方向（第 4 周结束后填）",
@@ -500,7 +500,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "98aa87287719c7edad0dd44f71ee69cb1b7a76436a5cae52ab62d3c0aa407223",
+     "contentSha256": "943f53ee3a3ecebf7627a5f89189664ee86d07c117587f0fea604ec4f650f3de",
      "dependenciesSha256": "8b8495b46213d25859b9df28154e62997e19583d2afe817c28ddb25af4e263e5"
     },
     {
@@ -596,7 +596,7 @@
    "venue_note": "居家：徒手 + 2.5kg 哑铃 + 动感单车",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "49a0673e80e41e687c6ea7bb00ee629953b686689f57a5c2899ebbf71fa685dc",
+   "contentSha256": "d654f20d77f3620baea040c11aad4f38b554b19c21622acb582377861679627f",
    "review": "稳定期：照起始期的四周计划一轮一轮走，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
@@ -606,8 +606,8 @@
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "966ca4220728f4b590d8043d47bdbc96b4b48344aa4bc720353100272c56be5a",
-     "dependenciesSha256": "457577f9f82257774e180c9bf05b150350fa0edb734963be6de581530f9a75e7"
+     "contentSha256": "03be8a85df4e4fcb06414e52776d363645a954c88795f7d74a3ea368ee2e5a92",
+     "dependenciesSha256": "818c102dce98f9cc3d7ad32a88ee656ae54df956faef2345e74a2ca4faabaf96"
     },
     {
      "title": "安全须知（开始前先读这一页）",
@@ -631,8 +631,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "66c29c80928aa0dd156b39002216c4edd1edffed8718dd2bb4bf628a64a6b252",
-     "dependenciesSha256": "5ffc9e87b6f77057877179d590e573b689d272bae35aa2f25f5aaeaaa845131c"
+     "contentSha256": "f119c02c9b0fef8290879bc58823e0f11e6eab7bb25aed71bee8eceb6300bd80",
+     "dependenciesSha256": "f7892e4a3fda45955d6a0b17b39d543515801b0b16705d85409cb7e506ac002a"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -641,7 +641,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "dae26b40b6baab7b5451a9fe6e79eeea89cf93fb09e48a5f461d21eb5af13902",
+     "contentSha256": "ad4faf786989cf556db0e942f8442401cd0ab44424923607881d6b92424cb64e",
      "dependenciesSha256": "fc9d8e74b9f52708ab2d744439b00777a4d0e10766ba7526c49cb3bfcaab092b"
     },
     {
@@ -651,18 +651,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "0f4c9c0bf7b6f031b04e98ec03539ceb5ffd3792a8b1ef1ed8b92a0016cc29f0",
-     "dependenciesSha256": "2e9d3c57a71a028b082e208df9b4045952feb9a70368f71b1b7538b1b5294706"
+     "contentSha256": "37953ffca3f5be8d0b408ae83cb0e426d0447a33d34f141141c72bd914dbdb52",
+     "dependenciesSha256": "be79e36533d696ea14e2766222024b8eb45573d70c2338d9217952c4af19207d"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "4af577c21a77996fb8b3f46a4e4b691ba3be86bf7075e4af756e42f15a202d74",
-     "dependenciesSha256": "b8a4a80a0c5485ef15b87ed60ffeda61d9f9974ff4722319df2331eccda49895"
+     "contentSha256": "3b6b45c56e49773c0da0da89d59133e74b2bc03fd78f50d1db17b4ac62afd8a4",
+     "dependenciesSha256": "546dbcd9d02c3714b54b887c7af4378dc8eadb3f1e54a24f205fd9de190b0450"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "8fd852d3888227de9f75e35c510d27a8139881f72804ca76ddb65a6837047c75",
-     "dependenciesSha256": "183a4d3bb803889c07adb08f1fdf1b9d368a1e7a0b2f61eceebdf9e55ad10e3e"
+     "contentSha256": "36cd581494f906f21940113e2d7affcd99dd467f436cb6549b22f41f84256b99",
+     "dependenciesSha256": "c0f1dc5bbbd624289c357da0ad29e83b3951dc1205f210a81364dd7b59dd190e"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -676,8 +676,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "32fb4ec14730cb15c98ffd61aa6cfdce177b45600bc8b066686e5381860dbc72",
-     "dependenciesSha256": "992a24b915f8d7b229ed7976796bef8d081175c20c9d811abed998779151bda8"
+     "contentSha256": "5cd1d4d7cfd73a715a973a5f1ebf5dffb729010285c81be94ad1745f662796b9",
+     "dependenciesSha256": "168c3572e342bd1fbd9ea3eedae61f08ff72987b0bf804d563c4d9b0308e5ef9"
     },
     {
      "title": "十一、记录表",
@@ -686,17 +686,17 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "89a04471646ab629a9a540ee9c4ee365ffe4d97c7b677c5792f121475b86bb4b",
-     "dependenciesSha256": "0cd2652428608b1a1630599b8ae04847b640cacc76f13c3a1da80a47bdb6634f"
+     "contentSha256": "8ed6c05ec3ce1c0cd2b56966834abce5746e16d0f38209109b8b3ec33febe117",
+     "dependenciesSha256": "5546930be291e120ab87ec907f13d19407e7ca94320c6b3aa9ef95eff1f09ec4"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "65df5b839142a04c93a4b33b9ec40b93708e02970b46d1909d64a20d70fe67fc",
-     "dependenciesSha256": "10d811d21b6cbaa95fd5e02fbe984083e309119d77488d3e860017d8eb769ce2"
+     "contentSha256": "401b05ddc18fc5b009d9cd207057368f3acb582fc57ce8ee6fcd466015d7f858",
+     "dependenciesSha256": "0c005f2d4d121138fe3bb652f8542ed8d33705a5c46bc626d6c9bdd44488ecb6"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "7944b99b44235f217bb1f339f2ad5ace8c2b03b898aae18f1d6f59c01568766a",
+     "contentSha256": "17bff5b6f2187d52b305c86d8465623249eb5a07c4097cd99d3fdf0e9b29a304",
      "dependenciesSha256": "a6da7f43a8715f1b47c28cd6437aec5d52fc34d68775e8528a11403938547eeb"
     },
     {
@@ -800,7 +800,7 @@
    "venue_note": "纯徒手，零器械",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "d59ea9ae2d517faab30a858c84d783678009ea5bc25d3427d2233c115d383284",
+   "contentSha256": "e95d5802372afe771464378fa6586875a2e37f0348c1abf3114e82db4cfd7191",
    "review": "原纯徒手版（多轮自查）经 v1.2 独立审查修订，未经专业审核",
    "sections": [
     {
@@ -820,7 +820,7 @@
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "70edfda4724a7a686b45176b2851b9c951759e64699e1dafe38fd57a4b37b3ac",
+     "contentSha256": "392bba6aa6f04a708ac2004450d27180f6fb2245c5d23716d4b2b4df7e7331a9",
      "dependenciesSha256": "e2ddf65aaeb694e27927582a0b165b82bc1c958072177ae470f80db0d0908bed"
     },
     {
@@ -835,8 +835,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "0720d04daa610762261ad71fff67d131e38f5e3ce9346b655c3f1f8c3dc3e90d",
-     "dependenciesSha256": "5725c103bc6601154ad7bd1702b352e14f265fbc9e227ee7120c4d77ee161926"
+     "contentSha256": "c767b20e92b174b299c5006e003d3aab0dd4948b0de97edd54e358c0b635c98e",
+     "dependenciesSha256": "404886e53ef04632f2489c337e38dd466fe8107ebff9ef6ef991f1c9c5bd2d43"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -845,7 +845,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "aca705ef8985aaad84838e1604d7d8cbd9eb4e180531552506fa36dad4f36447",
+     "contentSha256": "e0147adcb58fd80b186c1a47859a94957bb5369e6335ddbebeb6874c11d10bf4",
      "dependenciesSha256": "0f061e37a883f14843655f010fdceb9f719adeb083ad2dae2def154acc3eaad5"
     },
     {
@@ -855,18 +855,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "d2a960f95f670813563e4bb9097e34e721fcd6209e52e4e352e580d8d689021c",
-     "dependenciesSha256": "445bd5c32f96ea35a80408e5886482e6eef48b5b4a52c5061c809f912bd17786"
+     "contentSha256": "8fc2e1ba8e2974b96fd03a5a00f3471de748670d48bfc61692515f190d3b6b9c",
+     "dependenciesSha256": "9b7444232d6f9e80db297f9f328d28e41cae40e58f9f831f7726dbcd9df0db75"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "ce00414a2b1c7493d838f32544462123b9544a1e5e252e5e0f0e968e48dc9c95",
-     "dependenciesSha256": "280f446d4419d5d5f95b9b97fa3ec40ef17c8dcbc779ac7720a928e0eaeba4ac"
+     "contentSha256": "ccad7cc457ebf633e604a0410fcacf9763ca87806e73d87d1657e75ebf5a608b",
+     "dependenciesSha256": "dfe001966d7d665c3ef90a329edd205c5061e3eb245128496a82955214f4eec1"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "c6e2a8e238eb2bde75caaf24c69e8e0bc42468602f0542e335d54ee4ddee2fef",
-     "dependenciesSha256": "3d6a08ce5fbc452ebedd7f629864d69bd176d2eac3bbe47b0e731cbbfbcf3f48"
+     "contentSha256": "fb5b0f59a0bf61973629623b3079ccddb3228809da80923a204671211c9dfa59",
+     "dependenciesSha256": "6a4943df76e44842f78782b5c62407608d1dab9c98b8958128385cd110496180"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -880,8 +880,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "e820c5bd7b7ef037fe9aa4191b896996c07342c92a9ca0d97fca36941e1ce2ae",
-     "dependenciesSha256": "7a1d887b582b46344f9d70921f492a37112d588c930d8ab6ff6ebe73f4271fe2"
+     "contentSha256": "ede6fa7004388ab3d36fa478fca559ba663d8e8dfc53936805d05f8da43dff5f",
+     "dependenciesSha256": "90f97e1614630b5e44020d8bec36199720419c556b708e8785cf801337900f54"
     },
     {
      "title": "十一、记录表",
@@ -890,13 +890,13 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "6bd47e3a239460d552eeed3ddfb0b1683df34da36da20a9cb3a5a4b54331b64f",
-     "dependenciesSha256": "96c722c014737b7646d032e35480dc4989150ec3d5ed2428b9e2a60f86eb6fc3"
+     "contentSha256": "06c05532099aba983d7e5296fb62dad2bc3df9e3cb621c1537c6250675429f98",
+     "dependenciesSha256": "a5d83829758de4eeba92f6b12ad4282012ade51cb24d5c637c5ffed1beafcde2"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "238ae5354e7c4344e16986963bef914fa173ec803a1607da7a2e0f3d9e743d90",
-     "dependenciesSha256": "7ba09204ee232c6225c27ccc24a4022f3c27cb2cdb38c950a860d4e0ba42bd40"
+     "contentSha256": "4b6092e06d24fe10268fc4a35a5e40e5aa71d65caaf721fc7192f9fceb1b0d55",
+     "dependenciesSha256": "c3263fa7eab7c765bcfa856cd77b63bdfd7e2dab8ea0f38a343a431e0a7d42d7"
     },
     {
      "title": "十四、下一轮的方向（第 4 周结束后填）",
@@ -905,7 +905,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "49df0cfe95ea73ff0909df08ba29c14bd9c0279bf0203a3391ce7e63b808f473",
+     "contentSha256": "b05923c4064be676c9c66435d7868f78a9f86c8a454b328ec80d1a2c03753d3e",
      "dependenciesSha256": "26b4fb34be2923402402314c912dc2cbc3ed81b36fa14160dcb2c0d4293caafd"
     },
     {
@@ -1004,7 +1004,7 @@
    "venue_note": "纯徒手，零器械",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "b4e0da5239cece9381db931dba6ea04697f76df630c035a011818c5656482d72",
+   "contentSha256": "da4496dcc3bf748f1ee59c05101dbb1f40cda73280e2c570e05e3ab329ec296c",
    "review": "稳定期：照起始期的四周计划一轮一轮走，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
@@ -1014,8 +1014,8 @@
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "571aff67f4872edfa9662678cd2ad6d10cf251c8a806d2de6d2d17dd671bc551",
-     "dependenciesSha256": "a2da9ce79d57a65dffef9e7f86556b7feac7ec48196070c759e1f2084843703c"
+     "contentSha256": "287a1490968048980d0bafb0ad748c792e30b1c6ba116c6817272129d6de8aab",
+     "dependenciesSha256": "06266e88dcafa6ee680b890a407343514c7a5adb7f54bb5f9f9ffde4bb04fd5e"
     },
     {
      "title": "安全须知（开始前先读这一页）",
@@ -1029,7 +1029,7 @@
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "1504352f7a78e3f881b9113151cd3a0b56252dc709d0345b467ee1960d46fd40",
+     "contentSha256": "4e6cbaea5991898ab539c96e7efab3b9f806228afb98963ddb3d56b8f4417575",
      "dependenciesSha256": "a86b41fd06ff7104862ed0d4bb7da6dae70b6e7d76e365b5f65fe7a860c071f0"
     },
     {
@@ -1039,8 +1039,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "5ef37442ccdb68cdfb6e9b4c05dc06191a3e78e85fb1dca8e0b82fe57661f388",
-     "dependenciesSha256": "ea879382161bf07a3438667a6385e9bfc8e90523bb19ab05c7e481ef4af5516f"
+     "contentSha256": "4d38deab22d6453ec2fa530f6b695fddf15be9eb79ad53caedde7ddfe30b6fe7",
+     "dependenciesSha256": "ded6fe640cea73c6702747caf117ac7d84afd89d85cd3ada3a767de383244798"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -1049,7 +1049,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "cd272f2f5345f467d3c3419c1c2e7b9f3fcfe73bab020c1f12c96abee4088b1e",
+     "contentSha256": "6fd780ac37ed854cb8bd35085c493a7c4e3fa9a59a51a4218725446c18597546",
      "dependenciesSha256": "3cbf2f9eb73b8673a02989bf4b433c15d5116e67d4aee40bc2dd4e5bfb531756"
     },
     {
@@ -1059,18 +1059,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "672161407564e7d60bed9483aaff0d56793efe436bb64add5c7b3b4fe63d29be",
-     "dependenciesSha256": "9704710ffc566da7592790d9e3b55015593ce063a1b920a5a7b5cb69c487b349"
+     "contentSha256": "a770eb848c63a7231436afab7960b1e92643d6588cdba512f1016aa60361b7b8",
+     "dependenciesSha256": "3549ca73e389d185f5063b896e874ebb8b7121c5d835701f753063f767595b43"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "09dc16ea63e4b4d0289d927b3ac0620caa071f653898edff453a423248cd8039",
-     "dependenciesSha256": "198ca27eb5ef615a09e0085151b2fcd44c5f7783440ee527c5089f4456446740"
+     "contentSha256": "27a58000474b4b2d0a5d3efb71402e859d4d0664ad6e844ef45499d0ed5e4224",
+     "dependenciesSha256": "32d8f360263750d75340e9bb6ed41e35343b7bb362aeaed48943db5e30968358"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "4ce001def1a3762795b1785fce9028f81313948e2e85a59630099a0b9d2b71d2",
-     "dependenciesSha256": "aaaa29edef9b20b3c8ec4550b3013183601ed95440dd029aa1838224affcf32f"
+     "contentSha256": "30d44b651a64f6e9b05cbb0cf0db152333cf09286610eadbd7806db487789d13",
+     "dependenciesSha256": "e60adb2887476a368b84333361495fdd2c10a1cacd809ff9d1eea6a5eac87142"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -1084,8 +1084,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "c94aad66467100dd59709b89ba3b22ce335a1930aec0297c71facbee6d246d4d",
-     "dependenciesSha256": "b314acc1dc7dc29e14857d2730030deb2b96d6bdcf8841d24914defaacdccefd"
+     "contentSha256": "b52c9debe36e1b4ec05b5c55d6249a986e72dd255751a6778973a392c97e7fa9",
+     "dependenciesSha256": "8b224afeb4e8c00cd9b00d5b78d0d46790c88698be9769c54199fa469d1c615f"
     },
     {
      "title": "十一、记录表",
@@ -1094,17 +1094,17 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "c2eface6eb3238af1cc6e01197851d43e6bceb118f3b517596e34881d87ad9c5",
-     "dependenciesSha256": "c6c3eec1a2764fd8e3ddf418d546687f93efe025bfa1c7ff25b945d93a08db5b"
+     "contentSha256": "14c91c6478026c5e860d8a179e172f1ceb02a55aa0ad057dcc3f12290c056e81",
+     "dependenciesSha256": "f23d46ce218c25005846f60d2128a2f671794d669f8fd64d141888624dfc4cc6"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "c98e00d364dff3edf2619d19834483c7514870209384e8065d179405fafe983b",
-     "dependenciesSha256": "bfa13a30ee26c3e072beb90c4062d99ae795605c79cb0472ba23f9122989007f"
+     "contentSha256": "8a35b31fef01ba655c859eec945e74616f9ad6b215ba1e83a61d1a06b40a7d60",
+     "dependenciesSha256": "7f9f72d47704f18eaa4312eed957a86bd482ad1bf4f954655c4d3eca632cc066"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "7686da1e3ea414700f4c8498149f53cb6eca681e3f029c313e23e4a24f5d2772",
+     "contentSha256": "ba62be2cb31b758a45853bd66e56a0ef839fed1eee50d0acd0af06f78eefac39",
      "dependenciesSha256": "11429e5df8d75ed29e59ef015fb030b2b100feff57418d898375cc27e791f1a8"
     },
     {
@@ -1211,7 +1211,7 @@
    "venue_note": "健身房",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "bf6cdc2f00a32434c278319ffd4052f375bf0a555b4f18b6c382791e258fc77e",
+   "contentSha256": "39456c978869628c2733d101275b76f8f80d261af29e68570d3c5cb1eeb91e95",
    "review": "在 18–39 岁版基础上调整，未经专业审核",
    "sections": [
     {
@@ -1241,8 +1241,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "3d9f54157eee843d2491953127822f23267723d5781db6a0807376737babc5d6",
-     "dependenciesSha256": "b6732f7b48620bbe28a6bbb7c972f9949a1dc597db26c90da9a1dccb052fceed"
+     "contentSha256": "68561be0b8f401113cde5ca7f891a614bc94d54203f3ea93d857f85c5ed6f846",
+     "dependenciesSha256": "b0b7a315f74a7e1034007e7e75584cd711b1b73628c2c1940cf3974ec04bee09"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -1251,7 +1251,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "1a1f9d9c0aa894e6582f963075e285163adeb17798e5fde569b6a1501aff38f7",
+     "contentSha256": "7b9911df928b5dc118244ec4309f6ee47f1d3a600eec29ff4c0444a5f22e177f",
      "dependenciesSha256": "e5ec2ff0e58f2177baf25cf73e17462e8833ae632edbef89a23b18adce739804"
     },
     {
@@ -1261,18 +1261,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "d5c20d1d05003b6643e5daba7d4bd329649b2512167a04e04ff7acdff9457e3f",
-     "dependenciesSha256": "fea9f91d8b8f4729d232649ccbf5ad3bfb900585374cc88377af227db0c8fd81"
+     "contentSha256": "1e3a70258b1552ff9b87334b122bd44d207f8d10752bbfb66726ed6858dcbbc1",
+     "dependenciesSha256": "01dcdc32a1517092737c890e836ba3b02473fbc0917d6295ddd917d61b6cfac3"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "8394f985b61e0c584d60c0617c18368356139107e599879e8542ab50ad61aaff",
-     "dependenciesSha256": "7f4a8bb1ff63babf3a09bf10c1afff64718aecab85d7775fa65b1b6fd74f55e4"
+     "contentSha256": "4cda94695739cb6e9262db392031efc6d5d0f4cc5e255a2848fb465819280700",
+     "dependenciesSha256": "523c6e4d22e1ff8a7eb24c66822a4fdc6971c3f88d2941063002650ad12adc0a"
     },
     {
      "title": "七、动作库（做法 · 器械 · 常见错误）",
-     "contentSha256": "c48c839cceb1000a357a036f86248899e2bd8a2b886f4e4cb967628933e7f5dd",
-     "dependenciesSha256": "bea3264704a3ae4e2ee36ea1cb10a17662f4b0a9da9fbced84b3f6bbea8c8249"
+     "contentSha256": "a5a21bc4d7728fb4f626e398933b0f9089cccc738afd9a31f2882682187cfb29",
+     "dependenciesSha256": "408ce4c97ff394555c79c0e660e0d3515a6775aafa198eb72974a77750ad0afb"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -1286,8 +1286,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "0eadba8040f0195d5f98b0be6269e20b5168729fa813d54d97e754fa277e00a3",
-     "dependenciesSha256": "5c602f8e295b451e2c2a111da0654f7fb756e77001c005e002ba4aa0a6d4be5f"
+     "contentSha256": "662e625b40f69cfadfe787853810d80fb273b4f147d2b97428c1a9a1e25e5eca",
+     "dependenciesSha256": "2825388afa31cea0ef3f5046686dcca813abe5a4a167b9d82224039e3311651c"
     },
     {
      "title": "十一、记录表",
@@ -1296,13 +1296,13 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "34ed10084b2373afddfa2ac8b5f1825d8ebd85a2a139aaf157d1926d910c84f7",
-     "dependenciesSha256": "1b2363d78ad8b469243220722e0af550d96991806b08df50e8c4ded1a65bece3"
+     "contentSha256": "77436ab48f33d9df03b258b28adbd5bccd5f074860ef6d27796fe5ec20b5e7e6",
+     "dependenciesSha256": "49dfd81c7cba9a7a612b5517765df66597ce8b9a17ea2bb7ee22a6bacb2ea278"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "093d5b16723d9cf606c8ffaff40abb2e3c2d8ac8caf69fcbc234e619c5e2cef5",
-     "dependenciesSha256": "21da59e0ed2d47ca5d54b433b4e6a80b3a196cfb6de667ed56581ef79f46cc1d"
+     "contentSha256": "99ebe61af30db3181aeb860f3080dc6569d423dc7e9e936e35964d1a873585fd",
+     "dependenciesSha256": "8f1700b8ee71982ff7bbd1d24ae61f16df0c7e26e92e08bcc5c57ac6c5376775"
     },
     {
      "title": "十四、下一轮的方向（第 4 周结束后填）",
@@ -1311,7 +1311,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "308aec04766b0576fbab52e81b2712f92dc2cb934b85a27c3968a60c53021165",
+     "contentSha256": "10203cf0b6e4181e4014ceabe3c2c8c7f1a548d38f125ac954eb7824aa1fa5c1",
      "dependenciesSha256": "42ea740ab72b081b0b271cd5c3355bdb8e5814651f60f5f0e43cbfa9ca81f4e2"
     },
     {
@@ -1400,7 +1400,7 @@
    "venue_note": "健身房",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "a32a883cef1b947be1e23188163645655302f4dd171b0a85e0c7ef24bdb80f97",
+   "contentSha256": "e32c8d289a9918474fc25ca7135fb70b7036323ec1e12c712504220935f08af3",
    "review": "稳定期：每周照起始期第 4 周练、重量按原文的双进阶加，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
@@ -1410,8 +1410,8 @@
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "474ecb69868242d317cd375fdaa9bc1a89e899c659eb1cfb0aeb3fb673ea277a",
-     "dependenciesSha256": "c3ffb16606fc4bfaa3fda5a9197e40f22d390d369e569c7ed1c6512082b93a3a"
+     "contentSha256": "ad1593b7a1ddb0f7873644c463d26a61de59138ca13804adb0c63963fc69ac07",
+     "dependenciesSha256": "c17971ef0654d44816f70d904abb202a72e9671717064367b2112ef7ba6a7def"
     },
     {
      "title": "安全须知（开始前先读这一页）",
@@ -1430,8 +1430,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "305e7d15a65ccfe050c2c7865e53dc81bcd4c05bc899d57e1762635fe5be89c7",
-     "dependenciesSha256": "26e8833cdd3880ad2c30a572896d99e99ad3d06917118bb123c2458041ea751e"
+     "contentSha256": "7b09565b953ec88c761e749d3773e48a33bce2dee6aceadd32bebe81bddb3f45",
+     "dependenciesSha256": "c26fc9200797eed6f0461cfeffb2ea9872356c03db327df2ca53e513bdebbe50"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -1440,7 +1440,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "da0ca02de28a24a6fc7dc5761c4d1c5292bde23f132fc892126ae364651be07f",
+     "contentSha256": "3bee75b4970dcc8407abbf02d391e4ae313e7f85a066521cd82a03bd3295cd97",
      "dependenciesSha256": "55d3877eaeb578d3c046b6cc5d773fed9d73aca222623df35e1df2277423a9ac"
     },
     {
@@ -1450,18 +1450,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "9006397f499b383dac11c4e74f64fd9b6690129b2c51508b0d1dc65e720aa13d",
-     "dependenciesSha256": "a54293602f75b1b1d32389d9b67d43a03326e483856f7a3f28ec174fc1b10913"
+     "contentSha256": "69e1c393bd2a77eac27576d5374a5a1c51c5acdccff988800478790a55af8d91",
+     "dependenciesSha256": "8c0feb411cb59ff71f6f16cac98778dc640b46a7b8abf1fd15dc1b0f4d4b7df2"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "6a466395e93f9bb54cee7d63597608396f217d1ae8544daf7dc83dca944638ba",
-     "dependenciesSha256": "de9d5b24e314c1c56833b56e4c4ee24710f5521309ae58332f456dcfa9e8ebdc"
+     "contentSha256": "9354ff32bf1e88b3e7448b198626bebdd8b1139cb804a8a9e42de83d487edf6d",
+     "dependenciesSha256": "8e00b2e713baf87fc4d797fa5c0ef5884588f4f6785605631d60bbe2f5c117b6"
     },
     {
      "title": "七、动作库（做法 · 器械 · 常见错误）",
-     "contentSha256": "56637c7d7813e4d263b8065bd875d623791c2b641c86f5fda7522722e495bfd4",
-     "dependenciesSha256": "5ffc674ff715a60bed92952975a578af1f4763d2be296c52744f079cf2beedce"
+     "contentSha256": "e20c5a285946ff98da500601ab3bfd60f0fafad88f1a33c3a25b7665d587992f",
+     "dependenciesSha256": "c572155fd244559ebd12978a62184cf6bd0cd69fef47c69414de3df9ae34358a"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -1475,8 +1475,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "c96e3835a7a6b6d73c9170fe491fd5e98989d8f0ee01e6d89465617e82204593",
-     "dependenciesSha256": "25cad782c9d1d84eaa4620c02ef5345de0174db0b32f481aa7a4f63fb0e6f0d6"
+     "contentSha256": "61841e0fecbde8fccdea9b98a13c758e2af7f9530bd45010c8f380713fc7016e",
+     "dependenciesSha256": "bedcffc00e8010a867b918526fb6970b0f1eaeeabf1d338b88a88273ec9c3ea6"
     },
     {
      "title": "十一、记录表",
@@ -1485,17 +1485,17 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "edfe2d8049f278708311d8293297891864b11bd91eb185c3cda1fbd78ca5fe54",
-     "dependenciesSha256": "02c0bca65276ecdb0e7f21bd25e43a3fe4c795587bfabb11e237d16fe0e1655c"
+     "contentSha256": "fb67fe7f7f38eaeccaa07e0163e975cbc56058c2b223bdf1bd658a265102c878",
+     "dependenciesSha256": "279dd4d4298aa5bbfec6074b319ac07246e1e4695aa330199d2112e19fd7463a"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "c9f14005ba61853497397529263add795175c3ac68e0027f3243507fa8670a1d",
-     "dependenciesSha256": "274339e667239965705b8fd5db07369c64712569dcbf507a498ce133e06542d4"
+     "contentSha256": "08fcfd960eda84a02a5afc8f600c89323c3cc954859b6177b8e1c1e452a1a620",
+     "dependenciesSha256": "e96135f425c712d1a3f1e63980bd8c74e25ba45721b650787c8b0ff18a6bcf47"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "e6169975132fcd19b2622280778a34fed4ae990d7ecc08bbf738e516031da867",
+     "contentSha256": "9ed4c45fc38eeb94a553f0640f0b138daf8d23e549c3e41095be57ca60d2eed5",
      "dependenciesSha256": "5489f960237f52581bff3368a78503963e6d2acaa0524ac888cce4465547128f"
     },
     {
@@ -1592,7 +1592,7 @@
    "venue_note": "居家：徒手 + 2.5kg 哑铃 + 动感单车",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "5997d50f91e202323f9f325ec9ed674ed4660ec181d389e2bbb5a7e206e374a3",
+   "contentSha256": "33e5aa718b6e4db87f17abd0e0de15e37aef32d8f55e450c5b1ee57d90160164",
    "review": "在 18–39 岁版基础上调整，未经专业审核",
    "sections": [
     {
@@ -1627,8 +1627,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "36e64a162e8a59b312f9a5ebc2ae703ce727ac8203a34bacb1b12f562e928d02",
-     "dependenciesSha256": "cd8da937dec518acc3d441f6b742b02a7f871fe8491e5c02c86a801f357dd306"
+     "contentSha256": "1d7f8e7ab182c0307bee9f1a88d43bf079456b8cd7656cea51973cafc95e94cc",
+     "dependenciesSha256": "0fd68c1b8ce84cdcc9bbb884a655cdbfb782f0e64f81ea2c06bfec53e84660cb"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -1637,7 +1637,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "16736992c6fd5cb3486d0829a00408ab7161a9df8610b921573f994f7c6dca51",
+     "contentSha256": "36436968004693f480bbe31b1d51f34e13faebeec22ac15080a39df05b64f718",
      "dependenciesSha256": "5a2ceeaf52c7dc2cf62e9e654e9511e37058421f4e1b354b251d94eae2355010"
     },
     {
@@ -1647,18 +1647,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "6f0beaf6582a77541ee8675acb3832ad6af6dbf0b845fdfbc6c78efe72c22cfc",
-     "dependenciesSha256": "1d8ad68667c155f337e098994df91b311f824467779eaa29a32ab0e2d50f1ea2"
+     "contentSha256": "cbc1407c9f4ef207d848bbf95a78dbcc9ed2275df239bc38e6d7f1fb6000a3e9",
+     "dependenciesSha256": "96290a95b78e7f277cbedb63aa31fb3791531cbcb15bc955f54066ba67fc8cc1"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "81d339ce7b4676a3b41469a475672c2c40166a891df28077e8980042ad6aea81",
-     "dependenciesSha256": "5f9e82b4732a784cf71c5b0f1fbdc434fb52caf5e7bf5dc3d5d81c0708bdd873"
+     "contentSha256": "85ba0311b730c7c9b6405756129f09685ab0b0bf2407c5045f206e6540ff48ef",
+     "dependenciesSha256": "c5ddebad1ae5843b63f5d258c5061502d3c7c33bbcdda8a00ce0b654a0cfbb95"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "c257a9685c0b4cc23335d2feed91574b63c13fd5237486fdcb37ae759784404e",
-     "dependenciesSha256": "c94b32dbf79d1323873421fbd34c93e9e289666520edea8da1ab88e58586fa0c"
+     "contentSha256": "4e0fca454d8f32f0a8f4d293cbe44799e7e1aa327fc34ad9a49b447ff984dcc3",
+     "dependenciesSha256": "50fb2cd80082dc3d3f3211af023aa2d566c0d6918c0974f54beabee61a653adc"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -1672,8 +1672,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "e0ffb361e3e315fc7d847182a3f6217a3a39f1a9e3cb61259755af4ea3b6ad2b",
-     "dependenciesSha256": "ae67ebea33f17598a3ef2da2644ae7f2f8e39c738c0e7ea421c6e2830248af82"
+     "contentSha256": "aed06b5b27ed262518735be8424332927c83e707583022b11fe2a00821b166ca",
+     "dependenciesSha256": "779711945ff243a713d99433bd82647eb65486c39566bbd698f8f806cea12006"
     },
     {
      "title": "十一、记录表",
@@ -1682,13 +1682,13 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "0d1e7606d1a6dad759a47a45263c8b9cb46e9d41bb98d0ca8b1f0f9d069e579a",
-     "dependenciesSha256": "003219370fcc36069afbea866c8fbf168607d14de80afa2e0639840de6113f84"
+     "contentSha256": "913f7aee0c2e06964d7f7c2ccfb4860d01b966545e4f3e6b60d7d08a3bfa1a7e",
+     "dependenciesSha256": "166d1178cd280db24a94828931ed7d7e2faca0868b73519872afcc18b6f39c86"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "bde25af2a4bf5f19760d390bd825862f9eaf7db8543490684843bc9adc806a44",
-     "dependenciesSha256": "1d0e68169c2e67841186af7e7cb6c3aec3ed001b75a31a05d23ba89acf3c7383"
+     "contentSha256": "e85951c0e973d8856afc9c5ad26ed15f5fb3b26d6017aa467b0dc37777fbba76",
+     "dependenciesSha256": "be4451e3ff93c901a0cecfe72711e1d19a4864c9a343fd856da8b40a38f4b058"
     },
     {
      "title": "十四、下一轮的方向（第 4 周结束后填）",
@@ -1697,7 +1697,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "311329a3138bbc7c7f44e26cb374ea7d87db7de8971e812a90ad519ea321cbd0",
+     "contentSha256": "4c4fa4401c9628a20eafbbc8a0ab7119f258d69ff7d1f76cad9343fed748bdf7",
      "dependenciesSha256": "65c6442298c2401dec4096d4aa8ff7888c24cf2c9f5416987eb34214ce1f8a91"
     },
     {
@@ -1794,7 +1794,7 @@
    "venue_note": "居家：徒手 + 2.5kg 哑铃 + 动感单车",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "008b7df6a46154aa209c05a3093b3397700248621bf8e29fdee35a7e1fdcc74c",
+   "contentSha256": "bb0e18cfffa15a358d5ba2b67079103814f87cf914ca468a35c518a3e172095c",
    "review": "稳定期：照起始期的四周计划一轮一轮走，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
@@ -1804,8 +1804,8 @@
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "0531d2cde73d6daa0d9364d7ad0a1aa471047318f65723c0450bf2f8b824c1d1",
-     "dependenciesSha256": "732bfc4c705ab956ca529764ff399a7510b8672dd2a3fdafca7cdf79a17b3d4d"
+     "contentSha256": "bac7044da195534f6af7c5928083a03ff7faaf1b1f9ca61292ff3ebf14f70ed2",
+     "dependenciesSha256": "66f6d38a784265901715c8152b642b165726ad16f530733b9805aec3bb1320df"
     },
     {
      "title": "安全须知（开始前先读这一页）",
@@ -1829,8 +1829,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "38a2891c0bf3b0bbb7e40e5e9c8025f3d558eac50b985ac9df3f711b703eabd0",
-     "dependenciesSha256": "38ff877ff0f5fc92f8bd1b17f48f75f91e7562e050fe1289aef1d7b20fd67bb9"
+     "contentSha256": "f298610b96547af70642c2e156c471565a1613095052bacea19a4beededb9c48",
+     "dependenciesSha256": "e94d63b1f334dc225b33a49b880f991446858de45bcaec3d847c50f3059cff2c"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -1839,7 +1839,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "376bab89e688f21bf2e0283f6e8384b69a8f4f7888b0cc0601d7fb1b6c6614c7",
+     "contentSha256": "dfb20af8f3b1e07ad460ddd36ff08e5410af293aee1a8585b06f20874508efcc",
      "dependenciesSha256": "5462bd54613db0e253120e1bc56bee81fdfef8eaff785e34922ee9c41132ad59"
     },
     {
@@ -1849,18 +1849,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "83d67d76ab3a880939909be7dbf30f17fc04b1e6c06f8665064d0b51c2e2d3e2",
-     "dependenciesSha256": "f00a2a43dcdf25f764bb684853f7ba3af71ba4ce8a0034cfc83f2aac9297f577"
+     "contentSha256": "fa40682919f504b3475a326c7c518216c5f5408768d8d277f76cd4fe680e2a4c",
+     "dependenciesSha256": "5a38065eb3f2b08b1c89e17ac354bb9b5a85032a559ccec95f7bd5dd67dfe490"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "cffefd1bbba3c065bcca001ccd6ce9f48660b810dcf5e77c9a1111fcbb5ea639",
-     "dependenciesSha256": "b0eea6a72583688b6803c27be378cbfd6c1d3ad35971093eede3b705ab7ee58a"
+     "contentSha256": "71739f44fdd0416ff1ab396735a3b85f3ac8cc4f253cb05a4b14c891f24d4c26",
+     "dependenciesSha256": "e88b422a28644c7ab8f31eb23677ddf08f553ff537e8210700ae464defb784bd"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "51c34b934ff9fd14c459ecc8b3f8c8c31a73f93b4f026421b35c564fbd1b2d32",
-     "dependenciesSha256": "659e40e60ae7f922bc38c2d1ead5119758fb90061f6f2aa3882abca2022069a7"
+     "contentSha256": "d4a3ea37678b7e299cfe352e44696b5ed6d55314087b4dffba9d66ac20c7ea99",
+     "dependenciesSha256": "b1508d5ecd9b7928e2c8b537a3998af7cf8d5f56c856b217460e36ada5dd9fd3"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -1874,8 +1874,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "1408b0f742b48becf3d73328f42e0feed4b104f041a6e6a487526d20bc8dcaf5",
-     "dependenciesSha256": "b1c06a037365b89a2bc41d62cf1970f8307ab6da9bcec5cf60f697842f87edae"
+     "contentSha256": "64ad1ed9c9598ede09730d3429df48f2434d89efefc479ff18d465d01ed78a39",
+     "dependenciesSha256": "2a01ec61b8254c7e8342e55fb497439e852a46b63cbf9edfd02e39fbbaccaea5"
     },
     {
      "title": "十一、记录表",
@@ -1884,17 +1884,17 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "f9ab8ef026fb55daee1d8237b736fd464bdb9dde4288ea89499684ee0e2d2fec",
-     "dependenciesSha256": "580eeb094a46dbcf7958fb112561acefd37b89bd415de0e2e220082f894eda02"
+     "contentSha256": "d8983b2ecb06e425b3d752a12b551d75093ecb3d780e93fa0311a74b92d9332c",
+     "dependenciesSha256": "b3f8f1583c2c9bd9a410be953462e791784948f47f1b6369df62672cec5efb9f"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "bdafdf0b0b77317da31c94986a9336f8fd3f7fb287ec1d4e8c6fb9861ac566d0",
-     "dependenciesSha256": "172fa909fc76be25d14af2436a798918465bd58f44912b9f750e1be99e2812da"
+     "contentSha256": "0a6b33eb36dba2ba8af3b8664b2961612803fea04ddad28e82674f88da3f1621",
+     "dependenciesSha256": "05a52a25587ebee6ebf376d8fed26395bbb711a436bd6e09e88ca3354689dab9"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "0f97f0f94f1341af6dcf77729c307e6dd7615ea82f18baa86b682d99a7460523",
+     "contentSha256": "facbd8a188044bbfc4dd37d03f003b9f5a45b8752967d4e0919bf3473af4e53d",
      "dependenciesSha256": "9682d43621b612cf65f8e9c5fbfe2db0a087e9e9ce4acf9a9a7759179d5f0f14"
     },
     {
@@ -1999,7 +1999,7 @@
    "venue_note": "纯徒手，零器械",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "19137afca556f5c75e76088aa6ed6191fa2713e3bee0e079ab7c096505622cba",
+   "contentSha256": "9b968df2e9a5fb0f8c64633e5ad2c32097cfa729bd59433549b2e39b923cec6c",
    "review": "在 18–39 岁版基础上调整，未经专业审核",
    "sections": [
     {
@@ -2019,7 +2019,7 @@
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "60dee8245bf53a8a8561ef53a2f9827b1217f52fb9c41a917326d30b5a58904c",
+     "contentSha256": "2e837689bec64a36ee35f9459f8fbd4e3c57cded8cd6671cd7d4f1a44dd09058",
      "dependenciesSha256": "2d0efa3814cbbd9803e90c9cf02b755aed84386e8c4a57e30ce02407c821a1c0"
     },
     {
@@ -2034,8 +2034,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "8a7e65c45846041c003ce036baf0167c1f71e21dbf3dd2f4716266005957dec7",
-     "dependenciesSha256": "6576872ff83427b4a51e90104f6f6be62d809d890211d0626a239c4b02854838"
+     "contentSha256": "ad6b2ed64ff67d5bbbd248d9bb328499ab9f4c687a1dfaa11fc6603096f420ac",
+     "dependenciesSha256": "9da4bb8bca1070523e9c47977e8b04079d1dab63a46f5a542db5a6f163de5f20"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -2044,7 +2044,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "4e829af56290ac99066352d25eaf94644f7a3cb832fe720aaf57ecf4d34d0083",
+     "contentSha256": "4eae2775137cf3fbaf522695abf86136ac548f055b7bfea388fda0c441928b61",
      "dependenciesSha256": "1289e2b810b677660e4c4f6a90e72c4d1818d8169ce62784a7a3d86fdc3a653d"
     },
     {
@@ -2054,18 +2054,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "16eb80b7a4996074e5751e4cc8623c61d1d0d493ca5a000db9e9046a6bd532b2",
-     "dependenciesSha256": "19feb953a3442a8159a9f6aaccb602aaa3608358e03c19bcef09bca723f601d8"
+     "contentSha256": "e5a88aff3d60c0691415d93dcc630c29c8903b434abb5dabda074e3d15b7017e",
+     "dependenciesSha256": "101d17ab6370148db179c462399ed2bb176642509b86185c63bfa0fb28af5879"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "d8c649cabfce6e9b92a48f6c25d5404daf2aeb63e3f06296a969fff4bf5f6f41",
-     "dependenciesSha256": "90b38c945ac44aa4de98817c253c9b7eda609a6de945434d5d7578f1a8c84069"
+     "contentSha256": "18b06541360545ef5b9f37735c4cefa5a0c36dd3006f15d4072a88411c23ffb6",
+     "dependenciesSha256": "24a3007de3d9357eaa6aabd741d4e7dff98d21316393375296f798063a844c3e"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "e372fb209a1fdd32e1f2a2bf5076b8d4f6bc58c701e769e671234d78ac3d16c5",
-     "dependenciesSha256": "bc9ae03653dcdd8c1aa736395412a34f39943476ee65af4f91f8476125b345e5"
+     "contentSha256": "4e976e13e23f417f624a90e366716c0b35c871d61144797c2337ca1869e6f202",
+     "dependenciesSha256": "d652ce1e600b7e036a3ef2e2c036dcb3fae4b7798d7990163aec71a30f3c581a"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -2079,8 +2079,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "ecc3782533f3ff36872ffde7838c0d552d1a5fe6da6665d0271cba4e21c34660",
-     "dependenciesSha256": "9c1e7a3f7f6be49dcf2a91d7b9a52b514e26d013a36af2197e521853b6bae82a"
+     "contentSha256": "6b71e0845725de3b0885bae18159a9e1c26472b19e45a61e067b2877bd1bd183",
+     "dependenciesSha256": "bc86f8bb49ca2406046bd1571ad6094b3aa44cb728991c34980531213d0cf542"
     },
     {
      "title": "十一、记录表",
@@ -2089,13 +2089,13 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "775f3234d138ce535069b56209d90883dfbb0093a263047a38264a31e762fe81",
-     "dependenciesSha256": "7e1b05914481563a1d7571f3ecbb3d78997fd7db971f837cb603178f3841f80a"
+     "contentSha256": "27c1bc66acdd75867e7ba32d465f7d48b097e768075537cc6c53c38baf95a409",
+     "dependenciesSha256": "16d1118f624c0f16627497a932b9ef9ad535e4eebe78da09f31cf4368ba4c92f"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "af4d7867284161d506900cb6b599a4b016777a5ce74967e805e0bddb713e6dda",
-     "dependenciesSha256": "0586ec063b4483c9e787f3046adb2233145b7f7af0a089e0a120462c467ebe99"
+     "contentSha256": "2e3fc8e87c7eb670ecfc49c7fc6cd7523b5b4504b0c64074a78fb504fc2634bd",
+     "dependenciesSha256": "1590abb768be1f2fc075024099fe3c1fb3943af7aefd71b1da186d8db759e4c9"
     },
     {
      "title": "十四、下一轮的方向（第 4 周结束后填）",
@@ -2104,7 +2104,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "44e7538f00dc198bc6949d11fbbd785f0a42598457d81bda59acfda53a9e5afd",
+     "contentSha256": "b1544e2163f5ae4ed51700f982289e5015056ab36a0229ad09093fb57506500d",
      "dependenciesSha256": "31150b28a185d9fae55ac200238323b2c0415aed0497039fca89cfcd70d3668f"
     },
     {
@@ -2203,7 +2203,7 @@
    "venue_note": "纯徒手，零器械",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "2ec0b9117d4d269c99e046ae42d8176d65c8d0030b53736e2a7b2eac6e72085f",
+   "contentSha256": "edc5522495de658647a02899f3f14b4c682f4974001d94bc8c917f992d9082a0",
    "review": "稳定期：照起始期的四周计划一轮一轮走，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
@@ -2213,8 +2213,8 @@
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "2dd27fbf8a86fedce2ec29d8ff3f22aa4ebd6ab5d02e67ff5a28b36bc92ffc29",
-     "dependenciesSha256": "580292ca5d0205a4d15457405d3696d135dd72fbd078f36c231a57714d03f8a9"
+     "contentSha256": "cd4c9f445a382f8d378fb4a9e06df2f85fc731fc764aa0238ddaff55ab3af8e8",
+     "dependenciesSha256": "867e203d6fd8b15e0cc119fe7402b8d58191d78404441b26711f59a866286e20"
     },
     {
      "title": "安全须知（开始前先读这一页）",
@@ -2228,7 +2228,7 @@
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "d3ab5ebf2ba70d11e17ddbe569124150d44b3395849d9e690f3bf0d88516a482",
+     "contentSha256": "cdd06d054ac99965d04e0f4eaf8f4c11b4c105c11a0202f31f74003b5772736a",
      "dependenciesSha256": "8ed08bd4b5adeaf28cd3a3311fc8f8bb6f287e5aaff7b4cbd05ffdfe18e8b805"
     },
     {
@@ -2238,8 +2238,8 @@
     },
     {
      "title": "一、每日作息时间表（22:00 睡觉版）",
-     "contentSha256": "07e1f181adb9d8859f773b2b6bbdd48678ca62f2a0e6b9b4a7c03a8d4a3daf2c",
-     "dependenciesSha256": "5e28312f84183f37b12306f178fe78656f72920b0f874e0a5af3d1c5cd80616e"
+     "contentSha256": "f71ee5e2b4f92ed72755f94736fad06541b743b2260f3e8d13048388a971a280",
+     "dependenciesSha256": "8938fa315c1d83eb6bde444b74fe88efe24160bc8fb531f0b8f4ec1bcfb28780"
     },
     {
      "title": "二、餐后散步：这份计划里性价比最高的一件事",
@@ -2248,7 +2248,7 @@
     },
     {
      "title": "三、冥想与精神放松",
-     "contentSha256": "211aeab4dccadea8107bf3394d65266849e172256230f210c3adcbf5a970f030",
+     "contentSha256": "ae5716c13b0fd38db45ea6a6cec164605ae08fd379d834a4e5b9b1954e7b04a7",
      "dependenciesSha256": "c8467dde3113a1b932985201c753b182d698f04c3df25f401bf7880915e58748"
     },
     {
@@ -2258,18 +2258,18 @@
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "20256871952db6a4ed80f9e2c372fa99ec89e38eccbcf4a92eae2a590a39f8ab",
-     "dependenciesSha256": "63dc57fd0c3294f1942d69beca219fef7ce350da2cc148411596a026faee0da3"
+     "contentSha256": "92789203fe4e8746f389b8a74ff6d681627bf93c2e5cad0d7e5d029cabc46401",
+     "dependenciesSha256": "0b62ded364de9be96dbdf0c3afa1f110b24b7a928692ca9fd09b6e5668977e13"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "db540043a68ffca745fb8e8a54df567b71e293746570efcbdca598608eda5f65",
-     "dependenciesSha256": "da031b94eb9baaf1ea2ff1b3a507d3842e33e18cce8ddde8a0eea6aae9ad0ed8"
+     "contentSha256": "0492058fcd8884d516ef2e39084ae69d3162a6a8c1149df9965403db13e4fc5d",
+     "dependenciesSha256": "4f08d85730e52c60e5e4f7cb2953911d56efc28a287260f101ebd2fe0d727b6a"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误）",
-     "contentSha256": "67be5ee519711a5e43e95dcc7fcb2b7bd899c89d75d21ae63b562ae8085feb4c",
-     "dependenciesSha256": "b005615dc1e61abc0e130ad00b8fc68000ebc1f95385cff98adcbea15ac5f2f5"
+     "contentSha256": "4d7c2550a361562f6fb72c0bb09ac8fdca953aa72ec8e7e7737b594ef9b34a4a",
+     "dependenciesSha256": "fa1e2a28570c0217ca054a6a850ec18d4cd70d39a7a1ee5c2911bb92a89b2a81"
     },
     {
      "title": "八、热量账：消耗多少，该吃多少",
@@ -2283,8 +2283,8 @@
     },
     {
      "title": "十、每周打卡",
-     "contentSha256": "5db88345ec23bbc47d8e75aa1c6e87476a2b8f107182bae8f1fde63bf54fdb9a",
-     "dependenciesSha256": "1b25a52f1fbc2731eb5f764fb50b69f6e845c06377d6ff2f926151231d442146"
+     "contentSha256": "314f371779aacb35b1fb9b00f83d4b2e2bfbaad96b2d9e45c34cca8815fda17d",
+     "dependenciesSha256": "bc7a086b99d5ba3810d843f7351354af5f381b042d78a9ee010d203d1eb67995"
     },
     {
      "title": "十一、记录表",
@@ -2293,17 +2293,17 @@
     },
     {
      "title": "十二、几条给自己的规矩",
-     "contentSha256": "356cb998f1b81c21bd54d33124fd953a69daca1e6f585d21324226e934eafea3",
-     "dependenciesSha256": "3587031bcb65a8410fa1893d379787c2bb28123e17506912de336bde3992ad54"
+     "contentSha256": "00cb80026d29da8fdf24e7635c8cdaf0f62befc793d4246233cad6f2fdc1cf48",
+     "dependenciesSha256": "944455058cc02201edcbf8b90453dcbee2227bb4d7e39129b59c6874127f6fe7"
     },
     {
      "title": "十三、常见问题与应急",
-     "contentSha256": "36b6c626bb1fc5f5519bbde1328124bd8804e438783438176e1170fa2d3a94c5",
-     "dependenciesSha256": "5e2b963d6dc4df08f3a0ad52e07386ca239e31b4adf92bf8c2f3fdade7cb9eb1"
+     "contentSha256": "34b6911c8b0c86601dff238aec438babf64e53961715965f4021977815ec5459",
+     "dependenciesSha256": "dd23bc775472afd7b1cf959b228a297416530f76ed02388acf62592eacdaa623"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "49d9dc936ea76ef71517c9fc81fe2019421923105f6eec76140ce9f3f67afcda",
+     "contentSha256": "f04733ce953e60b4f81a963fd01ddc71c5aaf4572b5411ac6037363a54f8fbb2",
      "dependenciesSha256": "15705c5eeaf88cb007777fc87cdaaabf0d58b4b9d54698a736e65567556ffe7d"
     },
     {
@@ -2410,12 +2410,12 @@
    "venue_note": "不分场地（配合纯徒手、居家、健身房版）",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "e7db0f96d7fd7df44e9c42001eb169bf27396f455b332e52450a7252fadd1b12",
-   "review": "附册：只摘官方原句，未经专业审核",
+   "contentSha256": "457b6648491cab7547332f1abc0af15893eb69c00a86c89cae8cbf285888bc13",
+   "review": "附册：含官方引文、摘要和计划取舍，未经专业审核",
    "sections": [
     {
      "title": "开头说明",
-     "contentSha256": "3cc896f206779e6859d97f68db3c79d16e89aa87da07f2827c331f0c1a23e304",
+     "contentSha256": "b1ede3aa92cd5ff55334f08f55891141b9208262c4acd22dd39f31fa3054cf80",
      "dependenciesSha256": "b7d4251a9a3e4eed7ae0e563c3feaf03509971cd74dfa6f2e3ad655433434b2e"
     },
     {
@@ -2450,7 +2450,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "63d8a9f4bf442915d19b46d7cecec6167cc24049fe0e781635ffd6b6d8010bee",
+     "contentSha256": "b24956e0420c12ad949124913d1710cd568f0dce86dfea7dad6fa01f5515c7b3",
      "dependenciesSha256": "b7d4251a9a3e4eed7ae0e563c3feaf03509971cd74dfa6f2e3ad655433434b2e"
     },
     {
@@ -2484,12 +2484,12 @@
    "venue_note": "不分场地（配合纯徒手、居家、健身房版）",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "3feb82f5b39d3564ac89267b19ca9b2b1e7db807a20e0477371483f1c138865f",
-   "review": "附册：只摘官方原句，未经专业审核",
+   "contentSha256": "0001006f895a17faeb32a939eb969ae081b994e95e737f19a775c03b8ce0187e",
+   "review": "附册：含官方引文、摘要和计划取舍，未经专业审核",
    "sections": [
     {
      "title": "开头说明",
-     "contentSha256": "a7d8da7c988525882bbcf8f33aa9a6db82b32934f34c38026a2292a274162ebc",
+     "contentSha256": "983ba7b4f4abbd1f03b1bdaf4df275f958bc1e800d1872fa6a47c47ba862ac44",
      "dependenciesSha256": "8a55382f83f8aa08939c0e837ac8ab72f858f986056984877564e392f360a7c2"
     },
     {
@@ -2524,7 +2524,7 @@
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "cca62eb999bbe47a8c39cf98f514ee85d2aee5c0dc9786373b74a9414b8b3668",
+     "contentSha256": "b3b239d5335fb1bd2b7a1b086a1f7611ee8797699ea642bb6e8b5fa177f0ae4d",
      "dependenciesSha256": "8a55382f83f8aa08939c0e837ac8ab72f858f986056984877564e392f360a7c2"
     },
     {
@@ -2558,7 +2558,7 @@
    "venue_note": "家里两把稳固的椅子 + 厨房台面 + 户外平路步行",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "96127d58d7933cebc343389192531435ea8d0af26eb0e67e3f98df3847e20b69",
+   "contentSha256": "bcfb7ee50b090e116b43135dee1e76a69cf1cbb81d427464dc4fde65578517a2",
    "review": "未经专业审核",
    "sections": [
     {
@@ -2568,12 +2568,12 @@
     },
     {
      "title": "安全须知（开始前先读这一页）",
-     "contentSha256": "4012762bdc0d6575f1c8008d38c93b91bb62f48fdcbe5de0bb464c9f7e955942",
-     "dependenciesSha256": "d1a1287b4548702a8062f7037985292056d04f8cea53a83278dac65036d8cccd"
+     "contentSha256": "d2c57c31e78f97a52267bcc5d65985ef338982c4e0d1d42164641e8471216da3",
+     "dependenciesSha256": "bd6d4ccccd179b969f23acf4010a084435f8f0f0582231a410795650606f2091"
     },
     {
      "title": "使用说明",
-     "contentSha256": "53aff455a672423e8e13419a16360093ef50e04d8f12874782a9cec469d37ae4",
+     "contentSha256": "7ce5c80dac0dae44149c8b168fa081377110e2031429f4245fdbe5466361b85e",
      "dependenciesSha256": "2de8eca76a6da881bc551df11a947dd3da201b52df682b4edd612a5c02fb2fac"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
      "title": "培训期：第 1 周怎么练",
-     "contentSha256": "bda16c2dca9f0267020604fe5215ba6d9489f559b485b69515a2af3f76f34cbe",
-     "dependenciesSha256": "e36f373d7946b9ed347ce49bdd74ec22030983f1134ee49458b9a2b339484a8a"
+     "contentSha256": "75678abeb79f800b3fbd3ba772a5230f38c19c3a8bb4aa1fe45401f9c764b17a",
+     "dependenciesSha256": "fc2c6bee9433999f708e34c5f17513a9f14a5981e6ef610a90261b1cef82336f"
     },
     {
      "title": "一、每日作息",
@@ -2603,13 +2603,13 @@
     },
     {
      "title": "四、每日习惯（逐周增加）",
-     "contentSha256": "b856ba6c87576607259e64107e745748f7ba2873c15f9b4175a66d5c7e5ad9d5",
-     "dependenciesSha256": "d951a76eb2977142e1663e83bc2c6a6c49d6dbcd3ba410673150db2730d7fd75"
+     "contentSha256": "964d0c5c1e017c86733961027a512acd758fa03b8a5ada51efb15ba80dcdc4da",
+     "dependenciesSha256": "fe92562300f771b2d5ec084f49c884a0210e33eea92d495453a79093e593c18e"
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "86f08c7f0ec636fc0bfa7de77f48912519537ff1def008d610d87ad84381b75d",
-     "dependenciesSha256": "021c1a6389dd1291f59d867fdc0eb930879c52f6a1a77cfd6c942ff3552cc2da"
+     "contentSha256": "72c0aee3e727cc90d07a26c9337e64a6cf4843b96b0ba268fc0eaba71c68b222",
+     "dependenciesSha256": "ddb8c14649923afa786adc9fa7aa4c01d9d6fca793917fbc2b634726682fa1a4"
     },
     {
      "title": "六、热身与整理",
@@ -2618,23 +2618,23 @@
     },
     {
      "title": "七、动作库（全部扶着做）",
-     "contentSha256": "95ec4cecfbc6137d7f8e9ff648aaa39f26bdcdc5d4f5efc0ec399cf6a18eb4ba",
-     "dependenciesSha256": "b7773c1dd32dbb5717e5529fa37f5245151d30396a07c9e3578a7a0c65a30063"
+     "contentSha256": "48af3f9a50d5c9257c955648a96344b6b21da047f148674113324f7c5121db3a",
+     "dependenciesSha256": "60ed5e22aa5db7614152f5e2b4b3da6b54ea50a14f7bfce421f40fe6ed2d3d37"
     },
     {
      "title": "八、吃饭：每餐有蛋白质，饭菜软一点",
-     "contentSha256": "04d0ac9f3635c4b8e65eb87388ab2b118d2ee7e2a2868ac1a996f3e4213024a4",
+     "contentSha256": "8f83f4ec30f48a7415fead1d570a75052fdc01810c1ad9c7ee5cdca97274a139",
      "dependenciesSha256": "2de8eca76a6da881bc551df11a947dd3da201b52df682b4edd612a5c02fb2fac"
     },
     {
      "title": "九、每周打卡",
-     "contentSha256": "27b09ad169be1f90ef9028bffafa7d77f6ffc64ba5d1fb6cd6aa1a7cadbc4ba7",
-     "dependenciesSha256": "2cef3abca18f66a8b46b0d93d5d3397bec183c36a708f4453e6d616963006863"
+     "contentSha256": "7a8e7ca01544c52abcaf087655d56d603f98cc8eb2ae2b8da6aff361a6a4f18c",
+     "dependenciesSha256": "f005bb4938e4637cbfe3de07a49af076446ff7be858984ed05543cd451cd440c"
     },
     {
      "title": "十、记录表",
-     "contentSha256": "7932d4d17ce28889eded9b824469c7c60d322a65a6b9c86062ce3ebd9e0173bf",
-     "dependenciesSha256": "e4a841c7967d6145e51009ef3ce8a73c290e0e335c6b888c43fc0130ef360546"
+     "contentSha256": "35b947b999945c7c403f23f9877c108d262c31da81780bc595542de3c4213b39",
+     "dependenciesSha256": "cd0375b9485fab4f052645b91b31db1ecede76ab2498cbf7549f0544d0a39e14"
     },
     {
      "title": "十一、几条给自己的规矩",
@@ -2643,18 +2643,18 @@
     },
     {
      "title": "十二、常见问题与应急",
-     "contentSha256": "360b139aeb88ea3609a34b608c0a17fb1022d90cdb6ebdca21bebd9439ccd452",
-     "dependenciesSha256": "ece787a4c85afc41328842e686604472be79eaecf6dbbdd17e34a73813523ed3"
+     "contentSha256": "e96b6188d7f20c2fe5b77c601ac38db2c0854e445971172f27349aaa66baaebd",
+     "dependenciesSha256": "27473568a9f7600e624150d2136aa110ac42264bc102f6244fb621f9e2546193"
     },
     {
      "title": "十三、下一轮的方向（第 4 周结束后填）",
-     "contentSha256": "a997d5fcf3d9b400b418a40eadb4de2ad876d151f373953e772cb0e01758f646",
-     "dependenciesSha256": "e209f90d1f7391d3ad9cf232c29f20f46352b2d7a512dd4ecf14f99631b1ece9"
+     "contentSha256": "9f676a7e3ae1b59242d32836ef1b1da7d5b1b4b8af5ff791d6bae150f995334e",
+     "dependenciesSha256": "ca5c1d12b2d7222058ff4301e0353e460b3fa879e134b9e9eb6253db0d6276d1"
     },
     {
      "title": "附：贴墙卡（单独打印，贴在电话旁）",
-     "contentSha256": "12df342a46d94c3edea925483f47ca119d6a0a147a314491ed806b9da72e2e71",
-     "dependenciesSha256": "ec0522cbf9d7269622062b4c1a3f4a0c5a6b1d06d476deec0a869704a5e267a7"
+     "contentSha256": "fb5cf4c25103c6533df41ae51f69c08b7438fb5304fb815f6e0655649a5f388d",
+     "dependenciesSha256": "17d8b44a0e0998bf0bad7bba5a14a56fdd027d8e5a16e95a2c8b248d2bc7e0e0"
     },
     {
      "title": "附：官方食养指南",
@@ -2663,7 +2663,7 @@
     },
     {
      "title": "附：依据版本",
-     "contentSha256": "f92234378ed645b092557b84ccf548ba2fad051480723f0140d0d2523c06a77f",
+     "contentSha256": "b3b217e72f2adc6df26269c2be4cc33b363ec6a0ab1357e30e34a8ab86e94f84",
      "dependenciesSha256": "2de8eca76a6da881bc551df11a947dd3da201b52df682b4edd612a5c02fb2fac"
     }
    ],
@@ -2713,7 +2713,8 @@
     "ALCOHOL_CN",
     "BMI_80PLUS",
     "PROTEIN_RNI_65",
-    "PROTEIN_SARCO"
+    "PROTEIN_SARCO",
+    "GROUND_PORK_TEMP"
    ],
    "params_related": []
   },
@@ -2724,112 +2725,112 @@
    "age": "a65",
    "venue": "chair",
    "phase": "稳定",
-   "for": "65 岁以上，起始期练完一轮到了\"完成 ≥ 10 练\"那一条、没有摔倒头晕、习惯也都达标的老年人",
+   "for": "65 岁以上，起始期练完一轮到了\"完成 ≥ 10 练\"那一条、没有摔倒、差点摔倒、头晕、疼痛或胸闷，习惯已达标且目标已恢复的老年人",
    "venue_note": "家里两把稳固的椅子 + 厨房台面 + 户外平路步行",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "563101866f9078a4518773a6ffe93400070220f68c00af8c6e4315041603ac4a",
-   "review": "稳定期：每周照起始期第 4 周练，医生同意后一轮加一项；未经专业审核",
+   "contentSha256": "1b8b1da4938e6a64959ce464fa0da1130baea61cd945c306cb895bb233cada43",
+   "review": "稳定期：每周照起始期第 4 周练，医生同意后一轮最多加一项；未经专业审核",
    "sections": [
     {
      "title": "开头说明",
-     "contentSha256": "0f0b0a4f2a95960fe0a7767810f2ca89c14ea7259755677144ed4910b97cf067",
-     "dependenciesSha256": "ec89d9b0fd1f0030a0e9841fe4f01cef5c28142813aeebee506784e88a683b59"
+     "contentSha256": "2752a5120072f7f8f7babca013115e9cf96e34d83e9574fc9fbdb2fab810ce48",
+     "dependenciesSha256": "5dae6f960c813f26f35476b182399bf0f487f533c500de05f9c4d5764a4a434b"
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "e4008827d820438311c31ec38f7172fc77782c8e5dc55dcd9b0505e11d681298",
-     "dependenciesSha256": "28ab7db8700de7a8c9b94791153345ed1d18f498dfe6ef4dbb2df28cf0790c5d"
+     "contentSha256": "bc1f3d060e7a17d8291e8953f3811dd75c4a37fb289fc38aa45f307ea1782659",
+     "dependenciesSha256": "af393f53986fdf46b36c4cfad6cd804d8c5339e692d5972d49c39620016f2965"
     },
     {
      "title": "安全须知（开始前先读这一页）",
-     "contentSha256": "29facf7721b937838b4a40934a8974fa3c366836cf79c8d00d79bf7cf2c3a7aa",
-     "dependenciesSha256": "942021d04a123baafd52ed5f0af7e4479ca4d30f86a674d25695cedcdf2c6a0d"
+     "contentSha256": "a3ebb9080c5984542261f1db0c3640d026dec7316b52c0eec564f5fbb764e986",
+     "dependenciesSha256": "df979d5ddb075b5b3029be01e1a82bff0462d8787589ea536862249fb7bb3c57"
     },
     {
      "title": "使用说明",
-     "contentSha256": "20b7549920184d128258042171f43f1d2b2b1f662ee4169614b541aecfd6c33b",
-     "dependenciesSha256": "ec89d9b0fd1f0030a0e9841fe4f01cef5c28142813aeebee506784e88a683b59"
+     "contentSha256": "632876f3740b1505ac0974e1d7fe9b9fa2316a114a073e0c43b859f54aadc5f6",
+     "dependenciesSha256": "5dae6f960c813f26f35476b182399bf0f487f533c500de05f9c4d5764a4a434b"
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "5aad19003bf92621a3a0ab9eada144b58973f5eb22d3b6709d618c6b2b0a4b61",
-     "dependenciesSha256": "973cabd76300555769e7e61db041659b166c0234b94036a130b60186ac2b13d1"
+     "contentSha256": "b5d33b21d5656e2b7d369bbbe1fbfeca0b3dcdfbe672209d2270bd2621314545",
+     "dependenciesSha256": "95e4f8c596e940c14edd04a33491f72aac30192dabf2fbcf96a598000990f58c"
     },
     {
      "title": "一、每日作息",
-     "contentSha256": "5191217039bbc6cd346b2814c5493a252fd023f3177a84ee78068196a5e6c47f",
-     "dependenciesSha256": "12de960f9d29d0248adc3ab05e53274899d4a59c94d9edddeaefc1c291d9470d"
+     "contentSha256": "3c6c29577004dab68e6ec1676929a301ca65e9d7eb39e698021b53351217e9a5",
+     "dependenciesSha256": "d10b30e114e0854c0d713b6e45c5166ff4f83c1003b3c6cb114a103e1586da86"
     },
     {
      "title": "二、饭后散步：每天两次",
-     "contentSha256": "c57904c358f69bf00b78ee20ce4299923f0f2fd1d80c2b9de1779929c38aafb6",
-     "dependenciesSha256": "d297dda5cf1f597bc0d7813b49a6a399f4b6e0cfa98509f24b562aea1ea2f5e1"
+     "contentSha256": "e8359f3bff9346a50e45657c047b8afd764fedce801c918bdce3c2e213ccca3c",
+     "dependenciesSha256": "ce9226af3e0c5e5949ba59dd0a24af0bcf0a9c1ee8343d33bdcd6ff6aac1ed01"
     },
     {
      "title": "三、睡前放松练习（全程自然呼吸）",
-     "contentSha256": "57d097ab73772607ccb1dc15f57b8bffb64b0903135820d28e54afc37c95ac3f",
-     "dependenciesSha256": "ec89d9b0fd1f0030a0e9841fe4f01cef5c28142813aeebee506784e88a683b59"
+     "contentSha256": "2ef22c0c72603d231d46d186005c21ef7bfa880785c177df8fcd0ff7a874ffe7",
+     "dependenciesSha256": "5dae6f960c813f26f35476b182399bf0f487f533c500de05f9c4d5764a4a434b"
     },
     {
      "title": "四、每日习惯（逐周增加）",
-     "contentSha256": "df48795122254e86be1096471b808b17f9ddac2aeef064ea3a4940f8da31e5bd",
-     "dependenciesSha256": "2e556437fcd2a7592a4dffe5f813b09d20b84a2aa5de119388f17c4f1dc38820"
+     "contentSha256": "c308ef6b644f049f100a67f7ebc09555df1953a3215479031ab3aa028ac9056b",
+     "dependenciesSha256": "16b782433d2fe2a97969d79248b640c5326c51612a05f2ec0ca65c2b50658816"
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "28310a96e0895ca255b7fcaebf33f95068804127380d0bd0dade4387a8fdde9f",
-     "dependenciesSha256": "737c13d37cd2c9de586ee6a132ad0932054b0fcf4d3db11482f8e45b4a9a14b5"
+     "contentSha256": "2cae75fb1f6d9533463e2c228f83567acb820e46088c3f976d7a693cae40dbda",
+     "dependenciesSha256": "6f1de8bc0d40fe0e7fffb10ccf58f05d08e5ecad874582fd0b8ee9894ff03298"
     },
     {
      "title": "六、热身与整理",
-     "contentSha256": "5aa002753b557c408e44fc71fa2c48c8c9a897aa3b9b76de5c251422c0f0936e",
-     "dependenciesSha256": "1222b5fc0bf17689eb78083df17dfde7b1af1388ec5493ea413ae3b63b865d20"
+     "contentSha256": "fb90eace56341bbca9d618b76dee50298c64e0deb9621aa03348847861dd4f3e",
+     "dependenciesSha256": "f233ba9e2a90e0996719df2c709bf8b6041b6041c69b71e0eb131551ba43128b"
     },
     {
      "title": "七、动作库（全部扶着做）",
-     "contentSha256": "e3adc23ec131066b4b830fb80e81318c0014471d9454883b371068b153790a38",
-     "dependenciesSha256": "097641b993a5521e25f9343dba63f92389bf5d8c41e845465e3742d3bc4dd4df"
+     "contentSha256": "6045df335b9ed1a8c4c9fbf7b76361ba2963c3c95e8b4e22c5b54cae1eadde30",
+     "dependenciesSha256": "05b1a71100b92976f4240711998c24ffdfddf5a0c4c9fffa58d224f16dc1365c"
     },
     {
      "title": "八、吃饭：每餐有蛋白质，饭菜软一点",
-     "contentSha256": "576d570e2690cb0c7e0bdd3fe9b33d78036c5a04345a9cf14667668e6fb094c3",
-     "dependenciesSha256": "ec89d9b0fd1f0030a0e9841fe4f01cef5c28142813aeebee506784e88a683b59"
+     "contentSha256": "9bf0524f502dec3444904b8feda3fff125e153e4eb80ee1cea5af1d2f6384730",
+     "dependenciesSha256": "5dae6f960c813f26f35476b182399bf0f487f533c500de05f9c4d5764a4a434b"
     },
     {
      "title": "九、每周打卡",
-     "contentSha256": "bf3a28639c05158d0b95b7668be179b0cfe5b4bc89581f967785e4aa3ff52362",
-     "dependenciesSha256": "7ba3181d879f8dafcc31a853e2bab59426e44adf9e472cac7f485f6c050d4f6e"
+     "contentSha256": "0024717c7953b298817eaa2ce47f806b58d23eadd2e956b6d8688417bb591c66",
+     "dependenciesSha256": "7706c64dd5be93b8118a244434da45eb60b17b0c6f61c0868724493bb2deeb74"
     },
     {
      "title": "十、记录表",
-     "contentSha256": "69c6f41b45d0eadbf3cc2124cc732583e2ae0f9d774e8df2a0318c0231bd5123",
-     "dependenciesSha256": "14a095da79023fea5fce8bfbd28d3a48bab66679f89903be0de4eac690c58c3f"
+     "contentSha256": "834da118eae740fd9b612db49e1d99ce10d46ea49a02d9a45a2a6898472a11f8",
+     "dependenciesSha256": "58f7d10894e34d45cab8cfb7e0f806d99830abe92f849e08cc8f3885a3f994ab"
     },
     {
      "title": "十一、几条给自己的规矩",
-     "contentSha256": "b03802457a305b3e511f10c16f7727c02c7a74a2d384d964cb7d153eff096fde",
-     "dependenciesSha256": "299fef2ff3d25d63d6b8f37f1ef40354680ec751c14c6069e18e9f3a504f4532"
+     "contentSha256": "e8ff7bc1c764faa211fb47ebb0c4dc171351d58fd0d2e330bef0b3bade3c9516",
+     "dependenciesSha256": "5eb7636b56b02608e492a0c1d3acf04064ba74caca180337900a852b81c379ba"
     },
     {
      "title": "十二、常见问题与应急",
-     "contentSha256": "008499e08b6d5426d24b0c9ce099ea06f789a3ce87062d2a286969d00cb782b3",
-     "dependenciesSha256": "633767e79b1b06d4a69a63b31e6fe19a351b2eec5507bab36c55a53eeacca372"
+     "contentSha256": "df9817f9a2c4d2877e7941e51ff93ed74138b0bb0ca17eeb7eccd4c5dc8e6c59",
+     "dependenciesSha256": "e02ccc785e39cbd34e0dc7b693b539286d64edc9da698ca4e2d35c604e1e7048"
     },
     {
      "title": "附：贴墙卡（单独打印，贴在电话旁）",
-     "contentSha256": "33e1e47a7dadfc48cc2a4d03cbafed6ab92e81041793c68d788a8270d16cd2f2",
-     "dependenciesSha256": "0d9588a543847e2055be2fd5eddabed73f0d207638764212be22b74acac58053"
+     "contentSha256": "fd9ed1f22a28a26b28b50eb041b9c8244becb9ac9dcc764807f6a70db5846bbd",
+     "dependenciesSha256": "f97ecef0de8baba9cef75505e07ca729452edaae29c0b3cd523e0295d091b83d"
     },
     {
      "title": "附：官方食养指南",
-     "contentSha256": "e95602ce0ad98c4b11f65b7919e256633e5d0f0cd2e173e6496762fb93437abd",
-     "dependenciesSha256": "ec89d9b0fd1f0030a0e9841fe4f01cef5c28142813aeebee506784e88a683b59"
+     "contentSha256": "60cc7a761b2f21a62551485e4363acd793f89ac10d827ebdcbe66d9897e30e30",
+     "dependenciesSha256": "5dae6f960c813f26f35476b182399bf0f487f533c500de05f9c4d5764a4a434b"
     },
     {
      "title": "附：依据版本",
-     "contentSha256": "205d13441de9fc33ff2326bd89c305827c1b2ae9b90c3da7df16f8d11c534e22",
-     "dependenciesSha256": "ec89d9b0fd1f0030a0e9841fe4f01cef5c28142813aeebee506784e88a683b59"
+     "contentSha256": "9ac1016d5c68f06ea49538c33c60e361607dfea7487eca48f2770382335cf50d",
+     "dependenciesSha256": "5dae6f960c813f26f35476b182399bf0f487f533c500de05f9c4d5764a4a434b"
     }
    ],
    "figures": [
@@ -2878,7 +2879,8 @@
     "ALCOHOL_CN",
     "BMI_80PLUS",
     "PROTEIN_RNI_65",
-    "PROTEIN_SARCO"
+    "PROTEIN_SARCO",
+    "GROUND_PORK_TEMP"
    ],
    "params_related": []
   },
@@ -2893,7 +2895,7 @@
    "venue_note": "纯徒手，零器械（家里或操场）",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "2b5d978a6c5ef7dde64e68ef25188e239d8a1e742669326ed01d37799016e328",
+   "contentSha256": "7a51506c029816ac6998f5da858cfa28f9c0ef676317a6837194d720eafc7ccb",
    "review": "未经专业审核",
    "sections": [
     {
@@ -2903,8 +2905,8 @@
     },
     {
      "title": "安全须知（开始前先读这一页）",
-     "contentSha256": "c66cf4cedca7001ac2b1e63fe26684bacfb8a6853841c5436cc2f8691c777705",
-     "dependenciesSha256": "6129a65fcf4672a8c3c0e02366ba1393415b0afb6dc451f98f5767db6aed317a"
+     "contentSha256": "07cf2f40c62d2ee56afb870860c0a711e762112002793e09318335420d03da63",
+     "dependenciesSha256": "41acd2700b2ee49a87f6a0f10df4a66ecc56ff2e8af71ca5345142e9a6749173"
     },
     {
      "title": "使用说明",
@@ -2913,18 +2915,18 @@
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "80c09830392d9d24a1321351de7637ee915dd52781a0b6e5927e3d2d1e3920a7",
+     "contentSha256": "a3b8267e56fcf51aad9a6c883dd6291651fad9c19b01bd5f8f175b1bb976172c",
      "dependenciesSha256": "07cdf3c9448f6b2f57835f27e2d7eccb27fcb7cdc2ca843f37e0c7bc9e65e614"
     },
     {
      "title": "培训期：第 1 周怎么练",
-     "contentSha256": "4a91b734635c216566bb8c0c5d527a993167307df1a01745536e40ab8132c011",
-     "dependenciesSha256": "f95c2fe1940221d2c5a7e2277a3c3b5b1f086757df99fe2ddba4f9922ca873f8"
+     "contentSha256": "59ab7309c5e93bb8b09a43cf950c8ad5b11e445c7551b9ff4e1cb335b14fc228",
+     "dependenciesSha256": "e3e231612fb85cd42db0ffc5916d48c7564e8cc46e67c155ba2bd60d08cc645a"
     },
     {
      "title": "一、每日作息",
-     "contentSha256": "9f1d846c6fbeb93e4f51941d6f4edf7e76ec90643f49205553e97f8ed9900398",
-     "dependenciesSha256": "a797d0fc0283a14820c807a72e8a2517dd9ca0bc8f7865051dead839387d6206"
+     "contentSha256": "ba8bd6329cc7189d9aeb96037a6e41a7443a490f839c975dfb9918adee2bbd7d",
+     "dependenciesSha256": "64c76b874ed59092f76ff64f5d21ba8f0ff1f3252fc822d04c4dafc31d9ce825"
     },
     {
      "title": "二、每天动够 60 分钟",
@@ -2938,23 +2940,23 @@
     },
     {
      "title": "四、每日习惯（逐周增加）",
-     "contentSha256": "fa827747852e2a29a3885122e5bcbda14315964712eb32f283e55cbd3b8bba7d",
-     "dependenciesSha256": "bff11546f351b8469e055fd0c44928cf0da944e5db327ad1d7a0faaf404f5910"
+     "contentSha256": "3395e0dbf1c52fc44da51a06ddd2975157be89dd023cac1f06a89a2a5c0ec88a",
+     "dependenciesSha256": "b594dfa0863cc342e619d88778a115de9a5d611a848a8518bb26094cf0cff5e8"
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "26000dc0062e384ce273aa4cc762a229e7e275e0f157422c8cad24fa41b7298f",
-     "dependenciesSha256": "21441567e88587cfff52879d26377a20b1b14d981bae7018fe8c3ba145d3fe80"
+     "contentSha256": "e58bbc9c80a231fcc448fcde19a3eb42e93c932c19060b5fbeadeae2af1ad190",
+     "dependenciesSha256": "35533a7d9a178e0c261364a497a97861453414f88f18a010de3339be13141f44"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "ff5017a9aea08d28bcb9651d919f1510ace085f65299c880b1ddc36838c18922",
-     "dependenciesSha256": "02ab16a745bffcf864d84d8794eceb5995cace193da71474b4dfea75c162a81d"
+     "contentSha256": "c58ff2103e5e3cb4578c01713641401a6d993d4c1d43a23ae2db5d675eedac03",
+     "dependenciesSha256": "b800a80b63b9a7db88c8241029516a5e125926cf1268cd52538ed6292143966b"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误 · 疼了怎么办）",
-     "contentSha256": "3d0255ff90c254eec9cd4ac842937c4d0b5cd1be6776846d285b0110262e27bf",
-     "dependenciesSha256": "d9093d4625860ef7a90f11b64f61c34fb469d606e2d4d203d8a06a4eb6e6d5d6"
+     "contentSha256": "e581f22eb3a8588a7184a6ce38b2c6fd328d3a92093f3d58ef589c3a3aabd995",
+     "dependenciesSha256": "5f8955bcfa9152a677befd8183ad436bce36850dd46c1458d28eb2ed2ce078d1"
     },
     {
      "title": "八、吃饭：三餐规律，吃好早餐",
@@ -2963,13 +2965,13 @@
     },
     {
      "title": "九、每周打卡",
-     "contentSha256": "654d387cf8621e692bfa40d6214676ac334cbb77593fbc71ad9f423975954d78",
-     "dependenciesSha256": "42ddf9ea848e37555dc518c9865c56371c6dd1869d4272046cee9cd41f4e6a46"
+     "contentSha256": "bbeaba0d3cc8e7e9d2bff3c5f0b21a210cd5780b456b1bb550616795ec4cec04",
+     "dependenciesSha256": "c0ce7a7e36701b9d43dc1df3d10de9c8fa876a70ab4b8a066d083ac08b28bf7f"
     },
     {
      "title": "十、记录表",
-     "contentSha256": "358bb28ebe186b987e126dda8c3ed6a7655c8c9e79f6293cc8a4fc11876ee2c3",
-     "dependenciesSha256": "0bd555a1c6cc07cd570a41ca25df72d1bf9579e14ee6eb92dae37ef9d25efe44"
+     "contentSha256": "80cf47adf42da6014dd3ee4d3e77ca1f7c7418bd49a7b5847966dbfc632ea042",
+     "dependenciesSha256": "cf3218351d6f09826c85aea3142e48d0596c13c3e430727c0631b56870a2bd98"
     },
     {
      "title": "十一、几条给自己的规矩",
@@ -2983,8 +2985,8 @@
     },
     {
      "title": "十三、下一轮的方向（第 4 周结束后填）",
-     "contentSha256": "dadb47b3985ffcf6c1d05c7c1f0956ceb3ab63ea99e1169eab3eb7769725cddb",
-     "dependenciesSha256": "0b58bbbd21b0b4ed441895cb0e3935b40b5e9343f3b2737afafcf1027cf8ac0a"
+     "contentSha256": "fb0f9c0c82a7e89c18a9f3026f6b02719e686da2057f58d7ba6032f79708d69c",
+     "dependenciesSha256": "e1ca904193fda8d89fb0fe0f4fe407dc43eb1ddfe7eca3fd1f14073dbcc0d197"
     },
     {
      "title": "附：依据版本",
@@ -3063,102 +3065,102 @@
    "age": "a13",
    "venue": "bw",
    "phase": "稳定",
-   "for": "13–17 岁，起始期练完一轮到了\"完成 ≥ 10 练\"那一条、习惯也都达标的初中生、高中生",
+   "for": "13–17 岁，起始期练完一轮到了\"完成 ≥ 10 练\"那一条、没有疼痛、头晕或胸闷，习惯已达标且目标已恢复的初中生、高中生",
    "venue_note": "纯徒手，零器械（家里或操场）",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "760fa7fa89ca0b9f4b644520de1f65a2fb7556069614bfa88f66cf45f6341670",
+   "contentSha256": "6083b5782f78a43aef4ce6027c26d5eeccf352fe5a731a3c393d4f5f3fd28b3a",
    "review": "稳定期：照起始期的四周计划一轮一轮走，新定的只有周期和评估；未经专业审核",
    "sections": [
     {
      "title": "开头说明",
-     "contentSha256": "9f0e570ebb0f01e6b77778e2413b31901737369ccac7dec17f590e332accb55b",
-     "dependenciesSha256": "e7b6190a41bd11fdb66486c24f18a383f305512bc83bd3d0d459f69e66621ab3"
+     "contentSha256": "4c5b4197b7984cbbff9f2c556b9a21c78785d8d1797e1f543c8075d0abbee1f3",
+     "dependenciesSha256": "af64f0c19299a8d5dc2af893f5c9785ef22ba568b21e01dbdb63fb68b998006d"
     },
     {
      "title": "稳定期说明（先读这一章）",
-     "contentSha256": "c780e3547136713bd9e778e24611f0a6befe976698f3c381826654204a5f63bd",
-     "dependenciesSha256": "37a5828cafe8b9c3588e1aceba21014ea1f1946a6b9f96226f0260385cd9575a"
+     "contentSha256": "2b7a1f1aeb4cd4f3fdf0f8ac9a733843122c1f1131eb5a3da22bbf2652c27834",
+     "dependenciesSha256": "736bda82f64a40ae7d301b15df23c9a44987dde1d091b4b03cb8811c28ea9193"
     },
     {
      "title": "安全须知（开始前先读这一页）",
-     "contentSha256": "6568e4eb8b1ea9f79dcf3e692f19e6b0c42fb016eb46527502df1f0507b6b226",
-     "dependenciesSha256": "13eaff1688114b9b7ceedd996a312efd49b8c4ffc28a1570aae9263e944eb3dd"
+     "contentSha256": "e6742e5b91b710351fd3fada6a3af1064ba1c938cd5db3c0ec73891d23e51a59",
+     "dependenciesSha256": "02a592fea9f4eafd00faa080866dba1b19126dd51c53485ca9fc100d270a9630"
     },
     {
      "title": "使用说明",
-     "contentSha256": "b45cffefe0d1a7de1f7b9acf61d2c4cb1c67b9d45fe79535934c83935ba3d99f",
-     "dependenciesSha256": "e7b6190a41bd11fdb66486c24f18a383f305512bc83bd3d0d459f69e66621ab3"
+     "contentSha256": "fcf15b09d10010f95fbf9ea47c61471d4f76210f0efdba8d6af1788b0778986d",
+     "dependenciesSha256": "af64f0c19299a8d5dc2af893f5c9785ef22ba568b21e01dbdb63fb68b998006d"
     },
     {
      "title": "〇、开始前的一次性准备",
-     "contentSha256": "c90b0bae585fab85d46e7205bfaf03948a4c9e7f3dd75bfef2b7f73861f61496",
-     "dependenciesSha256": "2663120f94e1c1b395130d684dcaf0299bbf93e48a2513f44b3ce909dccdca38"
+     "contentSha256": "77ceb0a73871890ef0838d3e3d7b583ce2be7d97c0a3fee1c8ad3e3040eef323",
+     "dependenciesSha256": "9e6621936cef9727810cea004bf30a6e8e0428c2b66ef265fa60775b1ae317f8"
     },
     {
      "title": "一、每日作息",
-     "contentSha256": "6e8931f0e4939d10cbcabc6a920f7794c2e680ed6cbc0312b6f3b4dbdfa0202a",
-     "dependenciesSha256": "00668c1a80db0eaec79deb8d0492691ab488fb11238760e469d63d45e34367e7"
+     "contentSha256": "64cd893723056a073f234c4156b3445d77bae853beed161e4bd266e1de4c7eeb",
+     "dependenciesSha256": "1fb86a8e74b8d4bcd6c8e33f2769cb480ae3bfd5c32ad5d5d326130000697394"
     },
     {
      "title": "二、每天动够 60 分钟",
-     "contentSha256": "78e1d5bf38e1de083bfb8064fd7607c69844ff693e94d514747e0cef9f6d5085",
-     "dependenciesSha256": "e7b6190a41bd11fdb66486c24f18a383f305512bc83bd3d0d459f69e66621ab3"
+     "contentSha256": "8828c27fb154af8b5bc7a00bcba18809eb04d48d2f13587d62a92318484f80d1",
+     "dependenciesSha256": "af64f0c19299a8d5dc2af893f5c9785ef22ba568b21e01dbdb63fb68b998006d"
     },
     {
      "title": "三、放松练习",
-     "contentSha256": "342e594dcdea9ff941da4c13839397658d1ada96b0ae68b8a08b3346cef9901c",
-     "dependenciesSha256": "ff79c6ae6ff490ea8c42df6dc4650e744306bd3336703ddf0e19a1c1692e1259"
+     "contentSha256": "6d98f44126135e7f49e734c8acaa94a866a67c211481cde2d2749c607a5798fa",
+     "dependenciesSha256": "d35517e266daa05226bf1d4f2382b6b0ab9ab2fe94677d0941a9beffbae09e10"
     },
     {
      "title": "四、每日习惯（逐周增加）",
-     "contentSha256": "a17f3678520fba56c743ba679bdd29c41f258567c6d8e9b58aff3f60d56e890b",
-     "dependenciesSha256": "26b42e99339a1ddfce36479734bd5f66858fea6f99f9c1f065f31798bb887f47"
+     "contentSha256": "4d3a51fc9bb95626b93d97359a78594c09c54567be9b3399df1705910143e95a",
+     "dependenciesSha256": "e4f5a8fe79c5ac29beb1abe401f5465ae4f96e0cc0f1e6d3f537c30dd4e6fa4c"
     },
     {
      "title": "五、训练框架",
-     "contentSha256": "ebf93f7d2201ffa919ca415ad59402a9f9e9eca70668f2629f89cef25846de47",
-     "dependenciesSha256": "c1af6d36ce762b0fef01ea8ad074e9e8f9af127f5bd40b5c6e8e4f005e63bd5a"
+     "contentSha256": "60169095282b0b572f3f7fe04ba04f3b8b23560887959d833790af2ddee93863",
+     "dependenciesSha256": "8ab6bdd085d2bcb96f5bb6cca1a374ab5e080b0fd8f78d2e43aaa480b19fa390"
     },
     {
      "title": "六、热身与拉伸",
-     "contentSha256": "91e7c52eba529c8b268c8e0d070f6f8b3f17d4c02dfd75bfaef2a449b15455e2",
-     "dependenciesSha256": "c91c0a50221d35fd432426d85631363b608637240d194c113b35426cf292d88d"
+     "contentSha256": "9e44394a79486af31bf54a5105229a3f328b3b2d40121c571d347775d499c8aa",
+     "dependenciesSha256": "384c43c2c33ca1a4ac99b7469935d9b7c64879375e4cb6f723c3452d04797225"
     },
     {
      "title": "七、动作库（做法 · 阶梯 · 常见错误 · 疼了怎么办）",
-     "contentSha256": "ca3c9fd2f9a7cb9bb3d5def96dc49c18ffcdb245940eaf2ec803dde292cfcc0d",
-     "dependenciesSha256": "f08af16aed48b019d83be60d77b93bdc9fe2bdea6b32b1c14982b483c5ae4371"
+     "contentSha256": "361db888b649913a72d9886accd8e6bdc2192101b97e2a7edef133f55b366903",
+     "dependenciesSha256": "0c90e2b944862a8da4c89ba7eb9d4809485f61eebaf9f61d28bd3477fe09ff22"
     },
     {
      "title": "八、吃饭：三餐规律，吃好早餐",
-     "contentSha256": "df964dffb514f5091a726443d68838a17161ee7b4581984e3510f43c435c495e",
-     "dependenciesSha256": "e7b6190a41bd11fdb66486c24f18a383f305512bc83bd3d0d459f69e66621ab3"
+     "contentSha256": "9793237e218bf93ae5cb9b23862d18b7d70b87d1ec4606f3fbe81f83e419f6ff",
+     "dependenciesSha256": "af64f0c19299a8d5dc2af893f5c9785ef22ba568b21e01dbdb63fb68b998006d"
     },
     {
      "title": "九、每周打卡",
-     "contentSha256": "a3a09a7c7ade607725864165743d9d6dfec0ff35789cc2876e4cbfd6c7469d5a",
-     "dependenciesSha256": "a0e0a7f75d6d97908fc9dae5397fea8401a8ab63a039b78183c84172042457f0"
+     "contentSha256": "b17420417691fed1f8e159c3e1fd43920a4ce82b86e418376277a6769f3f77bd",
+     "dependenciesSha256": "9a2036dd35be98ade1fcd4420a29e365627c3052db01942e8581b4bae1da0388"
     },
     {
      "title": "十、记录表",
-     "contentSha256": "1cde65a36371384e009d8c9e4fd1a9cbbd55a2e7917a19be4d5f18f995e91728",
-     "dependenciesSha256": "cb189b5acc7afb783785f3cf30da85e4b2543be8884330c609523cca3c334c28"
+     "contentSha256": "f4fd6af3d1ac22baede422c5d2e776cbf648fba5819a2be515fc2d4a157372c6",
+     "dependenciesSha256": "9d961debe38b603231c7de663cdfe71de17d2f165827259edc37b8658b0dc432"
     },
     {
      "title": "十一、几条给自己的规矩",
-     "contentSha256": "e67bd03e5fec0e05e0b96f26eb359a1a37fe5ccb34e640520627d022388f2b18",
-     "dependenciesSha256": "6182b770f122950016697d3275596998292ac0211d39e8d365668274cca3de71"
+     "contentSha256": "ebc716175fd24506417eb28bea3c8d2b8d8fef0cd5bbf22b8d5f0018de5fe09a",
+     "dependenciesSha256": "34f4f7bd61222a179bc0594d30c72ed574de6b362afdf16cc09c429695457a61"
     },
     {
      "title": "十二、常见问题与应急",
-     "contentSha256": "e5ea3c07736ea1834595d1bd02881b4f3b9e46cded5f2b12321a6329709736d2",
-     "dependenciesSha256": "53817e4da978fa2184cd8f04c22b9c0334953b4b98b3f3d1ae0e4490a95fd67d"
+     "contentSha256": "e734eb4001eb38adaa44040be8d4c9d57b694d1547381c46826b662f4d935d7a",
+     "dependenciesSha256": "13e5a54f575c93d120bc5b521adcbd922b6336b649027556dbf34b4d1da4816c"
     },
     {
      "title": "附：依据版本",
-     "contentSha256": "302777907466bf414c600053529e6a0db870749ecfa03d74fa5f530ae155fbb9",
-     "dependenciesSha256": "e7b6190a41bd11fdb66486c24f18a383f305512bc83bd3d0d459f69e66621ab3"
+     "contentSha256": "8d2c8ecbe7bec11c0ef2af48ccc01aeaaed9e3423b532977e1b32523c74205e2",
+     "dependenciesSha256": "af64f0c19299a8d5dc2af893f5c9785ef22ba568b21e01dbdb63fb68b998006d"
     }
    ],
    "figures": [
@@ -3236,7 +3238,7 @@
    "venue_note": "户外、家里、学校，不需要器械",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "7a520db61845667731171d8f671fea342086bf0c77fd0cad7eff231bd72982b6",
+   "contentSha256": "cf05da2fd434bde1c94f0d086f3cfabbd63fa3c8e50409cf13861747d577b3c7",
    "review": "未经专业审核",
    "sections": [
     {
@@ -3251,7 +3253,7 @@
     },
     {
      "title": "使用说明",
-     "contentSha256": "be6118fa074d679ca5c5a538a29355e2362fe5da11b9f71623e3a6d8b9161da6",
+     "contentSha256": "6e7a4a68e71f30d9298f22b64dc9f0ed05a6888f607b7e548aaaef7f5562035b",
      "dependenciesSha256": "a0fc0adadaaa852594876db73527a52b7479194d1cad2b595536693f495612ba"
     },
     {
@@ -3291,7 +3293,7 @@
     },
     {
      "title": "七、每周打卡（贴在冰箱上）",
-     "contentSha256": "86cd3e740646a60eb24706686e57e2c029cd1d66d2d6649f7f2c2d39ed87709e",
+     "contentSha256": "fc386b668abf5001710fe423e41d23a0c69b354724511e4be241c65c8d56ec2c",
      "dependenciesSha256": "6de5c6447cf92ecebf0cfc7e1e56e78f42e22d7ad47c99d41b98bfe970c804b7"
     },
     {
@@ -3366,7 +3368,7 @@
    "venue_note": "家里的厨房",
    "version": "v2026.12.13",
    "legacyVersion": "v3.4",
-   "contentSha256": "4d24f1475c180fe6fd6d54ad08b7f891ae34540896137a0d8f0eeb1c2c8e3f6a",
+   "contentSha256": "9e4e0a3f97a6cd4b992abb848f7855d7d070d1f0bfd54694dcca694a519a05b0",
    "review": "未经专业审核",
    "sections": [
     {
@@ -3401,7 +3403,7 @@
     },
     {
      "title": "三、一锅菜，怎么分着盛",
-     "contentSha256": "c4baa230aacfe38912a45b9c115bbc38e59a7382fbf7315afb4c7c88ebc47509",
+     "contentSha256": "2909fff02ced829ed3eee7c29f967acd21a1d8dfd20f583471ad6cc53c9e3694",
      "dependenciesSha256": "311b96e553d690dc42893b617ac75e161eacf40f3a3707554b749085f15003bb"
     },
     {
@@ -3411,17 +3413,17 @@
     },
     {
      "title": "五、菜谱",
-     "contentSha256": "36d9463a76357abb8abbd1eb4b96cdc897c2be5d6e20e496910ccb2c55c2891a",
+     "contentSha256": "50671680ab570a631c1eb45a25454f57679712fda8a05f20b7efdc096c6920b0",
      "dependenciesSha256": "311b96e553d690dc42893b617ac75e161eacf40f3a3707554b749085f15003bb"
     },
     {
      "title": "六、每周采购清单",
-     "contentSha256": "8a2771f6591818ba871ebb68253ce5f6ed353ddf138b5e0cd1e4e3d00641ddd6",
+     "contentSha256": "847bcf234d32b81dba76ddf8e468c5c217c74552144ee59f7ec410f4bec58587",
      "dependenciesSha256": "311b96e553d690dc42893b617ac75e161eacf40f3a3707554b749085f15003bb"
     },
     {
      "title": "七、周末备餐（约 1.5 小时）",
-     "contentSha256": "c28d5a327b6a05150489464dbd6cc5d949d417be92c3576e5ee235b133dda1e0",
+     "contentSha256": "f63951eddee3671e294e95cfe5c2fc7ba03c9514a651438538db34a922f90565",
      "dependenciesSha256": "311b96e553d690dc42893b617ac75e161eacf40f3a3707554b749085f15003bb"
     },
     {
@@ -3451,7 +3453,7 @@
     },
     {
      "title": "附：依据版本",
-     "contentSha256": "e55f14acac1e8b5994a1481275dcddfa5ca1cf839bdbc5336c1252003c2cc7f5",
+     "contentSha256": "c8f661b9cd3b7b3eb5b48bb7b30ff7be5cd74839129ac936f712a00e6132d4c6",
      "dependenciesSha256": "311b96e553d690dc42893b617ac75e161eacf40f3a3707554b749085f15003bb"
     }
    ],
@@ -3469,9 +3471,12 @@
     "OIL_CN",
     "SUGAR_CN",
     "MILK_PAGODA_CN",
+    "REHEAT_TEMP",
     "ANIMAL_CN",
     "ANIMAL_WEEK_CN",
-    "EGG_CN"
+    "EGG_CN",
+    "POULTRY_TEMP",
+    "GROUND_PORK_TEMP"
    ],
    "params_related": [
     "SALT_WHO",
@@ -3781,7 +3786,7 @@
      "title": "深蹲（史密斯机）",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒（过了最吃力的那一段把气呼完）→ 站直后换一口气，再蹲下一次。**每一下都换气**，不要整组憋着。",
-     "line": 772
+     "line": 776
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -3789,7 +3794,7 @@
      "title": "深蹲（史密斯机）",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒（过了最吃力的那一段把气呼完）→ 站直后换一口气，再蹲下一次。**每一下都换气**，不要整组憋着。",
-     "line": 850
+     "line": 854
     },
     {
      "product": "40-64岁-健身房版",
@@ -3797,7 +3802,7 @@
      "title": "深蹲（史密斯机）",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒（过了最吃力的那一段把气呼完）→ 站直后换一口气，再蹲下一次。**每一下都换气**，不要整组憋着。",
-     "line": 798
+     "line": 802
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -3805,7 +3810,7 @@
      "title": "深蹲（史密斯机）",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒（过了最吃力的那一段把气呼完）→ 站直后换一口气，再蹲下一次。**每一下都换气**，不要整组憋着。",
-     "line": 877
+     "line": 881
     }
    ]
   },
@@ -3828,7 +3833,7 @@
      "title": "罗马尼亚硬拉（哑铃）",
      "prescription": "",
      "breathing": "吸气，屁股往后推、往下约 2 秒（进阶时数 3 秒）→ 呼气，臀部发力站直约 1 秒；不憋气。",
-     "line": 787
+     "line": 791
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -3836,7 +3841,7 @@
      "title": "罗马尼亚硬拉（哑铃）",
      "prescription": "",
      "breathing": "吸气，屁股往后推、往下约 2 秒（进阶时数 3 秒）→ 呼气，臀部发力站直约 1 秒；不憋气。",
-     "line": 865
+     "line": 869
     },
     {
      "product": "40-64岁-健身房版",
@@ -3844,7 +3849,7 @@
      "title": "罗马尼亚硬拉（哑铃）",
      "prescription": "",
      "breathing": "吸气，屁股往后推、往下约 2 秒（进阶时数 3 秒）→ 呼气，臀部发力站直约 1 秒；不憋气。",
-     "line": 813
+     "line": 817
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -3852,7 +3857,7 @@
      "title": "罗马尼亚硬拉（哑铃）",
      "prescription": "",
      "breathing": "吸气，屁股往后推、往下约 2 秒（进阶时数 3 秒）→ 呼气，臀部发力站直约 1 秒；不憋气。",
-     "line": 892
+     "line": 896
     }
    ]
   },
@@ -3875,7 +3880,7 @@
      "title": "腿举机",
      "prescription": "",
      "breathing": "吸气，屈膝下放约 2 秒 → 呼气，推起约 1 秒；不憋气。",
-     "line": 801
+     "line": 805
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -3883,7 +3888,7 @@
      "title": "腿举机",
      "prescription": "",
      "breathing": "吸气，屈膝下放约 2 秒 → 呼气，推起约 1 秒；不憋气。",
-     "line": 879
+     "line": 883
     },
     {
      "product": "40-64岁-健身房版",
@@ -3891,7 +3896,7 @@
      "title": "腿举机",
      "prescription": "",
      "breathing": "吸气，屈膝下放约 2 秒 → 呼气，推起约 1 秒；不憋气。",
-     "line": 827
+     "line": 831
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -3899,7 +3904,7 @@
      "title": "腿举机",
      "prescription": "",
      "breathing": "吸气，屈膝下放约 2 秒 → 呼气，推起约 1 秒；不憋气。",
-     "line": 906
+     "line": 910
     }
    ]
   },
@@ -3922,7 +3927,7 @@
      "title": "腿弯举（俯卧或坐姿）",
      "prescription": "",
      "breathing": "呼气，卷起约 1 秒 → 顶点停半秒（进阶停 1 秒），把气慢慢呼完 → 吸气，放回约 2 秒；不憋气。",
-     "line": 815
+     "line": 819
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -3930,7 +3935,7 @@
      "title": "腿弯举（俯卧或坐姿）",
      "prescription": "",
      "breathing": "呼气，卷起约 1 秒 → 顶点停半秒（进阶停 1 秒），把气慢慢呼完 → 吸气，放回约 2 秒；不憋气。",
-     "line": 893
+     "line": 897
     },
     {
      "product": "40-64岁-健身房版",
@@ -3938,7 +3943,7 @@
      "title": "腿弯举（俯卧或坐姿）",
      "prescription": "",
      "breathing": "呼气，卷起约 1 秒 → 顶点停半秒（进阶停 1 秒），把气慢慢呼完 → 吸气，放回约 2 秒；不憋气。",
-     "line": 841
+     "line": 845
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -3946,7 +3951,7 @@
      "title": "腿弯举（俯卧或坐姿）",
      "prescription": "",
      "breathing": "呼气，卷起约 1 秒 → 顶点停半秒（进阶停 1 秒），把气慢慢呼完 → 吸气，放回约 2 秒；不憋气。",
-     "line": 920
+     "line": 924
     }
    ]
   },
@@ -3969,7 +3974,7 @@
      "title": "站姿提踵",
      "prescription": "",
      "breathing": "呼气，踮起约 1 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，下放约 2 秒；不憋气。",
-     "line": 829
+     "line": 833
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -3977,7 +3982,7 @@
      "title": "站姿提踵",
      "prescription": "",
      "breathing": "呼气，踮起约 1 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，下放约 2 秒；不憋气。",
-     "line": 907
+     "line": 911
     },
     {
      "product": "40-64岁-健身房版",
@@ -3985,7 +3990,7 @@
      "title": "站姿提踵",
      "prescription": "",
      "breathing": "呼气，踮起约 1 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，下放约 2 秒；不憋气。",
-     "line": 855
+     "line": 859
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -3993,7 +3998,7 @@
      "title": "站姿提踵",
      "prescription": "",
      "breathing": "呼气，踮起约 1 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，下放约 2 秒；不憋气。",
-     "line": 934
+     "line": 938
     }
    ]
   },
@@ -4021,7 +4026,7 @@
      "title": "平板支撑（练腹部、腰周围一圈）",
      "prescription": "3 组 × 20–40 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"或者数秒，数得出声就说明没憋气 → 吸气，慢慢放下。第 4 周的平板抬脚，抬脚停 2 秒时同样自然呼吸。",
-     "line": 590
+     "line": 594
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -4029,7 +4034,7 @@
      "title": "平板支撑（练腹部、腰周围一圈）",
      "prescription": "3 组 × 20–40 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"或者数秒，数得出声就说明没憋气 → 吸气，慢慢放下。第 4 周的平板抬脚，抬脚停 2 秒时同样自然呼吸。",
-     "line": 597
+     "line": 600
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -4037,7 +4042,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 925
+     "line": 929
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -4045,7 +4050,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1241
+     "line": 1245
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -4053,7 +4058,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 1009
+     "line": 1013
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -4061,7 +4066,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1325
+     "line": 1329
     },
     {
      "product": "18-39岁-健身房版",
@@ -4069,7 +4074,7 @@
      "title": "平板支撑",
      "prescription": "",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 841
+     "line": 845
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4077,7 +4082,7 @@
      "title": "平板支撑",
      "prescription": "",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 919
+     "line": 923
     },
     {
      "product": "18-39岁-居家版",
@@ -4085,7 +4090,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 924
+     "line": 928
     },
     {
      "product": "18-39岁-居家版",
@@ -4093,7 +4098,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1166
+     "line": 1170
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4101,7 +4106,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 1008
+     "line": 1012
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4109,7 +4114,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1250
+     "line": 1254
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -4117,7 +4122,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 950
+     "line": 954
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -4125,7 +4130,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1266
+     "line": 1270
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -4133,7 +4138,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 1034
+     "line": 1038
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -4141,7 +4146,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1350
+     "line": 1354
     },
     {
      "product": "40-64岁-健身房版",
@@ -4149,7 +4154,7 @@
      "title": "平板支撑",
      "prescription": "",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 867
+     "line": 871
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4157,7 +4162,7 @@
      "title": "平板支撑",
      "prescription": "",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 946
+     "line": 950
     },
     {
      "product": "40-64岁-居家版",
@@ -4165,7 +4170,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 949
+     "line": 953
     },
     {
      "product": "40-64岁-居家版",
@@ -4173,7 +4178,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1191
+     "line": 1195
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -4181,7 +4186,7 @@
      "title": "平板支撑",
      "prescription": "3 组 × 30–60 秒",
      "breathing": "呼气，把身体撑起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下。",
-     "line": 1033
+     "line": 1037
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -4189,7 +4194,7 @@
      "title": "平板支撑",
      "prescription": "30 秒",
      "breathing": "撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气。",
-     "line": 1275
+     "line": 1279
     }
    ]
   },
@@ -4217,7 +4222,7 @@
      "title": "死虫式（练腹部，学会让腰不离地）",
      "prescription": "3 组 × 每侧 10 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回约 2 秒 → 换另一边；第 4 周伸出去停 2 秒时自然呼吸；不憋气。",
-     "line": 603
+     "line": 607
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -4225,7 +4230,7 @@
      "title": "死虫式（练腹部，学会让腰不离地）",
      "prescription": "3 组 × 每侧 10 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回约 2 秒 → 换另一边；第 4 周伸出去停 2 秒时自然呼吸；不憋气。",
-     "line": 610
+     "line": 613
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -4233,7 +4238,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 931
+     "line": 935
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -4241,7 +4246,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 1015
+     "line": 1019
     },
     {
      "product": "18-39岁-健身房版",
@@ -4249,7 +4254,7 @@
      "title": "死虫式",
      "prescription": "",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 853
+     "line": 857
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4257,7 +4262,7 @@
      "title": "死虫式",
      "prescription": "",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 931
+     "line": 935
     },
     {
      "product": "18-39岁-居家版",
@@ -4265,7 +4270,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 930
+     "line": 934
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4273,7 +4278,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 1014
+     "line": 1018
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -4281,7 +4286,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 956
+     "line": 960
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -4289,7 +4294,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 1040
+     "line": 1044
     },
     {
      "product": "40-64岁-健身房版",
@@ -4297,7 +4302,7 @@
      "title": "死虫式",
      "prescription": "",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 879
+     "line": 883
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4305,7 +4310,7 @@
      "title": "死虫式",
      "prescription": "",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 958
+     "line": 962
     },
     {
      "product": "40-64岁-居家版",
@@ -4313,7 +4318,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 955
+     "line": 959
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -4321,7 +4326,7 @@
      "title": "死虫式",
      "prescription": "每侧 12 次",
      "breathing": "呼气，手脚慢慢伸出去约 2 秒 → 吸气，收回来约 2 秒 → 换另一边；不憋气。",
-     "line": 1039
+     "line": 1043
     }
    ]
   },
@@ -4344,7 +4349,7 @@
      "title": "器械推胸（坐姿）",
      "prescription": "",
      "breathing": "呼气，推出约 1 秒 → 吸气，收回约 2 秒；不憋气。",
-     "line": 869
+     "line": 873
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4352,7 +4357,7 @@
      "title": "器械推胸（坐姿）",
      "prescription": "",
      "breathing": "呼气，推出约 1 秒 → 吸气，收回约 2 秒；不憋气。",
-     "line": 947
+     "line": 951
     },
     {
      "product": "40-64岁-健身房版",
@@ -4360,7 +4365,7 @@
      "title": "器械推胸（坐姿）",
      "prescription": "",
      "breathing": "呼气，推出约 1 秒 → 吸气，收回约 2 秒；不憋气。",
-     "line": 895
+     "line": 899
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4368,7 +4373,7 @@
      "title": "器械推胸（坐姿）",
      "prescription": "",
      "breathing": "呼气，推出约 1 秒 → 吸气，收回约 2 秒；不憋气。",
-     "line": 974
+     "line": 978
     }
    ]
   },
@@ -4393,7 +4398,7 @@
      "title": "哑铃平板卧推",
      "prescription": "只换 B2。第 1 周 2 组 × 12 次，第 2 周 3 组 × 12 次，第 3–4 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放约 2 秒，不憋气。",
-     "line": 1126
+     "line": 1130
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4401,7 +4406,7 @@
      "title": "哑铃平板卧推",
      "prescription": "只换 B2。第 1–12 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放约 2 秒，不憋气。",
-     "line": 1204
+     "line": 1208
     },
     {
      "product": "40-64岁-健身房版",
@@ -4409,7 +4414,7 @@
      "title": "哑铃平板卧推",
      "prescription": "只换 B2。第 1 周 2 组 × 12 次，第 2 周 3 组 × 12 次，第 3–4 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放约 2 秒，不憋气。",
-     "line": 1152
+     "line": 1156
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4417,7 +4422,7 @@
      "title": "哑铃平板卧推",
      "prescription": "只换 B2。第 1–12 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放约 2 秒，不憋气。",
-     "line": 1231
+     "line": 1235
     }
    ]
   },
@@ -4440,7 +4445,7 @@
      "title": "上斜哑铃卧推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放到胸口高度约 2 秒；不憋气。",
-     "line": 884
+     "line": 888
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4448,7 +4453,7 @@
      "title": "上斜哑铃卧推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放到胸口高度约 2 秒；不憋气。",
-     "line": 962
+     "line": 966
     },
     {
      "product": "40-64岁-健身房版",
@@ -4456,7 +4461,7 @@
      "title": "上斜哑铃卧推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放到胸口高度约 2 秒；不憋气。",
-     "line": 910
+     "line": 914
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4464,7 +4469,7 @@
      "title": "上斜哑铃卧推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，下放到胸口高度约 2 秒；不憋气。",
-     "line": 989
+     "line": 993
     }
    ]
   },
@@ -4487,7 +4492,7 @@
      "title": "坐姿哑铃肩推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，降回耳侧约 2 秒；不憋气。",
-     "line": 898
+     "line": 902
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4495,7 +4500,7 @@
      "title": "坐姿哑铃肩推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，降回耳侧约 2 秒；不憋气。",
-     "line": 976
+     "line": 980
     },
     {
      "product": "40-64岁-健身房版",
@@ -4503,7 +4508,7 @@
      "title": "坐姿哑铃肩推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，降回耳侧约 2 秒；不憋气。",
-     "line": 924
+     "line": 928
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4511,7 +4516,7 @@
      "title": "坐姿哑铃肩推",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，降回耳侧约 2 秒；不憋气。",
-     "line": 1003
+     "line": 1007
     }
    ]
   },
@@ -4536,7 +4541,7 @@
      "title": "侧平举",
      "prescription": "",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 912
+     "line": 916
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4544,7 +4549,7 @@
      "title": "侧平举",
      "prescription": "",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 990
+     "line": 994
     },
     {
      "product": "18-39岁-居家版",
@@ -4552,7 +4557,7 @@
      "title": "侧平举",
      "prescription": "3 组 × 15 次｜**2.5kg 在这个动作上是完美重量**",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒（把气慢慢呼完）、吸气下放 3 秒；不憋气。",
-     "line": 977
+     "line": 981
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4560,7 +4565,7 @@
      "title": "侧平举",
      "prescription": "3 组 × 15 次｜**2.5kg 在这个动作上是完美重量**",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒（把气慢慢呼完）、吸气下放 3 秒；不憋气。",
-     "line": 1061
+     "line": 1065
     },
     {
      "product": "40-64岁-健身房版",
@@ -4568,7 +4573,7 @@
      "title": "侧平举",
      "prescription": "",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 938
+     "line": 942
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4576,7 +4581,7 @@
      "title": "侧平举",
      "prescription": "",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 1017
+     "line": 1021
     },
     {
      "product": "40-64岁-居家版",
@@ -4584,7 +4589,7 @@
      "title": "侧平举",
      "prescription": "3 组 × 15 次｜**2.5kg 在这个动作上是完美重量**",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒（把气慢慢呼完）、吸气下放 3 秒；不憋气。",
-     "line": 1002
+     "line": 1006
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -4592,7 +4597,7 @@
      "title": "侧平举",
      "prescription": "3 组 × 15 次｜**2.5kg 在这个动作上是完美重量**",
      "breathing": "呼气，抬起约 1 秒 → 吸气，慢慢放下约 2 秒；进阶时顶点停 1 秒（把气慢慢呼完）、吸气下放 3 秒；不憋气。",
-     "line": 1086
+     "line": 1090
     }
    ]
   },
@@ -4615,7 +4620,7 @@
      "title": "绳索下压",
      "prescription": "",
      "breathing": "呼气，往下压约 1 秒 → 压到底停半秒，把气呼完 → 吸气，回到胸前约 2 秒；不憋气。",
-     "line": 925
+     "line": 929
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4623,7 +4628,7 @@
      "title": "绳索下压",
      "prescription": "",
      "breathing": "呼气，往下压约 1 秒 → 压到底停半秒，把气呼完 → 吸气，回到胸前约 2 秒；不憋气。",
-     "line": 1003
+     "line": 1007
     },
     {
      "product": "40-64岁-健身房版",
@@ -4631,7 +4636,7 @@
      "title": "绳索下压",
      "prescription": "",
      "breathing": "呼气，往下压约 1 秒 → 压到底停半秒，把气呼完 → 吸气，回到胸前约 2 秒；不憋气。",
-     "line": 951
+     "line": 955
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4639,7 +4644,7 @@
      "title": "绳索下压",
      "prescription": "",
      "breathing": "呼气，往下压约 1 秒 → 压到底停半秒，把气呼完 → 吸气，回到胸前约 2 秒；不憋气。",
-     "line": 1030
+     "line": 1034
     }
    ]
   },
@@ -4662,7 +4667,7 @@
      "title": "高位下拉",
      "prescription": "",
      "breathing": "先沉肩 → 呼气，把杆拉下约 1 秒 → 吸气，慢慢送回约 2 秒；不憋气。",
-     "line": 942
+     "line": 946
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4670,7 +4675,7 @@
      "title": "高位下拉",
      "prescription": "",
      "breathing": "先沉肩 → 呼气，把杆拉下约 1 秒 → 吸气，慢慢送回约 2 秒；不憋气。",
-     "line": 1020
+     "line": 1024
     },
     {
      "product": "40-64岁-健身房版",
@@ -4678,7 +4683,7 @@
      "title": "高位下拉",
      "prescription": "",
      "breathing": "先沉肩 → 呼气，把杆拉下约 1 秒 → 吸气，慢慢送回约 2 秒；不憋气。",
-     "line": 968
+     "line": 972
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4686,7 +4691,7 @@
      "title": "高位下拉",
      "prescription": "",
      "breathing": "先沉肩 → 呼气，把杆拉下约 1 秒 → 吸气，慢慢送回约 2 秒；不憋气。",
-     "line": 1047
+     "line": 1051
     }
    ]
   },
@@ -4711,7 +4716,7 @@
      "title": "龙门架低位划船",
      "prescription": "只换 C2。第 1 周 2 组 × 12 次，第 2 周 3 组 × 12 次，第 3–4 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，拉约 1 秒 → 吸气，送回约 2 秒，不憋气。",
-     "line": 1143
+     "line": 1147
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4719,7 +4724,7 @@
      "title": "龙门架低位划船",
      "prescription": "只换 C2。第 1–12 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，拉约 1 秒 → 吸气，送回约 2 秒，不憋气。",
-     "line": 1221
+     "line": 1225
     },
     {
      "product": "40-64岁-健身房版",
@@ -4727,7 +4732,7 @@
      "title": "龙门架低位划船",
      "prescription": "只换 C2。第 1 周 2 组 × 12 次，第 2 周 3 组 × 12 次，第 3–4 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，拉约 1 秒 → 吸气，送回约 2 秒，不憋气。",
-     "line": 1169
+     "line": 1173
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4735,7 +4740,7 @@
      "title": "龙门架低位划船",
      "prescription": "只换 C2。第 1–12 周 3 组 × 10 次，组间休息 90 秒。",
      "breathing": "呼气，拉约 1 秒 → 吸气，送回约 2 秒，不憋气。",
-     "line": 1248
+     "line": 1252
     }
    ]
   },
@@ -4758,7 +4763,7 @@
      "title": "坐姿划船",
      "prescription": "",
      "breathing": "呼气，拉约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 956
+     "line": 960
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4766,7 +4771,7 @@
      "title": "坐姿划船",
      "prescription": "",
      "breathing": "呼气，拉约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 1034
+     "line": 1038
     },
     {
      "product": "40-64岁-健身房版",
@@ -4774,7 +4779,7 @@
      "title": "坐姿划船",
      "prescription": "",
      "breathing": "呼气，拉约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 982
+     "line": 986
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4782,7 +4787,7 @@
      "title": "坐姿划船",
      "prescription": "",
      "breathing": "呼气，拉约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 1061
+     "line": 1065
     }
    ]
   },
@@ -4807,7 +4812,7 @@
      "title": "单臂哑铃划船",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒；不憋气。",
-     "line": 970
+     "line": 974
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4815,7 +4820,7 @@
      "title": "单臂哑铃划船",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒；不憋气。",
-     "line": 1048
+     "line": 1052
     },
     {
      "product": "18-39岁-居家版",
@@ -4823,7 +4828,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 3 组 × 12–15 次",
      "breathing": "呼气，拉起约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，用 3 秒慢慢放下；不憋气。",
-     "line": 1064
+     "line": 1068
     },
     {
      "product": "18-39岁-居家版",
@@ -4831,7 +4836,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 12",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1162
+     "line": 1166
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4839,7 +4844,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 3 组 × 12–15 次",
      "breathing": "呼气，拉起约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，用 3 秒慢慢放下；不憋气。",
-     "line": 1148
+     "line": 1152
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4847,7 +4852,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 12",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1246
+     "line": 1250
     },
     {
      "product": "40-64岁-健身房版",
@@ -4855,7 +4860,7 @@
      "title": "单臂哑铃划船",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒；不憋气。",
-     "line": 996
+     "line": 1000
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4863,7 +4868,7 @@
      "title": "单臂哑铃划船",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒；不憋气。",
-     "line": 1075
+     "line": 1079
     },
     {
      "product": "40-64岁-居家版",
@@ -4871,7 +4876,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 3 组 × 12–15 次",
      "breathing": "呼气，拉起约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，用 3 秒慢慢放下；不憋气。",
-     "line": 1089
+     "line": 1093
     },
     {
      "product": "40-64岁-居家版",
@@ -4879,7 +4884,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 12",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1187
+     "line": 1191
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -4887,7 +4892,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 3 组 × 12–15 次",
      "breathing": "呼气，拉起约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，用 3 秒慢慢放下；不憋气。",
-     "line": 1173
+     "line": 1177
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -4895,7 +4900,7 @@
      "title": "单臂哑铃划船",
      "prescription": "每侧 12",
      "breathing": "呼气，拉起约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1271
+     "line": 1275
     }
    ]
   },
@@ -4918,7 +4923,7 @@
      "title": "面拉",
      "prescription": "",
      "breathing": "呼气，拉向脸约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 983
+     "line": 987
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4926,7 +4931,7 @@
      "title": "面拉",
      "prescription": "",
      "breathing": "呼气，拉向脸约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 1061
+     "line": 1065
     },
     {
      "product": "40-64岁-健身房版",
@@ -4934,7 +4939,7 @@
      "title": "面拉",
      "prescription": "",
      "breathing": "呼气，拉向脸约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 1009
+     "line": 1013
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -4942,7 +4947,7 @@
      "title": "面拉",
      "prescription": "",
      "breathing": "呼气，拉向脸约 1 秒 → 吸气，慢慢送回约 2 秒；进阶时顶点停 1 秒，把气慢慢呼完再送回；不憋气。",
-     "line": 1088
+     "line": 1092
     }
    ]
   },
@@ -4967,7 +4972,7 @@
      "title": "哑铃弯举",
      "prescription": "",
      "breathing": "呼气，弯起约 1 秒 → 吸气，放下约 2 秒（进阶时数 3 秒）；不憋气。",
-     "line": 995
+     "line": 999
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -4975,7 +4980,7 @@
      "title": "哑铃弯举",
      "prescription": "",
      "breathing": "呼气，弯起约 1 秒 → 吸气，放下约 2 秒（进阶时数 3 秒）；不憋气。",
-     "line": 1073
+     "line": 1077
     },
     {
      "product": "18-39岁-居家版",
@@ -4983,7 +4988,7 @@
      "title": "哑铃弯举",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，弯起约 1 秒 → 吸气，用 3 秒慢慢放下；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 1117
+     "line": 1121
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -4991,7 +4996,7 @@
      "title": "哑铃弯举",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，弯起约 1 秒 → 吸气，用 3 秒慢慢放下；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 1201
+     "line": 1205
     },
     {
      "product": "40-64岁-健身房版",
@@ -4999,7 +5004,7 @@
      "title": "哑铃弯举",
      "prescription": "",
      "breathing": "呼气，弯起约 1 秒 → 吸气，放下约 2 秒（进阶时数 3 秒）；不憋气。",
-     "line": 1021
+     "line": 1025
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -5007,7 +5012,7 @@
      "title": "哑铃弯举",
      "prescription": "",
      "breathing": "呼气，弯起约 1 秒 → 吸气，放下约 2 秒（进阶时数 3 秒）；不憋气。",
-     "line": 1100
+     "line": 1104
     },
     {
      "product": "40-64岁-居家版",
@@ -5015,7 +5020,7 @@
      "title": "哑铃弯举",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，弯起约 1 秒 → 吸气，用 3 秒慢慢放下；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 1142
+     "line": 1146
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5023,7 +5028,7 @@
      "title": "哑铃弯举",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，弯起约 1 秒 → 吸气，用 3 秒慢慢放下；进阶时顶点停 1 秒，把气慢慢呼完再放；不憋气。",
-     "line": 1226
+     "line": 1230
     }
    ]
   },
@@ -5046,7 +5051,7 @@
      "title": "高脚杯深蹲",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒；进阶时最低点停 1 秒，停住时自然呼吸；不憋气。",
-     "line": 1012
+     "line": 1016
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -5054,7 +5059,7 @@
      "title": "高脚杯深蹲",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒；进阶时最低点停 1 秒，停住时自然呼吸；不憋气。",
-     "line": 1090
+     "line": 1094
     },
     {
      "product": "40-64岁-健身房版",
@@ -5062,7 +5067,7 @@
      "title": "高脚杯深蹲",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒；进阶时最低点停 1 秒，停住时自然呼吸；不憋气。",
-     "line": 1038
+     "line": 1042
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -5070,7 +5075,7 @@
      "title": "高脚杯深蹲",
      "prescription": "",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒；进阶时最低点停 1 秒，停住时自然呼吸；不憋气。",
-     "line": 1117
+     "line": 1121
     }
    ]
   },
@@ -5093,7 +5098,7 @@
      "title": "支撑划船（胸靠斜凳）",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1026
+     "line": 1030
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -5101,7 +5106,7 @@
      "title": "支撑划船（胸靠斜凳）",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1104
+     "line": 1108
     },
     {
      "product": "40-64岁-健身房版",
@@ -5109,7 +5114,7 @@
      "title": "支撑划船（胸靠斜凳）",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1052
+     "line": 1056
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -5117,7 +5122,7 @@
      "title": "支撑划船（胸靠斜凳）",
      "prescription": "",
      "breathing": "呼气，拉起约 1 秒 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1131
+     "line": 1135
     }
    ]
   },
@@ -5140,7 +5145,7 @@
      "title": "哑铃推举（站姿）",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，慢慢降回肩部约 2 秒；不憋气。",
-     "line": 1041
+     "line": 1045
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -5148,7 +5153,7 @@
      "title": "哑铃推举（站姿）",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，慢慢降回肩部约 2 秒；不憋气。",
-     "line": 1119
+     "line": 1123
     },
     {
      "product": "40-64岁-健身房版",
@@ -5156,7 +5161,7 @@
      "title": "哑铃推举（站姿）",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，慢慢降回肩部约 2 秒；不憋气。",
-     "line": 1067
+     "line": 1071
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -5164,7 +5169,7 @@
      "title": "哑铃推举（站姿）",
      "prescription": "",
      "breathing": "呼气，推起约 1 秒 → 吸气，慢慢降回肩部约 2 秒；不憋气。",
-     "line": 1146
+     "line": 1150
     }
    ]
   },
@@ -5187,7 +5192,7 @@
      "title": "农夫行走",
      "prescription": "",
      "breathing": "吸气，蹲下抓住哑铃 → 呼气，站起来约 1–2 秒 → 走的 30–40 秒里自然呼吸，大约 2 步吸、2 步呼，用平时走路的步子，不用赶 → 吸气，蹲下放铃；不憋气。",
-     "line": 1054
+     "line": 1058
     },
     {
      "product": "18-39岁-健身房版（稳定期）",
@@ -5195,7 +5200,7 @@
      "title": "农夫行走",
      "prescription": "",
      "breathing": "吸气，蹲下抓住哑铃 → 呼气，站起来约 1–2 秒 → 走的 30–40 秒里自然呼吸，大约 2 步吸、2 步呼，用平时走路的步子，不用赶 → 吸气，蹲下放铃；不憋气。",
-     "line": 1132
+     "line": 1136
     },
     {
      "product": "40-64岁-健身房版",
@@ -5203,7 +5208,7 @@
      "title": "农夫行走",
      "prescription": "",
      "breathing": "吸气，蹲下抓住哑铃 → 呼气，站起来约 1–2 秒 → 走的 30–40 秒里自然呼吸，大约 2 步吸、2 步呼，用平时走路的步子，不用赶 → 吸气，蹲下放铃；不憋气。",
-     "line": 1080
+     "line": 1084
     },
     {
      "product": "40-64岁-健身房版（稳定期）",
@@ -5211,7 +5216,7 @@
      "title": "农夫行走",
      "prescription": "",
      "breathing": "吸气，蹲下抓住哑铃 → 呼气，站起来约 1–2 秒 → 走的 30–40 秒里自然呼吸，大约 2 步吸、2 步呼，用平时走路的步子，不用赶 → 吸气，蹲下放铃；不憋气。",
-     "line": 1159
+     "line": 1163
     }
    ]
   },
@@ -5237,7 +5242,7 @@
      "title": "徒手深蹲（练大腿前侧、臀）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，蹲下控制住约 2 秒（第 3 周起放慢到 3 秒，心里数\"一、二、三\"）→ 呼气，站起约 1 秒。练到\"底部停 2 秒\"那一级时，停的 2 秒里自然呼吸；不憋气。",
-     "line": 526
+     "line": 530
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -5245,7 +5250,7 @@
      "title": "徒手深蹲（练大腿前侧、臀）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，蹲下控制住约 2 秒（第 3 周起放慢到 3 秒，心里数\"一、二、三\"）→ 呼气，站起约 1 秒。练到\"底部停 2 秒\"那一级时，停的 2 秒里自然呼吸；不憋气。",
-     "line": 533
+     "line": 536
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -5253,7 +5258,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 797
+     "line": 801
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -5261,7 +5266,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1233
+     "line": 1237
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5269,7 +5274,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 881
+     "line": 885
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5277,7 +5282,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1317
+     "line": 1321
     },
     {
      "product": "18-39岁-居家版",
@@ -5285,7 +5290,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 792
+     "line": 796
     },
     {
      "product": "18-39岁-居家版",
@@ -5293,7 +5298,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1158
+     "line": 1162
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5301,7 +5306,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 876
+     "line": 880
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5309,7 +5314,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1242
+     "line": 1246
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5317,7 +5322,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 822
+     "line": 826
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5325,7 +5330,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1258
+     "line": 1262
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5333,7 +5338,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 906
+     "line": 910
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5341,7 +5346,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1342
+     "line": 1346
     },
     {
      "product": "40-64岁-居家版",
@@ -5349,7 +5354,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 817
+     "line": 821
     },
     {
      "product": "40-64岁-居家版",
@@ -5357,7 +5362,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1183
+     "line": 1187
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5365,7 +5370,7 @@
      "title": "徒手深蹲",
      "prescription": "3 组 × 15–20 次",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；\"底部停 2 秒\"那一级，停住时自然呼吸；不憋气。",
-     "line": 901
+     "line": 905
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5373,7 +5378,7 @@
      "title": "徒手深蹲",
      "prescription": "15",
      "breathing": "吸气，下蹲约 2 秒 → 呼气，站起约 1 秒。",
-     "line": 1267
+     "line": 1271
     }
    ]
   },
@@ -5399,7 +5404,7 @@
      "title": "原地分腿蹲（练大腿前侧、臀，单腿站稳）",
      "prescription": "每侧 3 组 × 8–10 次（左右各做完算 1 组，换边不休息）",
      "breathing": "吸气，往下控制住约 2 秒（第 3 周起放慢到 3 秒）→ 呼气，站起约 1 秒；不憋气。",
-     "line": 544
+     "line": 548
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -5407,7 +5412,7 @@
      "title": "原地分腿蹲（练大腿前侧、臀，单腿站稳）",
      "prescription": "每侧 3 组 × 8–10 次（左右各做完算 1 组，换边不休息）",
      "breathing": "吸气，往下控制住约 2 秒（第 3 周起放慢到 3 秒）→ 呼气，站起约 1 秒；不憋气。",
-     "line": 551
+     "line": 554
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -5415,7 +5420,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 827
+     "line": 831
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5423,7 +5428,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 911
+     "line": 915
     },
     {
      "product": "18-39岁-居家版",
@@ -5431,7 +5436,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 822
+     "line": 826
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5439,7 +5444,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 906
+     "line": 910
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5447,7 +5452,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 852
+     "line": 856
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5455,7 +5460,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 936
+     "line": 940
     },
     {
      "product": "40-64岁-居家版",
@@ -5463,7 +5468,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 847
+     "line": 851
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5471,7 +5476,7 @@
      "title": "原地分腿蹲",
      "prescription": "每侧 3 组 × 10–12 次",
      "breathing": "吸气，身体往下沉约 2 秒（第 3 周起放慢到 3 秒，见上表）→ 呼气，发力站回约 1 秒；不憋气。",
-     "line": 931
+     "line": 935
     }
    ]
   },
@@ -5496,7 +5501,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 841
+     "line": 845
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5504,7 +5509,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 925
+     "line": 929
     },
     {
      "product": "18-39岁-居家版",
@@ -5512,7 +5517,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 836
+     "line": 840
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5520,7 +5525,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 920
+     "line": 924
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5528,7 +5533,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 866
+     "line": 870
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5536,7 +5541,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 950
+     "line": 954
     },
     {
      "product": "40-64岁-居家版",
@@ -5544,7 +5549,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 861
+     "line": 865
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5552,7 +5557,7 @@
      "title": "后脚搭矮凳",
      "prescription": "",
      "breathing": "和原地分腿蹲一样——吸气，往下约 2 秒 → 呼气，站起约 1 秒；上凳、下凳时自然呼吸，站稳了再开始；不憋气。",
-     "line": 945
+     "line": 949
     }
    ]
   },
@@ -5577,7 +5582,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 850,
+     "line": 854,
      "from_round": 2
     },
     {
@@ -5586,7 +5591,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 934,
+     "line": 938,
      "from_round": 2
     },
     {
@@ -5595,7 +5600,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 845,
+     "line": 849,
      "from_round": 2
     },
     {
@@ -5604,7 +5609,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 929,
+     "line": 933,
      "from_round": 2
     },
     {
@@ -5613,7 +5618,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 875,
+     "line": 879,
      "from_round": 3
     },
     {
@@ -5622,7 +5627,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 959,
+     "line": 963,
      "from_round": 3
     },
     {
@@ -5631,7 +5636,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 870,
+     "line": 874,
      "from_round": 3
     },
     {
@@ -5640,7 +5645,7 @@
      "title": "保加利亚分腿蹲",
      "prescription": "",
      "breathing": "吸气，前腿屈膝往下约 2 秒 → 呼气，前脚跟发力站起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 954,
+     "line": 958,
      "from_round": 3
     }
    ]
@@ -5667,7 +5672,7 @@
      "title": "臀桥（练臀、大腿后侧）",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，往上顶约 1 秒 → 最高点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒；\"顶点停 3 秒\"那一级照写的秒数停；不憋气。",
-     "line": 560
+     "line": 564
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -5675,7 +5680,7 @@
      "title": "臀桥（练臀、大腿后侧）",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，往上顶约 1 秒 → 最高点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒；\"顶点停 3 秒\"那一级照写的秒数停；不憋气。",
-     "line": 567
+     "line": 570
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -5683,7 +5688,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 860
+     "line": 864
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -5691,7 +5696,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1239
+     "line": 1243
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5699,7 +5704,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 944
+     "line": 948
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5707,7 +5712,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1323
+     "line": 1327
     },
     {
      "product": "18-39岁-居家版",
@@ -5715,7 +5720,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 855
+     "line": 859
     },
     {
      "product": "18-39岁-居家版",
@@ -5723,7 +5728,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，放下约 2 秒。",
-     "line": 1164
+     "line": 1168
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5731,7 +5736,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 939
+     "line": 943
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5739,7 +5744,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，放下约 2 秒。",
-     "line": 1248
+     "line": 1252
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5747,7 +5752,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 885
+     "line": 889
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5755,7 +5760,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1264
+     "line": 1268
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5763,7 +5768,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 969
+     "line": 973
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5771,7 +5776,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 吸气，放下约 2 秒（顶点不停）。",
-     "line": 1348
+     "line": 1352
     },
     {
      "product": "40-64岁-居家版",
@@ -5779,7 +5784,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 880
+     "line": 884
     },
     {
      "product": "40-64岁-居家版",
@@ -5787,7 +5792,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，放下约 2 秒。",
-     "line": 1189
+     "line": 1193
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5795,7 +5800,7 @@
      "title": "臀桥",
      "prescription": "3 组 × 20 次",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 2 秒。难度阶梯里\"顶点停 3 秒\"那几级，照写的秒数停，停住时同样自然呼吸；不憋气。",
-     "line": 964
+     "line": 968
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5803,7 +5808,7 @@
      "title": "臀桥",
      "prescription": "20",
      "breathing": "呼气，往上顶约 1 秒 → 顶点停 2 秒，停住时自然呼吸 → 吸气，放下约 2 秒。",
-     "line": 1273
+     "line": 1277
     }
    ]
   },
@@ -5828,7 +5833,7 @@
      "title": "单腿罗马尼亚硬拉（徒手）",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 874
+     "line": 878
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5836,7 +5841,7 @@
      "title": "单腿罗马尼亚硬拉（徒手）",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 958
+     "line": 962
     },
     {
      "product": "18-39岁-居家版",
@@ -5844,7 +5849,7 @@
      "title": "单腿罗马尼亚硬拉",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 872
+     "line": 876
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5852,7 +5857,7 @@
      "title": "单腿罗马尼亚硬拉",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 956
+     "line": 960
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5860,7 +5865,7 @@
      "title": "单腿罗马尼亚硬拉（徒手）",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 899
+     "line": 903
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5868,7 +5873,7 @@
      "title": "单腿罗马尼亚硬拉（徒手）",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 983
+     "line": 987
     },
     {
      "product": "40-64岁-居家版",
@@ -5876,7 +5881,7 @@
      "title": "单腿罗马尼亚硬拉",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 897
+     "line": 901
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5884,7 +5889,7 @@
      "title": "单腿罗马尼亚硬拉",
      "prescription": "每侧 3 组 × 12 次",
      "breathing": "吸气，屁股往后推、上身往下压约 2 秒 → 呼气，臀部发力站直约 1 秒；先学屈髋也这样呼吸；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 981
+     "line": 985
     }
    ]
   },
@@ -5909,7 +5914,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 893
+     "line": 897
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5917,7 +5922,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 977
+     "line": 981
     },
     {
      "product": "18-39岁-居家版",
@@ -5925,7 +5930,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 892
+     "line": 896
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -5933,7 +5938,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 976
+     "line": 980
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -5941,7 +5946,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，40–64 岁版不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 918
+     "line": 922
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -5949,7 +5954,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，40–64 岁版不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 1002
+     "line": 1006
     },
     {
      "product": "40-64岁-居家版",
@@ -5957,7 +5962,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，40–64 岁版不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 917
+     "line": 921
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -5965,7 +5970,7 @@
      "title": "靠墙静蹲",
      "prescription": "3 组 × 30–90 秒（撑到姿势快保持不住就停，40–64 岁版不撑到力竭）",
      "breathing": "吸气，背贴墙往下滑约 2 秒 → 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 呼气，背贴墙滑回站直（约 1–2 秒）。",
-     "line": 1001
+     "line": 1005
     }
    ]
   },
@@ -5990,7 +5995,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 906
+     "line": 910
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -5998,7 +6003,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 990
+     "line": 994
     },
     {
      "product": "18-39岁-居家版",
@@ -6006,7 +6011,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 905
+     "line": 909
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6014,7 +6019,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 989
+     "line": 993
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6022,7 +6027,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 931
+     "line": 935
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6030,7 +6035,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 1015
+     "line": 1019
     },
     {
      "product": "40-64岁-居家版",
@@ -6038,7 +6043,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 930
+     "line": 934
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6046,7 +6051,7 @@
      "title": "提踵",
      "prescription": "3 组 × 20 次（单腿则 15 次）",
      "breathing": "呼气，慢慢踮起约 2 秒 → 最高点停 1 秒，把气慢慢呼完 → 吸气，慢慢下沉约 2 秒；不要弹，不憋气。",
-     "line": 1014
+     "line": 1018
     }
    ]
   },
@@ -6072,7 +6077,7 @@
      "title": "俯卧撑（练胸、肩前面、手臂后侧）",
      "prescription": "3 组 × 8–12 次",
      "breathing": "吸气，下放控制住约 2 秒（第 3 周起放慢到 3 秒）→ 呼气，推起约 1 秒；不憋气。",
-     "line": 620
+     "line": 624
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6080,7 +6085,7 @@
      "title": "俯卧撑（练胸、肩前面、手臂后侧）",
      "prescription": "3 组 × 8–12 次",
      "breathing": "吸气，下放控制住约 2 秒（第 3 周起放慢到 3 秒）→ 呼气，推起约 1 秒；不憋气。",
-     "line": 627
+     "line": 630
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6088,7 +6093,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 942
+     "line": 946
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6096,7 +6101,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1235
+     "line": 1239
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6104,7 +6109,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 1026
+     "line": 1030
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6112,7 +6117,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1319
+     "line": 1323
     },
     {
      "product": "18-39岁-居家版",
@@ -6120,7 +6125,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 941
+     "line": 945
     },
     {
      "product": "18-39岁-居家版",
@@ -6128,7 +6133,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1160
+     "line": 1164
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6136,7 +6141,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 1025
+     "line": 1029
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6144,7 +6149,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1244
+     "line": 1248
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6152,7 +6157,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 967
+     "line": 971
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6160,7 +6165,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1260
+     "line": 1264
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6168,7 +6173,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 1051
+     "line": 1055
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6176,7 +6181,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1344
+     "line": 1348
     },
     {
      "product": "40-64岁-居家版",
@@ -6184,7 +6189,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 966
+     "line": 970
     },
     {
      "product": "40-64岁-居家版",
@@ -6192,7 +6197,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1185
+     "line": 1189
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6200,7 +6205,7 @@
      "title": "俯卧撑（阶梯动作，本日核心）",
      "prescription": "3 组 × 8–15 次",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒；阶梯第 5 级\"下放 3 秒\"吸气数满 3 秒，推起还是约 1 秒；不憋气。",
-     "line": 1050
+     "line": 1054
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6208,7 +6213,7 @@
      "title": "俯卧撑（你的当前难度级）",
      "prescription": "10",
      "breathing": "吸气，下放约 2 秒 → 呼气，推起约 1 秒。",
-     "line": 1269
+     "line": 1273
     }
    ]
   },
@@ -6231,7 +6236,7 @@
      "title": "哑铃肩推",
      "prescription": "3 组 × 15–20 次",
      "breathing": "呼气，推起约 1 秒 → 吸气，用 3 秒慢慢降回耳侧；不憋气。",
-     "line": 963
+     "line": 967
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6239,7 +6244,7 @@
      "title": "哑铃肩推",
      "prescription": "3 组 × 15–20 次",
      "breathing": "呼气，推起约 1 秒 → 吸气，用 3 秒慢慢降回耳侧；不憋气。",
-     "line": 1047
+     "line": 1051
     },
     {
      "product": "40-64岁-居家版",
@@ -6247,7 +6252,7 @@
      "title": "哑铃肩推",
      "prescription": "3 组 × 15–20 次",
      "breathing": "呼气，推起约 1 秒 → 吸气，用 3 秒慢慢降回耳侧；不憋气。",
-     "line": 988
+     "line": 992
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6255,7 +6260,7 @@
      "title": "哑铃肩推",
      "prescription": "3 组 × 15–20 次",
      "breathing": "呼气，推起约 1 秒 → 吸气，用 3 秒慢慢降回耳侧；不憋气。",
-     "line": 1072
+     "line": 1076
     }
    ]
   },
@@ -6280,7 +6285,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 984
+     "line": 988
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6288,7 +6293,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1068
+     "line": 1072
     },
     {
      "product": "18-39岁-居家版",
@@ -6296,7 +6301,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 990
+     "line": 994
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6304,7 +6309,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1074
+     "line": 1078
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6312,7 +6317,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1009
+     "line": 1013
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6320,7 +6325,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1093
+     "line": 1097
     },
     {
      "product": "40-64岁-居家版",
@@ -6328,7 +6333,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1015
+     "line": 1019
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6336,7 +6341,7 @@
      "title": "椅上臂屈伸（三头）",
      "prescription": "3 组 × 12–15 次",
      "breathing": "吸气，屈肘下放约 2 秒 → 呼气，推起约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1099
+     "line": 1103
     }
    ]
   },
@@ -6364,7 +6369,7 @@
      "title": "侧撑（练腰两侧和肩）",
      "prescription": "每侧 3 组 × 20–30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"或者数秒，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 677
+     "line": 681
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6372,7 +6377,7 @@
      "title": "侧撑（练腰两侧和肩）",
      "prescription": "每侧 3 组 × 20–30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"或者数秒，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 684
+     "line": 687
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6380,7 +6385,7 @@
      "title": "侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1022
+     "line": 1026
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6388,7 +6393,7 @@
      "title": "侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1106
+     "line": 1110
     },
     {
      "product": "18-39岁-居家版",
@@ -6396,7 +6401,7 @@
      "title": "平板支撑侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1006
+     "line": 1010
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6404,7 +6409,7 @@
      "title": "平板支撑侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1090
+     "line": 1094
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6412,7 +6417,7 @@
      "title": "侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1047
+     "line": 1051
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6420,7 +6425,7 @@
      "title": "侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1131
+     "line": 1135
     },
     {
      "product": "40-64岁-居家版",
@@ -6428,7 +6433,7 @@
      "title": "平板支撑侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1031
+     "line": 1035
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6436,7 +6441,7 @@
      "title": "平板支撑侧撑",
      "prescription": "每侧 3 组 × 30 秒",
      "breathing": "呼气，把髋顶起来（约 1 秒）→ 撑住时自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数\"吸、二，呼、二\"，数得出声就说明没憋气 → 吸气，慢慢放下髋。",
-     "line": 1115
+     "line": 1119
     }
    ]
   },
@@ -6462,7 +6467,7 @@
      "title": "桌下反向划船",
      "prescription": "3 组 × 8–12 次",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 拉到最近停 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 711
+     "line": 715
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6470,7 +6475,7 @@
      "title": "桌下反向划船",
      "prescription": "3 组 × 8–12 次",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 拉到最近停 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 718
+     "line": 721
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6478,7 +6483,7 @@
      "title": "桌下反向划船（家里有结实餐桌就选它，效果最好）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1049
+     "line": 1053
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6486,7 +6491,7 @@
      "title": "桌下反向划船（家里有结实餐桌就选它，效果最好）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1133
+     "line": 1137
     },
     {
      "product": "18-39岁-居家版",
@@ -6494,7 +6499,7 @@
      "title": "桌下反向划船",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**居家练背唯一的真实刺激源，值得多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1027
+     "line": 1031
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6502,7 +6507,7 @@
      "title": "桌下反向划船",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**居家练背唯一的真实刺激源，值得多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1111
+     "line": 1115
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6510,7 +6515,7 @@
      "title": "桌下反向划船（家里有结实餐桌就选它，效果最好）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1074
+     "line": 1078
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6518,7 +6523,7 @@
      "title": "桌下反向划船（家里有结实餐桌就选它，效果最好）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1158
+     "line": 1162
     },
     {
      "product": "40-64岁-居家版",
@@ -6526,7 +6531,7 @@
      "title": "桌下反向划船",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**居家练背唯一的真实刺激源，值得多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1052
+     "line": 1056
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6534,7 +6539,7 @@
      "title": "桌下反向划船",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**居家练背唯一的真实刺激源，值得多做一组**",
      "breathing": "呼气，把胸拉向桌沿约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放下约 2 秒；不憋气。",
-     "line": 1136
+     "line": 1140
     }
    ]
   },
@@ -6557,7 +6562,7 @@
      "title": "俯身反向飞鸟（后肩）",
      "prescription": "3 组 × 15 次｜**2.5kg 又是完美重量**",
      "breathing": "呼气，往两侧打开约 1 秒 → 吸气，慢慢放回约 2 秒；不憋气。",
-     "line": 1077
+     "line": 1081
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6565,7 +6570,7 @@
      "title": "俯身反向飞鸟（后肩）",
      "prescription": "3 组 × 15 次｜**2.5kg 又是完美重量**",
      "breathing": "呼气，往两侧打开约 1 秒 → 吸气，慢慢放回约 2 秒；不憋气。",
-     "line": 1161
+     "line": 1165
     },
     {
      "product": "40-64岁-居家版",
@@ -6573,7 +6578,7 @@
      "title": "俯身反向飞鸟（后肩）",
      "prescription": "3 组 × 15 次｜**2.5kg 又是完美重量**",
      "breathing": "呼气，往两侧打开约 1 秒 → 吸气，慢慢放回约 2 秒；不憋气。",
-     "line": 1102
+     "line": 1106
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6581,7 +6586,7 @@
      "title": "俯身反向飞鸟（后肩）",
      "prescription": "3 组 × 15 次｜**2.5kg 又是完美重量**",
      "breathing": "呼气，往两侧打开约 1 秒 → 吸气，慢慢放回约 2 秒；不憋气。",
-     "line": 1186
+     "line": 1190
     }
    ]
   },
@@ -6607,7 +6612,7 @@
      "title": "俯卧 YTW（练上背、肩膀后面）",
      "prescription": "3 个字母各 10 次算 1 组，共 2 组",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；第 3 周也不改节奏，第 4 周停 3 秒时同样自然呼吸；不憋气。",
-     "line": 752
+     "line": 756
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6615,7 +6620,7 @@
      "title": "俯卧 YTW（练上背、肩膀后面）",
      "prescription": "3 个字母各 10 次算 1 组，共 2 组",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；第 3 周也不改节奏，第 4 周停 3 秒时同样自然呼吸；不憋气。",
-     "line": 759
+     "line": 762
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6623,7 +6628,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1099
+     "line": 1103
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6631,7 +6636,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1183
+     "line": 1187
     },
     {
      "product": "18-39岁-居家版",
@@ -6639,7 +6644,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1088
+     "line": 1092
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6647,7 +6652,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1172
+     "line": 1176
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6655,7 +6660,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1124
+     "line": 1128
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6663,7 +6668,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1208
+     "line": 1212
     },
     {
      "product": "40-64岁-居家版",
@@ -6671,7 +6676,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1113
+     "line": 1117
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6679,7 +6684,7 @@
      "title": "俯卧 YTW",
      "prescription": "每个字母 12 次 × 2 组（Y 做 12 次 → T 做 12 次 → W 做 12 次，算 1 组）",
      "breathing": "每个字母：呼气，手臂抬起约 1 秒 → 停 1–2 秒，停住时自然呼吸 → 吸气，放下约 1 秒；不憋气。",
-     "line": 1197
+     "line": 1201
     }
    ]
   },
@@ -6705,7 +6710,7 @@
      "title": "超人式（练腰背、臀）",
      "prescription": "3 组 × 12 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；第 3 周也不改节奏；不憋气。",
-     "line": 781
+     "line": 785
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6713,7 +6718,7 @@
      "title": "超人式（练腰背、臀）",
      "prescription": "3 组 × 12 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；第 3 周也不改节奏；不憋气。",
-     "line": 788
+     "line": 791
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6721,7 +6726,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1122
+     "line": 1126
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6729,7 +6734,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1206
+     "line": 1210
     },
     {
      "product": "18-39岁-居家版",
@@ -6737,7 +6742,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1100
+     "line": 1104
     },
     {
      "product": "18-39岁-居家版（稳定期）",
@@ -6745,7 +6750,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1184
+     "line": 1188
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6753,7 +6758,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1147
+     "line": 1151
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6761,7 +6766,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1231
+     "line": 1235
     },
     {
      "product": "40-64岁-居家版",
@@ -6769,7 +6774,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1125
+     "line": 1129
     },
     {
      "product": "40-64岁-居家版（稳定期）",
@@ -6777,7 +6782,7 @@
      "title": "超人式",
      "prescription": "3 组 × 15 次",
      "breathing": "呼气，手臂和双腿抬起约 1 秒 → 停 2 秒，停住时自然呼吸 → 吸气，慢慢放下约 1–2 秒；不憋气。",
-     "line": 1209
+     "line": 1213
     }
    ]
   },
@@ -6800,7 +6805,7 @@
      "title": "派克俯卧撑（练肩的主力）",
      "prescription": "3 组 × 8–12 次",
      "breathing": "吸气，屈肘让头慢慢往下落约 2 秒 → 呼气，推回倒 V 约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 964
+     "line": 968
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6808,7 +6813,7 @@
      "title": "派克俯卧撑（练肩的主力）",
      "prescription": "3 组 × 8–12 次",
      "breathing": "吸气，屈肘让头慢慢往下落约 2 秒 → 呼气，推回倒 V 约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1048
+     "line": 1052
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6816,7 +6821,7 @@
      "title": "派克俯卧撑（练肩的主力）",
      "prescription": "3 组 × 8–12 次",
      "breathing": "吸气，屈肘让头慢慢往下落约 2 秒 → 呼气，推回倒 V 约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 989
+     "line": 993
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6824,7 +6829,7 @@
      "title": "派克俯卧撑（练肩的主力）",
      "prescription": "3 组 × 8–12 次",
      "breathing": "吸气，屈肘让头慢慢往下落约 2 秒 → 呼气，推回倒 V 约 1 秒；难度阶梯里\"下放 3 秒\"那一级，吸气数满 3 秒；不憋气。",
-     "line": 1073
+     "line": 1077
     }
    ]
   },
@@ -6848,7 +6853,7 @@
      "title": "墙面天使（体态）",
      "prescription": "2 组 × 10 次",
      "breathing": "吸气，从 W 慢慢往上滑成 Y 约 2 秒 → 在 Y 停一下 → 呼气，慢慢滑回 W 约 2 秒 → 在 W 停一下，再开始下一次；第 3 周也不改节奏。第 4 周在最高点停 2 秒时，自然呼吸；不憋气。",
-     "line": 653
+     "line": 657
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6856,7 +6861,7 @@
      "title": "墙面天使（体态）",
      "prescription": "2 组 × 10 次",
      "breathing": "吸气，从 W 慢慢往上滑成 Y 约 2 秒 → 在 Y 停一下 → 呼气，慢慢滑回 W 约 2 秒 → 在 W 停一下，再开始下一次；第 3 周也不改节奏。第 4 周在最高点停 2 秒时，自然呼吸；不憋气。",
-     "line": 660
+     "line": 663
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6864,7 +6869,7 @@
      "title": "墙面天使（肩部灵活性 + 体态）",
      "prescription": "2 组 × 10 次",
      "breathing": "吸气，从 W 慢慢往上滑成 Y 约 2 秒 → 在 Y 停一下 → 呼气，慢慢滑回 W 约 2 秒 → 在 W 停一下，再开始下一次；不憋气。",
-     "line": 1000
+     "line": 1004
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6872,7 +6877,7 @@
      "title": "墙面天使（肩部灵活性 + 体态）",
      "prescription": "2 组 × 10 次",
      "breathing": "吸气，从 W 慢慢往上滑成 Y 约 2 秒 → 在 Y 停一下 → 呼气，慢慢滑回 W 约 2 秒 → 在 W 停一下，再开始下一次；不憋气。",
-     "line": 1084
+     "line": 1088
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6880,7 +6885,7 @@
      "title": "墙面天使（肩部灵活性 + 体态）",
      "prescription": "2 组 × 10 次",
      "breathing": "吸气，从 W 慢慢往上滑成 Y 约 2 秒 → 在 Y 停一下 → 呼气，慢慢滑回 W 约 2 秒 → 在 W 停一下，再开始下一次；不憋气。",
-     "line": 1025
+     "line": 1029
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6888,7 +6893,7 @@
      "title": "墙面天使（肩部灵活性 + 体态）",
      "prescription": "2 组 × 10 次",
      "breathing": "吸气，从 W 慢慢往上滑成 Y 约 2 秒 → 在 Y 停一下 → 呼气，慢慢滑回 W 约 2 秒 → 在 W 停一下，再开始下一次；不憋气。",
-     "line": 1109
+     "line": 1113
     }
    ]
   },
@@ -6912,7 +6917,7 @@
      "title": "平板肩点（练腹部、肩，防止身体乱晃）",
      "prescription": "3 组 × 每侧 8 次",
      "breathing": "呼气，一只手抬起碰对侧肩约 1 秒 → 碰到停一下，把气呼完 → 吸气，放回约 1 秒 → 换另一只手；不赶，第 3 周也不改节奏；不憋气。",
-     "line": 665
+     "line": 669
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6920,7 +6925,7 @@
      "title": "平板肩点（练腹部、肩，防止身体乱晃）",
      "prescription": "3 组 × 每侧 8 次",
      "breathing": "呼气，一只手抬起碰对侧肩约 1 秒 → 碰到停一下，把气呼完 → 吸气，放回约 1 秒 → 换另一只手；不赶，第 3 周也不改节奏；不憋气。",
-     "line": 672
+     "line": 675
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6928,7 +6933,7 @@
      "title": "平板肩点",
      "prescription": "3 组 × 每侧 10 次",
      "breathing": "呼气，一只手抬起碰对侧肩约 1 秒 → 碰到停一下，把气呼完 → 吸气，放回约 1 秒 → 换另一只手；慢一点没关系，髋不晃比速度要紧；不憋气。",
-     "line": 1011
+     "line": 1015
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -6936,7 +6941,7 @@
      "title": "平板肩点",
      "prescription": "3 组 × 每侧 10 次",
      "breathing": "呼气，一只手抬起碰对侧肩约 1 秒 → 碰到停一下，把气呼完 → 吸气，放回约 1 秒 → 换另一只手；慢一点没关系，髋不晃比速度要紧；不憋气。",
-     "line": 1095
+     "line": 1099
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -6944,7 +6949,7 @@
      "title": "平板肩点",
      "prescription": "3 组 × 每侧 10 次",
      "breathing": "呼气，一只手抬起碰对侧肩约 1 秒 → 碰到停一下，把气呼完 → 吸气，放回约 1 秒 → 换另一只手；慢一点没关系，髋不晃比速度要紧；不憋气。",
-     "line": 1036
+     "line": 1040
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -6952,7 +6957,7 @@
      "title": "平板肩点",
      "prescription": "3 组 × 每侧 10 次",
      "breathing": "呼气，一只手抬起碰对侧肩约 1 秒 → 碰到停一下，把气呼完 → 吸气，放回约 1 秒 → 换另一只手；慢一点没关系，髋不晃比速度要紧；不憋气。",
-     "line": 1120
+     "line": 1124
     }
    ]
   },
@@ -6976,7 +6981,7 @@
      "title": "门框划船",
      "prescription": "3 组 × 8–12 次",
      "breathing": "呼气，把胸口拉向门框约 1 秒 → 拉到最近停 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 723
+     "line": 727
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -6984,7 +6989,7 @@
      "title": "门框划船",
      "prescription": "3 组 × 8–12 次",
      "breathing": "呼气，把胸口拉向门框约 1 秒 → 拉到最近停 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 730
+     "line": 733
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -6992,7 +6997,7 @@
      "title": "门框划船（没有合适的桌子就用它）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸口拉向门框约 1 秒 → 停约 1 秒，把气慢慢呼完 → 吸气，放回到手臂伸直约 2 秒；不憋气。",
-     "line": 1069
+     "line": 1073
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -7000,7 +7005,7 @@
      "title": "门框划船（没有合适的桌子就用它）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸口拉向门框约 1 秒 → 停约 1 秒，把气慢慢呼完 → 吸气，放回到手臂伸直约 2 秒；不憋气。",
-     "line": 1153
+     "line": 1157
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -7008,7 +7013,7 @@
      "title": "门框划船（没有合适的桌子就用它）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸口拉向门框约 1 秒 → 停约 1 秒，把气慢慢呼完 → 吸气，放回到手臂伸直约 2 秒；不憋气。",
-     "line": 1094
+     "line": 1098
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -7016,7 +7021,7 @@
      "title": "门框划船（没有合适的桌子就用它）",
      "prescription": "**4 组**（第 1 周 3 组）× 8–15 次｜**这一天唯一真正给背加负荷的动作，所以多做一组**",
      "breathing": "呼气，把胸口拉向门框约 1 秒 → 停约 1 秒，把气慢慢呼完 → 吸气，放回到手臂伸直约 2 秒；不憋气。",
-     "line": 1178
+     "line": 1182
     }
    ]
   },
@@ -7039,7 +7044,7 @@
      "title": "毛巾自阻划船（等长）",
      "prescription": "3 组 × 6 次，每次对抗 10 秒",
      "breathing": "呼气，手肘拉到腰侧约 1 秒 → 对抗 10 秒：自然呼吸，小声数\"一、二、三……十\"，数得出声就没憋气 → 放松 5 秒：吸气，把气喘匀。",
-     "line": 1086
+     "line": 1090
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -7047,7 +7052,7 @@
      "title": "毛巾自阻划船（等长）",
      "prescription": "3 组 × 6 次，每次对抗 10 秒",
      "breathing": "呼气，手肘拉到腰侧约 1 秒 → 对抗 10 秒：自然呼吸，小声数\"一、二、三……十\"，数得出声就没憋气 → 放松 5 秒：吸气，把气喘匀。",
-     "line": 1170
+     "line": 1174
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -7055,7 +7060,7 @@
      "title": "毛巾自阻划船（等长）",
      "prescription": "3 组 × 6 次，每次对抗 10 秒",
      "breathing": "呼气，手肘拉到腰侧约 1 秒 → 对抗 10 秒：自然呼吸，小声数\"一、二、三……十\"，数得出声就没憋气 → 放松 5 秒：吸气，把气喘匀。",
-     "line": 1111
+     "line": 1115
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -7063,7 +7068,7 @@
      "title": "毛巾自阻划船（等长）",
      "prescription": "3 组 × 6 次，每次对抗 10 秒",
      "breathing": "呼气，手肘拉到腰侧约 1 秒 → 对抗 10 秒：自然呼吸，小声数\"一、二、三……十\"，数得出声就没憋气 → 放松 5 秒：吸气，把气喘匀。",
-     "line": 1195
+     "line": 1199
     }
    ]
   },
@@ -7087,7 +7092,7 @@
      "title": "反向雪天使（练上背、肩膀后面）",
      "prescription": "3 组 × 10 次",
      "breathing": "吸气，手臂往头顶划约 2 秒 → 在头顶停一下 → 呼气，划回大腿旁约 2 秒；第 3 周也不改节奏，第 4 周在头顶停 2 秒时自然呼吸；不憋气。",
-     "line": 769
+     "line": 773
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -7095,7 +7100,7 @@
      "title": "反向雪天使（练上背、肩膀后面）",
      "prescription": "3 组 × 10 次",
      "breathing": "吸气，手臂往头顶划约 2 秒 → 在头顶停一下 → 呼气，划回大腿旁约 2 秒；第 3 周也不改节奏，第 4 周在头顶停 2 秒时自然呼吸；不憋气。",
-     "line": 776
+     "line": 779
     },
     {
      "product": "18-39岁-纯徒手版",
@@ -7103,7 +7108,7 @@
      "title": "反向雪天使",
      "prescription": "3 组 × 10 次",
      "breathing": "吸气，手臂往头顶划约 2 秒 → 在头顶停一下 → 呼气，划回身体两侧约 2 秒；不憋气。",
-     "line": 1111
+     "line": 1115
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -7111,7 +7116,7 @@
      "title": "反向雪天使",
      "prescription": "3 组 × 10 次",
      "breathing": "吸气，手臂往头顶划约 2 秒 → 在头顶停一下 → 呼气，划回身体两侧约 2 秒；不憋气。",
-     "line": 1195
+     "line": 1199
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -7119,7 +7124,7 @@
      "title": "反向雪天使",
      "prescription": "3 组 × 10 次",
      "breathing": "吸气，手臂往头顶划约 2 秒 → 在头顶停一下 → 呼气，划回身体两侧约 2 秒；不憋气。",
-     "line": 1136
+     "line": 1140
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -7127,7 +7132,7 @@
      "title": "反向雪天使",
      "prescription": "3 组 × 10 次",
      "breathing": "吸气，手臂往头顶划约 2 秒 → 在头顶停一下 → 呼气，划回身体两侧约 2 秒；不憋气。",
-     "line": 1220
+     "line": 1224
     }
    ]
   },
@@ -7150,7 +7155,7 @@
      "title": "毛巾自阻弯举（二头）",
      "prescription": "3 组 × 10 次（每组换一条腿对抗）",
      "breathing": "呼气，手用约 3 秒慢慢把脚拉上来 → 吸气，用约 3 秒慢慢放回去；可以边做边小声数\"一、二、三\"，数得出声就没憋气。",
-     "line": 1139
+     "line": 1143
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -7158,7 +7163,7 @@
      "title": "毛巾自阻弯举（二头）",
      "prescription": "3 组 × 10 次（每组换一条腿对抗）",
      "breathing": "呼气，手用约 3 秒慢慢把脚拉上来 → 吸气，用约 3 秒慢慢放回去；可以边做边小声数\"一、二、三\"，数得出声就没憋气。",
-     "line": 1223
+     "line": 1227
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -7166,7 +7171,7 @@
      "title": "毛巾自阻弯举（二头）",
      "prescription": "3 组 × 10 次（每组换一条腿对抗）",
      "breathing": "呼气，手用约 3 秒慢慢把脚拉上来 → 吸气，用约 3 秒慢慢放回去；可以边做边小声数\"一、二、三\"，数得出声就没憋气。",
-     "line": 1164
+     "line": 1168
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -7174,7 +7179,7 @@
      "title": "毛巾自阻弯举（二头）",
      "prescription": "3 组 × 10 次（每组换一条腿对抗）",
      "breathing": "呼气，手用约 3 秒慢慢把脚拉上来 → 吸气，用约 3 秒慢慢放回去；可以边做边小声数\"一、二、三\"，数得出声就没憋气。",
-     "line": 1248
+     "line": 1252
     }
    ]
   },
@@ -7196,7 +7201,7 @@
      "title": "跳跃组（强化骨骼）",
      "prescription": "3 组 × 8 次（第 1 周只练\"落地定住\"，2 组 × 8 次）",
      "breathing": "吸气，微蹲、双臂往后摆 → 呼气，摆臂起跳 → 吸气，落地\"接住\"成半蹲 → 定住 1–2 秒，自然呼吸 → 站直、调整好脚的位置，再跳下一次。永远是轻快起跳、稳稳落地，第 3 周也不改。第 1 周只练落地定住：吸气，快速落成半蹲 → 定住 2 秒，自然呼吸、不要憋气 → 呼气，慢慢站起来踮脚。",
-     "line": 509
+     "line": 513
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -7204,7 +7209,7 @@
      "title": "跳跃组（强化骨骼）",
      "prescription": "3 组 × 8 次（第 1 周只练\"落地定住\"，2 组 × 8 次）",
      "breathing": "吸气，微蹲、双臂往后摆 → 呼气，摆臂起跳 → 吸气，落地\"接住\"成半蹲 → 定住 1–2 秒，自然呼吸 → 站直、调整好脚的位置，再跳下一次。永远是轻快起跳、稳稳落地，第 3 周也不改。第 1 周只练落地定住：吸气，快速落成半蹲 → 定住 2 秒，自然呼吸、不要憋气 → 呼气，慢慢站起来踮脚。",
-     "line": 516
+     "line": 519
     }
    ]
   },
@@ -7226,7 +7231,7 @@
      "title": "扶墙单腿硬拉（练大腿后侧、臀和平衡）",
      "prescription": "每侧 3 组 × 8 次（左右各做完算 1 组）",
      "breathing": "吸气，慢慢前倾约 2 秒 → 呼气，回来约 1 秒；这个动作第 3 周也不改节奏；不憋气。",
-     "line": 572
+     "line": 576
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -7234,7 +7239,7 @@
      "title": "扶墙单腿硬拉（练大腿后侧、臀和平衡）",
      "prescription": "每侧 3 组 × 8 次（左右各做完算 1 组）",
      "breathing": "吸气，慢慢前倾约 2 秒 → 呼气，回来约 1 秒；这个动作第 3 周也不改节奏；不憋气。",
-     "line": 579
+     "line": 582
     }
    ]
   },
@@ -7256,7 +7261,7 @@
      "title": "高位派克俯卧撑（练肩）",
      "prescription": "3 组 × 6–10 次",
      "breathing": "吸气，头慢慢往下落约 2 秒（第 3 周起放慢到 3 秒）→ 呼气，推回约 1 秒。做派克静撑时，撑住的 15 秒里自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数数；不憋气。",
-     "line": 634
+     "line": 638
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -7264,7 +7269,7 @@
      "title": "高位派克俯卧撑（练肩）",
      "prescription": "3 组 × 6–10 次",
      "breathing": "吸气，头慢慢往下落约 2 秒（第 3 周起放慢到 3 秒）→ 呼气，推回约 1 秒。做派克静撑时，撑住的 15 秒里自然呼吸，吸约 2 秒、呼约 2 秒，可以小声数数；不憋气。",
-     "line": 641
+     "line": 644
     }
    ]
   },
@@ -7286,7 +7291,7 @@
      "title": "操场低单杠斜身引体",
      "prescription": "3 组 × 8–12 次",
      "breathing": "呼气，把胸口拉向单杠约 1 秒 → 拉到最近停 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 737
+     "line": 741
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -7294,7 +7299,7 @@
      "title": "操场低单杠斜身引体",
      "prescription": "3 组 × 8–12 次",
      "breathing": "呼气，把胸口拉向单杠约 1 秒 → 拉到最近停 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 744
+     "line": 747
     }
    ]
   },
@@ -7316,7 +7321,7 @@
      "title": "毛巾划船（坐姿）",
      "prescription": "3 组 × 6 次，每次对抗 10 秒",
      "breathing": "呼气，手肘往后拉到位约 1 秒 → 对抗 10 秒：自然呼吸，小声数\"一、二、三……十\"，数得出声就没憋气 → 放松 5 秒：吸气，把气喘匀。",
-     "line": 794
+     "line": 798
     },
     {
      "product": "13-17岁-纯徒手版（稳定期）",
@@ -7324,7 +7329,7 @@
      "title": "毛巾划船（坐姿）",
      "prescription": "3 组 × 6 次，每次对抗 10 秒",
      "breathing": "呼气，手肘往后拉到位约 1 秒 → 对抗 10 秒：自然呼吸，小声数\"一、二、三……十\"，数得出声就没憋气 → 放松 5 秒：吸气，把气喘匀。",
-     "line": 801
+     "line": 804
     }
    ]
   },
@@ -7346,7 +7351,7 @@
      "title": "坐站起（练大腿、臀部）",
      "prescription": "8–10 次一组。",
      "breathing": "吸气，身体往前倾（约 1 秒）→ 呼气，双腿用力站起来、站直（约 2 秒）→ 站直后照常换一口气 → 吸气，慢慢坐下（约 2–3 秒），屁股先往后找椅子。第 3 周起坐下时心里数\"一千零一、一千零二、一千零三\"，数完正好坐到椅子上（约 3 秒），数的时候气慢慢吸，别把气停住。",
-     "line": 593
+     "line": 605
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7354,7 +7359,7 @@
      "title": "坐站起（练大腿、臀部）",
      "prescription": "8–10 次一组。",
      "breathing": "吸气，身体往前倾（约 1 秒）→ 呼气，双腿用力站起来、站直（约 2 秒）→ 站直后照常换一口气 → 吸气，慢慢坐下（约 2–3 秒），屁股先往后找椅子。第 3 周起坐下时心里数\"一千零一、一千零二、一千零三\"，数完正好坐到椅子上（约 3 秒），数的时候气慢慢吸，别把气停住。",
-     "line": 597
+     "line": 607
     }
    ]
   },
@@ -7376,7 +7381,7 @@
      "title": "扶椅踮脚（练小腿、脚踝）",
      "prescription": "10–12 次一组。",
      "breathing": "呼气，慢慢踮起（约 1–2 秒）→ 在最高处停 1 秒，把气慢慢呼完，别把气停住 → 吸气，慢慢放下（约 2 秒）；第 3 周起放下时数\"一千零一、一千零二、一千零三\"，数完正好放平（约 3 秒）。",
-     "line": 606
+     "line": 618
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7384,7 +7389,7 @@
      "title": "扶椅踮脚（练小腿、脚踝）",
      "prescription": "10–12 次一组。",
      "breathing": "呼气，慢慢踮起（约 1–2 秒）→ 在最高处停 1 秒，把气慢慢呼完，别把气停住 → 吸气，慢慢放下（约 2 秒）；第 3 周起放下时数\"一千零一、一千零二、一千零三\"，数完正好放平（约 3 秒）。",
-     "line": 610
+     "line": 620
     }
    ]
   },
@@ -7406,7 +7411,7 @@
      "title": "扶椅侧抬腿（练髋部外侧，帮助站稳）",
      "prescription": "每侧 8 次一组。",
      "breathing": "呼气，一条腿慢慢往侧面抬起（约 2 秒）→ 吸气，慢慢放回原位（约 2 秒）；不甩腿，一次放稳了再抬下一次。",
-     "line": 619
+     "line": 631
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7414,7 +7419,7 @@
      "title": "扶椅侧抬腿（练髋部外侧，帮助站稳）",
      "prescription": "每侧 8 次一组。",
      "breathing": "呼气，一条腿慢慢往侧面抬起（约 2 秒）→ 吸气，慢慢放回原位（约 2 秒）；不甩腿，一次放稳了再抬下一次。",
-     "line": 623
+     "line": 633
     }
    ]
   },
@@ -7436,7 +7441,7 @@
      "title": "扶墙俯卧撑（练胸、肩、手臂）",
      "prescription": "8–10 次一组。",
      "breathing": "吸气，弯曲手肘、胸口慢慢靠近墙（约 2 秒）→ 呼气，推回来（约 1–2 秒）；不撞墙、不猛推。觉得太轻松、推回来时改成慢慢数 3 下的，数的时候照样呼气，别把气停住。",
-     "line": 631
+     "line": 643
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7444,7 +7449,7 @@
      "title": "扶墙俯卧撑（练胸、肩、手臂）",
      "prescription": "8–10 次一组。",
      "breathing": "吸气，弯曲手肘、胸口慢慢靠近墙（约 2 秒）→ 呼气，推回来（约 1–2 秒）；不撞墙、不猛推。觉得太轻松、推回来时改成慢慢数 3 下的，数的时候照样呼气，别把气停住。",
-     "line": 635
+     "line": 645
     }
    ]
   },
@@ -7466,7 +7471,7 @@
      "title": "坐姿夹背划船（练上背，帮助挺直腰背）",
      "prescription": "10–12 次一组。第 2 周起手里各握一瓶 550ml 矿泉水；第 4 周还觉得轻松，可以换成装满水的 1.5L 瓶（握得稳才换）。",
      "breathing": "呼气，手肘贴着身体往后拉、夹背（约 1–2 秒）→ 夹住停 2 秒，照常呼吸，别把气停住 → 吸气，慢慢伸回去（约 2 秒）。用毛巾做的：呼气，往两边拉开 → 停 2 秒照常呼吸 → 吸气，放松。",
-     "line": 644
+     "line": 656
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7474,7 +7479,7 @@
      "title": "坐姿夹背划船（练上背，帮助挺直腰背）",
      "prescription": "10–12 次一组。第 2 周起手里各握一瓶 550ml 矿泉水；第 4 周还觉得轻松，可以换成装满水的 1.5L 瓶（握得稳才换）。",
      "breathing": "呼气，手肘贴着身体往后拉、夹背（约 1–2 秒）→ 夹住停 2 秒，照常呼吸，别把气停住 → 吸气，慢慢伸回去（约 2 秒）。用毛巾做的：呼气，往两边拉开 → 停 2 秒照常呼吸 → 吸气，放松。",
-     "line": 648
+     "line": 658
     }
    ]
   },
@@ -7496,7 +7501,7 @@
      "title": "扶椅前后脚站",
      "prescription": "",
      "breathing": "慢慢把脚挪到位，挪的时候自然呼吸 → 站稳了开始数，站住 10–20 秒：自然、均匀地呼吸，吸约 2 秒、呼约 2 秒，可以小声数秒\"一、二、三……\"，能数出声，气就是顺的 → 数到时间再慢慢挪回来。",
-     "line": 672
+     "line": 687
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7504,7 +7509,7 @@
      "title": "扶椅前后脚站",
      "prescription": "",
      "breathing": "慢慢把脚挪到位，挪的时候自然呼吸 → 站稳了开始数，站住 10–20 秒：自然、均匀地呼吸，吸约 2 秒、呼约 2 秒，可以小声数秒\"一、二、三……\"，能数出声，气就是顺的 → 数到时间再慢慢挪回来。",
-     "line": 676
+     "line": 689
     }
    ]
   },
@@ -7526,7 +7531,7 @@
      "title": "扶椅单腿站",
      "prescription": "第 1–2 周每侧 3 次，第 3 周起每侧 2 次。**始终扶着**，按第五章\"训练单\"从两只手减到一只手、一根手指。",
      "breathing": "慢慢勾起脚，勾的时候自然呼吸 → 站稳了开始数，站住 10 秒：自然、均匀地呼吸，吸约 2 秒、呼约 2 秒，可以小声数秒，别把气停住 → 数到时间慢慢放下。",
-     "line": 680
+     "line": 695
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7534,7 +7539,7 @@
      "title": "扶椅单腿站",
      "prescription": "第 1–2 周每侧 3 次，第 3 周起每侧 2 次。**始终扶着**，按第五章\"训练单\"从两只手减到一只手、一根手指。",
      "breathing": "慢慢勾起脚，勾的时候自然呼吸 → 站稳了开始数，站住 10 秒：自然、均匀地呼吸，吸约 2 秒、呼约 2 秒，可以小声数秒，别把气停住 → 数到时间慢慢放下。",
-     "line": 684
+     "line": 697
     }
    ]
   },
@@ -7556,7 +7561,7 @@
      "title": "扶台面侧向走",
      "prescription": "第 1–2 周来回 3 次，第 3 周起来回 2 次。",
      "breathing": "跟着步子自然呼吸，大约一步吸、一步呼，可以边走边数出声\"一、二、三……\"；每一步抬脚、放稳（约 1 秒），再迈下一步，不赶。",
-     "line": 688
+     "line": 703
     },
     {
      "product": "65岁以上-椅子辅助版（稳定期）",
@@ -7564,7 +7569,7 @@
      "title": "扶台面侧向走",
      "prescription": "第 1–2 周来回 3 次，第 3 周起来回 2 次。",
      "breathing": "跟着步子自然呼吸，大约一步吸、一步呼，可以边走边数出声\"一、二、三……\"；每一步抬脚、放稳（约 1 秒），再迈下一步，不赶。",
-     "line": 692
+     "line": 705
     }
    ]
   },
@@ -7586,7 +7591,7 @@
      "title": "扶台面脚跟脚尖走（第 3 周开始做）",
      "prescription": "往前走 10 步。**走到头先站定，转过来面对台面、双手扶住，再小步转身**，换另一只手扶着走回来，算来回 1 次。共 2 次。",
      "breathing": "跟着步子自然呼吸，可以边走边数出声；每一步约 1–2 秒，站稳了再迈下一步，不赶。",
-     "line": 698,
+     "line": 713,
      "from_week": 3
     },
     {
@@ -7595,7 +7600,7 @@
      "title": "扶台面脚跟脚尖走（第 3 周开始做）",
      "prescription": "往前走 10 步。**走到头先站定，转过来面对台面、双手扶住，再小步转身**，换另一只手扶着走回来，算来回 1 次。共 2 次。",
      "breathing": "跟着步子自然呼吸，可以边走边数出声；每一步约 1–2 秒，站稳了再迈下一步，不赶。",
-     "line": 702,
+     "line": 715,
      "from_week": 3
     }
    ]
@@ -7622,7 +7627,7 @@
      "title": "固定低杠反向划船",
      "prescription": "8 次，组间休息 90 秒。每轮第 1 周 3 组，第 2–4 周 4 组。",
      "breathing": "呼气，把胸口拉向杠约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 1165
+     "line": 1169
     },
     {
      "product": "18-39岁-纯徒手版（稳定期）",
@@ -7630,7 +7635,7 @@
      "title": "固定低杠反向划船",
      "prescription": "8 次，组间休息 90 秒。每轮第 1 周 3 组，第 2–4 周 4 组。",
      "breathing": "呼气，把胸口拉向杠约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 1249
+     "line": 1253
     },
     {
      "product": "40-64岁-纯徒手版",
@@ -7638,7 +7643,7 @@
      "title": "固定低杠反向划船",
      "prescription": "8 次，组间休息 90 秒。每轮第 1 周 3 组，第 2–4 周 4 组。",
      "breathing": "呼气，把胸口拉向杠约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 1190
+     "line": 1194
     },
     {
      "product": "40-64岁-纯徒手版（稳定期）",
@@ -7646,7 +7651,7 @@
      "title": "固定低杠反向划船",
      "prescription": "8 次，组间休息 90 秒。每轮第 1 周 3 组，第 2–4 周 4 组。",
      "breathing": "呼气，把胸口拉向杠约 1 秒 → 顶点停约 1 秒，把气慢慢呼完 → 吸气，慢慢放回约 2 秒（第 3 周起放慢到 3 秒）；不憋气。",
-     "line": 1274
+     "line": 1278
     }
    ]
   }
@@ -7896,13 +7901,13 @@
    "file": "data/plans.json",
    "format": "yangxia.plans/1",
    "about": "训练单：每份训练成品每周每天的动作、组数、次数区间、休息、条件、取舍、能不能导出；难度阶梯",
-   "contentSha256": "7f4ef1c59ae8aad5613edbb7122f8d38736af0e70e6708796ae22ddec861f2fc"
+   "contentSha256": "5577269de7a53c49de85a7601b771ae0f864ee2c0710aca6ea73e9839be83ac5"
   },
   {
    "file": "data/rules.json",
    "format": "yangxia.rules/1",
    "about": "规则参数：适用条件、个人进度规则、下放放慢",
-   "contentSha256": "730a064e804e26f32e6a14edd2caaebc410cf9570c61f8e9f64eb6492b584149"
+   "contentSha256": "9d992d67f7e92c1adc7474466928db014cac4f167da1ec0d8bdf03625c1ffcc5"
   },
   {
    "file": "data/motions.json",

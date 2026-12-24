@@ -509,6 +509,28 @@ describe.skipIf(!hasMotions)("profile import", () => {
 });
 
 describe.skipIf(!hasTemplates)("当天状态和其他运动单独导入", () => {
+  it("青少年旧文件只保留停止事实，补完新版原题才能核销", () => {
+    const d = join(root, "teen-import"), file = join(root, "teen-event.json");
+    const p = { age: "a13", stage: "初中", school: { stage: "初中", entry: 2025 }, schema: PROFILE_FORMAT,
+      code: "青测试", product: "13-17岁-纯徒手版", startDate: today,
+      segments: [{ n: 1, type: "标准", week: 1, start: today, product: "13-17岁-纯徒手版" }] };
+    mkdirSync(d);
+    writeFileSync(join(d, "档案.json"), JSON.stringify(p));
+    confirmAll(d, t!, p);
+    const imp = (value: unknown) => {
+      writeFileSync(file, JSON.stringify(value));
+      return run({}, "profile", "import", d, file);
+    };
+    const base = { schema: DAY_FORMAT, date: today, symptoms: { pain: false, dizzy: false, chest: false } };
+    expect(imp({ ...base, id: "pending", decision: "今天不练", pending: true }).status).toBe(0);
+    const clear = { ...base, id: "clear", decision: "照常", checkedIds: ["pending"], priorId: "pending", priorDate: today };
+    expect(imp(clear).stdout).toMatch(/旧答复不能解除/);
+    const facts = { ...base, id: "stop", decision: "今天不练", medical: true };
+    expect(imp({ ...facts, checkedIds: ["pending"] }).status).toBe(0);
+    expect(JSON.parse(readFileSync(join(d, "当天状态", today + "-stop.json"), "utf8"))).toEqual(facts);
+    const accepted = imp({ ...clear, teenSafetyChecked: true });
+    expect(accepted.status, accepted.stdout + accepted.stderr).toBe(0);
+  });
   it("预览不落盘，同号幂等，不能借覆盖消除不适，拒绝逐题答案", () => {
     const d = dir("day-import"), file = join(root, "event.json");
     const put = (value: unknown) => writeFileSync(file, JSON.stringify(value));

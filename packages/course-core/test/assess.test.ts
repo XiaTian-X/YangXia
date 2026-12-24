@@ -567,6 +567,17 @@ describe("用户定的 5 条（细化方案第十三节）", () => {
     const end: any = segmentEnd(twoSegs("65岁以上-椅子辅助版", 3, { all: a65 }).p, 1, Object.fromEntries(twoSegs("65岁以上-椅子辅助版", 3, { all: a65 }).rv), ar, "a65·chair", { afterDoctor: true });
     expect(end).toMatchObject({ result: "原样", downgraded: true });
   });
+  it.each([6, 7, 8])("长者减量段完成 %i 练，无不适回标准，有不适或跌倒获准后仍减量", trainings => {
+    const p = profile("65岁以上-椅子辅助版", [...fullSeg(1, "减量"), [2, 1, "减量"]]);
+    const end = (symptoms: boolean, afterDoctor = false) => {
+      const rv = [0, 1, 2, 3].map(i => review(p, i, { trainings: i < trainings - 4 ? 2 : 1,
+        symptoms: symptoms && i === 2, habits: { 散步: 5 }, falls: 0, nearFalls: afterDoctor && i === 1 ? 1 : 0, dizzy: 0 }));
+      return segmentEnd(p, 1, Object.fromEntries(rv), ar, "a65·chair", { afterDoctor });
+    };
+    expect(end(false)).toMatchObject({ next: "标准", downgraded: false });
+    expect(end(true)).toMatchObject({ next: "减量", downgraded: true });
+    expect(end(false, true)).toMatchObject({ next: "减量", downgraded: true });
+  });
   it("2：停记以前记的身体数据保留，之后的新记录拦下；停记要写日期", () => {
     const p = profile("18-39岁-纯徒手版", [...fullSeg(1), [2, 1]]);
     const rv = [0, 1, 2, 3].map((i) => review(p, i));

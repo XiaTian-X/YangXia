@@ -80,7 +80,7 @@ class DailyChoiceDeviceTest {
     private fun sample(
         product: String = "18-39岁-居家版", day: String = "A", id: String = "one", state: DayState = today,
     ): Sample {
-        // 原始问题还含核心库需要的 variants、relax，不能从安卓显示用的 Question 反序列化后再生成。
+        // 原始规则整体交给核心库，不用安卓显示模型反序列化后再生成。
         val raw = JsonObject(products.getValue(product).jsonObject + ("version" to JsonPrimitive(1)))
         val spec = dayJson.decodeFromJsonElement(Readiness.serializer(), raw).also { it.checkSupported() }
         val profile = CachedProfileEntity(id, "样例", spec.age, product, true, false, null, null, "t")
@@ -90,7 +90,14 @@ class DailyChoiceDeviceTest {
         val rows = (listOf("") + variants.map { it.id }).map { variant ->
             val key = "lesson-$day-$variant"
             val source = CourseSourceDto(product = product, day = day, variant = variant.ifEmpty { null })
-            val course = CourseDto(id = key, name = spec.label(variant), age = spec.age, source = source)
+            val plain = CourseDto(id = key, name = spec.label(variant), age = spec.age, source = source)
+            val course = if (variant != "hot") plain else plain.copy(
+                source = source.copy(plan = "yangxia.plans/1", segment = 1),
+                blocks = listOf(CourseBlockDto(items = listOf(CourseItemDto(
+                    exercise = "sample", name = "样例", mode = "timed", sets = 1, duration = 1,
+                    quote = listOf("这天每个动作少做一组", "合成原文"),
+                )))),
+            )
             val env = DeliveryEnvelopeDto(profileId = id, day = day, snapshotHash = key, course = course,
                 checks = listOf(PreSessionCheckDto(kind = "readiness")))
             CachedCourseEntity(key, id, key, course.name, 1, 1, day, false, key, dayJson.encodeToString(env),
@@ -417,13 +424,13 @@ class DailyChoiceDeviceTest {
         absent("day-start", "warmup-confirm")
     }
 
-    private fun splitAfterSaving(): Sample {
+    private fun splitAfterSaving(product: String = "18-39岁-居家版"): Sample {
         val start = Start("first", "p1", "batch-A", "", false, 1, 2)
-        val base = sample(state = today.copy(calendar = pilot, starts = listOf(start),
+        val base = sample(product, state = today.copy(calendar = pilot.copy(pilot = product == "18-39岁-居家版"), starts = listOf(start),
             completedStartIds = listOf(start.id), closedStartIds = listOf(start.id)))
         val original = base.rows.first()
         val sequence = StretchSequence("样例", emptyList(), listOf(StretchStep("手动项", "按原文核对")))
-        val spec = base.view.spec.copy(stretches = mapOf("A" to sequence),
+        val spec = if (base.view.spec.age == "a13") base.view.spec else base.view.spec.copy(stretches = mapOf("A" to sequence),
             schedule = base.view.spec.schedule?.copy(guideVariants = listOf("")))
         return base.copy(view = base.view.copy(spec = spec), rows = (1..2).map { part ->
             val key = "p$part"
@@ -1259,6 +1266,118 @@ class DailyChoiceDeviceTest {
         assertEquals("按非训练日过", checkNotNull(current).view.state.decision)
         absent("day-start", "warmup-confirm", "day-version-short")
         rule.onNodeWithTag("day-relax-save").assertTextEquals("保存实际完成的项目").assertIsNotEnabled()
+    }
+
+    @Test fun teenHeadQuestionsAreVisibleBeforeProceedingAndMedicalReviewIsSeparate() {
+        val s = sample("13-17岁-纯徒手版")
+        show(s, offline = true)
+        for (id in listOf("hit-head", "head-medical")) {
+            rule.onNodeWithText(s.view.spec.questions.single { it.id == id }.text).assertExists()
+            rule.onNodeWithTag("day-$id").assertIsEnabled()
+        }
+        absent("day-arrange", "day-start", "day-hot")
+        tap("day-hit-head")
+        val first = checkNotNull(current).view.state
+        assertTrue(first.cannotStart && first.pendingIds.isNotEmpty() && first.medicalIds.isEmpty())
+        absent("day-safe", "day-start", "day-arrange", "prior-yes-hit-head")
+        tap("prior-yes-head-medical")
+        val after = checkNotNull(current)
+        assertEquals(listOf(after.events.last().id), after.view.state.medicalIds)
+        assertTrue(after.view.state.cannotStart && after.view.state.cannotRelax)
+        assertFalse(after.pending.any { "hit-head" in it.event || "head-medical" in it.event })
+        rule.onNodeWithText(s.view.spec.questions.single { it.id == "head-medical" }.notice).assertExists()
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        for (q in s.view.spec.questions.filter { it.safety && it.id !in setOf("hit-head", "head-medical") })
+            tap("prior-no-${q.id}")
+        tap("prior-done")
+        val done = checkNotNull(current)
+        assertEquals(true, done.events.last().teenSafetyChecked)
+        assertTrue(done.view.state.pendingIds.isEmpty() && done.view.state.requiresReview && done.view.state.cannotStart)
+        rule.onNodeWithText("和有管理权限的家长一起在网页「排课中心 → 每周状态与其他运动」", substring = true).assertExists()
+        tap("day-other")
+        rule.onNodeWithText("这里只补记已经做过的运动", substring = true).assertExists()
+        assertEquals(done.events, checkNotNull(current).events)
+        absent("day-safe", "day-arrange", "day-start")
+    }
+
+    @Test fun teenPriorReportUsesTheOriginalDateForTodayInTheQuestion() {
+        show(sample("13-17岁-纯徒手版", state = today.copy(
+            pendingIds = listOf("before"), pendingDates = mapOf("before" to previousDay),
+        )))
+        rule.onNodeWithText("原题里的“今天”指 $previousDay", substring = true).assertExists()
+        rule.onNodeWithTag("prior-yes-hit-head").assertIsEnabled()
+        rule.onNodeWithTag("prior-done").assertIsNotEnabled()
+        absent("day-safe", "day-arrange", "day-start")
+    }
+
+    @Test fun teenWeatherUsesPublishedVersionAndCannotBeRemovedAfterAdoption() {
+        show(sample("13-17岁-纯徒手版（稳定期）"))
+        tap("day-safe")
+        rule.onNodeWithTag("day-arrange").assertTextContains("天不热", substring = true)
+        absent("day-start", "warmup-confirm")
+        tap("day-hot")
+        absent("day-arrange", "day-start", "warmup-confirm")
+        tap("day-apply")
+        assertEquals(listOf("hot"), checkNotNull(current).view.state.allowedVariants)
+        start("hot", "hot")
+        assertTrue(starts.single().second.teenSafetyChecked)
+        tap("day-edit")
+        tap("day-safe")
+        tap("day-arrange")
+        absent("day-start", "warmup-confirm", "day-version-")
+    }
+
+    @Test fun teenWeatherWithoutMatchingCourseNeverOffersOrdinaryTraining() {
+        val s = sample("13-17岁-纯徒手版")
+        show(s.copy(rows = s.rows.filterNot { it.variant == "hot" }))
+        adjust("今天没有适用的天热减量课", "hot")
+        rule.onNodeWithText("不用改选照常", substring = true).assertExists()
+        absent("day-start", "warmup-confirm", "day-arrange", "day-relax-save")
+        assertEquals(listOf("hot"), checkNotNull(current).view.state.allowedVariants)
+        rule.runOnIdle { current = sample("13-17岁-纯徒手版", id = "another") }
+        adjust("今天没有适用的天热减量课", "exam", "hot")
+        assertEquals(emptyList<String>(), checkNotNull(current).view.state.allowedVariants)
+        absent("day-start", "warmup-confirm", "day-arrange", "day-relax-save")
+    }
+
+    @Test fun teenSplitRechecksWeatherAndStopsIfItIsNowHot() {
+        show(splitAfterSaving("13-17岁-纯徒手版"))
+        tap("practice-next")
+        rule.onNodeWithTag("day-hit-head").assertIsEnabled()
+        rule.onNodeWithTag("day-head-medical").assertIsEnabled()
+        tap("day-safe")
+        absent("day-start", "warmup-confirm")
+        tap("day-hot")
+        tap("day-apply")
+        absent("day-start", "warmup-confirm", "practice-next")
+        assertTrue(checkNotNull(current).view.state.cannotStart)
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun mislabeledHotCourseWithoutDoseEvidenceCannotStart() {
+        val s = sample("13-17岁-纯徒手版")
+        val rows = s.rows.map { if (it.variant != "hot") it else it.copy(
+            envelopeJson = it.envelopeJson.replace("这天每个动作少做一组", "旧整量说明")
+        ) }
+        show(s.copy(rows = rows))
+        adjust("今天没有适用的天热减量课", "hot")
+        absent("day-start", "warmup-confirm", "day-arrange", "day-relax-save")
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun warmupShowsTheFullCatCowFallbackBeforeTheNextStep() {
+        val s = sample()
+        show(s)
+        tap("day-safe")
+        tap("day-arrange")
+        tap("warmup-open")
+        val steps = s.view.spec.warmups.getValue("A").ordered()
+        val at = steps.indexOfFirst { it.step.name == "猫牛式" }
+        assertTrue(at >= 0)
+        repeat(at) { tap("stretch-next") }
+        val text = steps[at].step.text
+        assertTrue("跪着膝盖还是疼" in text && "站姿版" in text)
+        rule.onNodeWithText(text).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun schoolSportsAndExamWeekUseTheVersionForThisTrainingDay() {

@@ -777,7 +777,16 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         queued = pending.count { it.offline && it.owner == owner }
                         entry = hint
                     }
-                    DayScreen(checkedDay(id, login), "", entry)
+                    try {
+                        DayScreen(checkedDay(id, login), "", entry)
+                    } catch (e: DayUnavailable) {
+                        // 旧规则不能开练，但同一授权下已发生的记录仍可同步。
+                        if (e.message == REFRESH_TEEN) {
+                            val owner = login.owner(id)
+                            queued = pending.count { it.offline && it.owner == owner }
+                        }
+                        throw e
+                    }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -839,6 +848,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val creds = tokenStore.loadCredentials() ?: error(REFRESH_DAY)
         val now = checkedDay(view.profileId, creds)
         check(now.identity == view.identity && event.date == now.date) { "日期或规则有变化，请重新核对" }
+        if (!event.checkedIds.isNullOrEmpty() && now.spec.age == "a13")
+            check(event.teenSafetyChecked == true) { "请按新版练前问题逐项核对" }
         if (event.guide != null || event.recoveryAssignmentId != null) {
             check(view.state == now.state) { "当天安排或限制已变，请重新核对" }
             now.verifyPhase(event, db.courseDao().listByProfile(view.profileId))
@@ -982,6 +993,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val c = db.courseDao().getByRecordId(courseId) ?: return@withLock false
         if (c.profileId != id || c.status != "active" || c.snapshotHash != hash) return@withLock false
         val view = checkedDay(id, creds)
+        if (c.variant == "hot" && runCatching { checkEnvelope(c, listOf(c), view.spec) }.isFailure) return@withLock false
         view.canPlay(c, startId) && (c.variant !in gymSwaps || view.currentGymChecks(c, db.courseDao().listByProfile(id), gear))
     }
 
@@ -1123,7 +1135,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 val withdrawn = (e as? ApiHttpException)?.code == "CONSENT_WITHDRAWN"
                 if (acceptResponse(creds, profileId, request, withdrawn)) {
                     request.invalidateOthers()
-                    days.block(profileId, REFRESH_DAY)
+                    days.block(profileId, if ((e as? ApiHttpException)?.code == "READINESS_UNAVAILABLE") REFRESH_TEEN else REFRESH_DAY)
                     if (withdrawn && request.acceptWithdrawal()) stopForWithdrawal(profileId)
                 }
             }
@@ -1224,6 +1236,19 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                                 voices.drop(creds, profileId)
                                 db.courseDao().deleteAllActiveForProfile(profileId)
                             }
+                            throw e
+                        }
+                        "READINESS_UNAVAILABLE", "UPGRADE_REQUIRED" -> {
+                            // 取完今天后，规则可能已变化。明确拒绝适用于整档，不能退回本机计算或写回前几节课。
+                            val blocked = withContext(NonCancellable) {
+                                stateLock.withLock {
+                                    if (!request.current() || !acceptResponse(creds, profileId, request)) return@withLock false
+                                    request.invalidateOthers()
+                                    days.block(profileId, if (e.code == "READINESS_UNAVAILABLE") REFRESH_TEEN else REFRESH_DAY)
+                                    true
+                                }
+                            }
+                            if (!blocked) return
                             throw e
                         }
                         "COURSE_INVALIDATED" -> {

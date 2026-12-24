@@ -34,6 +34,7 @@ import {
   type AuthActor,
 } from "../auth/permissions.ts";
 import { assertLinkableMember, assertSubjectAvailable, identitySummary } from "../domain/membership.ts";
+import { requireTeenSafety } from "../auth/client-version.ts";
 import { changeMember, ChangeMember } from "../domain/member-change.ts";
 import type {
   AssessmentFormResponse,
@@ -1042,6 +1043,8 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const before = assertProfileAccess(db, actor, id, "read_basic");
     if (before.identity_state !== "active") throw new AppError(409, "IDENTITY_PAUSED", "档案已暂停，请先核对本人关系。");
+    // 手机账号也能读未启用周课表的课程信封，按同一套能力要求取课。
+    if (actor.sessionKind !== "web") requireTeenSafety(c, before.age);
     const now = ctx.now();
     ctx.templates.recheckProfile(db, id, now);
     const meta = assertProfileAccess(db, actor, id, "read_basic");
@@ -1135,6 +1138,7 @@ export function registerProfileRoutes(
     const choice = PublishCourseSchema.pick({ day: true, half: true, picks: true }).parse(await c.req.json());
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
+    if (c.get("actor").sessionKind !== "web") requireTeenSafety(c, meta.age);
     const preview = meta.withdraw_requested_at ? null : schedulePreview(db, ctx.templates.current(), id, ctx.now(), choice)[choice.day];
     return c.json({ preview: preview ?? null, version: meta.version });
   });
@@ -1144,7 +1148,8 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = PublishCourseSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    if (actor.sessionKind !== "web") requireTeenSafety(c, meta.age);
     const res = publishCourseOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, ...res }, 201);
   });

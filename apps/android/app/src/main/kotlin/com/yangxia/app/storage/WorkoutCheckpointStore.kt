@@ -43,6 +43,8 @@ data class WorkoutSessionRecord(
     val revertible: Set<Int>? = null,
     val forceOfflineVoice: Boolean = false,
     val vibrate: Boolean = true,
+    /** 仅标记开练时支持的练前规则。刷新课程不能为旧断点补做核对。 */
+    val teenSafetyVersion: Int? = null,
 ) {
     companion object {
         const val VERSION = 1
@@ -107,7 +109,8 @@ data class StoredWorkout(
     val record: WorkoutSessionRecord,
     val progress: WorkoutProgressCheckpoint,
 ) {
-    val canResume get() = progress.canResume
+    val lacksTeenSafety get() = record.course.age == "a13" && record.teenSafetyVersion != 1
+    val canResume get() = progress.canResume && !lacksTeenSafety
     internal val supervision get() = if (record.course.age == "a65")
         strictestSupervision(record.initialSupervision, progress.supervision) else null
 

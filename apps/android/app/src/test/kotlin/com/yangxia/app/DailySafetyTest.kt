@@ -3,10 +3,14 @@ package com.yangxia.app
 import com.yangxia.app.day.Question
 import com.yangxia.app.day.Readiness
 import com.yangxia.app.day.dayJson
+import com.yangxia.app.day.checkedReadiness
+import com.yangxia.app.day.DayUnavailable
+import com.yangxia.app.day.REFRESH_TEEN
 import com.yangxia.app.ui.screens.SafetyTopic
 import com.yangxia.app.ui.screens.safetyPreview
 import com.yangxia.app.ui.screens.safetyTopics
 import java.io.File
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,6 +28,7 @@ class DailySafetyTest {
             assertEquals(name, expected.sortedBy { it.id }, topics.values.flatten().sortedBy { it.id })
             val senior = spec.age == "a65"
             fun ids(topic: SafetyTopic) = topics[topic].orEmpty().map { it.id }
+            assertEquals(name, if (spec.age == "a13") setOf("hit-head", "head-medical") else emptySet(), ids(SafetyTopic.HEAD).toSet())
             assertEquals(name, listOf("calf", "painMedical", "pain"), ids(SafetyTopic.PAIN))
             assertEquals(name, listOf("dizzyMedical", "dizzy"), ids(SafetyTopic.DIZZY))
             assertEquals(name, if (senior) listOf("chest") else listOf("illChest", "chest"), ids(SafetyTopic.CHEST))
@@ -35,6 +40,38 @@ class DailySafetyTest {
                 "a13" -> listOf("otherMedical")
                 else -> listOf("otherMedical", "overtime")
             }, ids(SafetyTopic.OTHER))
+        }
+    }
+
+    @Test fun teenCacheRequiresBothStopRulesAndAnIndependentHotVersion() {
+        val teens = products.values.filter { it.age == "a13" }
+        assertEquals(2, teens.size)
+        for (spec in teens.map { it.copy(version = 1) }) {
+            val schedule = checkNotNull(spec.schedule)
+            val hot = spec.variants.single { it.id == "hot" }
+            fun bad(changed: Readiness) {
+                val error = assertThrows(DayUnavailable::class.java) { checkedReadiness(dayJson.encodeToString(changed)) }
+                assertEquals(REFRESH_TEEN, error.message)
+            }
+            fun changed(id: String, modify: (Question) -> Question) =
+                spec.copy(questions = spec.questions.map { if (it.id == id) modify(it) else it })
+            spec.checkSupported()
+            for (id in listOf("hit-head", "head-medical", "hot")) {
+                bad(spec.copy(questions = spec.questions.filterNot { it.id == id }))
+                bad(changed(id) { it.copy(notice = "") })
+                bad(changed(id) { it.copy(outcome = "照常") })
+            }
+            bad(changed("head-medical") { it.copy(medical = false) })
+            bad(changed("hit-head") { it.copy(medical = true) })
+            bad(changed("hot") { it.copy(variants = listOf("short")) })
+            bad(changed("hot") { it.copy(optionalRest = true) })
+            bad(changed("hot") { it.copy(relax = listOf("stretch")) })
+            bad(spec.copy(schedule = schedule.copy(guideVariants = schedule.guideVariants - "hot")))
+            val remaining = spec.variants - hot
+            bad(spec.copy(variants = remaining))
+            for (wrong in listOf(hot.copy(setsLess = 2), hot.copy(levelsDown = 1), hot.copy(levelsDown = 0),
+                hot.copy(evidence = listOf("其他版本")), hot.copy(evidence = hot.evidence + "其他")))
+                bad(spec.copy(variants = remaining + wrong))
         }
     }
 

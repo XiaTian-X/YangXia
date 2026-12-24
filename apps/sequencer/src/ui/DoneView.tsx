@@ -60,12 +60,13 @@ function Balance({ session, company, onCompany }: Pick<Props, "session" | "compa
   }, [session.startedAt]);
   if (step === "show") return <section class="card">
     <strong>平衡练习只做一次，做过的不用重复</strong>
-    <p>不适立即停下并记录。陪护人离开或情况有变化时先停下，收起后重新核对。吃力按成品退回。</p>
+    <p>喝了酒的当天不做平衡练习。不适立即停下并记录。陪护人离开或情况有变化时先停下，收起后重新核对。吃力按成品退回。</p>
     {company !== "family" && <p>没有家人在旁，本次跳过上下台阶。</p>}
     <button class="btn" onClick={close}>收起平衡练习</button>
     {session.course.coaching!.seniorGuide!.balance!.map(line => <p key={line}>{line}</p>)}
   </section>;
   return <>
+    <p class="issue warning">喝了酒的当天不做平衡练习。</p>
     <button class="btn" onClick={() => setStep("check")}>平衡练习前核对</button>
     {step === "check" && <SeniorCheck course={session.course} stage="balance" previous={company} onCancel={close}
       onReady={mode => {

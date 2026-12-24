@@ -35,6 +35,11 @@ data class StretchPosition(val step: StretchStep, val side: Int) {
     }
 }
 
+internal fun Readiness.warmupText(step: StretchStep): String =
+    if (age in setOf("a18", "a40") && step.name == "猫牛式" && "站姿版" !in step.text)
+        "跪姿不适先停止，请联网刷新，查看本成品的替代做法。\n${step.text}"
+    else step.text
+
 internal fun DayView.completedPart(rows: List<CachedCourseEntity>): CachedCourseEntity? {
     // 非训练日仍可能允许散步等放松，但不能沿用之前完成的训练日整理。
     if (state.blocked || state.cannotRelax) return null

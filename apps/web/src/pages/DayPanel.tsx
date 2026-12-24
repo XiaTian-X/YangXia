@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { lessonDayText, type ExternalMove, type ReadinessSpec, type weekDaySummary } from "@yangxia/course-core";
+import { lessonDayText, moveDayNotice, type ExternalMove, type ReadinessSpec, type weekDaySummary } from "@yangxia/course-core";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 
 type Choice = { id: string; name: string; part: number; group: string };
@@ -115,6 +115,7 @@ export function DayPanel({ id, onChanged, readOnly, revisionKey, reloading }: { 
     当天记录未能读取。{error} <button class="btn small" onClick={()=>refresh(n=>n+1)}>重新读取当天记录</button>
   </> : "正在读取当天记录…"}</div>;
   const w = data.weeks.find(x => x.start === week) ?? data.weeks[0];
+  const moveDay = data.moveDay && moveDayNotice(data.moveDay);
   const symptoms = w ? [w.symptoms.pain ? "疼痛" : "", w.symptoms.dizzy ? "头晕" : "", w.symptoms.chest ? "胸闷" : "",
   w.falls ? "摔倒" : "", w.nearFalls ? "差点摔倒" : ""].filter(Boolean) : [];
   return <section class="section stack" id="day-overview" tabIndex={-1}>
@@ -132,7 +133,7 @@ export function DayPanel({ id, onChanged, readOnly, revisionKey, reloading }: { 
       {w.activityDaysAt60 != null && <small>仅按其他运动，累计满 60 分钟的有 {w.activityDaysAt60} 天。和当天实际活动合并核对，不能重复算。</small>}
       {!!w.activities.length && <small>其他运动单列，不抵计划训练。{data.school ? "按当天实际活动时间核对每日打卡。" : ""}</small>}
     </>}
-    {data.moveDay && <p><strong>成品原文 · 调整训练日</strong><br/>{data.moveDay}</p>}
+    {moveDay && <p><strong>{moveDay === data.moveDay && "成品原文 · "}调整训练日</strong><br/>{moveDay}</p>}
     {data.school && <details><summary>考试周、高中和体测前怎么排</summary>
       {[data.school.exam, data.school.highSchool, data.school.beforeTest, data.school.movePE].map(t => <p key={t}>{t}</p>)}
     </details>}
