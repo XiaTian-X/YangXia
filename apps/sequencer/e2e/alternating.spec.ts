@@ -21,7 +21,7 @@ test("交替动作的今天和导出页随报数开关更新，始终保留起�
   await page.setViewportSize({ width: 360, height: 640 });
   await page.goto(APP);
   const c = sample();
-  await loadCourse(page, c, c.name);
+  await loadCourse(page, c, "腿臀训练");
   const voice = page.getByText(/语音报总数，不念左右/);
   for (const enabled of [false, true, false]) {
     await openSettings(page);
@@ -42,7 +42,7 @@ test("交替预览与导出说明，暂停时用手动卡按组计数", async ({
   await page.goto(APP);
   const c = sample();
   addCard(c, 0);
-  await loadCourse(page, c, c.name);
+  await loadCourse(page, c, "腿臀训练");
   await expect(page.getByText(/每侧 12 次，共 24 次/)).toBeVisible();
   await openMore(page, "export");
   await expect(page.getByText(/先右腿配左手。语音报总数/)).toBeVisible();
@@ -77,7 +77,7 @@ test("末尾肩点在正常结束后可查，报告不适立即收起", async ({
   const c = sample();
   addCard(c, 1);
   Object.assign(c.blocks[0].items[0], { sets: 1, reps: 1 });
-  await loadCourse(page, c, c.name);
+  await loadCourse(page, c, "腿臀训练");
   await startLive(page);
   const open = page.getByRole("button", { name: "肩点卡" });
   await expect(open).toBeVisible({ timeout: 25000 });

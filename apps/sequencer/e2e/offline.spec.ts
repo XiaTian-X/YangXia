@@ -18,7 +18,7 @@ async function download(page: Page, name: string) {
 
 test("调整标记随本机方案和 JSON 往返，记录摘要按开播课程核对，播放偏好不算手改", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await openMore(page, "editor");
   await expect(page.getByText("手动编辑可能改变原课内容。")).toBeVisible();
   await page.locator('.item-head input[type="text"]').first().fill("调整动作");
@@ -56,8 +56,8 @@ test("按本部分展示另做项目的先后和用量，导出媒体提醒另�
     { at: 0, name: "有氧", reason: "播放开始前 · 本周只做稳态" },
     { at: 1, name: "手动项", reason: "在「下一项」前暂停 · 照本次用量" },
     { at: 2, name: "整理", reason: "本部分播放结束后 · 照原文做" },
-  ] }, course.name);
-  await expect(page.getByText("第 1 / 2 部分")).toBeVisible();
+  ] }, "腿臀训练");
+  await expect(page.locator("[data-course-details]")).toContainText("第 1 部分，共 2 部分");
   const card = page.locator("[data-follow]");
   expect(await card.innerText()).toMatch(/播放开始前[\s\S]*稳态[\s\S]*前暂停[\s\S]*本次用量[\s\S]*播放结束后/);
   await openMore(page, "export");
@@ -68,7 +68,7 @@ test("按本部分展示另做项目的先后和用量，导出媒体提醒另�
 
 test("分享取消不下载，下载异常不清空，重试成功只报已发起", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   await endLive(page);
   const form = page.locator("[data-done]");
@@ -98,7 +98,7 @@ test("分享取消不下载，下载异常不清空，重试成功只报已发�
 
 test("系统分享等待期间不重复提交，切页后失败不再自动下载", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   await endLive(page);
   let downloads = 0;
@@ -128,7 +128,7 @@ for (const share of [false, true]) {
   test(`${share ? "分享转下载" : "直接下载"}取消后可原样重试，连点只发起一次`, async ({ page }) => {
     await page.setViewportSize({ width: 406, height: 707 });
     await page.goto(APP);
-    await loadCourse(page, course, course.name);
+    await loadCourse(page, course, "腿臀训练");
     await startLive(page);
     await endLive(page);
     const form = page.locator("[data-done]");
@@ -168,7 +168,7 @@ for (const share of [false, true]) {
 
 test("分享后仍可修改，旧回执不能用于新内容", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   await endLive(page);
   const form = page.locator("[data-done]");
@@ -196,10 +196,10 @@ test("分享后仍可修改，旧回执不能用于新内容", async ({ page }) 
 test("误点不记录、切换课程和取消刷新都能回到原记录，明确放弃才可换课", async ({ page }) => {
   await page.goto(APP);
   const another = { ...course, id: "c_other1", name: "备选样例", source: { ...course.source, day: "B" } };
-  await loadCourse(page, another, another.name);
+  await loadCourse(page, another, "胸肩与核心");
   await openMore(page, "library");
   await page.getByRole("button", { name: "保存到本机" }).click();
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   await endLive(page);
   const form = page.locator("[data-done]");
@@ -225,15 +225,15 @@ test("误点不记录、切换课程和取消刷新都能回到原记录，明�
   await expect(form.locator('[data-symptom="dizzy"]')).toHaveAttribute("aria-pressed", "true");
   expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(draft);
   await discardRecord(page);
-  await expect(page.getByRole("heading", { name: "第 1 周 · A 日" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "腿臀训练" })).toBeVisible();
   await openMore(page, "library");
   await load.click();
-  await expect(page.getByRole("heading", { name: "第 1 周 · B 日" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "胸肩与核心" })).toBeVisible();
 });
 
 test("换课文件在跟练结束后才读完，也不能替换待处理记录", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await page.evaluate(() => {
     const read = File.prototype.text;
     File.prototype.text = async function () {
@@ -497,7 +497,7 @@ test("平衡只在最后一部分完成后核对，不能放松，离开或跨�
 
 test("迟到的分享成功只供原内容核对，再次分享取消不抹掉核对入口", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   await endLive(page);
   const form = page.locator("[data-done]");
@@ -524,7 +524,7 @@ test("迟到的分享成功只供原内容核对，再次分享取消不抹掉�
 
 test("停止等待后迟到的分享失败不再下载，也不清空新输入", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   await endLive(page);
   const form = page.locator("[data-done]");
@@ -553,7 +553,7 @@ test("成人第一部分播完后跨日，只核对原日记录，不再提示�
     ...course, coaching: { part: { n: 1, of: 2 } },
     blocks: [{ kind: "sets", items: [{ ...course.blocks[0].items[0], sets: 1, reps: 1 }] }],
   };
-  await loadCourse(page, split, split.name);
+  await loadCourse(page, split, "腿臀训练");
   await startLive(page);
   const next = page.getByText(/按原安排打开下一部分/);
   await expect(next).toBeVisible({ timeout: 30_000 });

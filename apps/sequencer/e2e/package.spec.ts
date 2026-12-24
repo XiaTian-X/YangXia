@@ -59,7 +59,7 @@ test("课程包：断网打开就是这节课，能练、能保存记录、能�
   const external = offline(page);
   await context.setOffline(true);
   await page.goto(pathToFileURL(pkg("小夏-第1段-第1周-A日.html", COURSE)).href);
-  await expect(page).toHaveTitle("养夏 · 课程包测试 </script> 第 1 周");
+  await expect(page).toHaveTitle("养夏 · 腿臀训练 · 力量");
   await expect(page.locator("[data-packaged]")).toHaveText("课程包 · 11 月 24 日导出");
   await expect(page.locator('[data-move="0"] .name')).toHaveText("徒手深蹲");
   await startLive(page);
@@ -70,6 +70,8 @@ test("课程包：断网打开就是这节课，能练、能保存记录、能�
   const [rec] = await Promise.all([page.waitForEvent("download"), page.locator("[data-save-record]").click()]);
   const session = JSON.parse(readFileSync((await rec.path())!, "utf8"));
   expect(session.course.id).toBe("c_packagetest");
+  expect(session.course.name).toBe(COURSE.name);
+  expect(session.course.source).toEqual(COURSE.source);
   await expect(page.getByText(/已发起下载。请在浏览器下载记录中核对，导入档案后可查看/)).toBeVisible();
   await expect(page.getByText(/发给自己，不要发到群里/)).toHaveCount(0);
   await finishRecord(page);
@@ -91,7 +93,7 @@ test("普通编排器不受影响；换一节课能选课程包", async ({ page 
   await page.goto(APP);
   await expect(page).toHaveTitle("养夏 · 跟练编排器");
   await expect(page.locator("[data-packaged]")).toHaveCount(0);
-  await page.setInputFiles('input[data-input="course"]', pkg("换课.html", COURSE));
+  await page.setInputFiles('input[data-input="course"]', pkg("换课.html", { ...COURSE, source: { product: COURSE.source.product, week: 1 } }));
   await expect(page.locator("[data-packaged]")).toBeVisible();
   await expect(page).toHaveTitle("养夏 · 课程包测试 </script> 第 1 周");
   // 不是课程包的网页

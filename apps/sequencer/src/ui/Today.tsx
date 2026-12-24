@@ -3,6 +3,7 @@ import { FollowItems } from "./FollowItems.tsx";
 import { itemSpec, usableClip, type Course, type CourseItem, type Issue, type MotionClip, type Timeline } from "@yangxia/course-core";
 import { useEffect, useRef } from "preact/hooks";
 import { exportedLabel } from "../live/embedded.ts";
+import { ADJUSTED_MEDIA, courseDisplay, followNotice } from "../live/course-display.ts";
 import type { FigurePlayer } from "../figure/player.ts";
 import { Chevron, Clock, Download, File, Info, Play } from "./icons.tsx";
 import { hasBalance, SENIOR_MEDIA } from "./SeniorCheck.tsx";
@@ -101,10 +102,11 @@ export function Today(p: Props) {
 
   const src = course.source;
   const items = course.blocks.flatMap((b) => b.items.map((it) => ({ it, total: b.kind === "circuit" ? b.rounds : it.sets ?? 1, circuit: b.kind === "circuit" })));
-  const part = course.coaching?.part;
-  const phase = src.phase === "稳定" ? "稳定期" : "起始期";
-  const title = src.day ? `第 ${src.week} 周 · ${src.day} 日` : course.name;
-  const eyebrow = [src.plan ? "今天" : "手写课程", src.product.replace(/岁-/, " 岁").replace(/（.*）$/, ""), src.segment ? `${phase}第 ${src.segment} 段` : ""].filter(Boolean).join(" · ");
+  const { title, details, needsReview, adjusted, phase } = courseDisplay(course);
+  const followWarning = followNotice(course);
+  const product = src.product.replace(/岁-/, " 岁");
+  const eyebrow = [src.plan ? "今天" : "手写课程", phase && src.segment ? product.replace(/（稳定期）$/, "") : product,
+    src.segment ? `${phase}第 ${src.segment} 段` : "", src.plan && `第 ${src.week} 周`].filter(Boolean).join(" · ");
   const comp = timeline.stages.map((s, i) => {
     const start = timeline.events[s.firstEventIdx]?.time ?? 0;
     const next = timeline.stages[i + 1];
@@ -118,19 +120,21 @@ export function Today(p: Props) {
         <div class="today-main">
           <section style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <div class="eyebrow">{eyebrow}</div>
-            <h1 class="h1">{title}</h1>
+            <h1 class="h1" style={{ overflowWrap: "anywhere" }}>{title}</h1>
+            {details && <div class="eyebrow" data-course-details>{details}</div>}
+            {needsReview && <details class="note" style={{ overflowWrap: "anywhere" }}>
+              <summary>查看原资料</summary>原文件课名「{course.name}」。请先核对原安排。
+            </details>}
             <div class="meta">
-              <span><Clock size={16} />约 {minutes(timeline.totalDuration)} 分钟</span>
+              <span><Clock size={16} />自动跟练约 {minutes(timeline.totalDuration)} 分钟</span>
               <span>{items.length} 个动作</span>
-              {part && <span>第 {part.n} / {part.of} 部分</span>}
               {p.packagedOn !== null && <span data-packaged>课程包{p.packagedOn ? ` · ${exportedLabel(p.packagedOn)}导出` : ""}</span>}
-              {src.half && <span>半量课</span>}
             </div>
           </section>
 
 
-          <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div class="eyebrow">这节课怎么走</div>
+          <section class="today-order" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div class="eyebrow">自动跟练顺序</div>
             <div class="compbar" aria-label="开头准备、每组和中间的休息，按时长排开">
               {comp.map((c) => <div key={c.id} class={c.cls} style={{ flex: c.w }} />)}
             </div>
@@ -142,9 +146,11 @@ export function Today(p: Props) {
           </section>
 
           {items.some(({ it }) => it.alternate) && <p class="note">左右交替时，先看清从哪边开始，每做一次换一边。{p.alternateVoiceHint}</p>}
+          {followWarning && <p class="note" data-follow-notice>{followWarning}{!course.offlineFollow &&
+            "没有离线导出编号的记录须逐份核对归属，不作加量依据。"}</p>}
           {course.offlineFollow?.length ? <section class="card" data-follow>
             <h2 class="h2">照成品另做</h2>
-            <p>这些项目不在自动播放和计组里。请先看顺序和本次用量，练到对应位置时自行暂停。</p>
+            <p>以下项目不在自动跟练和计组里。先核对顺序和用量，需要时自行暂停，注明跳过的不用补做。</p>
             <FollowItems course={course} edited={p.edited} />
           </section> : null}
           <BreathingLesson course={course} />
@@ -153,14 +159,14 @@ export function Today(p: Props) {
           {hasBalance(course) && <p class="note">力量之后的平衡练习只做一次。播放结束后先核对最新情况和陪护，再看本次做法。</p>}
           {course.coaching?.manualAlternate && <div class="card"><ManualInstructions course={course} /></div>}
           {course.age === "a65" && <p class="note">{SENIOR_MEDIA}</p>}
+          {adjusted && <p class="note">{ADJUSTED_MEDIA}</p>}
           <div class="dock">
             <button class="btn primary big" data-start disabled={p.busy} onClick={p.onStart}><Play size={20} />开始跟练</button>
-            {course.age !== "a65" && <button class="icon-btn big" aria-label="导出视频、音频、字幕" data-open-export onClick={p.onExport}><Download size={22} /></button>}
+            {course.age !== "a65" && !adjusted && <button class="icon-btn big" aria-label="导出视频、音频、字幕" data-open-export onClick={p.onExport}><Download size={22} /></button>}
           </div>
 
           {p.notice && <p class="status-line" role="status">{p.notice}</p>}
           {p.figureIssue && <p class="status-line" role="status" data-figure-issue>{p.figureIssue}</p>}
-          {course.source.plan && !course.offlineFollow && <p class="note">旧课可能缺少另做项目和顺序，请重新导出。没有离线导出编号的记录须逐份核对归属，不作加量依据。</p>}
           {p.edited && <p class="issue warning">已手动修改，记录不作加量依据。交给 agent 前请重新检查。</p>}
           {p.issues.filter((i) => i.level === "warning").map((i, k) => <p key={k} class="issue warning">{i.path || "课程"}：{i.message}</p>)}
           <p class="disclaimer"><Info size={16} color="var(--warn)" /><span>计划未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。</span></p>

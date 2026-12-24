@@ -106,7 +106,7 @@ for (const size of SIZES) {
     await noHScroll(page, "导入页");
     expect(await page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize)), "正文字号").toBeGreaterThanOrEqual(16);
 
-    await loadCourse(page, COURSE, "尺寸测试");
+    await loadCourse(page, COURSE, "腿臀训练");
     await noHScroll(page, "今天的课");
     await inView(page, page.locator("[data-start]"), "开始跟练");
     await expect(page.locator(".today .disclaimer")).toContainText("未经专业审核，不是医学建议，不能替代医生的判断");
@@ -147,11 +147,32 @@ for (const size of SIZES) {
   });
 }
 
+test("手机横屏旧课保留练前提示，360 高时开始按钮不出屏，增高后恢复顺序", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 360 });
+  await page.goto(APP);
+  await loadCourse(page, COURSE, "腿臀训练");
+  const notice = page.locator("[data-follow-notice]");
+  const start = page.locator("[data-start]");
+  await expect(notice).toContainText("旧课可能缺少另做项目和顺序");
+  for (const [width, height] of [[640, 360], [720, 360], [844, 460]]) {
+    await page.setViewportSize({ width, height });
+    await noHScroll(page, "今天的课");
+    await inView(page, notice, "旧课提示");
+    await inView(page, start, "开始跟练");
+    const warning = (await notice.boundingBox())!;
+    const button = (await start.boundingBox())!;
+    const bar = (await page.locator(".compbar").boundingBox())!;
+    expect(warning.y + warning.height).toBeLessThanOrEqual(button.y);
+    if (height === 360) expect(bar.y).toBeGreaterThanOrEqual(button.y + button.height);
+    else expect(bar.y + bar.height).toBeLessThanOrEqual(warning.y);
+  }
+});
+
 for (const size of VIEWPORTS) {
   test(`跟练页 ${size.name} ${size.width}×${size.height}`, async ({ page }) => {
     await page.setViewportSize({ width: size.width, height: size.height });
     await page.goto(APP);
-    await loadCourse(page, COURSE, "尺寸测试");
+    await loadCourse(page, COURSE, "腿臀训练");
     await startLive(page);
     await liveLayout(page, "练");
     await page.keyboard.press("ArrowRight");

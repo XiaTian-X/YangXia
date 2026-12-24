@@ -110,7 +110,7 @@ async function checkLayout(page: Page) {
 
 test("长文滚动保留倒计时、动图和提醒，暂停跳到相邻讲解后切换原文", async ({ page }) => {
   await page.goto(APP);
-  await loadCourse(page, course, course.name);
+  await loadCourse(page, course, "腿臀训练");
   await startLive(page);
   const live = page.locator("[data-live]");
   const text = live.locator(".lesson-text");
@@ -161,7 +161,7 @@ test("无动图时横屏可单独滚动长提醒，阅读不改变暂停状态",
     ...course, blocks: [{ kind: "sets", items: [{ ...move, figure: undefined }] }],
     coaching: { ...course.coaching, breathing: { ...practice, reminders: [{ id: "long", text: long }] } },
   };
-  await loadCourse(page, plain, plain.name);
+  await loadCourse(page, plain, "腿臀训练");
   await startLive(page);
   await liveButton(page, "[data-pause]").click();
   await expect(page.locator("[data-live] .live-figure")).toBeHidden();
