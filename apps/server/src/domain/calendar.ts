@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { activityLocks, moveBlocked } from "./activity-window.ts";
 import {
-  addDays, buildAssessContext, clockMinutes, dateInZone, dayRows, doctorNeed, planType,
+  addDays, adjacentFormalProblem, buildAssessContext, clockMinutes, dateInZone, dayRows, doctorNeed, planType, suggestedDay,
   formalProblem, preExportErrors, exportProfileCourse,
   scheduleWindow, timelineProblem, weekday,
 } from "@yangxia/course-core";
@@ -16,6 +16,7 @@ import { actualAssignments, calendarTotals, pilotProduct, finishedActivities, ha
 import { AppError, withProfileLock } from "../db/lock.ts";
 import { isStart, noteDayConflict } from "../db/day-data.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { assertConsent, assertNotWithdrawn } from "./consent-ops.ts";
 import { invalidateAffectedCoursesInTx, invalidateCourseDayInTx, isPreEntryOnboarding, publishInTx, schedulePreview } from "./profile-ops.ts";
 import { resumeCheck, resumePlan, unsettledStarts } from "./resume.ts";
@@ -38,6 +39,7 @@ export const CalendarSchema = z.object({
 type Input = z.infer<typeof CalendarSchema>;
 const refuse = (message: string): never => { throw new AppError(422, "CALENDAR_BLOCKED", message) };
 const entryNotice = "请先按排课页的提示办理入门评估，再安排本周或更改计划状态。";
+const upgradeNotice = "请先更新配套模板并联网刷新，补齐青少年练前规则。目前只能暂停计划或撤回原安排。";
 
 /** 有实际开练或发布历史时仍须能暂停。此处只管排课入口，不替代补办时对设备、归属等的核对。 */
 export function entryRequiredForCalendar(db: DatabaseSync, { meta, bundle }: LoadedProfileState) {
@@ -54,8 +56,9 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
   const entryRequired = entryRequiredForCalendar(db, state);
   const { today, ...window } = scheduleWindow(now, meta.timezone);
   const through = window.through;
-  const policy = available?.policy;
-  const weekStart = policy?.start, weekEnd = weekStart && addDays(weekStart, 6);
+  // 旧规则仍能定位历史安排、核对暂停和撤回，不能继续用它建议或生成新安排。
+  const policy = available && trainingReadiness(t, available.seg.product) ? available.policy : undefined;
+  const weekStart = available?.policy.start, weekEnd = weekStart && addDays(weekStart, 6);
   const locks = performed(db, id, bundle).locked;
   const published = actualAssignments(db, id, bundle, t.templateHash, today, through);
   const pilot = pilotProduct(available?.spec);
@@ -90,21 +93,27 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
     .map(r => r.entry.date);
   const suggestions: CalendarEntry[] = [];
   const notes: string[] = [];
-  if (pending.length) notes.push("部分安排已失效，原意向仍保留。请按当前模板和实际周次重新核对。");
+  if (available && !policy) {
+    notes.push(upgradeNotice);
+    // 同日可能另有草稿。失效的旧发布只列在核对说明里，不能混入可用课程或顶掉草稿。
+    for (const { entry } of pending) {
+      const label = entry.kind === "formal" ? entry.day + " 日" : "独立活动";
+      notes.push(`${entry.date} · 原发布已失效 · ${entry.start}–${entry.end} ${label}`);
+    }
+  } else if (pending.length) notes.push("部分安排已失效，原意向仍保留。请按当前模板和实际周次重新核对。");
   const schedule = policy?.schedule;
   const occupied: [string, string][] = [];
   if (policy && schedule) {
     const known = knownFormal(db, state, t, policy);
     const from = addDays(policy.start, -1), until = addDays(policy.start, 7);
     for (const [date, day] of known) if (date >= from && date <= until) occupied.push([date, day]);
-    const recommended = policy.reduced ? schedule.reduced : schedule.standard;
     for (let d = today; d <= through; d = addDays(d, 1)) {
-      const n = recommended.indexOf(weekday(d));
-      if (n < 0 || locked.includes(d) || known.has(d)) continue;
-      const day = policy.days[schedule.fixed ? 0 : n];
-      if (!day) continue;
-      const candidate = new Map(known).set(d, day);
-      if (d >= policy.start && d <= weekEnd! && formalProblem(policy, candidate)) continue;
+      const day = suggestedDay(policy, d);
+      if (!day || locked.includes(d) || known.has(d)) continue;
+      const issue = d >= policy.start && d <= weekEnd!
+        ? formalProblem(policy, new Map(known).set(d, day))
+        : adjacentFormalProblem(policy, known, d, day);
+      if (issue) continue;
       suggestions.push({ date: d, kind: "formal", day });
       known.set(d, day);
     }
@@ -118,7 +127,8 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
     : { resumeIssues: status.paused ? [entryNotice] : [], resumeNotes: [] };
   notes.push(...resume.resumeNotes);
   return {
-    ...(pilot ? {pilot, currentWeekActivities, savedDraftDates: [...drafted],...protections} : {}),
+    ...(pilot ? {pilot, currentWeekActivities, ...protections} : {}),
+    ...(pilot || available && !policy ? { savedDraftDates: [...drafted] } : {}),
     entryRequired, policy, knownFormal: occupied, clearedDates,
     withdrawableDates: [...new Set(saved.filter(r => r.entry.kind !== "empty").map(r => r.entry.date))],
     staleDates: [...new Set(pending.map(r => r.entry.date))], managed: status.managed, paused: status.paused, pauseDate: status.pauseDate, ...window,
@@ -169,6 +179,8 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
   const { spec, policy, seg } = available;
   const { today, through } = scheduleWindow(now, meta.timezone);
   const publish = input.action === "publish";
+  const withdrawalOnly = !trainingReadiness(t, seg.product);
+  if (withdrawalOnly && (!publish || input.entries.some(e => e.kind !== "empty"))) refuse(upgradeNotice);
   if (publish && !bundle.calendar && unsettledStarts(db, id).length)
     refuse("旧课有开练记录未匹配到练习记录。请先暂停计划、同步所有设备，再到“每周状态与其他运动”和本人核对。");
   const { locked } = performed(db, id, bundle);
@@ -195,6 +207,7 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
     if (locked.has(date)) refuse(`${date} 已开练或已经记录，不能覆盖。`);
     const empty = entries[0].kind === "empty";
     const replacing = publish && intents(db, id, "published", date, date).some(r => r.entry.kind !== "empty");
+    if (withdrawalOnly && !replacing) refuse(upgradeNotice);
     // 尚未放行只能存意向。允许明确撤回旧课，但不能借新留空提前切换整份档案的发布方式。
     if (publish && (date < policy.start || date > end) && !(empty && replacing))
       refuse(`${date} 对应的处方周尚未放行，请先保存意向并完成复盘。`);
@@ -265,7 +278,8 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
   }
   // 先撤销全部受影响日期再重发，任何一天拒绝时整笔事务回滚。
   for (const date of byDate.keys()) {
-    retire(db, id, date, "draft", now);
+    // 旧青少年模板只允许撤回发布。留空标记不表示放弃另存的意向。
+    if (!withdrawalOnly) retire(db, id, date, "draft", now);
     if (publish && partial) {
       // 只撤下有变化的项目。不能因为修改散步重发未改的正式课，更不能改掉已完成证据。
       for (const row of intents(db,id,"published",date,date)) {

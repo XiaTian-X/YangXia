@@ -352,7 +352,12 @@ describe("认证、安全加固与四类角色严格白名单", () => {
     expect(await blocked.json()).not.toHaveProperty("items");
     expect((await srv.req(`/api/profiles/${teenProfileId}/documents`, { token: teenToken })).status).toBe(200);
     expect((await srv.req("/api/templates/meta", { token: teenToken })).status).toBe(200);
-    expect((await srv.req(`/api/mobile/today?profileId=${teenProfileId}`, { token: teenToken })).status).toBe(200);
+    const phone = { token: teenToken, headers: { "X-YangXia-Teen-Safety": "1" } };
+    const today = `/api/mobile/today?profileId=${teenProfileId}`;
+    for (const url of [schedule, today]) {
+      expect((await srv.req(url, { token: teenToken })).status).toBe(426);
+      expect((await srv.req(url, phone)).status).toBe(200);
+    }
     expect(
       (
         await srv.req("/api/mobile/playback", {

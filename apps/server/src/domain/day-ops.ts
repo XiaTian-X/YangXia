@@ -2,10 +2,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  variantDecision, timelineProblem, buildAssessContext, collectProgressIssues, offlineTiming, priorProblem, currentSegment, dateInZone, missingScreening, dayEventBlock, profileDayState, readinessFor, safetyOnly, validateDayEvent,
+  variantDecision, timelineProblem, buildAssessContext, collectProgressIssues, offlineTiming, priorProblem, currentSegment, dateInZone, missingScreening, dayEventBlock, profileDayState, safetyOnly, validateDayEvent,
   type DayEvent, type ProfileBundle,
 } from "@yangxia/course-core";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { activityOwner, sameActivityDevice } from "./activity-device.ts";
 import { actualAssignments, finishedActivities, planState } from "../db/calendar.ts";
@@ -85,7 +86,7 @@ function invalid(message: string): never {
 }
 
 export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
-  raw: unknown, offline: boolean, now: Date, supportsSingleActivity = false) {
+  raw: unknown, offline: boolean, now: Date, client: { singleActivity: boolean; teenSafety: boolean }) {
   assertProfileAccess(db, actor, profileId, "submit_session");
   return withProfileLock(db, profileId, undefined, meta => {
     assertConsent(db, t, meta, "收记录");
@@ -94,22 +95,40 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     if (errors.length) invalid(errors[0].message);
     const e = raw as DayEvent;
     if (/^(session|safety)-/.test(e.id)) invalid("记录编号使用了保留前缀");
+    const { bundle, activeCourseRows } = loadProfileState(db, profileId);
+    const spec = trainingReadiness(t, productOf(bundle));
+    // 升级后的手机也可能补传旧题的答复。只有填答时和传送时都支持新题，才可核销原待办。
+    let record = e;
+    if (e.schema === "yangxia.day/1" && e.checkedIds?.length) {
+      if (e.teenSafetyChecked && meta.age !== "a13") invalid("这份成品没有青少年补答核对");
+      if (meta.age === "a13" && (!e.teenSafetyChecked || !client.teenSafety || spec?.age !== "a13")) {
+        const { checkedIds, priorId, priorDate, teenSafetyChecked, ...facts } = e;
+        record = facts;
+      }
+    }
+    const today = dateInZone(now, bundle.timeZone);
+    const recheck = () => {
+      if (record === e || e.schema !== "yangxia.day/1") return {};
+      const pending = profileDayState(bundle, t, today).pendingIds;
+      return e.checkedIds?.some(id => pending.includes(id)) ? { recheckRequired: true } : {};
+    };
     const saved = db.prepare("SELECT event_json FROM day_events WHERE profile_id=? AND id=?").get(profileId, e.id);
     if (saved) {
       const previous = JSON.parse(String(saved.event_json));
-      if (!isDeepStrictEqual(previous, e) && !(e.schema === "yangxia.activity/1" && Object.values(e.symptoms).some(Boolean) && isDeepStrictEqual(previous, safetyOnly(e))))
+      if (!isDeepStrictEqual(previous, e) && !isDeepStrictEqual(previous, record) &&
+          !(e.schema === "yangxia.activity/1" && Object.values(e.symptoms).some(Boolean) && isDeepStrictEqual(previous, safetyOnly(e))))
         throw new AppError(409, "DAY_EVENT_CHANGED", "这条记录已经保存，不能用同一编号提交不同内容");
-      return { status: "duplicate", safetyOnly: e.schema === "yangxia.activity/1" && previous.schema === "yangxia.day/1" };
+      return { status: "duplicate", safetyOnly: e.schema === "yangxia.activity/1" && previous.schema === "yangxia.day/1",
+        ...(isDeepStrictEqual(previous, record) ? recheck() : {}) };
     }
-    const { bundle, activeCourseRows } = loadProfileState(db, profileId);
-    const today = dateInZone(now, bundle.timeZone);
     if (e.date > today || (!offline && e.date !== today)) invalid("请按档案当地日期重新同步");
-    const spec = readinessFor(t, productOf(bundle));
     const state = currentDay(db, profileId, bundle, t, e.date);
     const symptoms = Object.values(e.symptoms).some(Boolean);
     let reason = dayEventBlock(state, e);
     if (e.schema === "yangxia.day/1") {
       const age = meta.age;
+      if (!offline && e.allowedVariants?.includes("hot") && age !== "a13")
+        invalid("这份成品没有天热少一组的版本");
       if(e.courseRecordId || e.guide || e.recoveryAssignmentId) {
         const plan=planState(db,profileId);
         const assignments=actualAssignments(db,profileId,bundle,t.templateHash,e.date,e.date);
@@ -161,6 +180,9 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       if (!offline && e.checkedIds?.length && !e.priorId) invalid("请按原日期逐条补答待核问题");
       if (e.checkedIds?.some(id => !bundle.dayEvents?.some(old => old.id === id && old.date <= e.date &&
         old.schema === "yangxia.day/1" && old.pending))) invalid("要补完的安全问题与记录不符");
+      // 单纯的旧核销请求不产生新的“照常”记录。合并补传中的其他事实仍按原规则保存。
+      if (record !== e && e.decision === "照常" && !isStart(e) && !e.allowedVariants && !e.allowedRelax)
+        return { status: "accepted", ...recheck() };
       if (e.recoveredIds?.some(id => !bundle.dayEvents?.some(old => old.id === id && old.date < e.date &&
         old.schema === "yangxia.day/1" && old.recovery && old.recovery !== "senior"))) invalid("恢复要对应之前的停练记录");
       if (!offline && age === "a65" && e.decision === "按非训练日过") invalid("这份成品不单设放松日");
@@ -187,10 +209,10 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     if (reason && (!offline || !(isStart(e) || (e.schema === "yangxia.day/1" && (e.relaxIds?.length || e.guide || e.recoveryAssignmentId)))) && !symptoms) throw new AppError(409, "DAY_BLOCKED", reason);
     if (reason && isStart(e)) noteDayConflict(db, profileId, e.date);
     db.prepare("INSERT INTO day_events(profile_id,id,local_day,event_json) VALUES (?,?,?,?)")
-      .run(profileId, e.id, e.date, JSON.stringify(reason && e.schema === "yangxia.activity/1" ? safetyOnly(e) : e));
+      .run(profileId, e.id, e.date, JSON.stringify(reason && e.schema === "yangxia.activity/1" ? safetyOnly(e) : record));
     // 离线实际记录和不适照收，失效或不匹配的记录不能把新安排标为完成。
     if (!reason && e.schema==="yangxia.day/1" && e.recoveryAssignmentId) {
-      const owner = supportsSingleActivity && actor.sessionKind !== "web" ? activityOwner(e.recoveryAssignmentId,actor) : null;
+      const owner = client.singleActivity && actor.sessionKind !== "web" ? activityOwner(e.recoveryAssignmentId,actor) : null;
       db.prepare(`UPDATE calendar_entries SET completed_event_id=?,
           intent=CASE WHEN ? IS NULL THEN intent ELSE json_set(intent,'$._activityOwner',?) END
           WHERE profile_id=? AND id=? AND local_day=? AND status='published' AND completed_event_id IS NULL`)
@@ -213,7 +235,7 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     }
     invalidateAffectedCoursesInTx(db, profileId, t, now);
     changed(db, profileId, actor, now, "day.record");
-    return { status: "accepted", safetyOnly: !!reason && e.schema === "yangxia.activity/1" };
+    return { status: "accepted", safetyOnly: !!reason && e.schema === "yangxia.activity/1", ...recheck() };
   });
 }
 

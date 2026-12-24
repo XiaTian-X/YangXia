@@ -131,7 +131,8 @@ function Compare({ data, entries, holds = [], apply, path }: Props & { path: str
     } catch (e) {
       // 手动退出沿用本人选择，连接超时则撤销本轮授权并明确回到原方案。
       if (controller.signal.aborted) return;
-      reset(e instanceof ApiError && e.status === 422 ? "请先核对预览里的时段和活动。" :
+      reset(e instanceof ApiError && e.status === 422 && e.code === "CALENDAR_BLOCKED" ? e.message :
+        e instanceof ApiError && e.status === 422 ? "请先核对预览里的时段和活动。" :
         e instanceof ApiError && [401,403,409].includes(e.status) ? "身份、安排或授权有变化，请刷新后再核对。" :
         authorize ? "未能核实比较结果，内容可能已发送。已保留规则方案。" : "候选核对未完成。" + localOnly);
     } finally {

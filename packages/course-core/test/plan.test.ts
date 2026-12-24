@@ -392,3 +392,68 @@ describe("v4 阶段 8：课程导出写进档案里的播放偏好和呼吸提�
     expect(issues.filter((i) => i.path.startsWith("coaching") && i.level === "error")).toEqual([]);
   });
 });
+
+describe("天热版按选中的青少年训练单逐项减一组", () => {
+  const teen = "13-17岁-纯徒手版";
+  const choices = ["door-row"];
+  for (const product of [teen, teen + "（稳定期）"]) {
+    it(product + " 全部周次不改次数、秒数、节奏和休息，逐课核对", () => {
+      const stable = product !== teen;
+      for (let week = 1; week <= (stable ? 12 : 4); week++) {
+        for (const type of stable ? ["稳定"] : ["标准", "减量"]) {
+          const p = profile(product, week, { choices });
+          if (type === "减量") for (const s of p.segments) s.type = type;
+          for (const day of plans.products[product].segments[type].days) {
+            const input = { plans, rules, manifest, profile: p, week, day };
+            const ordinary = exportCourse(input).course!;
+            const hot = exportCourse({ ...input, variant: "hot" });
+            expect(hot.issues.filter(i => i.level === "error"), [product, week, type, day].join(" ")).toEqual([]);
+            const c = hot.course!;
+            expect(c.id).not.toBe(ordinary.id);
+            expect(c.source.variant).toBe("hot");
+            expect(checkPlanCourse(c, plans, rules, manifest, p)).toEqual([]);
+            const items = c.blocks.flatMap(b => b.items);
+            const base = ordinary.blocks.flatMap(b => b.items);
+            expect(items).toHaveLength(base.length);
+            items.forEach((item, i) => {
+              const { quote, sets, ...rest } = base[i];
+              expect(item).toEqual({ ...rest, sets: sets! - 1, quote: expect.arrayContaining(["这天每个动作少做一组"]) });
+            });
+            const pair = ordinary.coaching?.manualAlternate;
+            if (pair) expect(c.coaching?.manualAlternate).toEqual({
+              ...pair, sets: pair.sets - 1, quote: expect.arrayContaining(["这天每个动作少做一组"]),
+            });
+          }
+        }
+      }
+    });
+  }
+  it("跳跃落地、替代踏步、手动动作和字母动作都有当次用量", () => {
+    const hot = (day: string, week: number, noJump = false) =>
+      ex(teen, week, day, { choices, conditions: { 没地方跳: noJump } }, { variant: "hot" });
+    expect(hot("A", 1).follow[0].reason).toMatch(/1 组，每组 8 次。.*落地/);
+    expect(hot("A", 2, true).follow[0].reason).toMatch(/2 组，每组 20 秒/);
+    expect(hot("C", 2).follow.find(f => f.name === "ytw")?.reason).toContain("1 组，每个字母 10 次");
+    const c = hot("B", 2).course!;
+    expect(c.coaching!.manualAlternate!.sets).toBe(2);
+    const p = profile(teen, 2, { choices, conditions: { 没地方跳: false } });
+    expect(errors(c, p)).toEqual([]);
+    c.coaching!.manualAlternate!.sets++;
+    expect(errors(c, p)).not.toEqual([]);
+    c.coaching!.manualAlternate!.sets--;
+    c.blocks[0].items[0].sets!++;
+    expect(errors(c, p)).not.toEqual([]);
+  });
+  it("培训、半量、无明确用量和最后一组不能派生，失败不留半节课", () => {
+    const one = clone(plans);
+    one.products[teen].rows.find(r => r.day === "B" && r.weeks.includes(2) && r.order === 2)!.sets = 1;
+    for (const opts of [{ half: true }, { training: { group: "training", keep: true } },
+      { training: { group: "training", keep: false } }, { plans: one }, { profile: profile(teen, 2, { choices: ["a13-bar-row"] }) }]) {
+      const r = ex(teen, 2, "B", { choices }, { ...opts, variant: "hot" });
+      expect(r.course).toBeNull();
+      expect(r.issues.some(i => i.path === "variant")).toBe(true);
+      expect(r.follow).toEqual([]);
+    }
+    expect(ex("18-39岁-纯徒手版", 2, "B", {}, { variant: "hot" }).course).toBeNull();
+  });
+});

@@ -348,6 +348,7 @@ class YangXiaApiClient internal constructor(
             .header("X-YangXia-Identity", "1")
             .header("X-YangXia-Calendar", "1")
             .header("X-YangXia-Activities", "1")
+            .header("X-YangXia-Teen-Safety", "1")
         if (!url.isHttps) reqBuilder.tag(HttpRequestApproval::class.java, HttpRequestApproval(url, httpTrust, approval))
         if (grant != null) reqBuilder.header("X-YangXia-Grant", grant)
         if (!token.isNullOrBlank()) {

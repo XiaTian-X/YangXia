@@ -31,6 +31,12 @@ describe("自编处方被拦下", () => {
     delete c.source.plan;
     expectError(c, /交替动作须按训练单导出/);
   });
+  it("不能给手写课程标上青少年天热版", () => {
+    const c = clone(okCourse("ok-a13-bw-w1-a.json"));
+    c.source.variant = "hot";
+    delete c.source.plan;
+    expectError(c, /天热少一组须按青少年训练单核对/);
+  });
   it("原文在成品里找不到", () => {
     const c = A();
     c.blocks[0].items[0].quote[1] = "3 组 × 25 次";

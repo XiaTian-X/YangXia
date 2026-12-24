@@ -286,3 +286,75 @@ describe("场地只在现场核对，版本不能替代其他限制", () => {
       expect(lesson(gym,day,variant,{half:true}).course).toBeNull();
     });
 });
+
+describe("青少年每天只按本次适用的规则开始", () => {
+  for (const product of [teen, teen + "（稳定期）"]) {
+    const spec = readinessFor(t, product)!;
+    const decide = (...selected: string[]) => decideReadiness(spec, selected, "A");
+    it(product + " 撞头当天停止，需就医时跨日保留，天热不能抵消停练", () => {
+      expect(decide().variants).not.toContain("hot");
+      const hit = decide("hit-head", "hot");
+      expect(hit).toMatchObject({ decision: "今天不练", variants: [], relax: [], optionalRest: false });
+      expect(hit.medical).toBeUndefined();
+      for (const extra of [["pe"], ["hot", "pe", "exam"], ["cold", "tired"]]) {
+        expect(decide("hit-head", ...extra).notices).toEqual(decide("hit-head").notices);
+        expect(decide("hit-head", "head-medical", ...extra).notices).toEqual(decide("hit-head", "head-medical").notices);
+      }
+      const stop = event({ decision: hit.decision, symptoms: hit.symptoms });
+      expect(foldDay(date, [stop]).blocked).toBe(true);
+      expect(foldDay(tomorrow, [stop])).toMatchObject({ blocked: false, medicalIds: [] });
+      for (const ids of [["head-medical"], ["hit-head", "head-medical", "hot", "pain", "ill"]]) {
+        const r = decide(...ids);
+        expect(r).toMatchObject({ decision: "今天不练", medical: true, variants: [], relax: [] });
+        expect(foldDay(tomorrow, [event({ medical: r.medical, decision: r.decision })]).medicalIds).toEqual(["e1"]);
+      }
+    });
+    it(product + " 天热只给对应版本，其他调整无共同做法就不开练", () => {
+      expect(decide("hot")).toMatchObject({ decision: "精简版", variants: ["hot"], optionalRest: false, relax: [] });
+      for (const id of ["tired", "testSoon"]) {
+        const r = decide("hot", id);
+        expect(r).toMatchObject({ decision: "按非训练日过", variants: [], relax: [] });
+        expect(r.notices.join("")).toContain("先休息");
+      }
+      for (const id of ["pe", "cold", "exam"]) {
+        expect(decide("hot", id)).toMatchObject({ variants: [], optionalRest: false, relax: [] });
+        expect(decide("hot", id).notices.join("")).toContain("先不开始");
+      }
+    });
+    it(product + " 旧题、重复题、缺依据或减量规则不完整时不默认照常", () => {
+      for (const id of ["hit-head", "head-medical", "hot"]) {
+        const q = spec.questions.find(q => q.id === id)!;
+        for (const questions of [spec.questions.filter(i => i.id !== id), [...spec.questions, q]]) {
+          expect(() => decideReadiness({ ...spec, questions }, [])).toThrow(/联网刷新/);
+        }
+      }
+      const corrupt = [
+        { questions: spec.questions.map(q => q.id === "head-medical" ? { ...q, medical: false } : q) },
+        { schedule: undefined },
+        ...[{ setsLess: 2 }, { levelsDown: 0 }, { levelsDown: 1 }, { evidence: [] }].map(patch => ({
+          variants: spec.variants.map(v => v.id === "hot" ? { ...v, ...patch } : v),
+        })),
+      ];
+      for (const bad of corrupt) expect(() => decideReadiness({ ...spec, ...bad }, [])).toThrow(/联网刷新/);
+    });
+  }
+  it("天热不混用半量、其他做法、拆课和放松项目，隔天重新核对", () => {
+    const hot = start({ decision: "精简版", variant: "hot", allowedVariants: ["hot"], parts: 1 });
+    expect(validateDayEvent(hot)).toEqual([]);
+    for (const patch of [{ half: true }, { parts: 2 }, { allowedVariants: ["hot", "lower"] }, { allowedRelax: ["walk30"] }]) {
+      expect(validateDayEvent({ ...hot, ...patch }).some(i => i.path === "allowedVariants")).toBe(true);
+    }
+    expect(foldDay(tomorrow, [hot]).allowedVariants).toBeUndefined();
+    expect(() => decideReadiness(readinessFor(t, adult)!, ["hot"])).toThrow();
+  });
+  it("补答标记只对应一条原始待核记录，旧事件仍可读取", () => {
+    const old = event({ date: tomorrow, priorDate: date, priorId: "pending1", checkedIds: ["pending1"] });
+    const fresh = { ...old, teenSafetyChecked: true };
+    expect(validateDayEvent(old)).toEqual([]);
+    expect(validateDayEvent(fresh)).toEqual([]);
+    for (const patch of [{ teenSafetyChecked: false }, { priorDate: undefined, priorId: undefined },
+      { checkedIds: ["other"] }, { decision: "今天不练", checkedIds: undefined }]) {
+      expect(validateDayEvent({ ...fresh, ...patch })).not.toEqual([]);
+    }
+  });
+});

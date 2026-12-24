@@ -591,6 +591,7 @@ class WorkoutPlaybackService : Service() {
                         revertible = payload.revertible,
                         forceOfflineVoice = payload.forceOfflineVoice,
                         vibrate = payload.vibrate,
+                        teenSafetyVersion = 1.takeIf { payload.course.age == "a13" },
                     ),
                     WorkoutPlaybackBus.state.value.checkpoint(nextEventIdx),
                 )

@@ -42,7 +42,9 @@ type View = "today" | "settings" | "more";
 const READY_TEXT = "点\"开始跟练\"，或导出音频、字幕、视频";
 // 教学节选本身没有正式课程凭据，不借用它的旧文件名，也不把它改成计划课。
 const sampleName = (lessonLabel(sample.source.product, sample.source.day)?.title ?? "跟练") + "（样例节选）";
-const EQUIPMENT_WARNING = "这节课需要每次核对器材和场地。请在新版安卓端选课，离线编排器不能播放或导出。";
+const offlineBlock = (c: Course) => c.source.variant === "hot"
+  ? "天热少一组需要核对今天的安排。请回到新版安卓端「今天」选课，离线编排器不能播放或导出。"
+  : requiresEquipmentCheck(c) ? "这节课需要每次核对器材和场地。请在新版安卓端选课，离线编排器不能播放或导出。" : "";
 /** 普通编排器的标题（课程包打开时换成课程名） */
 const PLAIN_TITLE = typeof document !== "undefined" ? document.title : "养夏 · 跟练编排器";
 const DAY_CHANGED = "设备日期已变，本次已结束。请按实际情况记录，下一次先核对当天状态和陪护。";
@@ -299,7 +301,8 @@ export function App() {
       return false;
     }
     if (outdated(c)) return reject(OLD_SENIOR);
-    if (requiresEquipmentCheck(c)) return reject(EQUIPMENT_WARNING);
+    const blocked = offlineBlock(c);
+    if (blocked) return reject(blocked);
     setIssues(is);
     setCourse(c);
     // 默认 ← 课程的 presentation ← 本机偏好 ← 档案里的播放偏好（档案优先于本机，方案第十节第 14 条）；下限在 eff 里套
@@ -386,7 +389,8 @@ export function App() {
     }
     // 跟练中不能再开一次（会把这次结束掉、记录作废）
     if (pendingRecord.current || !input || !course || busy || player.current?.running) return;
-    if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
+    const blocked = offlineBlock(course);
+    if (blocked) { setNotice(blocked); return; }
     // 在点按钮的这一刻解锁系统语音、屏幕常亮（有的浏览器只在用户操作里放行）
     unlockTts();
     void keepAwake.current.start();
@@ -519,7 +523,8 @@ export function App() {
     const { timeline } = input;
     if (outdated(course) || course.age === "a65") { setNotice(outdated(course) ? OLD_SENIOR : SENIOR_MEDIA); return; }
     if (display.adjusted) { setNotice(ADJUSTED_MEDIA); return; }
-    if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
+    const blocked = offlineBlock(course);
+    if (blocked) { setNotice(blocked); return; }
     // 本次导出不沿用上次的成功提示，也不覆盖中途载入新课或读取失败的提示。
     setNotice("");
     const report = (message: string) => setNotice(current => current ||
@@ -689,8 +694,9 @@ export function App() {
           {issues.map((i, k) => <p key={k} class={`issue ${i.level}`}>{i.path || "课程"}：{i.message}</p>)}
           <Editor course={course} playingItem={-1} onChange={(c) => {
             const r = validateCourse(c);
-            if (r.course && requiresEquipmentCheck(r.course)) {
-              setIssues([{ level: "error", path: "", message: EQUIPMENT_WARNING }]);
+            const blocked = r.course && offlineBlock(r.course);
+            if (blocked) {
+              setIssues([{ level: "error", path: "", message: blocked }]);
               return;
             }
             setIssues(r.issues);

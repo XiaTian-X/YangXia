@@ -9,6 +9,15 @@ export const CLIENT_HEADER = "x-yangxia-client";
 
 export const supportsGymSwaps = (c: Context) => c.req.header("x-yangxia-course") === "4";
 
+// 同一课程协议下的旧包不能识别青少年的新问题、减组版和离线限制。
+export const supportsTeenSafety = (c: Context) =>
+  c.req.header("x-yangxia-course") === "4" && c.req.header("x-yangxia-teen-safety") === "1";
+
+export function requireTeenSafety(c: Context, age: string | null) {
+  if (age === "a13" && !supportsTeenSafety(c))
+    throw new AppError(426, "UPGRADE_REQUIRED", "请升级到支持青少年撞头和天热核对的养夏，再联网取课。待传记录仍可同步。");
+}
+
 export function requireClientVersion(c: Context, offlineUpload = false): void {
   const m = /^android\/(\d{1,9})$/.exec(c.req.header(CLIENT_HEADER) ?? "");
   if (m && Number(m[1]) >= MIN_ANDROID_VERSION_CODE) {

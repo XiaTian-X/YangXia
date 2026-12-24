@@ -79,6 +79,28 @@ class WorkoutCheckpointStoreTest {
         )
     }
 
+    @Test fun oldTeenCheckpointKeepsTheActualWorkoutWithoutResumingAfterRefresh() {
+        val dir = tempDir()
+        try {
+            val store = WorkoutCheckpointStore(dir)
+            val old = sampleRecord(age = "a13")
+            val progress = WorkoutProgressCheckpoint(startEventId = old.startEventId, status = WorkoutProgressCheckpoint.STATUS_PAUSED,
+                elapsedSec = 2.0, nextEventIdx = 1, lastEventIndex = 0, playedEventIndices = listOf(0))
+            store.saveSession(old, progress)
+            val restored = checkNotNull(WorkoutCheckpointStore(dir).load())
+            assertFalse(restored.canResume)
+            assertThrows(IllegalStateException::class.java) { restored.toResumeStartPayload(DevicePrefs()) }
+            val stopped = restored.toCompletedSessionState()
+            assertTrue(stopped.early)
+            assertEquals(old.startEventId, stopped.startEventId)
+            assertEquals(progress.playedEventIndices, stopped.playedEventIndices)
+            assertTrue(restored.copy(record = old.copy(teenSafetyVersion = 1)).canResume)
+            assertTrue(restored.copy(record = sampleRecord(age = "a18")).canResume)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun resumingAnOldClosingBeatDoesNotRepeatItOrRewriteTheCheckpoint() {
         val dir = tempDir()

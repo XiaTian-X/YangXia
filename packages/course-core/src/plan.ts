@@ -3,7 +3,7 @@
 // - checkPlanCourse：用同一份档案重新导出一遍，和课程逐项比对（"和训练单 + 档案进度逐项核对"）。
 // 训练单和成品正文的一致性由模板仓库的 check.py 保证（表格独立推一遍比对、原句逐字核对、漏转核对）。
 import { courseLabel, isLessonProduct, lessonDayText, matchesLessonCatalog, recordedTitle, type LessonCatalog } from "./lesson-label.ts";
-import { COURSE_VARIANTS, gymSlotForMove, gymSlotSwap, type VariantRule } from "./day.ts";
+import { COURSE_VARIANTS, gymSlotForMove, gymSlotSwap, isTeenSafetyReady, type VariantRule } from "./day.ts";
 import type { Manifest, ManifestExercise } from "./manifest.ts";
 import { breathFloor } from "./settings.ts";
 import { followOfPart, splitUnits, standEstimate } from "./split.ts";
@@ -521,6 +521,12 @@ function variantRows(v: VariantRule, rows: PlanRow[], p: ProductPlan, type: stri
   const { profile, rules, week, day } = input;
   if (!COURSE_VARIANTS.some(id => id === v.id) || !v.evidence?.length || input.half || input.training?.keep || (v.day && v.day !== day)) return null;
   const active = rows.filter(r => r.trim.kind !== "skip" && r.trim.kind !== "add-if-time");
+  if (v.id === "hot") {
+    // 先保留本周原行。条件筛选、轮换和器材选择完成后再减少实际动作的组数。
+    const spec = rules.readiness?.byProduct[currentSegment(profile)!.product];
+    if (p.age !== "a13" || p.venue !== "bw" || input.training?.group === "training" || !isTeenSafetyReady(spec)) return null;
+    return active;
+  }
   if (v.id === "low-bar") {
     const spec = rules.readiness?.byProduct[currentSegment(profile)!.product];
     const bar = spec?.bars?.find(b => b.move === v.move && b.kind === "low");
@@ -667,6 +673,13 @@ export function exportCourse(input: ExportInput): ExportResult {
   const follow = (f: ExportResult["follow"][number]) => out.follow.push({ ...f, at: sets.length + (circuit?.items.length ?? 0) });
 
   const lowBar = rules.readiness?.byProduct[productName]?.variants.find(x => x.id === "low-bar");
+  const hot = v?.id === "hot";
+  const unavailableHot = () => {
+    err("variant", "这节课有项目无法确认减组后的做法，天热时请先跳过，不改练整量。");
+    // 不把已处理的前几项当作可单独执行的部分课程交出去。
+    out.notes.length = out.follow.length = 0;
+    return out;
+  };
   let towelInstead = false;
   for (let r of rows) {
     const label = r.moves.join(" / ");
@@ -708,6 +721,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       }
       // 低杠只在可逐次核对的独立版本中播放。旧档选过低杠也要有无杠路径。
       if (p.age === "a13" && r.moves.includes("a13-bar-row") && (hit === "a13-bar-row" || hit === "（毛巾划船）")) {
+        if (hot) return unavailableHot();
         towelInstead = true;
         follow({ name: "毛巾划船", reason: (!input.half && !v && !keep && lowBar?.fallback) || "没有合适器材时按本次原文核对毛巾划船，不能直接套用全量。低杠须在新版手机单独选择并核对。" });
         continue;
@@ -718,6 +732,11 @@ export function exportCourse(input: ExportInput): ExportResult {
       continue;
     }
     if (r.trim.kind === "cut-if-late") out.notes.push(`时间不够先砍：${move}（第 ${r.trim.n} 个砍）`);
+    if (hot) {
+      if (r.block !== "sets" || !Number.isSafeInteger(r.sets) || !r.sets || r.sets <= 1 ||
+          !r.reps || !Number.isSafeInteger(r.reps.min) || r.reps.min < 1 || r.rest == null) return unavailableHot();
+      r = { ...r, sets: r.sets - 1 };
+    }
     const cond = r.condition ? rules.conditions[r.condition.name] : null;
     if (r.condition && cond?.per_session && !out.checks!.some(c => c.condition === r.condition!.name)) {
       const rec = profile?.conditions?.[r.condition.name];
@@ -766,6 +785,7 @@ export function exportCourse(input: ExportInput): ExportResult {
       continue;
     }
     if (move.startsWith("（")) {
+      if (hot && (r.export.ok || !textDose())) return unavailableHot();
       follow({ name: move.slice(1, -1), reason: r.export.ok ? "不在动作索引里" : textDose() + r.export.reason });
       continue;
     }
@@ -781,6 +801,7 @@ export function exportCourse(input: ExportInput): ExportResult {
     }
     if (!r.export.ok && !(alternate && r.export.reason === "需交替报数") &&
         !r.manualStand && !(r.manualAlternate && r.export.reason === "碰肩停顿未写秒数，按原文左右交替")) {
+      if (hot && !textDose()) return unavailableHot();
       follow({ name: move, reason: textDose() + r.export.reason });
       continue;
     }
@@ -813,6 +834,7 @@ export function exportCourse(input: ExportInput): ExportResult {
         continue;
       }
       if (!lv.export.ok) {
+        if (hot) return unavailableHot();
         follow({ name: `${move} 第 ${level} 级「${lv.name}」`, reason: lv.export.reason });
         continue;
       }
@@ -870,7 +892,8 @@ export function exportCourse(input: ExportInput): ExportResult {
       const n = input.half ? Math.ceil(r.sets / 2) : r.sets;
       manual = {
         exercise: "shoulder-tap", at: sets.length, name: `${ex.short}·${lv.name}`, level: lv.level,
-        sets: n, reps: amount, rest: r.rest, cues, quote: quotesFor(r, week),
+        sets: n, reps: amount, rest: r.rest, cues,
+        quote: hot ? [v.evidence[0], ...quotesFor(r, week)].slice(0, 4) : quotesFor(r, week),
       };
       follow({ name: move, reason: `${manual.name}，${n} 组，每侧 ${amount} 次，组间休息 ${r.rest} 秒。自行换手，播放中先暂停。${cues.breath}` });
       continue;
@@ -910,6 +933,7 @@ export function exportCourse(input: ExportInput): ExportResult {
     if (ex.mode === "reps") {
       const base = baseTempo(breath);
       if (!base) {
+        if (hot) return unavailableHot();
         follow({ name: move, reason: NO_TEMPO_REASON });
         continue;
       }

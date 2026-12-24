@@ -119,6 +119,13 @@ export async function startLiveTestServer() {
       profile.screening.answers.pop();
       db.prepare("UPDATE profiles SET profile_json=?,version=version+1 WHERE id=?").run(JSON.stringify(profile), id);
     },
+    // 用例独占的内存模板，模拟已有发布和草稿后切到缺练前题的旧版。
+    earlierTeenReadiness() {
+      const snapshot = templates.current();
+      const spec = snapshot.rules!.readiness!.byProduct["13-17岁-纯徒手版"];
+      spec.questions = spec.questions.filter(q => q.id !== "hit-head");
+      snapshot.templateHash = "old-teen";
+    },
     // 仅在合成服务的内存训练单模拟原条件下允许的初始次数。
     earlierStartingReps() {
       const products = templates.current().plans!.products;
