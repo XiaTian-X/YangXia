@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 internal fun StretchGuide(
     v: DayView, sequence: StretchSequence, label: String, a: DayActions,
     relaxId: String? = null, policy: SeniorPolicy? = null, assignmentId: String? = null,
-    warmup: Boolean = false, checkedSupervision: String? = null, onFinish: (() -> Unit)? = null,
+    warmup: Boolean = false, checkedSupervision: String? = null, product: String? = null, onFinish: (() -> Unit)? = null,
 ) {
     val positions = remember(sequence) { runCatching { sequence.ordered() }.getOrNull() } ?: return
     val otherTimer by RelaxTimerService.timer.collectAsState()
@@ -141,7 +141,7 @@ internal fun StretchGuide(
                     )
                     if (index == 0) {
                         sequence.notes.forEach {
-                            Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+                            Text(originalGuide(product, it), fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
                         }
                     }
                     Column(

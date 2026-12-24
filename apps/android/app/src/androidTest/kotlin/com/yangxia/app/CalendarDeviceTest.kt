@@ -95,6 +95,11 @@ class CalendarDeviceTest {
         assignments = listOf(formal, lunch.copy(completed = true), later))
     private val moved = formal.copy(id = "moved", batchId = "new-batch",
         date = LocalDate.parse(date).plusDays(3).toString(), start = "19:20", end = "20:25")
+    private val movedRow = row.copy(courseRecordId = "moved-row", batchId = "new-batch",
+        envelopeJson = dayJson.encodeToString(DeliveryEnvelopeDto(
+            course = CourseDto(id = "course", source = CourseSourceDto(product = "18-39岁-居家版", day = "A",
+                plan = "yangxia.plans/1", phase = "起始", type = "标准")),
+            checks = listOf(PreSessionCheckDto(kind = "readiness")))))
     private var readbacks = 0
     private var refreshError by mutableStateOf<String?>(null)
 
@@ -109,7 +114,8 @@ class CalendarDeviceTest {
             YangXiaTheme {
                 Box {
                     Box(Modifier.size(320.dp, 460.dp)) {
-                        TodayScreen(listOf(profile), profile, false, listOf(row), emptyList(), null,
+                        val rows = if (moved in current.state.calendar?.assignments.orEmpty()) listOf(movedRow) else listOf(row)
+                        TodayScreen(listOf(profile), profile, false, rows, emptyList(), null,
                             false, refreshError, null, {}, {}, {}, {}, dayActions = actions)
                     }
                 }
@@ -146,7 +152,8 @@ class CalendarDeviceTest {
         // 结果本身不调用 performScrollTo，避免测试替用户找到新时段。
         val result = rule.onNodeWithTag("calendar-readback-result")
         result.assertIsDisplayed().assertTextContains(moved.date, substring = true)
-            .assertTextContains("19:20–20:25", substring = true).assertTextContains("A", substring = true)
+            .assertTextContains("19:20–20:25", substring = true).assertTextContains("腿臀训练", substring = true)
+            .assertTextContains("主课 · 力量", substring = true)
         assertFalse(hasText(later.date, substring = true).matches(result.fetchSemanticsNode()))
         rule.onNodeWithTag("day-change-readback").assertDoesNotExist()
         rule.onNodeWithTag("skip-noon").assertDoesNotExist()

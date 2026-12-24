@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { matchesLessonCatalog, lessonProducts } from "./lesson-label.ts";
 import { MOTIONS_FORMAT, type MotionClip, type MotionsData } from "./figure-motion.ts";
 import { type Manifest, MANIFEST_FORMAT } from "./manifest.ts";
 import { PLANS_FORMAT, type PlansData, RULES_FORMAT, type RulesData } from "./plan.ts";
@@ -107,6 +108,18 @@ export async function loadTemplates(explicitDir?: string): Promise<Templates> {
   };
 
   const plansRes = readData<PlansData>("plans.json", PLANS_FORMAT);
+  if (plansRes && Object.values(plansRes.data.products).some(p => p.lessonCatalog !== undefined)) {
+    const all = plansRes.data.products;
+    for (const product of new Set([...lessonProducts(), ...Object.keys(all)])) {
+      const plan = all[product];
+      const keys = plan && new Set(Object.values(plan.segments).flatMap(s => s.days));
+      const catalog = plan?.lessonCatalog;
+      if (!plan || !matchesLessonCatalog(product, catalog) ||
+          catalog && (Object.keys(catalog).length !== keys.size || Object.keys(catalog).some(key => !keys.has(key)))) {
+        throw new Error(`「${product}」的课程目录与当前应用不配套，请核对模板和应用版本`);
+      }
+    }
+  }
   const rulesRes = readData<RulesData>("rules.json", RULES_FORMAT);
   if (plansRes) hashAcc.update("plans\0").update(plansRes.text).update("\0");
   if (rulesRes) hashAcc.update("rules\0").update(rulesRes.text).update("\0");

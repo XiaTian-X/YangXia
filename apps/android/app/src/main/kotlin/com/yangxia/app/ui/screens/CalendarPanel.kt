@@ -84,6 +84,7 @@ internal fun SchedulePreview(
     v: DayView, plan: PlanCalendar, actions: DayActions, busy: Boolean,
     onRecordSport: (String, (String) -> Unit) -> Unit,
     focus: DayFocus, slots: List<Assignment>, target: Assignment?,
+    lessons: Map<String, String>,
 ) {
     if (plan.paused) {
         Text("训练计划已暂停" + (plan.pauseDate?.let { " · $it 起" } ?: ""), fontWeight = FontWeight.Bold, color = C.WarnInk, modifier = Modifier.testTag("calendar-paused"))
@@ -92,8 +93,7 @@ internal fun SchedulePreview(
         return
     }
     fun title(a: Assignment): String {
-        val label = if (a.kind == "formal" && plan.pilot) v.mainTitle(a.day, a.half) + if (a.half) " · 半量" else ""
-            else if (a.kind == "formal") "正式课 · ${a.day} 日" else
+        val label = if (a.kind == "formal") lessons[a.id] ?: UNKNOWN_LESSON else
             "独立恢复 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
         if (!a.hasValidPeriod()) return "$label · 时段不完整，请联网刷新"
         val opened = v.state.starts.filter { it.batchId == a.batchId }
@@ -226,16 +226,19 @@ internal fun Warmup(
             Text(plan.sequence.source, color = C.Ink2)
             Text("晨练或冬季请核对适用的时长。原文未写明组合时自行掌握，不叠加计时。", color = C.Ink2)
             if (!guided && !busy) {
-                StretchGuide(v, plan.sequence, "跟做本次热身", a, warmup = true) { guided = true }
+                StretchGuide(v, plan.sequence, "跟做本次热身", a, warmup = true, product = course.source.product) { guided = true }
             }
             if (guided) Text("热身步骤已结束。请核对以下提示后再确认。", color = C.AccentStrong)
         } else {
             Text("没有匹配的热身组合。请看《${course.source.product}》对应训练日的热身原文，不要拼接其他天的动作。拿不准先不练。", color = C.WarnInk)
         }
-        plan.manualBefore?.let { Text(it, fontWeight = FontWeight.Bold) }
+        // 旧课没有本次清单时，不能用通用的训练日说明推断前置有氧。
+        val notice = remember(row, env) { env.circuitNotice(row.hasFollowList(), row) }
+        if (notice != CHECK_FOLLOW)
+            plan.manualBefore?.let { Text(it, fontWeight = FontWeight.Bold) }
         plan.specific?.let {
             Text("需要专项热身时，播放器会在正式组前暂停。请按原文核对后继续。", fontWeight = FontWeight.Bold)
-            Text(it)
+            Text(originalGuide(course.source.product, it))
         }
         Text("只热身不算正式训练。请另留时间做手动项目，做过的不用重复。")
         Action(if (guided) "本次热身已完成" else "我已按本次原文自行完成热身", !busy, "warmup-confirm") {
@@ -279,6 +282,7 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
     val manual = v.spec.manualAfter(row, env.followItems())
     val label = if (row.parts > 1) "跟做第 ${row.part} 部分练后整理" else "跟做本次练后整理"
     Panel(if (row.parts > 1) "已保存第 ${row.part} 部分" else "本次主课已保存") {
+        row.lessonName(env)?.let { Text(it.label, color = C.AccentStrong) }
         Text("先核对是否仍适合整理，出现不适先停。退出整理不会丢失已保存的记录。")
         val supervision = if (policy != null) key(v.profileId, v.cache.owner, start.id, row.courseRecordId, row.snapshotHash) {
             ManualSeniorFields(policy, retained, enabled = !busy) { selected ->
@@ -298,7 +302,7 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
                 Text("本版本缺少对应整理。请核对《${env.course.source.product}》与本次实际动作，按适用原文整理，无法确定时先不做。", color = C.WarnInk)
             } else {
                 Text(guide.durationHint())
-                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision) {
+                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision, product = env.course.source.product) {
                     if (s.calendar != null) a.save(v, v.guideEvent(row, "stretch"))
                 }
             }

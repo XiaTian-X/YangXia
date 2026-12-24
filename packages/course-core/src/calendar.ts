@@ -1,4 +1,5 @@
 import { addDays, dateInZone, dayNumber, hhmmInZone } from "./date.ts";
+import { lessonDayText } from "./lesson-label.ts";
 import type { ReadinessSpec } from "./day.ts";
 
 export interface TimedEntry {
@@ -80,6 +81,7 @@ export function timelineIssue(
 }
 
 export interface WeekRules {
+  product?: string;
   start: string;
   days: string[];
   target: number;
@@ -97,7 +99,7 @@ export function formalProblem(rules: WeekRules, formal: ReadonlyMap<string, stri
     if (!days.includes(day)) return `${date} 的训练日不在本周训练单，请先核对实际记录`;
     if (schedule.fixed) {
       if (!(reduced ? schedule.reduced : schedule.standard).includes(weekday(date))) return `${date} 不在成品指定日期，不挪日或补课`;
-    } else if (used.has(day)) return `${date} 的 ${day} 日训练在同一处方周已安排或已练过`;
+    } else if (used.has(day)) return `${date} 的 ${lessonDayText(rules.product, day)}在同一处方周已安排或已练过`;
     used.add(day);
     for (const delta of [-1, 1]) {
       const other = addDays(date, delta);

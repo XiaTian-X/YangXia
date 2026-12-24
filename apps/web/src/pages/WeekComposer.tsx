@@ -4,7 +4,7 @@ import { clockMinutes, formalProblem, weekday } from "@yangxia/course-core";
 import { useState, type Dispatch, type StateUpdater } from "preact/hooks";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
-import { inPrescription, skipMainToday, timeIssues, withChanges, type Hold } from "./week-planning.ts";
+import { inPrescription, plannedLesson, skipMainToday, timeIssues, withChanges, type Hold } from "./week-planning.ts";
 
 export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: CalendarEntry[], today: string) {
   const existing = new Set(changes.map(e => e.date));
@@ -168,7 +168,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds, openTim
               <input type="checkbox" checked={!omit.includes(e.date)} disabled={disabled} onChange={event => {
                 const active = event.currentTarget.checked;
                 setOmit(old => active ? old.filter(d => d !== e.date) : [...old, e.date]);
-              }}/>{e.date.slice(5).replace("-", "/")} · {e.day} 日
+              }}/>{e.date.slice(5).replace("-", "/")} · {plannedLesson(data, e).text}
             </label>)}
             {planned.some(e => weekday(e.date) >= 6) && <label class="check">
               <input type="checkbox" checked={useWeekend} disabled={disabled} onChange={e => setUseWeekend(e.currentTarget.checked)}/>

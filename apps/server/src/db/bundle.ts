@@ -1,7 +1,7 @@
 // 从 SQLite 组装 @yangxia/course-core 的存储无关 ProfileBundle，确保服务端与 CLI 规则 100% 同源。
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, dateInZone,
+  addDays, dateInZone, sessionLessonTitle,
   resolveTimeZone,
   reviewDataName,
   reviewName,
@@ -126,6 +126,18 @@ function basenameOf(p: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
+/** 只在最低可行需要本次实际动作时取原快照。按课次、归属、课程编号和摘要共同核对。 */
+export function storedLessonTitle(db: DatabaseSync, profileId: string, id: string, raw: Record<string, any>): string {
+  if (!raw.edited && ["minimum-push", "minimum-squat"].includes(raw.course?.source?.variant)) {
+    const row = db.prepare(`SELECT c.course_json FROM workout_sessions s
+      JOIN courses c ON s.course_record_id=c.id AND s.profile_id=c.profile_id
+        AND s.course_id=c.course_id AND s.course_snapshot_hash=c.snapshot_hash
+      WHERE s.profile_id=? AND s.id=? AND s.start_event_id IS NOT NULL`).get(profileId, id);
+    if (row) return sessionLessonTitle(raw, JSON.parse(String(row.course_json)));
+  }
+  return sessionLessonTitle(raw);
+}
+
 /** 构造可供 engine.ts 全部函数直接消费的 ProfileBundle；支持覆盖内存态草稿以做事务内落库前门禁。 */
 export function loadProfileState(
   db: DatabaseSync,
@@ -149,11 +161,13 @@ export function loadProfileState(
     .all(profileId) as unknown as SessionDbRow[];
   const days = dayData(db, profileId, sessionRows, timeZone);
   const sessions: SessionFile[] = days.retained.map((r) => {
+    const raw = JSON.parse(r.session_json) as Record<string, any>;
     const archived = r.archived_segment != null;
     const name = r.legacy_path ?? (archived ? `历史/第${r.archived_segment}段/打卡/${r.id}.json` : `打卡/${r.id}.json`);
     return {
       name,
-      raw: JSON.parse(r.session_json) as Record<string, any>,
+      raw,
+      ...(["minimum-push", "minimum-squat"].includes(raw.course?.source?.variant) ? { displayTitle: storedLessonTitle(db, profileId, r.id, raw) } : {}),
       courseRecordId: r.course_record_id ?? undefined,
       startEventId: r.start_event_id ?? undefined,
       completed: r.completed === 1,

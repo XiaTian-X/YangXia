@@ -75,7 +75,7 @@ internal fun Readiness.gripNotice(course: CourseDto): String? {
         course.source.variant == "grip" || course.allItems().none { it.exercise in gripRows }) return null
     val rule = variants.firstOrNull { it.id == "grip" } ?: return null
     if (course.source.half == true || !course.source.variant.isNullOrEmpty()) {
-        return "请停止播放，查看成品 D 日握力替换和本次减量安排。不要改练全量课。原文没有明确替换量时，先不做剩下的划船。"
+        return "请停止播放，查看成品中全身循环的握力替换和本次减量安排。不要改练全量课。原文没有明确替换量时，先不做剩下的划船。"
     }
     return rule.evidence.joinToString("\n").takeIf { it.isNotBlank() }
 }

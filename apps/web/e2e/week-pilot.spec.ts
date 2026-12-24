@@ -46,16 +46,16 @@ test("首周只排第一练，丢失回执重读核对后才指向本档绑定�
     });
     await page.reload();
     const starter = page.getByRole("region",{name:"安排第一练"});
-    await expect(starter).toContainText("下肢与臀部");
+    await expect(starter).toContainText("腿臀训练");
     await button(page,"只排今天").click();
     await expect(page.getByRole("combobox",{name:"正式课",exact:true})).toHaveValue("A");
-    await expect(page.getByLabel("A 日开始时间")).toHaveValue("");
-    await page.getByLabel("A 日开始时间").fill("23:59");
+    await expect(page.getByLabel("腿臀训练开始时间")).toHaveValue("");
+    await page.getByLabel("腿臀训练开始时间").fill("23:59");
     await expect(page.getByText("当天剩余时间不够，请把开始时间提前。")).toBeVisible();
-    await page.getByLabel("A 日开始时间").fill("15:00");
+    await page.getByLabel("腿臀训练开始时间").fill("15:00");
     await page.getByRole("button",{name:/填入结束时间/}).click();
-    await expect(page.getByLabel("A 日结束时间")).toHaveValue(/^\d\d:\d\d$/);
-    await page.getByLabel("A 日结束时间").fill("17:00");
+    await expect(page.getByLabel("腿臀训练结束时间")).toHaveValue(/^\d\d:\d\d$/);
+    await page.getByLabel("腿臀训练结束时间").fill("17:00");
     await button(page,"按日发布").click();
     const confirm = page.getByRole("region",{name:"核对调整"});
     await expect(confirm).toContainText("正式课 1 节 · 独立活动 0 项");
@@ -66,7 +66,7 @@ test("首周只排第一练，丢失回执重读核对后才指向本档绑定�
     await expect(page.getByText("手机还没连接")).toHaveCount(0);
     await button(page,"重新读取并检查").click();
     await expect(page.getByText("已发布日期安排")).toBeVisible();
-    await expect(page.getByText(/核对代号「周历样例」和时段 · 2026-11-02 15:00–17:00 下肢与臀部/)).toBeVisible();
+    await expect(page.getByText(/核对代号「周历样例」和时段 · 2026-11-02 15:00–17:00 腿臀训练/)).toBeVisible();
     expect(writes).toBe(1);
     expect((await read()).calendar!.published).toHaveLength(1);
     await page.getByText("手机还没连接").click();
@@ -95,7 +95,7 @@ test("今天无建议先看下次日期，无建议时可手选，预约只在�
     await button(page,"只排 11/05").click();
     await expect(page.getByRole("region",{name:"当天安排"})).toContainText("2026-11-05");
     await expect(day(page,4)).toContainText("未安排");
-    await expect(day(page,5)).toContainText("上肢拉与背部");
+    await expect(day(page,5)).toContainText("背部与手臂");
     await page.route("**/schedule", async route => {
       const response=await route.fetch();
       const json=await response.json();
@@ -140,7 +140,7 @@ test("工作日午间与晚间各排一次，之后叠加主课，保留时段�
     await expect(page.getByText("要加正式课，请勾选“安排正式课”。")).toBeVisible();
     await training.check();
     await page.getByText("调整建议日或周末时间").click();
-    const monday = page.getByRole("checkbox", { name: "11/02 · A 日" });
+    const monday = page.getByRole("checkbox", { name: "11/02 · 腿臀训练" });
     await monday.uncheck();
     await expect(page.getByText(/未选的建议日暂不排正式课，原活动和训练目标不变/)).toBeVisible();
     await monday.check();
@@ -150,7 +150,7 @@ test("工作日午间与晚间各排一次，之后叠加主课，保留时段�
     await page.getByLabel("正式课统一开始时间").fill("16:00");
     await page.getByLabel("正式课统一结束时间").fill("18:00");
     await button(page, "按建议安排").click();
-    await expect(day(page, 2)).toContainText("下肢与臀部");
+    await expect(day(page, 2)).toContainText("腿臀训练");
     await expect(day(page, 7)).toContainText("单车有氧");
     await expect(page.locator(".week-totals")).toContainText("独立恢复 10 项");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -287,6 +287,7 @@ test("只移动已发主课，择日显示间隔冲突，取消无写入，发�
     await button(page, "今天的课改日期").click();
     const preview = page.getByRole("region", { name: "改正式课日期" });
     await expect(preview).toBeFocused();
+    await expect(preview).toContainText("背部与手臂 · 力量");
     expect(await preview.evaluate(el => el.getBoundingClientRect().top >= document.querySelector(".appbar")!.getBoundingClientRect().bottom)).toBe(true);
     await preview.getByText("哪些日期不能改？", { exact: true }).click();
     await expect(preview.getByText(/11\/04.*间隔/)).toBeVisible();
@@ -361,5 +362,82 @@ test("只预填勾选的两项到下周，按次改时保留其他日期和手�
       { ...walk, date: "2026-11-10" }]);
     expect(saved.published).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally { await srv.close(); }
+});
+
+test("选课与读屏按中文名称区分四节主课，半量和缺项不沿用完整有氧提示", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { read } = await fixture(page, srv);
+    await page.setViewportSize({ width: 320, height: 820 });
+    await page.reload();
+    const week = page.getByRole("region", { name: "按日期安排课程" });
+    const selector = week.getByRole("combobox", { name: "正式课", exact: true });
+    const phone = week.getByRole("region", { name: "手机跟练预览" });
+    await day(page, 7).click();
+    await expect(selector.locator("option")).toHaveText([
+      "不排正式课", "腿臀训练 · 力量", "胸肩与核心 · 力量", "背部与手臂 · 力量", "全身循环 · 综合",
+    ]);
+    await selector.selectOption({label: "全身循环 · 综合"});
+    await expect(selector).toHaveValue("D");
+    await expect(day(page,7)).toHaveAccessibleName(/全身循环 · 综合/);
+    await expect(week.getByLabel("全身循环开始时间", { exact:true })).toBeVisible();
+    await expect(phone).toContainText("先另做单车有氧，再跟练全身循环");
+    await expect(day(page,7)).toHaveAccessibleName(/先另做单车有氧/);
+    await expect(phone).toContainText("有氧不在自动跟练里");
+    await week.getByRole("checkbox", {name:/半量安排/}).check();
+    await expect(phone).toContainText("本次半量跳过有氧，不补做");
+    await expect(phone).not.toContainText("先另做单车有氧");
+    await expect(day(page, 7)).toHaveAccessibleName(/全身循环 · 综合 · 半量/);
+    await expect(week).not.toContainText(/(?:[ABCD]|B\+C) 日|稳态步行|灵活性训练/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      delete json.dayPreview.D.beforeCardio;
+      await route.fulfill({response, json});
+    });
+    await page.reload();
+    await day(page, 7).click();
+    await selector.selectOption("D");
+    await expect(phone).toContainText("未能核对另做项目，请查看原安排");
+    await expect(phone).not.toContainText("先另做单车有氧");
+    expect((await read()).calendar!.published).toEqual([]);
+  } finally { await srv.close(); }
+});
+
+test("跨成品同键草稿不能套用新名称，重新选择前不能发布", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { read } = await fixture(page, srv);
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const date = "2026-11-05";
+      json.calendar.drafts = [
+        {date, kind:"recovery", relaxId:"lunch", start:"12:15", end:"12:45"},
+        {date, kind:"formal", day:"C", start:"15:00", end:"18:00"},
+      ];
+      json.calendar.unknownFormalDates = [date];
+      json.calendar.savedDraftDates = [date];
+      await route.fulfill({response, json});
+    });
+    await page.reload();
+    await day(page,5).click();
+    await expect(day(page,5)).toContainText("待核对的课程");
+    await expect(day(page,5)).not.toContainText("背部与手臂");
+    await expect(button(page,"发布本周安排")).toBeDisabled();
+    await expect(button(page,"按日发布")).toBeDisabled();
+    await expect(page.getByRole("region",{name:"手机跟练预览"})).toContainText("重新选择正式课");
+    await page.getByRole("combobox",{name:"正式课",exact:true}).selectOption({ label:"背部与手臂 · 力量" });
+    await expect(page.getByLabel("背部与手臂开始时间")).toHaveValue("15:00");
+    await expect(page.getByLabel("午餐后散步结束时间")).toHaveValue("12:45");
+    await button(page, "按日发布").click();
+    const confirm = page.getByRole("region", {name:"核对调整"});
+    await expect(confirm).toContainText("背部与手臂 · 力量");
+    await expect(confirm).toContainText("待核对的课程");
+    await expect(button(page,"确认发布")).toBeDisabled();
+    await button(page, "取消").click();
+    expect((await read()).calendar!.published).toEqual([]);
   } finally { await srv.close(); }
 });

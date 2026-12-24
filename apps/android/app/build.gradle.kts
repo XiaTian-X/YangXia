@@ -7,6 +7,13 @@ plugins {
   alias(libs.plugins.ksp)
 }
 
+// 只打包与核心库共用的成品课名目录，其他契约和样例不进应用。
+val lessonResources = layout.buildDirectory.dir("generated/lesson-catalog").get().asFile
+val copyLessonCatalog = tasks.register<Sync>("copyLessonCatalog") {
+  from(rootProject.file("../../contracts/lesson-catalog.json"))
+  into(lessonResources)
+}
+
 android {
   namespace = "com.yangxia.app"
   compileSdk = 36
@@ -41,6 +48,7 @@ android {
 
   // 真机界面核对（androidTest）用的样例：黄金课程和动作示意动图，取自 contracts/fixtures，只进测试包
   sourceSets {
+    getByName("main").resources.directories.add(lessonResources.path)
     getByName("androidTest") {
       assets.srcDir("../../../contracts/fixtures")
     }
@@ -107,7 +115,7 @@ val verifyPlayerRuntimeAsset = tasks.register<VerifyPlayerRuntimeAssetTask>("ver
 }
 
 tasks.named("preBuild") {
-  dependsOn(verifyPlayerRuntimeAsset)
+  dependsOn(verifyPlayerRuntimeAsset, copyLessonCatalog)
 }
 
 dependencies {

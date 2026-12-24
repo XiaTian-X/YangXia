@@ -1,5 +1,5 @@
 // 只在管理网页中使用的预览。发布前仍由服务端按当前权限、原训练周和实练事实校验。
-import { addDays, courseIdFor, formalProblem, MAX_PARTS, timelineIssue } from "@yangxia/course-core";
+import { addDays, courseIdFor, formalProblem, isLessonProduct, lessonLabel, MAX_PARTS, timelineIssue } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
 /** 导航换行时按实际高度避开顶部固定栏。 */
@@ -50,8 +50,19 @@ export function savedDraft(cal: ScheduleCalendar, date: string) {
   return on(cal.drafts, date);
 }
 
+/** 选课、半量和轮换只适用于原成品。重选前只保留时段和独立活动。 */
+export function resetFormalChoice(row: CalendarEntry): CalendarEntry {
+  const { date, kind, start, end } = row;
+  return kind === "formal" ? { date, kind, start, end } : row;
+}
+
+/** 服务端原意向仍保留在 cal.drafts，只清空编辑副本。 */
+export function editableDrafts(cal: ScheduleCalendar) {
+  return cal.drafts.map(row => cal.unknownFormalDates?.includes(row.date) ? resetFormalChoice(row) : row);
+}
+
 export type CalendarReceipt = {
-  profileId: string; date: string; version: number; templateHash: string;
+  profileId: string; date: string; version: number; templateHash: string; product: string | undefined;
   calendar: ScheduleCalendar; action: "save" | "publish" | "pause" | "resume"; entries: CalendarEntry[];
 };
 
@@ -84,6 +95,7 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
   const none = new Set<string>();
   const cal = read?.calendar;
   if (!read || !cal || read.profileId !== sent.profileId || read.templateHash !== sent.templateHash ||
+      read.currentSegment?.product !== sent.product || !sent.product && sent.entries.some(e => e.kind === "formal") ||
       read.date !== sent.date || read.version !== sent.version || !!cal.pilot !== !!sent.calendar.pilot) return none;
   if (cal.pilot && sent.action === "publish" && (!cal.managed || cal.paused || cal.entryRequired ||
       cal.weekStart !== sent.calendar.weekStart || cal.weekEnd !== sent.calendar.weekEnd)) return none;
@@ -92,7 +104,7 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
     const items = on(sent.entries, d);
     const draft = savedDraft(cal, d);
     if (sent.action === "save") {
-      if (!sameEntries(items, draft)) return none;
+      if (cal.unknownFormalDates?.includes(d) || !sameEntries(items, draft)) return none;
       continue;
     }
     const actual = on(cal.published, d);
@@ -124,21 +136,44 @@ export function withChanges(cal: ScheduleCalendar, entries: CalendarEntry[]) {
 }
 
 export function formalConflict(cal: ScheduleCalendar, entries: CalendarEntry[]) {
+  const unconfirmed = entries.find(row => row.kind === "formal" && !row.day);
+  if (unconfirmed) return unconfirmed.date + " 的原安排来自其他成品，请先重新选择正式课";
   if (!cal.policy || !entries.some(row => row.kind !== "empty")) return;
   return formalProblem(cal.policy, withChanges(cal, entries));
 }
 
-export function focusName(data: ScheduleResponse, row: CalendarEntry): string {
-  if (!data.calendar?.pilot || row.kind !== "formal") return "";
-  switch (row.day) {
-    case "A": return "下肢与臀部";
-    case "B": return "上肢推与核心";
-    case "C": return "上肢拉与背部";
-    case "B+C": return "上肢推拉合练";
-    case "D": return row.half ? "全身循环" :
-      data.currentSegment?.product.includes("居家") ? "单车有氧与全身循环" : "徒手有氧与全身循环";
-    default: return "";
-  }
+/** 本次候选才用当前成品。历史和已发版本按各自的课程快照展示。 */
+export function plannedLesson(data: ScheduleResponse, row: Pick<CalendarEntry, "day" | "half" | "picks"> & { date?: string }) {
+  const product = data.currentSegment?.product;
+  const { day, half, picks, date } = row;
+  const unknown = !day || !product || !data.days.includes(day) || data.calendar?.pilot && !isLessonProduct(product);
+  const label = unknown ? undefined : lessonLabel(product, day);
+  const title = label?.title ?? (unknown || isLessonProduct(product) ? "待核对的课程" : day + " 日");
+  const current = !date || !data.calendar || inPrescription(data.calendar, date);
+  const subtitle = [label?.category, label && current && data.currentSegment?.type === "减量" && "减量",
+    half && "半量", Object.values(picks ?? {}).join("、")].filter(Boolean).join(" · ");
+  // 日历格仅有当前整量、默认轮换的估算。其他选择须等单日预览，不能借用整量的有氧。
+  const preview = day && current && !half && !Object.keys(picks ?? {}).length && data.dayPreview[day];
+  const before = preview && label?.category === "综合" ? cardioCue(preview) : undefined;
+  return { title, subtitle, text: [title, subtitle].filter(Boolean).join(" · "), label, before };
+}
+
+export const missingFollow = "未能核对另做项目，请查看原安排。";
+
+function cardioCue(preview: ScheduleResponse["dayPreview"][string]) {
+  const activity = preview.beforeCardio;
+  const follow = preview.parts ? preview.parts[0]?.follow : preview.follow;
+  if (!activity || !Array.isArray(follow) || !follow.length) return;
+  return "先另做" + (activity === "动感单车" ? "单车有氧" : activity);
+}
+
+/** 有氧名称与先后只取本次整课的预览。半量的同一行是跳过说明。 */
+export function cardioNotice(lesson: ReturnType<typeof plannedLesson>, preview: ScheduleResponse["dayPreview"][string], half?: boolean) {
+  if (lesson.label?.category !== "综合") return;
+  const before = cardioCue(preview);
+  if (!before) return missingFollow;
+  return half ? "本次半量跳过有氧，不补做。" :
+    `按本周核定的安排${before}，再跟练${lesson.title}。有氧不在自动跟练里。`;
 }
 
 /** 成品当前不允许同日重复同一编号。只在原日匹配到恰好那一项，完成事实不带去目标日。 */
@@ -163,6 +198,7 @@ export function overlaps(a: Pick<CalendarEntry, "start"|"end"|"date">, b: Hold) 
 }
 
 export function timeIssues(rows: CalendarEntry[], cal: ScheduleCalendar, holds: Hold[] = []) {
+  if (rows.some(row => row.kind === "formal" && !row.day)) return ["原安排来自其他成品，请先重新选择正式课。"];
   const kept = protectedOn(cal, rows[0]?.date);
   if (kept.some(e => !rows.some(r => r.kind === "recovery" && r.relaxId === e.relaxId && r.start === e.start && r.end === e.end)))
     return ["请保留已记录的活动与原预留时段。"];

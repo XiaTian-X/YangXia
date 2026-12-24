@@ -109,6 +109,8 @@ export function validateSegments(p: Obj, now = new Date(), timeZone?: string): I
 }
 
 export interface SessionFile {
+  /** 只供展示，由存储层按原课程快照解析，不写进练习记录。 */
+  displayTitle?: string;
   courseRecordId?: string;
   startEventId?: string;
   completed?: boolean;

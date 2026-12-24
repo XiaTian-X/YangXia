@@ -109,7 +109,14 @@ describe("助手确认和交付", () => {
       invalidatedCourses: [], calendar: { managed: true, paused: false, published: [{ batchId: "batch", date: "2026-11-02" }] },
       date: "2026-11-03",
     };
-    expect(courseStatus(course, schedule)).toMatch(/2026-11-02.*不在今天/);
+    schedule.activeCourses[0].envelope = {
+      course: {
+        schema: "yangxia.course/1", id: "sample", name: "居家版 · 第 2 周 · A 日", age: "a18", blocks: [],
+        source: { product: "18-39岁-居家版", day: "A", plan: "yangxia.plans/1", week: 2, type: "标准" },
+      },
+    };
+    expect(courseStatus(course, schedule)).toBe("2026-11-02 · 第 2 周 · 腿臀训练 · 力量 · 不在今天");
+    expect(schedule.activeCourses[0].envelope.course.name).toContain("A 日");
     schedule.activeCourses[0].id = "same-name-different-id";
     expect(courseStatus(course, schedule)).toContain("未能核对");
     schedule.invalidatedCourses.push({ id: "p1" });

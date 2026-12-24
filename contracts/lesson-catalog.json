@@ -1,0 +1,54 @@
+{
+  "18-39岁-居家版": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"},
+    "B+C": {"title":"上肢推拉合练","category":"力量","kind":"主课"}
+  },
+  "18-39岁-纯徒手版": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"},
+    "B+C": {"title":"上肢推拉合练","category":"力量","kind":"主课"}
+  },
+  "40-64岁-居家版": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"},
+    "B+C": {"title":"上肢推拉合练","category":"力量","kind":"主课"}
+  },
+  "40-64岁-纯徒手版": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"},
+    "B+C": {"title":"上肢推拉合练","category":"力量","kind":"主课"}
+  },
+  "18-39岁-居家版（稳定期）": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"}
+  },
+  "18-39岁-纯徒手版（稳定期）": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"}
+  },
+  "40-64岁-居家版（稳定期）": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"}
+  },
+  "40-64岁-纯徒手版（稳定期）": {
+    "A": {"title":"腿臀训练","category":"力量","kind":"主课"},
+    "B": {"title":"胸肩与核心","category":"力量","kind":"主课"},
+    "C": {"title":"背部与手臂","category":"力量","kind":"主课"},
+    "D": {"title":"全身循环","category":"综合","kind":"主课"}
+  }
+}

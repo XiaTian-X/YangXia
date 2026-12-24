@@ -236,6 +236,11 @@ internal fun DayPanel(
     val timer by RelaxTimerService.timer.collectAsState()
     val slots = s.appointments
     val rows = courses.filter(v::permitsCourse)
+    // 后续日期的课也要按自己的实收快照取名，不能从今天的 rows 或当前场地猜测。
+    val lessons = remember(v, courses) {
+        calendar?.assignments.orEmpty().filter { it.kind == "formal" }
+            .associate { it.id to v.assignmentName(it, courses) }
+    }
     // 首次按日发布前，只有草稿也会返回 managed=false。保留原来不绑日期的实课与已开练记录。
     val emptyPilotDay = calendar?.pilot == true && slots.isEmpty() && rows.isEmpty() && s.starts.isEmpty()
     val localStarts = writes.localStarts[identity].orEmpty()
@@ -273,7 +278,7 @@ internal fun DayPanel(
     }
     Panel("今天 · ${v.date}") {
         if (calendar != null && (calendar.managed || calendar.paused || emptyPilotDay)) {
-            SchedulePreview(v, calendar, actions, locked, recordSport, focus, focusable, target)
+            SchedulePreview(v, calendar, actions, locked, recordSport, focus, focusable, target, lessons)
             SlotSwitchNotice(focus, focusable, locked)
         } else PersonalAgenda(v, locked, recordSport)
         Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）" +
@@ -338,8 +343,9 @@ internal fun DayPanel(
     if (bound == null && batches.size > 1 && !s.blocked) {
         Panel("今天练哪一课") {
             for ((id, group) in batches) {
-                val c = group.first()
-                Pick("第 ${c.week} 周 ${c.day} 日" + if (c.half) " · 半量" else "", batch == id, !busy && saving == null) { chosen = id }
+                val c = group.firstOrNull { it.variant.isEmpty() && it.part == 1 } ?: group.first()
+                val title = remember(c) { c.lessonName()?.let { "${it.label} · 第 ${c.week} 周" } }
+                Pick(title ?: ("第 ${c.week} 周 ${c.day} 日" + if (c.half) " · 半量" else ""), batch == id, !busy && saving == null) { chosen = id }
             }
         }
     }
@@ -377,7 +383,7 @@ internal fun DayPanel(
                 }
             }
         } else if (s.pendingIds.isNotEmpty()) {
-            DayLimits(v)
+            DayLimits(v, profile.product)
             if (entry != null) EntryPanel(v.profileId, entry)
             // 同一条补答新增就医等限制时，保留已经逐题核对的回答。
             PriorSafety(v, actions, busy || saving != null, reported, writes)
@@ -388,10 +394,10 @@ internal fun DayPanel(
                 after?.problem == null && !links.checking && saving == null && adding == null && active == null) {
                 CompletedPart(v, group, actions, busy)
             }
-            SelectedSlot(v, focus, target) {
+            SelectedSlot(v, focus, target, lessons[target?.id]) {
                 Questions(v, group, profile, actions, busy, next, entry, saving, saving?.signal(),
                     focus, target, focusable.isNotEmpty() && target == null, emptyPilotDay,
-                    links, after, heldByReceipt, ::submit)
+                    links, after, heldByReceipt, lessons[s.training?.id], ::submit)
             }
         }
         // 其他运动的首项不适会立刻停练，仍须留在原表单中供本人继续补报。
@@ -433,7 +439,7 @@ private fun EntryPanel(id: String, action: EntryAction) {
 }
 
 @Composable
-private fun DayLimits(v: DayView) {
+private fun DayLimits(v: DayView, product: String) {
     val s = v.state
     val spec = v.spec
     Panel(when {
@@ -457,7 +463,7 @@ private fun DayLimits(v: DayView) {
             Text("未关联的报告请到「评估与复盘 → 评估 → 触发 → 核对手机报告」选对应编号。按实际发生日期填写，已有对应评估可直接关联。已关联的不用重做，按待办继续。")
         }
         if (s.recoveries.isNotEmpty()) Text(spec.recovery)
-        if (spec.moveDay.isNotBlank()) Text(spec.moveDay)
+        if (spec.moveDay.isNotBlank()) Text(originalGuide(product, spec.moveDay))
     }
 }
 
@@ -466,7 +472,7 @@ private fun Questions(
     v: DayView, rows: List<CachedCourseEntity>, p: CachedProfileEntity, a: DayActions, busy: Boolean,
     next: Int, entryAction: EntryAction?, saving: DaySelection?, unsavedSignal: String?,
     focus: DayFocus, target: Assignment?, pickSlot: Boolean, emptyPilotDay: Boolean,
-    links: PracticeLinks, after: PracticeNext?, heldByReceipt: Boolean, submit: (DaySelection) -> Unit,
+    links: PracticeLinks, after: PracticeNext?, heldByReceipt: Boolean, lesson: String?, submit: (DaySelection) -> Unit,
 ) {
     val context = LocalContext.current
     val s = v.state
@@ -547,7 +553,7 @@ private fun Questions(
 
     if (remainingBlocked) Panel("今天不再引导剩余活动", true) {
         Text("正式课已完成，记录保留。今天的状态限制已生效，不用重练或补做。", modifier = Modifier.testTag("day-remaining-blocked"))
-    } else if (hasStop && (!rest || !stable || s.cannotRelax)) DayLimits(v)
+    } else if (hasStop && (!rest || !stable || s.cannotRelax)) DayLimits(v, p.product)
     if (entryAction != null) EntryPanel(p.profileId, entryAction)
     val signal = sent ?: unsavedSignal
     if (signal != null) {
@@ -568,7 +574,7 @@ private fun Questions(
     if (!heldByReceipt && s.calendar?.pilot == true && !v.restoreReview && !startedActivity && !localPending && !hasStop && !rest &&
         s.starts.isEmpty() && s.recoveries.isEmpty() && yes.isEmpty() && s.allowedVariants?.isEmpty() != true &&
         (earlyMain || s.training == null && activity)) {
-        ScheduleAdjustment(v, a, busy, false, moving, request = { moving = true }, cancel = { moving = false })
+        ScheduleAdjustment(v, a, lesson, busy, false, moving, request = { moving = true }, cancel = { moving = false })
     }
     if (!heldByReceipt && !hasStop && !remainingBlocked) {
         when {
@@ -683,7 +689,7 @@ private fun Questions(
             }
             if (startedActivity) Text("先结束正在进行的活动并同步，再调整或开始主课。", color = C.WarnInk)
             else if (!localPending && s.recoveries.isEmpty() && v.availableParts(rows, result, next).isNotEmpty()) {
-                ScheduleAdjustment(v,a,busy,pending,moving,request = {
+                ScheduleAdjustment(v,a,lesson,busy,pending,moving,request = {
                     keepLimits()
                     moving = true
                 },cancel = { moving = false })
@@ -736,7 +742,7 @@ private fun Questions(
                         when {
                             option != null && (result.decision == "照常" ||
                                 rest && option.id in result.relax) ->
-                                RelaxPanel(v, listOf(option), spec.week ?: p.trainingWeek, true, a, busy, slot.id)
+                                RelaxPanel(v, listOf(option), spec.week ?: p.trainingWeek, true, a, busy, p.product, slot.id)
                             v.needsMoreTime(slot) -> Text(
                                 "${slot.period}当前做法需要更长时间。请重新核对安排，不压缩时长。可按下方允许的临时放松单独记录。",
                                 color = C.WarnInk, modifier = Modifier.testTag("calendar-recheck-duration"),
@@ -766,13 +772,13 @@ private fun Questions(
             if (postpone) Text(spec.moveDay)
         }
         if (rest) {
-            if (spec.moveDay.isNotBlank()) Text(spec.moveDay)
+            if (spec.moveDay.isNotBlank()) Text(originalGuide(p.product, spec.moveDay))
             val unscheduled = permitted.filter { v.permitsTemporary(it.id) }
-            if (unscheduled.isNotEmpty()) RelaxPanel(v, unscheduled, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy)
+            if (unscheduled.isNotEmpty()) RelaxPanel(v, unscheduled, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy, p.product)
         } else if (!s.blocked && yes.isEmpty() && s.calendar?.managed != true) {
             var show by remember { mutableStateOf(false) }
             OutlinedButton({ show = !show }) { Text(if (show) "收起放松说明" else "非训练日 · 查看放松说明") }
-            if (show) RelaxPanel(v, spec.relax.filter { v.permitsRelax(it.id) }, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, false, a, busy)
+            if (show) RelaxPanel(v, spec.relax.filter { v.permitsRelax(it.id) }, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, false, a, busy, p.product)
         }
     }
 }
@@ -811,12 +817,23 @@ private fun CourseChoice(
     if (dayGroups(rows).any(::groupIncomplete)) return
     val choices = v.availableParts(rows, result, part)
     if (choices.isEmpty()) {
-        if (v.spec.moveDay.isNotBlank()) Text(v.spec.moveDay)
+        if (v.spec.moveDay.isNotBlank()) Text(originalGuide(p.product, v.spec.moveDay))
         return
     }
     var id by remember(choices.map { it.courseRecordId }) { mutableStateOf(choices.singleOrNull()?.courseRecordId) }
     if (choices.size > 1) Panel("选择这一次的课") {
-        for (c in choices) Pick(v.spec.label(c.variant), id == c.courseRecordId, !busy, "day-version-${c.variant}") { id = c.courseRecordId }
+        for (c in choices) {
+            val label = remember(c, v.spec) {
+                val name = c.lessonName()
+                when {
+                    name == null -> v.spec.label(c.variant)
+                    c.variant.startsWith("minimum-") -> name.label
+                    c.variant == "grip" -> name.state ?: name.label
+                    else -> v.spec.label(c.variant)
+                }
+            }
+            Pick(label, id == c.courseRecordId, !busy, "day-version-${c.variant}") { id = c.courseRecordId }
+        }
     }
     val c = choices.firstOrNull { it.courseRecordId == id } ?: return
     val lesson = remember(c, rows, v.spec) { runCatching { checkedLesson(c, rows, v.spec) }.getOrNull() }
@@ -839,7 +856,7 @@ private fun CourseChoice(
         Text(when (decisionOf(c.variant)) {
             "精简版" -> "算训练次数，也算进阶次数。不能作为加量依据。"
             "最低可行" -> "只计入训练下限，不算进阶次数，也不能作为加量依据。"
-            else -> if (c.half) "本次是半量课，沿用半量周限制。" else v.spec.label(c.variant)
+            else -> if (c.half) "本次是半量课，沿用半量周限制。" else if (c.variant == "grip") "握力累了换超人式" else v.spec.label(c.variant)
         })
         if (group.size > 1) PartsCard(group, minutes,
             s.done, part - 1, false, false)
@@ -911,7 +928,9 @@ private fun CourseChoice(
         }
         ManualAlternatePreview(env.course)
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
-        if (env.follow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(env.followItems(), env.noteLines())
+        val displayFollow = remember(c, env) { env.displayFollowItems(row = c) }
+        if (displayFollow.isNotEmpty() || env.notes.isNotEmpty()) FollowCard(displayFollow, env.noteLines(),
+            halfCircuit = c.half && c.lessonName(env)?.category == "综合")
         if (v.spec.gripNotice(env.course) != null) {
             Text(
                 text = "握力累了请先暂停。停播后核对剩余整组，能确认时可手动替换。不要沿用划船报数。",
@@ -1028,7 +1047,7 @@ internal fun RelaxTimerCard(tm: RelaxTimerService.Timer, onStop: () -> Unit) {
 @Composable
 private fun RelaxPanel(
     v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean,
-    assignmentId: String? = null,
+    product: String, assignmentId: String? = null,
 ) {
     val context = LocalContext.current
     val timer by RelaxTimerService.timer.collectAsState()
@@ -1040,7 +1059,7 @@ private fun RelaxPanel(
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)
-            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id, assignmentId = assignmentId) }
+            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id, assignmentId = assignmentId, product = product) }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)
