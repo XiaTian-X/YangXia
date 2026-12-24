@@ -10,6 +10,8 @@ export interface HudState {
   bgMode: "dark" | "green" | "magenta" | "black";
   layoutMode: "overlay" | "center";
   tagText: string;
+  /** 独立于逐拍动作名，换段时保留本次导出范围。 */
+  courseText?: string;
   repText: string;
   phaseText: string;
   breathText: string;
@@ -179,6 +181,20 @@ export function drawHud(ctx: CanvasRenderingContext2D, s: HudState, W = HUD_WIDT
     ctx.fillStyle = accentColor;
     ctx.fill();
     ctx.restore();
+
+    if (s.courseText) {
+      // 两种布局的动作、组数和动图均在这块区域以外。
+      ctx.save();
+      drawRoundedRect(ctx, 610, badgeY, 620, badgeH, 16);
+      ctx.fillStyle = cardBgFill;
+      ctx.fill();
+      ctx.fillStyle = '#f3f4f6';
+      ctx.font = '600 22px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(s.courseText, 630, badgeY + badgeH / 2, 580);
+      ctx.restore();
+    }
 
     if (s.layoutMode === 'overlay') {
       const cardX = 48;

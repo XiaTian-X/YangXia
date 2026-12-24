@@ -1,12 +1,14 @@
 // 跟练（全屏，深色）：呼吸环套着大字次数，下面是这一拍的口令；休息时是倒计时环和下一组预告。
-// 手机竖屏一栏；手机横屏三栏（示意、次数、按钮）；电脑上多一栏"整节课"（点一段就跳过去）。布局由 styles.css 切换。
+// 手机竖屏一栏；手机横屏三栏（示意、次数、按钮）；电脑上多一栏"跟练段落"（点一段就跳过去）。布局由 styles.css 切换。
 import type { Course, Timeline } from "@yangxia/course-core";
 import type { Ref } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtClock, lessonReading, restPreviewLabel, segTitle, type LiveFrame } from "../live/view.ts";
+import { courseDisplay } from "../live/course-display.ts";
 import { Expand, Next, Pause, Play, Prev } from "./icons.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
 import "./lesson.css";
+import "./live-course.css";
 
 interface Props {
   course: Course;
@@ -57,6 +59,8 @@ function Ring({ f }: { f: LiveFrame }) {
 const DISCLAIMER = "未经专业审核，不是医学建议，不能替代医生的判断。疼、头晕、胸闷马上停下。";
 
 export function LiveView(p: Props) {
+  // 名称跟随开练时的课程快照，切换动作或每帧计时不改变对话框名称。
+  const display = useMemo(() => courseDisplay(p.course), [p.course]);
   const f = p.frame;
   const rest = f.mode === "rest";
   const lesson = useMemo(() => lessonReading(p.course, f), [p.course, f.mode, f.itemIndex]);
@@ -115,13 +119,17 @@ export function LiveView(p: Props) {
   );
 
   return (
-    <section ref={root} class="live" role="dialog" aria-modal="true" aria-label={`跟练：${f.title}`} data-live data-mode={f.mode}
+    <section ref={root} class="live" role="dialog" aria-modal="true" aria-label={`跟练：${display.label}`} data-live data-mode={f.mode}
       data-figure={p.hasFigure ? "1" : "0"} data-lesson={lesson ? f.mode : undefined}>
       <header class="live-head">
+        <div class="live-course" data-live-course>
+          <h1 dir="auto">{display.title}</h1>
+          {display.details && <span>{display.details}</span>}
+        </div>
         <div class="top">
           <div>
             <div class="sub">{f.sub}</div>
-            <div class="title">{f.title}</div>
+            <h2 class="title">{f.title}</h2>
           </div>
           <div class="head-tools">
             {p.paused && !p.course.coaching?.manualAlternate && <span class="paused" role="status">{p.pauseWhy ? "切到后台，已暂停" : "已暂停"}</span>}
@@ -131,7 +139,7 @@ export function LiveView(p: Props) {
           </div>
         </div>
         <div class="segs-row">
-          <div class="segs" role="img" aria-label={nowSeg < 0 ? `准备中，这节课共 ${f.segs.length} 段` : `这节课第 ${nowSeg + 1} 段，共 ${f.segs.length} 段`}>
+          <div class="segs" role="img" aria-label={nowSeg < 0 ? `准备中，本次跟练共 ${f.segs.length} 段` : `本次跟练第 ${nowSeg + 1} 段，共 ${f.segs.length} 段`}>
             {f.segs.map((s) => <div key={s.id} class={s.rest ? "rest" : ""} style={{ flex: s.rest ? 0.5 : 1 }}><i style={{ width: `${Math.round(s.fill * 100)}%` }} /></div>)}
           </div>
           <div class="clock num">{fmtClock(p.elapsed)} <small>/ {fmtClock(p.timeline.totalDuration)}</small></div>
@@ -202,8 +210,8 @@ export function LiveView(p: Props) {
 
       <div class="live-side">{controls}{foot}</div>
 
-      <aside class="live-list" aria-label="整节课">
-        <div class="lab">这节课</div>
+      <aside class="live-list" aria-label="跟练段落">
+        <div class="lab">跟练段落</div>
         {f.segs.map((s) => (
           <button key={s.id} data-stage={s.id} class={`${s.rest ? "rest" : ""} ${s.now ? "now" : ""} ${s.past ? "past" : ""}`} onClick={() => p.onJump(s.id)}>
             <span>{segTitle(p.course, p.timeline, s.id)}</span><span class="num">{s.seconds} 秒</span>
