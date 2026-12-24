@@ -6,6 +6,7 @@ import com.yangxia.app.storage.WorkoutProgressCheckpoint
 import com.yangxia.app.storage.WorkoutSessionRecord
 import com.yangxia.app.storage.strictestSupervision
 import com.yangxia.app.day.isGripRow
+import com.yangxia.app.day.lessonName
 import com.yangxia.app.day.currentGymChecks
 import com.yangxia.app.day.SeniorPolicy
 import com.yangxia.app.day.canPlay
@@ -49,6 +50,17 @@ import java.time.Instant
 import kotlin.math.roundToInt
 
 enum class WorkoutPhaseStatus { IDLE, PLAYING, PAUSED, COMPLETED }
+
+/** 只用于允许显示详情的通知，锁屏隐藏详情仍走独立的通用文案。 */
+internal fun CourseDto?.notificationTitle(prefix: String, includeOriginal: Boolean = true): String =
+    listOfNotNull(prefix.takeIf(String::isNotBlank), this?.lessonName()?.label
+        ?: this?.name?.takeIf { includeOriginal && it.isNotBlank() }).joinToString(" · ")
+
+internal fun WorkoutPhaseStatus.publicNotificationText() = when (this) {
+    WorkoutPhaseStatus.PLAYING -> "正在跟练"
+    WorkoutPhaseStatus.PAUSED -> "跟练已暂停"
+    WorkoutPhaseStatus.IDLE, WorkoutPhaseStatus.COMPLETED -> "正在准备结束"
+}
 
 data class WorkoutSessionState(
     val status: WorkoutPhaseStatus = WorkoutPhaseStatus.IDLE,
@@ -590,19 +602,19 @@ class WorkoutPlaybackService : Service() {
 
         val notification = when {
             manual -> buildNotification(
-                title = "${payload.profileCode} · ${payload.course.name}",
+                title = payload.course.notificationTitle(payload.profileCode),
                 text = "坐站起请看手机提示，坐稳后再开始播放",
             )
             resume?.specificPending != null -> buildNotification(
-                title = "专项热身",
+                title = payload.course.notificationTitle("专项热身", includeOriginal = false),
                 text = "请回到养夏核对本项后再继续",
             )
             initialStatus == WorkoutPhaseStatus.PAUSED -> buildNotification(
-                title = "已暂停 · ${payload.course.name}",
+                title = payload.course.notificationTitle("已暂停"),
                 text = "点击返回继续跟练",
             )
             else -> buildNotification(
-                title = "${payload.profileCode} · ${payload.course.name}",
+                title = payload.course.notificationTitle(payload.profileCode),
                 text = "正在跟练（息屏持续语音播报中）",
             )
         }
@@ -694,10 +706,10 @@ class WorkoutPlaybackService : Service() {
                     narrating = false, voiceState = narration?.state, playedEventIndices = playedIndices.toList())
             }
             persistProgress()
-            updateNotification("已暂停 · ${st.course?.name.orEmpty()}", "点击返回继续跟练")
+            updateNotification(st.course.notificationTitle("已暂停"), "点击返回继续跟练")
         } else if (st.status == WorkoutPhaseStatus.PAUSED) {
             if (st.specificPending != null && checkedStart != st.startEventId) {
-                updateNotification("专项热身", "请回到养夏核对本项后再继续")
+                updateNotification(st.course.notificationTitle("专项热身", includeOriginal = false), "请回到养夏核对本项后再继续")
                 return
             }
             val senior = st.course?.age == "a65"
@@ -706,7 +718,7 @@ class WorkoutPlaybackService : Service() {
                 return
             }
             if (st.gear.isNotEmpty() && checkedStart != st.startEventId) {
-                updateNotification("已暂停", "请回到养夏重新核对现场器材")
+                updateNotification(st.course.notificationTitle("已暂停", includeOriginal = false), "请回到养夏重新核对现场器材")
                 return
             }
             // 通知栏、横竖屏共用这个入口。恢复前重新读取持久限制。
@@ -740,7 +752,7 @@ class WorkoutPlaybackService : Service() {
                 WorkoutPlaybackBus.update { playing }
                 acquireWakeLock()
                 beginAudio(requireNotNull(current.plan), requireNotNull(current.settings))
-                updateNotification("${st.profileCode} · ${st.course?.name.orEmpty()}", "正在跟练（息屏持续语音播报中）")
+                updateNotification(st.course.notificationTitle(st.profileCode), "正在跟练（息屏持续语音播报中）")
             }
         }
     }
@@ -820,7 +832,7 @@ class WorkoutPlaybackService : Service() {
                                 voiceState = null, narrating = false,
                                 playedEventIndices = playedIndices.toList()) }
                             persistProgress()
-                            updateNotification("专项热身", "请回到养夏核对本项后再继续")
+                            updateNotification(st.course.notificationTitle("专项热身", includeOriginal = false), "请回到养夏核对本项后再继续")
                             return@launch
                         }
                         playedIndices.add(nextEventIdx)
@@ -951,15 +963,10 @@ class WorkoutPlaybackService : Service() {
         )
         val st = WorkoutPlaybackBus.state.value
         // 隐藏详情时仅说明跟练状态，不透露档案或课程，也不把静音和暂停说成正在播报。
-        val publicText = when (st.status) {
-            WorkoutPhaseStatus.PLAYING -> "正在跟练"
-            WorkoutPhaseStatus.PAUSED -> "跟练已暂停"
-            WorkoutPhaseStatus.IDLE, WorkoutPhaseStatus.COMPLETED -> "正在准备结束"
-        }
         val publicVersion = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("养夏跟练")
-            .setContentText(publicText)
+            .setContentText(st.status.publicNotificationText())
             .setOngoing(true)
             .build()
         return NotificationCompat.Builder(this, CHANNEL_ID)

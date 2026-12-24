@@ -54,6 +54,16 @@ describe.skipIf(!hasGit)("源码哈希", () => {
     expect(stamp.sourceHash(d), "删掉的文件").not.toBe(base);
   });
 
+  it("离线课名目录变化后必须重新打包", () => {
+    const d = repo("lesson-catalog");
+    mkdirSync(join(d, "contracts"));
+    const file = join(d, "contracts", "lesson-catalog.json");
+    writeFileSync(file, "{}");
+    const base = stamp.sourceHash(d);
+    writeFileSync(file, '{"新版":{}}');
+    expect(stamp.sourceHash(d)).not.toBe(base);
+  });
+
   it("不是 git 仓库：算不出来（当作过期）", () => {
     const d = join(root, "no-git");
     mkdirSync(join(d, "apps", "sequencer", "src"), { recursive: true });

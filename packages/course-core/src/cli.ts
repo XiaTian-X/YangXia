@@ -17,6 +17,7 @@
 //   npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]
 //                                 有记录的确认：显示告知全文，本人打字确认才写 确认.json；只在本人自己开的终端里运行（agent 不能代跑，钩子会拦）
 import { createHash, randomBytes } from "node:crypto";
+import { isLessonProduct, lessonDay, lessonLabel, recordedTitle } from "./lesson-label.ts";
 import { isReceipt, OFFLINE_ID, offlineReceipt, playbackText, RECEIPT_DIR } from "./offline.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -285,7 +286,7 @@ function packageIssues(profile: Record<string, any>, courses: ProfileCourseItem[
     }
     const dirPart = p.name.slice(0, p.name.length - basename(p.name).length);
     const same = `${p.name.slice(0, -".html".length)}.json`;
-    const tail = /^(?:.+-)?(第\d+段-第\d+周-.+日(?:-半量)?(?:-第\d+部分)?)\.html$/.exec(basename(p.name))?.[1];
+    const tail = /^(?:.+-)?(第\d+段-第\d+周-[^/]+)\.html$/.exec(basename(p.name))?.[1];
     const json = byName.get(same) ?? (tail ? byName.get(`${dirPart}${tail}.json`) : undefined);
     if (!json) {
       err("没有对应的课程 JSON（课程检查只认 JSON）：删掉课程包，或者重新导出");
@@ -361,7 +362,7 @@ function offlineIssues(dir: string, bundle: ProfileBundle, t: Templates, name: s
   return issues;
 }
 
-async function exportCmd(dir: string, weekArg: string, day: string, rest: string[]): Promise<number> {
+async function exportCmd(dir: string, weekArg: string, dayArg: string, rest: string[]): Promise<number> {
   const t = await loadTemplates();
   requirePlans(t);
   const profile = readJson(join(dir, "档案.json")) as Record<string, any>;
@@ -376,6 +377,7 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
     }
   });
   if (rest.some(a => a === "--variant" || a.startsWith("--variant="))) { console.log("离线编排器不支持当天调整版，请使用自托管端"); return 2; }
+  const day = lessonDay(currentSegment(profile)?.product ?? profile.product, dayArg);
   const half = rest.includes("--half");
   const r = exportProfileCourse(bundle, t, { week: Number(weekArg), day, picks, half, offline: true });
   if (r.preGateFailed) {
@@ -386,7 +388,7 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
   if (spec) {
     console.log("练前须按成品逐项核对今天的状态。离线课程不能自动切换，不能照常练时请暂停。");
     for (const q of spec.questions) console.log("  " + q.text + "  " + q.notice);
-    console.log(spec.moveDay);
+    console.log(isLessonProduct(profile.product) ? spec.moveDay.replace("周一的 A 日", "周一的腿臀训练") : spec.moveDay);
     console.log("离线编排器不能同步当天限制或证明病后首次半量已完成。病后恢复和课程调整请使用自托管版。");
     const state = profileDayState(bundle, t, dateInZone(new Date(), resolveTimeZone(undefined, profile)));
     if (state.blocked || state.starts.length || state.decision !== "照常") console.log("今天已有限制或已开练，不再开这节课。导出供之后使用，开练前重新核对。");
@@ -408,7 +410,7 @@ async function exportCmd(dir: string, weekArg: string, day: string, rest: string
   try {
     for (const [index, c] of courses.entries()) {
       const part = c.coaching?.part;
-      const stem = `第${seg.n}段-第${c.source.week}周-${day}日${c.source.half ? "-半量" : ""}${part ? `-第${part.n}部分` : ""}`;
+      const stem = `第${seg.n}段-第${c.source.week}周-${lessonLabel(seg.product, day)?.title ?? day + "日"}${c.source.half ? "-半量" : ""}${part ? `-第${part.n}部分` : ""}`;
       const withPart = (f: string) => (part ? f.replace(/(\.json)?$/i, `-第${part.n}部分$1`) : f);
       const out = custom ? withPart(custom) : join(dir, "课程", `${stem}.json`);
       mkdirSync(dirname(out), { recursive: true });
@@ -985,7 +987,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(buildSrt(tl.events, tl.totalDuration));
     return 0;
   }
-  console.log(`${course.name}（${course.source.product} · 第 ${course.source.week} 周${course.source.day ? " · " + course.source.day + " 日" : ""}）`);
+  console.log(`${recordedTitle(course)}（${course.source.product} · 第 ${course.source.week} 周${course.source.day && !isLessonProduct(course.source.product) ? " · " + course.source.day + " 日" : ""}）`);
   console.log(`总时长约 ${mmss(tl.totalDuration)}`);
   for (const b of course.blocks) {
     const head = b.kind === "circuit" ? `循环 ${b.rounds} 轮` : "逐个动作";

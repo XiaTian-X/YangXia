@@ -207,8 +207,8 @@ describe("真实模板（模板仓库在才跑；不在时上面的样例测试�
     return checkCourse(c, { manifest: t.manifest, readProduct: t.readProduct, profile }).filter((i) => i.level === "error").map((i) => i.message).join("\n");
   };
   it.skipIf(!live)("组数借别的动作那一行（划船\"4 组（第 1 周 3 组）\"）：拦下", async () => {
-    for (const q of ["C 日的桌下（或门框）划船始终做 4 组（第 1 周 3 组）", "4 组（第 1 周 3 组）"]) {
-      const c = course("18-39岁-居家版", "a18", 1, squat({ sets: q.startsWith("C") ? 4 : 3, quote: [q, "3 组 × 15–20 次", RB] }));
+    for (const q of ["桌下（或门框）划船始终做 4 组（第 1 周 3 组）", "4 组（第 1 周 3 组）"]) {
+      const c = course("18-39岁-居家版", "a18", 1, squat({ sets: q.startsWith("桌下") ? 4 : 3, quote: [q, "3 组 × 15–20 次", RB] }));
       expect(await liveErrors(c)).toMatch(/组在本周的原文里找不到出处/);
     }
   });

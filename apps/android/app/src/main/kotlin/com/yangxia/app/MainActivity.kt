@@ -35,6 +35,10 @@ import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.security.ownerOrNull
 import com.yangxia.app.day.canPlay
+import com.yangxia.app.day.hasFollowList
+import com.yangxia.app.day.circuitNotice
+import com.yangxia.app.day.displayFollowItems
+import com.yangxia.app.day.CHECK_FOLLOW
 import com.yangxia.app.day.checkEnvelope
 import com.yangxia.app.day.sameGroup
 import com.yangxia.app.day.seniorPolicy
@@ -295,9 +299,7 @@ class MainActivity : ComponentActivity() {
                                             it.status == "active" && it.sameGroup(row) && it.part == row.part + 1
                                         }?.let { runCatching { checkEnvelope(it, courses, current.spec) }.getOrNull() }
                                         // 旧包可能没有随课另做清单。解码得到的空列表不能证明全做完了。
-                                        val known = here != null && runCatching {
-                                            org.json.JSONObject(row.envelopeJson).optJSONArray("follow") != null
-                                        }.getOrDefault(false)
+                                        val known = here != null && row.hasFollowList() && here.circuitNotice(row = row) != CHECK_FOLLOW
                                         Triple(here, later, known)
                                     }
                                 }
@@ -307,7 +309,7 @@ class MainActivity : ComponentActivity() {
                                     profileCode = if (storageLocked) "本次练习" else workoutState.profileCode,
                                     trainingDate = previousDate,
                                     timeLabel = time?.heading ?: "原训练日期待核对，保存后请联网刷新。",
-                                    followItems = envelope?.followItems().orEmpty(),
+                                    followItems = envelope?.displayFollowItems(followKnown).orEmpty(),
                                     followKnown = followKnown,
                                     course = c,
                                     initialSetsDone = summarySets,

@@ -117,17 +117,23 @@ test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部�
     await expect(box.getByText(/拆成 \d 部分，要当天练完/)).toBeVisible();
     const n = await box.locator(".split-part").count();
     expect(n).toBeGreaterThan(1);
-    await page.getByRole("button", { name: new RegExp(`发布第 3 周 . 日课程（${n} 部分）`) }).click();
+    const title = await splitDay.locator(".d").innerText();
+    expect(title).toMatch(/^(腿臀训练|胸肩与核心|背部与手臂|全身循环)$/);
+    await page.getByRole("button", { name: `发布第 3 周 ${title}课程（${n} 部分）`, exact: true }).click();
     await expect(page.getByText(new RegExp(`拆成 ${n} 部分：手机上按顺序练`))).toBeVisible();
     const group = page.locator(".part-group");
     await expect(group.getByText(`拆成 ${n} 部分 · 要当天练完`)).toBeVisible();
     await expect(group.locator(".part-row .part-n")).toHaveCount(n);
+    await expect(group).toContainText("保留讲解");
+    await expect(group).toContainText(`${title} · 第 ${n} 部分，共 ${n} 部分`);
+    await expect(group).not.toContainText(/[A-D] 日/);
     page.once("dialog", (d) => void d.accept("换一天练"));
     await group.getByRole("button", { name: `作废这一天（${n} 部分一起）` }).click();
     await expect(page.getByText(`已作废这一天的 ${n} 部分`)).toBeVisible();
     const sched = await api(page, `/api/profiles/${pid}/schedule`);
     expect(sched.activeCourses).toHaveLength(0);
     expect(sched.invalidatedCourses.filter((c: Obj) => c.week === 3)).toHaveLength(n);
+    await expect(page.getByText(new RegExp(`第 1 段第 3 周 · ${title} · 第 ${n} 部分，共 ${n} 部分`))).toBeVisible();
     expect(await page.locator("main").innerText()).not.toMatch(CLI);
     expect(external).toEqual([]);
   } finally {

@@ -58,7 +58,8 @@ function CourseDelivery({ course, profile, onDenied }: {
     <div>{DECLARATION.replace(/^> /, "")}</div>
     {course.partsNote && <strong>{course.partsNote}</strong>}
     {course.parts.map((part, index) => <div key={part.id}>
-      <strong>{course.parts.length > 1 && `第 ${index + 1} 部分 · `}{part.name}</strong>
+      <strong>{part.name}{course.parts.length > 1 && !part.name.endsWith(`第 ${index + 1} 部分，共 ${course.parts.length} 部分`) &&
+        ` · 第 ${index + 1} 部分，共 ${course.parts.length} 部分`}</strong>
       {part.follow.map(item => <div>另做　{item}</div>)}
       {part.notes.map(item => <div>提醒　{item}</div>)}
       {partChecks[index]?.map(item => <div>练前核对　{item}</div>)}

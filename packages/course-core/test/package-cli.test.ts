@@ -116,13 +116,14 @@ describe.skipIf(!hasMotions)("course export 出课程包", () => {
   it("编排器能用：课程 JSON 和带代号的课程包，嵌的课程和 JSON 一样，档案检查认得", async () => {
     const seq = await fakeSequencer("ok");
     const d = dir("pkg-ok", "小夏");
-    const r = run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "A");
+    const r = run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "腿臀训练");
     expect(r.stdout, r.stdout).toMatch(/已导出课程包/);
     expect(r.stdout).toMatch(/不要发到群里/);
-    const json = JSON.parse(readFileSync(join(d, "课程", "第1段-第1周-A日.json"), "utf8"));
-    const html = readFileSync(join(d, "课程", "小夏-第1段-第1周-A日.html"), "utf8");
+    const json = JSON.parse(readFileSync(join(d, "课程", "第1段-第1周-腿臀训练.json"), "utf8"));
+    const html = readFileSync(join(d, "课程", "小夏-第1段-第1周-腿臀训练.html"), "utf8");
     const u = unpackCourse(html);
     expect(u.course).toEqual(json);
+    expect(json).toMatchObject({ name: "腿臀训练", source: { day: "A" } });
     expect(u.exported).toBe(today);
     const c = run({}, "profile", "check", d);
     expect(c.stdout).not.toMatch(/课程包|不认识的文件/);
@@ -131,7 +132,7 @@ describe.skipIf(!hasMotions)("course export 出课程包", () => {
 
   it("编排器过期、动图对不上、没打包：只出 JSON，删掉同名旧课程包", async () => {
     const d = dir("pkg-stale", "老夏");
-    const pkg = join(d, "课程", "老夏-第1段-第1周-A日.html");
+    const pkg = join(d, "课程", "老夏-第1段-第1周-腿臀训练.html");
     run({ YANGXIA_SEQUENCER: await fakeSequencer("stale-ok") }, "export", d, "1", "A");
     const good = readFileSync(pkg, "utf8");   // 真的旧课程包
     for (const [env, why] of [
@@ -176,8 +177,8 @@ describe.skipIf(!hasMotions)("course export 出课程包", () => {
     run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "A", "--out", out);
     expect(existsSync(join(root, "pkg-opts-out.html"))).toBe(true);
     const h = run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "A", "--half");
-    expect(h.stdout, h.stdout).toMatch(/第1段-第1周-A日-半量\.json/);
-    expect(existsSync(join(d, "课程", "pkg-opts-第1段-第1周-A日-半量.html"))).toBe(true);
+    expect(h.stdout, h.stdout).toMatch(/第1段-第1周-腿臀训练-半量\.json/);
+    expect(existsSync(join(d, "课程", "pkg-opts-第1段-第1周-腿臀训练-半量.html"))).toBe(true);
   });
 });
 
@@ -186,8 +187,8 @@ describe.skipIf(!hasMotions)("profile check 认课程包", () => {
     const seq = await fakeSequencer("ok3");
     const d = dir("pkg-check", "检查");
     run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "A");
-    const jsonPath = join(d, "课程", "第1段-第1周-A日.json");
-    const pkgPath = join(d, "课程", "检查-第1段-第1周-A日.html");
+    const jsonPath = join(d, "课程", "第1段-第1周-腿臀训练.json");
+    const pkgPath = join(d, "课程", "检查-第1段-第1周-腿臀训练.html");
     const good = readFileSync(pkgPath, "utf8");
     const json = JSON.parse(readFileSync(jsonPath, "utf8"));
     // 课程 JSON 改了（重新导出成了别的样子），课程包还是旧的
@@ -195,7 +196,7 @@ describe.skipIf(!hasMotions)("profile check 认课程包", () => {
     expect(run({}, "profile", "check", d).stdout).toMatch(/课程包和课程 JSON.*对不上/);
     writeFileSync(jsonPath, JSON.stringify(json));
     // 档案目录改名（代号变了）：按名字后半段照样对得上
-    const renamed = join(d, "课程", "别的代号-第1段-第1周-A日.html");
+    const renamed = join(d, "课程", "别的代号-第1段-第1周-腿臀训练.html");
     writeFileSync(renamed, good);
     expect(run({}, "profile", "check", d).stdout).not.toMatch(/别的代号.*(对不上|没有对应)/);
     rmSync(renamed);
@@ -220,8 +221,8 @@ describe.skipIf(!hasMotions)("profile check 认课程包", () => {
     const seq = await fakeSequencer("old");
     const d = dir("pkg-old", "旧", true);
     run({ YANGXIA_SEQUENCER: seq }, "export", d, "2", "A");
-    const json = JSON.parse(readFileSync(join(d, "课程", "第1段-第2周-A日.json"), "utf8"));
-    const html = readFileSync(join(d, "课程", "旧-第1段-第2周-A日.html"), "utf8");
+    const json = JSON.parse(readFileSync(join(d, "课程", "第1段-第2周-腿臀训练.json"), "utf8"));
+    const html = readFileSync(join(d, "课程", "旧-第1段-第2周-腿臀训练.html"), "utf8");
     // 造一份"第 1 周"的课程和课程包（内容照第 2 周的改周次、重算 id）
     const w1 = { ...json, id: courseIdFor(json.source.product, 1, "标准", 1, "A", false), source: { ...json.source, week: 1 } };
     writeFileSync(join(d, "课程", "第1段-第1周-A日.json"), JSON.stringify(w1));
@@ -237,7 +238,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
     const seq = await fakeSequencer(`imp-${name}`);
     const d = dir(`imp-${name}`);
     run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "A");
-    const course = JSON.parse(readFileSync(join(d, "课程", "第1段-第1周-A日.json"), "utf8")) as Course;
+    const course = JSON.parse(readFileSync(join(d, "课程", "第1段-第1周-腿臀训练.json"), "utf8")) as Course;
     const started = new Date(Date.now() - 3600_000);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const rec = (o: Record<string, unknown> = {}): Record<string, any> => ({ ...buildSession(course, {
@@ -262,11 +263,11 @@ describe.skipIf(!hasMotions)("profile import", () => {
     writeFileSync(profile, JSON.stringify({ ...JSON.parse(readFileSync(profile, "utf8")), choices: ["table-row"] }));
     const r = run({ YANGXIA_SEQUENCER: seq }, "export", s.d, "1", "D");
     expect(r.status, r.stdout).toBe(0);
-    const path = join(s.d, "课程", "第1段-第1周-D日.json");
+    const path = join(s.d, "课程", "第1段-第1周-全身循环.json");
     const c = JSON.parse(readFileSync(path, "utf8")) as Course;
     expect(c.offlineFollow?.[0]).toMatchObject({ at: 0, reason: expect.stringMatching(/播放开始前.*稳态/) });
     expect(JSON.stringify(c.offlineFollow)).not.toMatch(/高血压|BMI|医生/);
-    const html = readFileSync(join(s.d, "课程", "imp-follow-第1段-第1周-D日.html"), "utf8");
+    const html = readFileSync(join(s.d, "课程", "imp-follow-第1段-第1周-全身循环.html"), "utf8");
     const { unpackCourse } = await import("../src/package.ts");
     expect(unpackCourse(html).course).toEqual(c);
     c.offlineFollow![0].reason = "改过的安排";
@@ -279,7 +280,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
   it("同课号不能串档。重发和改输出目录保留历史凭据", async () => {
     const a = await setup("owner-a"), b = await setup("owner-b");
     expect(a.course.id).toBe(b.course.id);
-    const wrong = run({}, "check", join(a.d, "课程", "第1段-第1周-A日.json"), "--profile", join(b.d, "档案.json"));
+    const wrong = run({}, "check", join(a.d, "课程", "第1段-第1周-腿臀训练.json"), "--profile", join(b.d, "档案.json"));
     expect(wrong.stdout).toContain("本档案导出凭据不符");
     const f = a.file("old", a.rec({ symptoms: { pain: true, dizzy: false, chest: false } }));
     expect(b.imp(f, "--replace").stdout).toMatch(/疼痛[\s\S]*离线导出凭据/);
@@ -369,7 +370,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
     const s = await setup("minute");
     s.imp(s.file("a", s.rec()));
     run({}, "export", s.d, "1", "A", "--half", "--no-package");
-    const half = JSON.parse(readFileSync(join(s.d, "课程", "第1段-第1周-A日-半量.json"), "utf8")) as Course;
+    const half = JSON.parse(readFileSync(join(s.d, "课程", "第1段-第1周-腿臀训练-半量.json"), "utf8")) as Course;
     const h = buildSession(half, { startedAt: s.started, endedAt: new Date(s.started.getTime() + 600_000), feeling: "正好",
       symptoms: { pain: false, dizzy: false, chest: false }, setsDone: {} });
     const r = s.imp(s.file("h", h));
@@ -473,7 +474,7 @@ describe.skipIf(!hasMotions)("profile import", () => {
     const seq = await fakeSequencer("late");
     const d = dir("imp-late", "imp-late", true);
     run({ YANGXIA_SEQUENCER: seq }, "export", d, "2", "A", "--half", "--no-package");
-    const half = JSON.parse(readFileSync(join(d, "课程", "第1段-第2周-A日-半量.json"), "utf8")) as Course;
+    const half = JSON.parse(readFileSync(join(d, "课程", "第1段-第2周-腿臀训练-半量.json"), "utf8")) as Course;
     const startedH = new Date(Date.now() - 600_000);
     const recH = buildSession(half, { startedAt: startedH, endedAt: new Date(), feeling: "正好", symptoms: { pain: false, dizzy: false, chest: false }, setsDone: {} });
     const fh = join(root, "late-half.json");

@@ -5,7 +5,7 @@ import { DayPanel } from "./DayPanel.tsx";
 
 type History = {
   reviews: { id: string; startDate: string; reviewMd: string }[];
-  sessions: { id: string; startedAt: string; hasSymptoms: boolean; staleCourse: boolean }[];
+  sessions: { id: string; startedAt: string; displayTitle?: string; hasSymptoms: boolean; staleCourse: boolean }[];
 };
 
 export function HistoryPanel({ id, only, onBack }: { id: string; only?: "reviews" | "assessments"; onBack?: () => void }) {
@@ -92,7 +92,7 @@ export function HistoryPanel({ id, only, onBack }: { id: string; only?: "reviews
           <h3>最近练习（最多 60 条）</h3>
           {data.sessions.map((s) => (
             <p key={s.id}>
-              {s.startedAt}
+              {s.startedAt} · {s.displayTitle || "待核对的课程"}
               {s.hasSymptoms && " · 有不适"}
               {s.staleCourse && " · 旧课"}
             </p>

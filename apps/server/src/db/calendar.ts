@@ -136,7 +136,7 @@ export function options(state: LoadedProfileState, t: TemplatesSnapshot) {
   const target = param(rules.assess, reduced ? "减量段每周排的训练" : "每周排的训练", info.code)?.number;
   if (!target) return null;
   const days = planDays(plan, planType(seg), seg.week);
-  const policy: WeekRules = { days, target, schedule: spec.schedule, start: state.bundle.profile.segments.at(-1).start, reduced };
+  const policy: WeekRules = { product: seg.product, days, target, schedule: spec.schedule, start: state.bundle.profile.segments.at(-1).start, reduced };
   return { seg, spec, policy };
 }
 

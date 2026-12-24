@@ -2,7 +2,7 @@
   "manifestFormat": "yangxia.manifest/1",
   "manifestPath": "dist/manifest.json",
   "data": [
-    { "file": "dist/data/plans.json", "format": "yangxia.plans/1", "about": "训练单：导出课程、核对课程和个人进度" },
+    { "file": "dist/data/plans.json", "format": "yangxia.plans/1", "about": "训练单：导出课程、核对课程和个人进度。成人居家和纯徒手的 lessonCatalog 与 contracts/lesson-catalog.json 按完整成品、原训练日键逐项核对" },
     { "file": "dist/data/rules.json", "format": "yangxia.rules/1", "about": "规则参数：适用条件、个人进度规则、下放放慢；阶段 2 起还有评估（assess）、下一轮的方向（nextRound）、打卡项（habits）；阶段 3 起还有稳定期（stable）、有氧（cardio）、组合条件（derivedConditions）" },
     { "file": "dist/data/motions.json", "format": "yangxia.motions/1", "optional": true, "about": "动作示意动图：跟练编排器构建时嵌入；旧模板没有这个文件，编排器只是不显示动图" }
   ],

@@ -30,8 +30,8 @@ internal fun DayState.focusableSlots(): List<Assignment> {
     }
 }
 
-internal fun DayView.slotName(a: Assignment): String = a.period + if (a.kind == "formal")
-    "主课 · ${a.day} 日" + if (a.half) " · 半量" else ""
+internal fun DayView.slotName(a: Assignment, lesson: String?): String = a.period + if (a.kind == "formal")
+    lesson ?: UNKNOWN_LESSON
 else "独立活动 · " + (scheduledOption(a)?.label ?: "需重新核对")
 
 /** 由档案、当地日、课表和已收课次限定生命周期。未采用的调整只在原核对页临时保留。 */
@@ -96,7 +96,7 @@ internal fun SlotSwitchNotice(focus: DayFocus, valid: List<Assignment>, busy: Bo
 }
 
 @Composable
-internal fun SelectedSlot(v: DayView, focus: DayFocus, slot: Assignment?, content: @Composable () -> Unit) {
+internal fun SelectedSlot(v: DayView, focus: DayFocus, slot: Assignment?, lesson: String?, content: @Composable () -> Unit) {
     if (slot == null) {
         content()
         return
@@ -112,7 +112,7 @@ internal fun SelectedSlot(v: DayView, focus: DayFocus, slot: Assignment?, conten
         }
     }
     Column(Modifier.fillMaxWidth().bringIntoViewRequester(anchor), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(v.slotName(slot), color = C.AccentStrong, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("day-selected-slot"))
+        Text(v.slotName(slot, lesson), color = C.AccentStrong, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("day-selected-slot"))
         content()
     }
 }

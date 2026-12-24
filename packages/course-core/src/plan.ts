@@ -2,6 +2,7 @@
 // - exportCourse：按档案（成品、段、周、进度、条件、器材）把某一天导出成课程，agent 只选哪一天，不填数字；
 // - checkPlanCourse：用同一份档案重新导出一遍，和课程逐项比对（"和训练单 + 档案进度逐项核对"）。
 // 训练单和成品正文的一致性由模板仓库的 check.py 保证（表格独立推一遍比对、原句逐字核对、漏转核对）。
+import { courseLabel, isLessonProduct, lessonDayText, matchesLessonCatalog, recordedTitle, type LessonCatalog } from "./lesson-label.ts";
 import { COURSE_VARIANTS, gymSlotForMove, gymSlotSwap, type VariantRule } from "./day.ts";
 import type { Manifest, ManifestExercise } from "./manifest.ts";
 import { breathFloor } from "./settings.ts";
@@ -67,6 +68,7 @@ export interface LadderLevel {
 }
 
 export interface ProductPlan {
+  lessonCatalog?: LessonCatalog;
   sourceWeeks?: number[];
   code: string;
   age: string;
@@ -616,9 +618,15 @@ export function exportCourse(input: ExportInput): ExportResult {
     err("profile.segments", `「${productName}」是${p.phase ?? "起始"}期的成品，档案这一段写的是${seg.phase}期：phase 要和成品一致`);
     return out;
   }
+  if (p.lessonCatalog !== undefined && !matchesLessonCatalog(productName, p.lessonCatalog)) {
+    err("lessonCatalog", "课程目录与成品不一致，请先核对配套模板");
+    return out;
+  }
   const days = planDays(p, ptype, week);
   if (!days.includes(day)) {
-    err("day", `${productName}的${ptype}段没有 ${day} 日（有 ${days.join("、")}）`);
+    err("day", isLessonProduct(productName)
+      ? `这节课不在本周训练单，请选择${days.map(d => lessonDayText(productName, d)).join("、")}`
+      : `${productName}的${ptype}段没有 ${day} 日（有 ${days.join("、")}）`);
     return out;
   }
   // 65 岁以上稳定期的加项：按加项改次数上限、组数（设计值 A65_ADD_ONE、A65_ADD_REPS）
@@ -951,7 +959,7 @@ export function exportCourse(input: ExportInput): ExportResult {
   }
   if (out.issues.some((i) => i.level === "error")) return out;
   if (!blocks.length) {
-    out.issues.push({ level: "warning", path: "", message: `第 ${week} 周 ${day} 日没有能导出的动作：这一天照成品做（见下面的清单）` });
+    out.issues.push({ level: "warning", path: "", message: `第 ${week} 周 ${lessonDayText(productName, day)}没有能导出的动作：这一天照成品做（见下面的清单）` });
     return out;
   }
   const short = productName.replace(/岁-/, " ").replace(/版.*$/, "");
@@ -969,6 +977,14 @@ export function exportCourse(input: ExportInput): ExportResult {
     } as Course["source"],
     blocks,
   };
+  if (isLessonProduct(productName)) {
+    if (!courseLabel(out.course)) {
+      err("lessonCatalog", "未能核对本次实际课程，请检查成品、课次和本次调整");
+      out.course = null;
+      return out;
+    }
+    out.course.name = !v && !input.half && p.lessonCatalog ? p.lessonCatalog[day].title : recordedTitle(out.course);
+  }
   // 呼吸提示的下限（方案第十节第 9 条）：65 岁以上；有高血压或没确认的（这份成品用得到"高血压"这个条件时）。
   // 模板的呼吸提示规则（阶段 9 的 T6）发布前先按这一条；课程里只写下限，不写病情
   const htn = rules.conditions["高血压"];
@@ -1143,6 +1159,20 @@ export function coursePartOf(id: string, src: { product: string; segment: number
   if (courseIdFor(...args, undefined, src.variant) === id) return null;
   for (let of = 2; of <= MAX_PARTS; of++) for (let n = 1; n <= of; n++) if (courseIdFor(...args, { n, of }, src.variant) === id) return { n, of };
   return undefined;
+}
+
+/** 练习记录没有完整动作和分段。只按已核对的原课或课程编号回读，不解析自报的名字。 */
+export function sessionLessonTitle(raw: Obj, snapshot?: Course): string {
+  const c = raw.course;
+  const src = c?.source;
+  if (raw.edited || !isLessonProduct(src?.product) || src?.plan !== PLANS_FORMAT) return String(c?.name ?? "");
+  if (!src.segment) return "待核对的课程";
+  const part = coursePartOf(c.id, src);
+  if (part === undefined) return "待核对的课程";
+  if (snapshot && snapshot.id === c.id && snapshot.source.product === src.product &&
+      snapshot.source.variant === src.variant && snapshot.source.day === src.day &&
+      snapshot.source.segment === src.segment && snapshot.source.week === src.week) return recordedTitle(snapshot);
+  return recordedTitle({ name: "", source: src, ...(part ? { coaching: { part } } : {}) });
 }
 
 /** 32 位 FNV-1a 哈希（base36）：课程 id、确认版本里的内容哈希都用它（纯 JS，网页也能用）。 */

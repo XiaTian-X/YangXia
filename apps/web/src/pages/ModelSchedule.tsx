@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { apiRequest, ApiError } from "../lib/api.ts";
 import type { CalendarEntry, ScheduleResponse } from "../types.ts";
+import { plannedLesson } from "./week-planning.ts";
 
 type Props = {
   data: ScheduleResponse;
@@ -86,7 +87,7 @@ function Compare({ data, entries, holds = [], apply, path }: Props & { path: str
   const valid = (!swap.length || swap.length === 2 && (home || variety)) && (!!date || swap.length === 2) &&
     (!date || main?.end && start && end && start < end && end < main.end);
   const activity = (id?: string) => cal.recoveryOptions.find(r => r.id === id)?.label ?? "独立活动";
-  const label = (row: CalendarEntry) => (row.kind === "formal" ? row.day + " 日" : activity(row.relaxId)) +
+  const label = (row: CalendarEntry) => (row.kind === "formal" ? plannedLesson(data, row).text : activity(row.relaxId)) +
     " " + row.start + "–" + row.end;
   const fallback = "本次未采用模型结果，已保留规则方案。";
   const localOnly = "本次未请求模型，已保留规则方案。";

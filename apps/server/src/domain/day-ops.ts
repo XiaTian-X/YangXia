@@ -9,7 +9,7 @@ import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { activityOwner, sameActivityDevice } from "./activity-device.ts";
 import { actualAssignments, finishedActivities, planState } from "../db/calendar.ts";
-import { loadProfileState, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
+import { loadProfileState, storedLessonTitle, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
 import { isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
 import { writeAuditLog } from "../db/audit.ts";
@@ -227,13 +227,17 @@ export function dayConflicts(db: DatabaseSync, profileId: string, version: numbe
     const options = rows.flatMap(row => {
       const start = starts.find(s => s.id === row.start_event_id);
       if ((start?.date ?? dateInZone(new Date(row.started_at), zone)) !== c.local_day) return [];
-      const course = JSON.parse(row.session_json).course;
+      const record = JSON.parse(row.session_json);
       return [{
-        id: sessionKey(row), name: String(course.name), part: start?.part ?? 1,
-        group: start ? start.batchId + "." + start.variant : sessionKey(row)
+        id: sessionKey(row), name: String(record.course.name), part: start?.part ?? 1,
+        group: start ? start.batchId + "." + start.variant : sessionKey(row),
+        title: storedLessonTitle(db, profileId, row.id, record)
       }];
     });
-    return { date: String(c.local_day), key: sha256Hex(JSON.stringify([profileId, version, c.local_day, options])), options };
+    // 继续用原名核对升级前已经打开的确认卡。显示用的标题不能参与选项身份。
+    const originals = options.map(({ title: _, ...original }) => original);
+    const key = sha256Hex(JSON.stringify([profileId, version, c.local_day, originals]));
+    return { date: String(c.local_day), key, options: options.map(({ title, ...o }) => ({ ...o, name: title })) };
   });
 }
 

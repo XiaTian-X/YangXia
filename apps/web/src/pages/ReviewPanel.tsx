@@ -488,7 +488,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
             {form.sessions.map((s, i) => (
               <div key={i} class={`rec ${s.symptoms.length ? "hurt" : ""}`}>
                 <div class="row-between">
-                  <strong>{s.date.slice(5)} · {s.course}</strong>
+                  <strong>{s.course || "待核对的课程"} · {s.date.slice(5)}</strong>
                   <span class="row">
                     {s.symptoms.length ? s.symptoms.map((x) => <span key={x} class="tag danger">{x}</span>) : <span class="tag ok">无不适</span>}
                     {s.feeling && <span class="tag">整体：{s.feeling}</span>}

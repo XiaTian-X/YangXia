@@ -9,7 +9,7 @@ import { addDays } from "./date.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
-import { hasTraining, maxWeek, ordinaryChoice, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
+import { sessionLessonTitle, hasTraining, maxWeek, ordinaryChoice, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
 import { localDate, pauseGapBlocksAdvance, pauseGapEvidence, REVIEW_FORMAT } from "./progress.ts";
 import { pausedWithoutTraining, trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
 
@@ -110,14 +110,13 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
 
   // 这一周的练习记录
   const sessions: ReviewSessionSummary[] = bundle.sessions
-    .map((s) => s.raw as Obj)
-    .filter((r) => typeof r?.startedAt === "string")
-    .map((r) => ({ r, date: localDate(new Date(r.startedAt), tz) }))
+    .filter(s => typeof s.raw?.startedAt === "string")
+    .map(({raw: r, displayTitle}) => ({ r, displayTitle, date: localDate(new Date(r.startedAt), tz) }))
     .filter(({ date }) => date >= e.start && date <= end)
     .sort((a, b) => (a.r.startedAt < b.r.startedAt ? -1 : 1))
-    .map(({ r, date }) => ({
+    .map(({ r, date, displayTitle }) => ({
       date,
-      course: String(r.course?.name ?? ""),
+      course: displayTitle ?? sessionLessonTitle(r),
       half: r.course?.source?.half === true,
       symptoms: Object.entries(r.symptoms ?? {}).filter(([, v]) => v === true).map(([k]) => SYMPTOM_NAMES[k] ?? k),
       feeling: String(r.feeling ?? ""),

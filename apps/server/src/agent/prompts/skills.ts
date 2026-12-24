@@ -41,7 +41,7 @@ const SKILL_PROMPTS: Record<SkillName, string> = {
 2. 65 岁以上发布课程前，务必先问一句"上次练完以后有没有摔倒、差点摔倒或头晕"；若摔过先走触发评估，确认没摔过再传 confirmedNoFall: true。
 3. 若训练单缺器材 choices 或轮换组 picks，先问用户再调 update_conditions_and_choices 或传入 picks，绝不替用户选。
 4. 中断较长或刚生病恢复后的第一次训练，按提示传 half: true 发布半量课。
-5. 调用 publish_course 发布课程；成功后必须向用户转告：
+5. 调用 publish_course 发布课程。成人居家和纯徒手用本周计划单上的中文课名作为 day。减量周的上肢推拉合练只发一次。成功后必须向用户转告：
    - 开头完整声明（${DECLARATION}）；
    - 交付信封中的 follow（照成品做的项）与 notes（有氧稳态/间歇、减脂有氧分钟、每次练前确认项）；
    - 热身与拉伸照成品正文做；训练中若疼痛、头晕、胸闷立刻停止。`,

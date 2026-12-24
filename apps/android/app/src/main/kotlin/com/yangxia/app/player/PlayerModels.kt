@@ -146,6 +146,7 @@ data class CourseDto(
     val coaching: CoachingDto? = null,
     val presentation: JsonObject? = null,
     val blocks: List<CourseBlockDto> = emptyList(),
+    val edited: Boolean? = null,
 ) {
     fun allItems(): List<CourseItemDto> = blocks.flatMap { it.items }
     fun units(): List<String> = blocks.flatMap { b -> b.items.map { if (b.kind == "circuit") "轮" else "组" } }
@@ -408,8 +409,8 @@ data class DeliveryEnvelopeDto(
         when (el) {
             is JsonPrimitive -> el.content.takeIf { it.isNotBlank() }?.let { it to "" }
             is JsonObject -> {
-                val name = el["name"]?.jsonPrimitive?.content.orEmpty()
-                val reason = el["reason"]?.jsonPrimitive?.content.orEmpty()
+                val name = (el["name"] as? JsonPrimitive)?.content.orEmpty()
+                val reason = (el["reason"] as? JsonPrimitive)?.content.orEmpty()
                 if (name.isBlank() && reason.isBlank()) null else name to reason
             }
             else -> null

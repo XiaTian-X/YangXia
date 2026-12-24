@@ -196,7 +196,7 @@ export function VoiceAdmin() {
         }} disabled={busy} />}
         {hasRecording && <div class="card-soft">
           <h3 class="h3">哪些人可以听？</h3>
-          <div class="muted">仅替换成人居家、纯徒手起始期培训第 1 周 A 日标准全量课里，一级徒手深蹲原有的 50 秒讲解。普通课不会增加讲解。</div>
+          <div class="muted">仅替换成人居家、纯徒手起始期培训第 1 周「腿臀训练」标准全量课里，一级徒手深蹲原有的 50 秒讲解。普通课不会增加讲解。</div>
           <fieldset disabled={busy} class="voice-targets">
             <legend>使用范围</legend>
             {(["self", "family"] as const).map(key => {
