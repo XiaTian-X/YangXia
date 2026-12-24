@@ -59,7 +59,7 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
     expect((await api<ScheduleResponse>(page, path + "/schedule")).calendar?.managed).toBe(false);
     await formal(page).selectOption("A");
     await expect(calendar(page)).toContainText("这一天所在的训练周尚未放行。可先存草稿");
-    await reserve(page, "A 日", "15:00", "16:45");
+    await reserve(page, "腿臀训练", "15:00", "16:45");
     await expect(button(page, "发布下周安排")).toBeDisabled();
     await expect(button(page, "按日发布")).toBeDisabled();
     await expect(button(page, "确认发布")).toHaveCount(0);
@@ -71,7 +71,7 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
     await expect(page.locator(".week-cell")).toHaveCount(8);
     await expect(button(page, "确认保存草稿")).toHaveCount(0);
     await date(page, "2026-11-09").click();
-    await expect(time(page, "A 日开始时间")).toHaveValue("15:00");
+    await expect(time(page, "腿臀训练开始时间")).toHaveValue("15:00");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await button(page, "保存下周草稿").click();
     await button(page, "确认保存草稿").click();
@@ -81,7 +81,7 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
     await expect(page.locator(".week-cell")).toHaveCount(7);
     await expect(date(page, "2026-11-09")).toHaveAttribute("aria-pressed", "true");
     await date(page, "2026-11-09").click();
-    await expect(time(page, "A 日开始时间")).toHaveValue("15:00");
+    await expect(time(page, "腿臀训练开始时间")).toHaveValue("15:00");
     expect((await api<ScheduleResponse>(page, path + "/schedule")).calendar!.published).toEqual([]);
   } finally { await srv.close(); }
 });
@@ -136,16 +136,16 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     await expect(calendar(page).getByRole("checkbox", { name: /正念/ })).toBeDisabled();
     await reserve(page, "晚餐后散步", "19:00", "19:30");
     await reserve(page, "午餐后散步", "12:30", "13:00");
-    await reserve(page, "A 日", "12:45", "15:00");
+    await reserve(page, "腿臀训练", "12:45", "15:00");
     await expect(calendar(page)).toContainText("时段不可重叠。到点不自动播放");
     await button(page, "保存本周草稿").click();
     await expect(button(page, "确认保存草稿")).toBeDisabled();
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("重叠");
-    await time(page, "A 日开始时间").fill("13:00");
+    await time(page, "腿臀训练开始时间").fill("13:00");
     await expect(button(page, "确认保存草稿")).toHaveCount(0);
     await date(page, "2026-11-03").click();
     await formal(page).selectOption("B");
-    await reserve(page, "B 日", "16:00", "18:00");
+    await reserve(page, "胸肩与核心", "16:00", "18:00");
     await button(page, "保存本周草稿").click();
     await button(page, "确认保存草稿").click();
     await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
@@ -160,7 +160,7 @@ test("同日正式课、午餐和晚餐后散步按预留时间排序，原子�
     const original = await read();
     expect(original.calendar!.published.map(e => e.kind)).toEqual(["recovery", "formal", "recovery"]);
     expect(original.calendar!.drafts.map(e => e.day)).toEqual(["B"]);
-    await expect(page.getByRole("button", { name: /发布第 1 周 .* 日课程/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /发布第 1 周 .*课程/ })).toHaveCount(0);
     await button(page, "暂停计划").click();
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("19:00–19:30");
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("保留进度、记录及安全限制");
@@ -272,7 +272,7 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
     await expect(calendar(page)).toContainText("这一天已锁定");
     await expect(formal(page)).toBeDisabled();
     await expect(button(page, "按日发布")).toBeDisabled();
-    await expect(time(page, "A 日开始时间")).toHaveValue("16:00");
+    await expect(time(page, "腿臀训练开始时间")).toHaveValue("16:00");
     await date(page, "2026-11-03").click();
     await expect(formal(page)).toBeEnabled();
   } finally { await srv.close(); }
@@ -509,7 +509,7 @@ test("一次填写两种时段，整周核对后直接发布。正式课和独�
     await expect(date(page, "2026-11-02")).toContainText("16:00–18:00");
     await expect(date(page, "2026-11-08")).toContainText("12:15–12:45");
     await date(page, "2026-11-02").click();
-    await time(page, "A 日开始时间").fill("15:45");
+    await time(page, "腿臀训练开始时间").fill("15:45");
     expect(await read()).toMatchObject({ drafts: [], published: [] });
     await button(page, "发布本周安排").click();
     await expect(page.getByRole("region", { name: "核对调整" })).toContainText("15:45–18:00");
@@ -589,6 +589,7 @@ test("周中保留已发布留空和手选训练日，先提示重复与间隔�
     const { suggestions } = await read();
     const first = suggestions[0];
     expect(first.date).toBe("2026-11-05");
+    expect(first.day).toBe("C");
     await date(page, "2026-11-08").click();
     await button(page, "当天留空").click();
     await button(page, "按日发布").click();
@@ -608,12 +609,13 @@ test("周中保留已发布留空和手选训练日，先提示重复与间隔�
     await button(page, "放弃当天修改").click();
     await date(page, "2026-11-04").click();
     await formal(page).selectOption(first.day!);
-    await reserve(page, first.day + " 日", "14:10", "16:45");
+    await reserve(page, "背部与手臂", "14:10", "16:45");
     await expect(date(page, first.date)).toContainText(/已安排或已练过|需要间隔/);
     await date(page, first.date).click();
     await formal(page).selectOption(first.day!);
-    await reserve(page, first.day + " 日", "15:00", "17:00");
+    await reserve(page, "背部与手臂", "15:00", "17:00");
     await expect(calendar(page).getByRole("alert")).toContainText(/已安排或已练过|需要间隔/);
+    await expect(calendar(page).getByRole("alert")).not.toContainText("C 日");
     await expect(button(page, "发布本周安排")).toBeDisabled();
     await button(page, "放弃当天修改").click();
     if (await time(page, "正式课统一开始时间").isVisible()) await reserve(page, "正式课统一", "16:00", "18:00");
@@ -741,7 +743,7 @@ for (const managed of [false, true]) test(`病后整周核对逐日定位受拒�
     await reserve(page, "正式课统一", "15:00", "18:00");
     await button(page, "按建议安排").click();
     await date(page, "2026-11-07").click();
-    await time(page, "D 日开始时间").fill("15:10");
+    await time(page, "全身循环开始时间").fill("15:10");
     await button(page, "返回整周预览").click();
     for (const [d, day, start] of [["2026-11-05", "C", "15:00"], ["2026-11-07", "D", "15:10"]]) {
       await button(page, "发布本周安排").click();
@@ -756,7 +758,7 @@ for (const managed of [false, true]) test(`病后整周核对逐日定位受拒�
       await expect(half).toBeInViewport({ ratio: 1 });
       await expect(half).not.toBeChecked();
       await expect(formal(page)).toHaveValue(day);
-      await expect(time(page, day + " 日开始时间")).toHaveValue(start);
+      await expect(time(page, (day === "C" ? "背部与手臂" : "全身循环") + "开始时间")).toHaveValue(start);
       if (!managed) await expect(page.locator(".publish-card #option-half")).not.toBeChecked();
       await half.check();
       await expect(date(page, d)).toContainText("半量");

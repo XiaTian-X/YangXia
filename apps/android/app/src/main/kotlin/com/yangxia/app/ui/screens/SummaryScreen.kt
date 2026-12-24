@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.day.GripPrompt
+import com.yangxia.app.day.lessonName
+import com.yangxia.app.day.CHECK_FOLLOW
 import com.yangxia.app.day.SeniorPolicy
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.service.WorkoutPlaybackBus
@@ -188,6 +190,8 @@ fun SummaryScreen(
     val notes = draft.notes
     var note by draft.note
     val doneSets = items.indices.sumOf { initialSetsDone.getOrElse(it) { 0 } }
+    val lesson = remember(course) { course.lessonName() }
+    val missingFollow = !followKnown
     val totalSets = planned.sumOf { it.first }
     val editable = !draft.submitting
     val blocked = busy || !editable
@@ -243,7 +247,7 @@ fun SummaryScreen(
                     part != null && endedEarly -> "第 ${part.n} 部分提前结束了"
                     part != null -> "第 ${part.n}／${part.of} 部分播放结束"
                     course.coaching?.manualAlternate != null || course.coaching?.manualStand != null ||
-                        course.coaching?.seniorGuide != null || !followKnown || followItems.isNotEmpty() -> "自动播放结束"
+                        course.coaching?.seniorGuide != null || missingFollow || followItems.isNotEmpty() -> "自动播放结束"
                     else -> "播放结束，请核对本次练习"
                 }
                 Text(title, fontSize = 28.sp, fontWeight = FontWeight.Black, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-title"))
@@ -251,7 +255,8 @@ fun SummaryScreen(
                     Text(it, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink, modifier = Modifier.testTag("summary-time"))
                 }
                 Text(
-                    "$profileCode · ${course.name}" + if (part != null) " · 一共 ${part.of} 部分" else "",
+                    if (lesson != null) "$profileCode · ${lesson.label}" else
+                        "$profileCode · ${course.name}" + if (part != null) " · 一共 ${part.of} 部分" else "",
                     fontSize = 14.sp,
                     color = YangXiaColors.Ink2,
                 )
@@ -304,10 +309,10 @@ fun SummaryScreen(
             }
             if (trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty() && followItems.isNotEmpty()) {
                 Text("下列项目不计入自动跟练，请对照原安排核对，做过的不用重复。")
-                FollowCard(followItems, emptyList())
+                FollowCard(followItems, emptyList(), halfCircuit = course.source.half == true && lesson?.category == "综合")
             }
-            if (!followKnown && trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty()) {
-                Text("未能核实另做项目清单。请按原安排核对，做过的不用重复。", color = YangXiaColors.WarnInk)
+            if (missingFollow && trainingDate == null && !endedEarly && stopReason == null && symptoms.isEmpty()) {
+                Text(if (lesson != null) "$CHECK_FOLLOW，做过的不用重复。" else "未能核实另做项目清单。请按原安排核对，做过的不用重复。", color = YangXiaColors.WarnInk)
             }
             if (course.coaching?.manualStand != null) Text("这里只统计自动跟练部分。坐站起按实际情况复盘，已做过的不用重复。")
             val balance = course.coaching?.seniorGuide?.balance.orEmpty()
@@ -348,7 +353,7 @@ fun SummaryScreen(
 
             if (trainingDate == null && endedEarly && gripText != null && symptoms.isEmpty() && stopReason == null) {
                 if (gripPrompt != null) GripCard(gripPrompt, blocked, onAdvanceGrip, onCloseGrip)
-                else Text("当前无法确认剩余整组，先停下。仅握力累时可核对成品 D 日说明和本次安排，不沿用划船报数。")
+                else Text("当前无法确认剩余整组，先停下。仅握力累时可核对成品中全身循环的说明和本次安排，不沿用划船报数。")
             }
 
             if (!allSets) {

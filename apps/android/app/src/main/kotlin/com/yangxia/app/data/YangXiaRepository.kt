@@ -1275,7 +1275,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 courseRecordId = ic.id,
                 profileId = resolvedPid,
                 courseId = ic.courseId,
-                courseName = existing?.courseName ?: "第 ${ic.week} 周 ${ic.day} 日${if (ic.parts > 1) " · 第 ${ic.part} 部分" else ""}",
+                // 作废课不再下发信封。无原快照时只取服务端按原课核实的名称，不能套用当前档案。
+                courseName = existing?.takeIf { it.envelopeJson.isNotBlank() }?.courseName
+                    ?: ic.displayTitle ?: existing?.courseName.orEmpty(),
                 segment = ic.segment,
                 week = ic.week,
                 day = ic.day,
@@ -1288,6 +1290,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 updatedAt = ic.updatedAt.ifBlank { nowIso },
                 part = ic.part,
                 parts = ic.parts,
+                variant = existing?.variant.orEmpty(),
             )
         }
         stateLock.withLock {

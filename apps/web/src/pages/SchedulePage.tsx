@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { courseLabel, courseTitle, isLessonProduct, lessonLabel, recordedTitle, type CourseDeliveryEnvelope } from "@yangxia/course-core";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { ConsentHint } from "../components/ConsentHint.tsx";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
@@ -9,13 +10,29 @@ import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { usePreparations } from "./PreparationList.tsx";
 import type { DocumentHint } from "./DocsMealPage.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
-import { focusName, focusWeekTarget, verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
+import { cardioNotice, focusWeekTarget, missingFollow, plannedLesson, resetFormalChoice, verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
 import { matchesDestination, reviewDestination, type ReviewHandoff } from "./review-handoff.ts";
 import { WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
 
 const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
 
-function CourseChecks({ checks }: { checks: import("@yangxia/course-core").CourseDeliveryEnvelope["checks"] }) {
+function publishedLesson(record: ScheduleResponse["activeCourses"][number]) {
+  const { course } = record.envelope;
+  const label = courseLabel(course);
+  const pilot = isLessonProduct(course.source?.product);
+  const minimum = label && record.variant.startsWith("minimum-") && record.variant === course.source.variant;
+  const main = minimum && lessonLabel(course.source.product, course.source.day);
+  const variant = record.variant && (minimum ? "最低可行" : variantName(record.variant));
+  const subtitle = [
+    label?.category, `第 ${record.week} 周`, !pilot && record.day + " 日",
+    label && course.source.type === "减量" && "减量",
+    label && course.coaching?.training && (record.week === 1 ? "培训期" : "保留讲解"),
+    record.half && "半量", variant, main && `对应主课「${main.title}」`,
+  ].filter(Boolean).join(" · ");
+  return { title: courseTitle(course), subtitle };
+}
+
+function CourseChecks({ checks }: { checks: CourseDeliveryEnvelope["checks"] }) {
   const required = checks.filter(k => k.kind !== "level");
   return <>
     {required.length > 0 && <div class="muted">
@@ -38,7 +55,7 @@ function PhonePickup({ data, receipt, hasEdits, pair }: {
     .sort((a,b) => a.date.localeCompare(b.date) || (a.start ?? "").localeCompare(b.start ?? ""));
   const [first] = rows;
   if (!first) return <span>本次仅发布留空。请让手机联网刷新，核对原安排已撤回。</span>;
-  const name = first.kind === "formal" ? focusName(data, first) || first.day + " 日" :
+  const name = first.kind === "formal" ? plannedLesson(data, first).text :
     [...cal.trainingOptions, ...cal.recoveryOptions].find(o => o.id === first.relaxId)?.label ?? "独立活动";
   return <>
     <span>核对代号「{data.code}」和{rows.length > 1 ? "首项" : "时段"} · {first.date} {first.start}–{first.end} {name}</span>
@@ -100,14 +117,16 @@ export function SchedulePage({
   const [published, setPublished] = useState<CalendarReceipt>();
   const [focusTarget,setFocusTarget] = useState("");
   const list = usePreparations(canPrepare);
-  const [day, setDay] = useState("");
+  const [choiceDay, setDay] = useState<string>();
+  const day = choiceDay ?? data?.days[0] ?? "";
   const [half, setHalf] = useState(false);
   const [picks, setPicks] = useState<Record<string, string>>({});
   const [noFallFor,setNoFallFor]=useState("");
-  const scope=data && data.date ? JSON.stringify([data.profileId,data.version,data.templateHash,data.date]) : "";
+  const scope=data && data.date ? JSON.stringify([data.profileId,data.version,data.templateHash,data.currentSegment?.product,data.date]) : "";
   const confirmedNoFall=!!scope && scope===noFallFor;
   const [newDate,setNewDate]=useState(false);
   const lastDate=useRef<string>();
+  const lastProduct=useRef<string | null>();
   const midnight=useRef<ReturnType<typeof setTimeout>>();
 
   const generation = useRef(0);
@@ -151,6 +170,17 @@ export function SchedulePage({
           void load(true);
         },Math.max(300,until-(performance.now()-start)+200));
       }
+      // 整套模板共用一个摘要。按上次成功读取的完整成品核对选择，重读期间 data 可暂时为空。
+      const product = sched.currentSegment?.product ?? null;
+      if (lastProduct.current !== undefined && lastProduct.current !== product) {
+        setEdits(old => Object.fromEntries(Object.entries(old).map(([d, rows]) => [d, rows.map(resetFormalChoice)])));
+        setDay("");
+        setHalf(false);
+        setPicks({});
+      } else {
+        setDay(previous => previous && !sched.days.includes(previous) ? undefined : previous);
+      }
+      lastProduct.current = product;
       if (sched.calendar && sched.date) {
         const {calendar,date} = sched;
         setHolds(old => calendar.pilot ? old.filter(h => h.date >= date && h.date <= calendar.through) : []);
@@ -177,7 +207,6 @@ export function SchedulePage({
           .filter(([d]) => d >= date && d <= calendar.through && !calendar.locked.includes(d) && !matched?.has(d))));
       }
       setData(sched);
-      setDay(d=>sched.days.includes(d)?d:(sched.days[0]??""));
       refresh(n=>n+1);
       return sched;
     } catch (err) {
@@ -279,7 +308,8 @@ export function SchedulePage({
   const chosen = Object.fromEntries(Object.entries(picks).filter(([, v]) => Boolean(v)));
   const choice = day && (half || Object.keys(chosen).length) ? JSON.stringify({ day, half, picks: chosen }) : "";
   const [custom, setCustom] = useState<{ key: string; preview: ScheduleResponse["dayPreview"][string] | null } | null>(null);
-  const verification=useScheduleCheck(profile,data,{day,half,picks:chosen,confirmedNoFall},revision);
+  // 无日期卡待重选时，周课表仍按新成品首日做页面初查，提交前再按所选日期逐节核对。
+  const verification=useScheduleCheck(profile,data,{day: day || data?.days[0] || "", half: !!day && half, picks:chosen, confirmedNoFall},revision);
   const checked=verification?.result;
   const check=checked && !canChangePlan ? {...checked,items:checked.items.map(item=>item.target==="changePlan"?
     {...item,target:null,message:"请由登记监护人登录，前往评估与复盘办理换版。"}:item)} : checked;
@@ -378,7 +408,7 @@ export function SchedulePage({
     if (!canManage || entryRequired || !data?.calendar || !data.date || !data.templateHash || busy || loading || unconfirmed || writingCalendar.current) return;
     writingCalendar.current = true;
     const sent: CalendarReceipt = { action: write.action, entries: write.entries ?? [], profileId: data.profileId,
-      calendar: data.calendar, templateHash: data.templateHash, date: data.date, version: data.version + 1 };
+      product: data.currentSegment?.product, calendar: data.calendar, templateHash: data.templateHash, date: data.date, version: data.version + 1 };
     setPublished(undefined);
     setBusy(true);
     setError(null);
@@ -450,7 +480,7 @@ export function SchedulePage({
     setNotice(null);
     try {
       const cleanPicks = Object.fromEntries(Object.entries(picks).filter(([, v]) => Boolean(v)));
-      const res = await apiRequest<{ envelope: { course: { name: string } }; parts?: unknown[] }>(
+      const res = await apiRequest<{ envelope: CourseDeliveryEnvelope; parts?: unknown[] }>(
         `/api/profiles/${profile.id}/courses/publish`,
         {
           method: "POST", signal:AbortSignal.timeout(30000),
@@ -467,8 +497,8 @@ export function SchedulePage({
       );
       const n = res.parts?.length ?? 1;
       setNotice(n > 1
-        ? `已发布第 ${data.currentSegment.week} 周 ${day} 日，拆成 ${n} 部分：手机上按顺序练，练完第 1 部分才开第 2 部分，要当天练完`
-        : `已发布跟练课程「${res.envelope.course.name}」，手机端打开即可拉取跟练`);
+        ? `已发布第 ${data.currentSegment.week} 周「${courseTitle(res.envelope.course)}」${half ? "（半量）" : ""}，拆成 ${n} 部分：手机上按顺序练，练完第 1 部分才开第 2 部分，要当天练完`
+        : `已发布跟练课程「${recordedTitle(res.envelope.course)}」，请在手机上刷新并核对当天状态。`);
       onRefreshProfiles();
       await load();
     } catch (err) {
@@ -484,8 +514,10 @@ export function SchedulePage({
     // 仅无日期的旧课有此入口。与服务端一致，同一段、周、训练日和半量标记的所有版本一起撤回。
     const affected = data.activeCourses.filter(c => c.segment === segment && c.week === week && c.day === day && c.half === half);
     const multiple = affected.some(c => c.variant !== course.variant);
-    const what = multiple ? `第 ${week} 周 ${day} 日${half ? "半量" : ""}课程的全部版本和各部分（共 ${affected.length} 份）` :
-      parts > 1 ? `第 ${week} 周 ${day} 日（${parts} 部分一起）` : `「${course.envelope.course.name}」`;
+    const lesson = affected.find(c => !c.variant) ?? course;
+    const title = `第 ${week} 周「${courseTitle(lesson.envelope.course)}」${half ? "（半量）" : ""}`;
+    const what = multiple ? `${title}的全部版本和各部分（共 ${affected.length} 份）` :
+      parts > 1 ? `${title}（${parts} 部分一起）` : `「${recordedTitle(course.envelope.course)}」`;
     setAction(undefined);
     const reason = window.prompt(`作废${what}？手机下次同步时会撤回，作废后不能恢复。\n写一句原因：`, "");
     if (reason === null) return;
@@ -544,7 +576,7 @@ export function SchedulePage({
             {profile.code} · {data?.currentSegment ? `第 ${data.currentSegment.n} 段第 ${data.currentSegment.week} 周` : profile.product}
           </h1>
           <div class="row" style={{ marginTop: "6px" }}>
-            <span class="tag ok">{profile.product}</span>
+            <span class="tag ok">{data?.currentSegment?.product ?? profile.product}</span>
             {trainingWeek && <span class="tag info">这一周的课带呼吸练习和动作前讲解</span>}
             <span class="tag">时区：{profile.timezone}</span>
             {!canManage && <span class="tag info">只读视图</span>}
@@ -662,12 +694,15 @@ export function SchedulePage({
           <div class="day-cards" role="group" aria-label="训练日" id="schedule-days" tabIndex={-1}>
             {data.days.map((d) => {
               const pv = d === day ? cur : preview[d];
+              const lesson = plannedLesson(data, { day: d, half: d === day && half });
               return (
                 <button key={d} type="button" class="day-card" aria-pressed={day === d} onClick={() => { setDay(d); setPicks({}); }}>
                   <span class="row-between" style={{ width: "100%", alignItems: "baseline" }}>
-                    <span class="d">{d} 日</span>
-                    {pv?.minutes != null && <span class="num muted" style={{ fontSize: "15px" }}>约 {pv.minutes} 分钟</span>}
+                    <span class="d">{lesson.title}</span>
+                    {pv?.minutes != null && <span class="num muted" style={{ fontSize: "15px" }}>跟练约 {pv.minutes} 分钟</span>}
                   </span>
+                  {lesson.label && <span class="m">主课 · {lesson.subtitle}{pv?.training && (data.currentSegment?.week === 1 ? " · 培训期" : " · 保留讲解")}</span>}
+                  {pv && lesson.label?.category === "综合" && <span class="m">{cardioNotice(lesson, pv, d === day && half)}</span>}
                   {pv ? <span class="m">{pv.moves.join("、")}</span> : <span class="m">{d === day && pending ? "等待预览" : d===day && previewProblem ? "预览读取失败" : "暂无动作预览，发布条件单独核对"}</span>}
                   {pv && <span class={`chip ${pv.parts ? "choose" : ""}`}>{pv.parts ? `拆成 ${pv.parts.length} 部分` : "一节练完"}</span>}
                 </button>
@@ -692,7 +727,7 @@ export function SchedulePage({
                       {cur.training && <li class="breath"><span class="n">·</span>呼吸练习</li>}
                       {pt.moves.map((m, i) => <li key={m}><span class="n num">{from + i + 1}</span>{m}{cur.training ? <span class="muted"> · 先讲解</span> : null}</li>)}
                     </ol>
-                    {pt.follow.length > 0 && <div class="split-follow">照成品做{pt.follow.map((f,i) => <p key={i}>{f}</p>)}</div>}
+                    {!pt.follow ? missingFollow : pt.follow.length > 0 && <div class="split-follow">照成品做{pt.follow.map((f,i) => <p key={i}>{f}</p>)}</div>}
                   </div>
                   );
                 })}
@@ -701,7 +736,8 @@ export function SchedulePage({
             </div>
           )}
 
-          {cur && !cur.parts && cur.follow.length > 0 && <div class="split-follow">照成品做
+          {cur && !cur.parts && !cur.follow && <div class="split-follow">{missingFollow}</div>}
+          {cur && !cur.parts && cur.follow?.length > 0 && <div class="split-follow">照成品做
             {cur.follow.map((f,i) => <p key={i}>{f}</p>)}
           </div>}
           <div class="grid-3">
@@ -724,7 +760,7 @@ export function SchedulePage({
 
             <div class="stack" style={{ justifyContent: "center" }}>
               <label class="check">
-                <input id="option-half" type="checkbox" checked={half} onChange={(e) => setHalf((e.target as HTMLInputElement).checked)} />
+                <input id="option-half" type="checkbox" disabled={!day} checked={half} onChange={(e) => setHalf((e.target as HTMLInputElement).checked)} />
                 <span>半量课（中断后回来的第一次：组数减半向上取整，次数、秒数、休息不变）</span>
               </label>
             </div>
@@ -755,7 +791,7 @@ export function SchedulePage({
               onClick={handlePublish}
               disabled={busy || !canPublish || pending || !day || data.hasConflict || (data.age === "a65" && !confirmedNoFall)}
             >
-              {busy ? "发布中..." : `发布第 ${data.currentSegment?.week ?? 1} 周 ${day} 日课程${cur?.parts ? `（${cur.parts.length} 部分）` : ""}`}
+              {busy ? "发布中..." : !day ? "请重新选择训练日" : `发布第 ${data.currentSegment?.week ?? 1} 周 ${plannedLesson(data, { day }).title}课程${cur?.parts ? `（${cur.parts.length} 部分）` : ""}`}
             </button>
           </div>
         </div>
@@ -777,11 +813,12 @@ export function SchedulePage({
             <div class="stack">
               {groups.map((g) => {
                 const c = g.rows[0];
+                const lesson = publishedLesson(c);
                 const scheduled = data.calendar?.published.find(row=>row.batchId === c.batchId);
                 const details = (
                   <>
                   {scheduled && <strong>{scheduled.date} · {scheduled.start}–{scheduled.end}</strong>}
-                  {c.envelope.follow.length > 0 && (
+                  {!c.envelope.follow ? missingFollow : c.envelope.follow.length > 0 && (
                       <div class="muted">
                         <strong>照成品做（不在跟练里）：</strong>
                         {c.envelope.follow
@@ -811,9 +848,9 @@ export function SchedulePage({
                   return (
                     <div class="card-soft" key={g.key}>
                       <div class="row-between">
-                        <strong>{c.envelope.course.name}</strong>
+                        <strong>{lesson.title}</strong>
                         <div class="row">
-                          <span class="tag ok">第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</span>
+                          <span class="tag ok">{lesson.subtitle}</span>
                           {canManage && !data.calendar?.managed && (
                             <button class="btn small danger" onClick={() => void handleInvalidate(c)} disabled={busy || unconfirmed}>
                               作废
@@ -830,7 +867,8 @@ export function SchedulePage({
                   <div class="part-group" key={g.key}>
                     <div class="part-group-head">
                       <span class="row" style={{ gap: "10px" }}>
-                        <strong style={{ fontSize: "16px" }}>第 {c.week} 周 · {c.day} 日{c.half ? " · 半量" : ""}{c.variant ? " · " + variantName(c.variant) : ""}</strong>
+                        <strong style={{ fontSize: "16px" }}>{lesson.title}</strong>
+                        <span class="tag ok">{lesson.subtitle}</span>
                         <span class="chip choose">拆成 {c.parts} 部分 · 要当天练完</span>
                       </span>
                       {canManage && !data.calendar?.managed && (
@@ -842,10 +880,10 @@ export function SchedulePage({
                     {g.rows.map((r) => (
                       <div class="part-row" key={r.id}>
                         <span class="part-n num">{r.part}</span>
-                        <span style={{ flex: "1 1 260px" }}>{r.envelope.course.name}</span>
+                        <span style={{ flex: "1 1 260px" }}>{courseTitle(r.envelope.course)} · 第 {r.part} 部分，共 {r.parts} 部分</span>
                         <span class="muted" style={{ fontSize: "13px" }}>{r.envelope.course.blocks.flatMap((b) => b.items.map((it) => it.name)).join("、")}</span>
                         <CourseChecks checks={(r.envelope.checks ?? []).filter(k => k.kind === "level")} />
-                        {r.envelope.follow.length > 0 && (
+                        {!r.envelope.follow ? missingFollow : r.envelope.follow.length > 0 && (
                           <span class="muted" style={{ flexBasis: "100%", fontSize: "13px" }}>照成品做：{r.envelope.follow.map((f: any) => (typeof f === "string" ? f : [f?.name, f?.reason].join(" · "))).filter(Boolean).join("、")}</span>
                         )}
                       </div>
@@ -869,7 +907,7 @@ export function SchedulePage({
               {data.invalidatedCourses.map((ic) => (
                 <div class="banner warn" key={ic.id}>
                   <span>
-                    第 {ic.segment} 段第 {ic.week} 周 {ic.day} 日{ic.half ? "（半量）" : ""} —{" "}
+                    第 {ic.segment} 段第 {ic.week} 周 · {ic.displayTitle || "待核对的课程"} —{" "}
                     {ic.invalidatedReason || "规则已变更"}
                   </span>
                 </div>
@@ -914,7 +952,7 @@ export function SchedulePage({
               <thead>
                 <tr>
                   <th>开始时间</th>
-                  <th>课程标识</th>
+                  <th>课程</th>
                   <th>状态标记</th>
                 </tr>
               </thead>
@@ -922,7 +960,9 @@ export function SchedulePage({
                 {data.recentSessions.map((s) => (
                   <tr key={s.id}>
                     <td>{s.started_at.replace("T", " ").slice(0, 16)}</td>
-                    <td><code>{s.course_id}</code></td>
+                    <td>{s.displayTitle || "待核对的课程"}
+                      <details><summary>查看原资料</summary>课程标识 <code>{s.course_id}</code></details>
+                    </td>
                     <td class="row">
                       {s.has_symptoms === 1 ? <span class="tag danger">记录了不适</span> : <span class="tag ok">无不适</span>}
                       {s.edited === 1 && <span class="tag warn">已调整，不作加量依据</span>}

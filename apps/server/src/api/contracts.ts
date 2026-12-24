@@ -219,6 +219,7 @@ export interface ScheduleCourse {
 
 /** 排课页每天的预览（阶段 9）：按现在这一周、默认轮换、整量估算多长，要不要拆成几部分。 */
 export interface DayPreview {
+  beforeCardio?: string;
   budgetMinutes?: number;
   balanceMinutes?: number;
   warmup?: string[];
@@ -305,6 +306,7 @@ export interface ScheduleCalendar {
   recoveryOptions: {id:string; label:string; text:string; seconds?:number}[];
   published: (CalendarEntry & {id:string; batchId?:string; completed?:boolean; activityState?:"started"|"skipped"})[];
   drafts: CalendarEntry[];
+  unknownFormalDates?: string[];
   locked: string[];
   staleDates?: string[];
   resumeIssues: string[];
@@ -332,6 +334,6 @@ export interface ScheduleResponse {
   /** 阶段 9：这一周每天估算多长、要不要拆成几部分（按默认轮换、整量）。 */
   dayPreview: Record<string, DayPreview>;
   activeCourses: ScheduleCourse[];
-  invalidatedCourses: { id: string; courseId: string; segment: number; week: number; day: string; half: boolean; part: number; parts: number; invalidatedReason: string | null; updatedAt: string }[];
-  recentSessions: { id: string; course_id: string; started_at: string; ended_at: string | null; has_symptoms: number; edited: number; stale_course: number; legacy_path: string | null }[];
+  invalidatedCourses: { id: string; displayTitle?: string; courseId: string; segment: number; week: number; day: string; half: boolean; part: number; parts: number; invalidatedReason: string | null; updatedAt: string }[];
+  recentSessions: { id: string; displayTitle?: string; course_id: string; started_at: string; ended_at: string | null; has_symptoms: number; edited: number; stale_course: number; legacy_path: string | null }[];
 }

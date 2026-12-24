@@ -92,9 +92,26 @@ test("网页只在本人允许后请求排序，模型方案进入预览并由�
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
     await button("采用模型方案").click();
     expect(await read()).toEqual([]);
+    await area.getByRole("button",{name:/^2026-11-03 /}).click();
+    await area.getByRole("combobox",{name:"正式课",exact:true}).selectOption({label:"胸肩与核心 · 力量"});
+    await area.getByLabel("胸肩与核心开始时间").fill("17:00");
+    await area.getByLabel("胸肩与核心结束时间").fill("20:00");
+    await page.getByText("让模型按偏好再排一版",{exact:true}).click();
+    await area.getByLabel("希望主课早点结束").selectOption({label:"2026-11-03 · 胸肩与核心 · 力量 17:00–20:00"});
+    await area.getByLabel("另一个可用开始时间").fill("15:00");
+    await area.getByLabel("更早的结束时间").fill("18:00");
+    await button("核对候选与拟发送内容").click();
+    expect(received).toHaveLength(1);
+    await button("仅本次同意发送并比较").click();
+    await expect(area.getByText("2026-11-03 · 胸肩与核心 · 力量 17:00–20:00 → 胸肩与核心 · 力量 15:00–18:00")).toBeVisible();
+    expect(received).toHaveLength(2);
+    expect(received[1]).not.toMatch(/2026-|排课样例|17:00|18:00|20:00|胸肩与核心|力量|全身拉伸|正念散步/);
+    await button("采用模型方案").click();
+    expect(await read()).toEqual([]);
     await button("发布本周安排").click();
     await button("确认发布").click();
-    await expect.poll(read).toMatchObject([{date:"2026-11-04",relaxId:"mindful"},{date:"2026-11-08",relaxId:"stretch"}]);
+    await expect.poll(read).toMatchObject([{date:"2026-11-03",day:"B",start:"15:00",end:"18:00"},
+      {date:"2026-11-04",relaxId:"mindful"},{date:"2026-11-08",relaxId:"stretch"}]);
   } finally {
     llm.closeAllConnections();
     llm.close();

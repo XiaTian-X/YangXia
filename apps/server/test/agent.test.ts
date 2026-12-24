@@ -382,20 +382,21 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
       const genPlan = req.tools.find((t) => t.name === "generate_plan_sheet")!;
       const pubCourse = req.tools.find((t) => t.name === "publish_course")!;
       toolResults.plan = await genPlan.execute({});
-      toolResults.course = await pubCourse.execute({ week: 1, day: "A" });
-      yield { type: "done", finishReason: "stop", text: "已生成第 1 周计划单并发布 A 日课程。" };
+      toolResults.course = await pubCourse.execute({ week: 1, day: "腿臀训练" });
+      yield { type: "done", finishReason: "stop", text: "已生成第 1 周计划单并发布腿臀训练。" };
     };
     const r3 = await srv.req(`/api/agent/threads/${threadId}/messages`, {
       method: "POST",
       cookie,
       csrf: true,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "生成本周计划单并发布 A 日课程", skill: "course-export" }),
+      body: JSON.stringify({ text: "生成本周计划单并发布腿臀训练", skill: "course-export" }),
     });
     await readSseEvents(r3);
     expect(toolResults.plan.ok).toBe(true);
     expect(toolResults.plan.data.excerpt).toContain(DECLARATION);
     expect(toolResults.course.ok).toBe(true);
+    expect(toolResults.course.data.courseName).toMatch(/^腿臀训练/);
     expect(toolResults.course.data.declaration).toBe(DECLARATION);
 
     // 5. 周中滑动续期后，第 1 周结束后做周复盘（高危确认卡）并推进至第 2 周

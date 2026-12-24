@@ -392,7 +392,7 @@ pre.code-box {
 .day-card .d { font-size: 20px; font-weight: 900; }
 .day-card .m { font-size: 13px; color: var(--ink-2); line-height: 1.5; }
 .split-box { background: var(--ground); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
-.split-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.split-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; }
 .split-part { background: var(--surface); border: 1px solid var(--line-2); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .split-part ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .split-part li { display: flex; gap: 8px; }

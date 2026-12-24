@@ -181,9 +181,15 @@ test("减量段无建议日时可按日期选择正式课，不把可手选的�
     await expect(week).not.toContainText("已有安排和留空日期均已保留");
     await expect(week.getByRole("button", { name: "按建议安排" })).toHaveCount(0);
     await week.getByRole("button", { name: new RegExp("^" + day(28)) }).click();
-    await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("B+C");
-    await week.getByLabel("B+C 日开始时间").fill("14:00");
-    await week.getByLabel("B+C 日结束时间").fill("17:00");
+    const options = week.getByRole("combobox", { name: "正式课", exact: true });
+    await expect(options.locator("option")).toHaveText([
+      "不排正式课", "腿臀训练 · 力量 · 减量", "上肢推拉合练 · 力量 · 减量", "全身循环 · 综合 · 减量",
+    ]);
+    await options.selectOption({label:"上肢推拉合练 · 力量 · 减量"});
+    await expect(week).toContainText("上肢推拉合练算一节主课");
+    await expect(week).toContainText("正式课 1 节");
+    await week.getByLabel("上肢推拉合练开始时间").fill("14:00");
+    await week.getByLabel("上肢推拉合练结束时间").fill("17:00");
     await week.getByRole("button", { name: "按日发布" }).click();
     await week.getByRole("button", { name: "确认发布" }).click();
     await expect(page.getByText(/已发布日期安排/)).toBeVisible();
@@ -191,7 +197,33 @@ test("减量段无建议日时可按日期选择正式课，不把可手选的�
   } finally { await srv.close(); }
 });
 
-test("窄屏可登记减重同意，查看段末目标并换场地", async ({ page }) => {
+test("同周无日期的最低可行卡保留动作名，并标出各自的主课", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = "/api/profiles/" + await homeThroughEnd(page, srv, 1);
+    const { version } = await api(page, path + "/next-segment");
+    await api(page, path + "/next-segment", {
+      expectedVersion: version, optionId: "repeat-reduced", start: day(28), trainingChoice: false,
+    });
+    for (const day of ["A", "B+C"]) await api(page, path + "/courses/publish", { week: 1, day });
+    const { activeCourses } = await api(page, path + "/schedule");
+    await page.reload();
+    for (const variant of ["minimum-push", "minimum-squat"]) {
+      const cards = activeCourses.filter((record: Obj) => record.variant === variant);
+      expect(cards).toHaveLength(2);
+      const title = cards[0].envelope.course.blocks[0].items[0].name;
+      expect(cards[1].envelope.course.blocks[0].items[0].name).toBe(title);
+      const versions = page.locator(".card-soft").filter({ has: page.getByText(title, { exact: true }) });
+      for (const main of ["腿臀训练", "上肢推拉合练"]) {
+        const card = versions.filter({ hasText: "最低可行 · 对应主课「" + main + "」" });
+        await expect(card.locator(".row-between > strong")).toHaveText(title);
+        await expect(card.locator(".tag")).toContainText("第 1 周 · 减量");
+      }
+    }
+  } finally { await srv.close(); }
+});
+
+test("窄屏可登记减重同意，查看段末目标并换场地，另一标签页未保存的主课换版后须重选", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -208,6 +240,24 @@ test("窄屏可登记减重同意，查看段末目标并换场地", async ({ pa
     await page.getByLabel("实际日期", { exact: true }).fill(day(28));
     await page.getByRole("button", { name: "追加记录" }).click();
     await expect.poll(async () => (await api(page, "/api/profiles/" + pid)).profile.weightClear).toEqual([{ date: day(28) }]);
+    const draft = await page.context().newPage();
+    await draft.goto(srv.baseUrl);
+    const week = draft.getByRole("region", { name: "按日期安排课程" });
+    const saturday = week.getByRole("button", { name: new RegExp("^" + day(33)) });
+    const formal = week.getByRole("combobox", { name: "正式课", exact: true });
+    const undo = week.getByRole("button", { name: "撤销上次调整" });
+    await saturday.click();
+    await formal.selectOption("D");
+    await week.getByLabel("全身循环开始时间").fill("15:00");
+    await week.getByLabel("全身循环结束时间").fill("18:00");
+    for (const [name, start, end] of [["午餐后散步", "12:15", "12:45"], ["晚餐后散步", "20:00", "20:30"]]) {
+      await week.getByRole("checkbox", { name }).check();
+      await week.getByLabel(name + "开始时间").fill(start);
+      await week.getByLabel(name + "结束时间").fill(end);
+    }
+    await draft.locator(".day-card").filter({ hasText: "全身循环" }).click();
+    await expect(undo).toBeEnabled();
+    await expect(saturday).toContainText("全身循环");
     await page.getByRole("button", { name: "评估复盘", exact: true }).click();
     await page.getByRole("tab", { name: "评估", exact: true }).click();
     await page.getByRole("tab", { name: "段末" }).click();
@@ -246,12 +296,44 @@ test("窄屏可登记减重同意，查看段末目标并换场地", async ({ pa
     const current = async () => (await api(page, "/api/profiles/" + pid)).profile;
     await expect.poll(async () => (await current()).product).toBe(product);
     expect((await current()).choices).toEqual(["no-row-support"]);
+    await draft.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(saturday).toContainText("待核对的课程");
+    await expect(saturday).not.toContainText(/全身循环|徒手有氧|单车有氧/);
+    await expect(undo).toBeDisabled();
+    await expect(week.getByRole("button", { name: "发布本周安排" })).toBeDisabled();
+    await expect(draft.locator(".day-card[aria-pressed=true]")).toHaveCount(0);
+    await draft.getByRole("button", { name: "刷新", exact: true }).click();
+    await saturday.click();
+    await expect(formal).toHaveValue("unknown");
+    await expect(week.getByRole("button", { name: "按日发布" })).toBeDisabled();
+    await expect(draft.locator(".day-card[aria-pressed=true]")).toHaveCount(0);
+    await formal.selectOption("D");
+    await expect(week.getByLabel("全身循环开始时间")).toHaveValue("15:00");
+    await expect(week.getByLabel("全身循环结束时间")).toHaveValue("18:00");
+    await expect(week.getByLabel("午餐后散步结束时间")).toHaveValue("12:45");
+    await expect(week.getByLabel("晚餐后散步开始时间")).toHaveValue("20:00");
+    await expect(saturday).toContainText("徒手有氧");
+    await undo.click();
+    await expect(formal).toHaveValue("unknown");
+    await formal.selectOption("D");
     await page.getByRole("button", { name: "档案", exact: true }).click();
     const gear = page.getByRole("group", { name: "能用的器材" });
     await gear.getByRole("button", { name: /没有适用的桌子或门框/ }).click();
     await gear.getByRole("button", { name: /门框划船.*能导出/ }).click();
     await page.getByRole("button", { name: "保存设置", exact: true }).click();
     await expect.poll(async () => (await current()).choices).toEqual(["door-row"]);
+    // 同成品只更新了器材设置，重读仍保留重选过的课。
+    await draft.getByRole("button", { name: "刷新", exact: true }).click();
+    await saturday.click();
+    await expect(formal).toHaveValue("D");
+    await week.getByRole("button", { name: "按日发布" }).click();
+    const confirm = week.getByRole("button", { name: "确认发布" });
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(draft.getByText(/已发布日期安排/)).toBeVisible();
+    const published = (await api(page, "/api/profiles/" + pid + "/schedule")).calendar.published;
+    expect(published.map((row: Obj) => row.day ?? row.relaxId)).toEqual(["lunch", "D", "walk"]);
+    await draft.close();
   } finally { await srv.close(); }
 });
 

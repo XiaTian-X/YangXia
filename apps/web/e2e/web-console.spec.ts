@@ -120,7 +120,7 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await page.getByRole("button", { name: "排课中心" }).click();
     await page.getByRole("button", { name: "生成 / 更新本周计划单" }).click();
     await expect(page.getByText(/本周个人计划单已生成。课程需另行发布/)).toBeVisible();
-    await page.getByRole("button", { name: /发布第 1 周 .* 日课程/ }).click();
+    await page.getByRole("button", { name: /发布第 1 周 腿臀训练课程/ }).click();
     await expect(page.getByText(/已发布跟练课程/)).toBeVisible();
     await expect(page.getByText("已发布课程（1）")).toBeVisible();
 

@@ -49,6 +49,8 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await page.reload();
     await page.getByRole("button", { name: "评估与复盘" }).click();
     await expect(page.getByRole("heading", { name: "第 1 段第 1 周复盘" })).toBeVisible();
+    await expect(page.locator(".rec.hurt")).toContainText("腿臀训练");
+    await expect(page.locator(".rec.hurt")).not.toContainText("A 日");
     await expect(page.getByRole("alert")).toContainText("头晕");
     await expect(page.getByText("有 · 记录里写了，不能取消")).toBeVisible();
     // 侧栏照设计稿：这一周的计划（每周几练）、有氧、选了重来以后写从哪天开始
@@ -271,5 +273,6 @@ test("旧档补筛没有默认答案，其他运动只进周汇总，按成品�
     await page.getByLabel("动作名称").fill("平板支撑");
     await page.getByRole("button", { name: "查询", exact: true }).click();
     await expect(page.getByRole("heading", { name: /平板支撑 · 已入库/ }).first()).toBeVisible();
+    await expect(page.getByText("18-39岁-居家版 · 上肢推拉合练（仅减量段） 第 5 项", { exact: true })).toBeVisible();
   } finally { await srv.close(); }
 });

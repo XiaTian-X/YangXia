@@ -1,5 +1,6 @@
 // 事务级核心业务操作（供 REST API 与阶段 3 Agent 工具共同调用，保证规则 100% 同源）：
 // 全部写入走单档案 BEGIN IMMEDIATE 锁 + 乐观锁 + engine.ts 门禁 + 脱敏审计 + 过重旧课自动作废。
+import { isLessonProduct } from "@yangxia/course-core";
 import { planState, recheckFormal, requireRunning } from "../db/calendar.ts";
 import { retireIntakeReceipts } from "./prepare-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -2368,13 +2369,19 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
         ? ["本次半量跳过有氧，请按实际动作核对成品的整理原文。"]
         : sequence(spec?.stretches);
       if (!half && schedule?.manualAfter[day]) stretch.unshift(schedule.manualAfter[day]);
+      const before = isLessonProduct(seg.product) && r.follow.find(f => f.cardio && f.at === 0);
       out[day] = {
+        ...(before ? { beforeCardio: named(before.name) } : {}),
         // 每部分各有热身和整理，长者平衡只在最后一部分预留一次。
         budgetMinutes: (parts ?? [r.course]).reduce((total, c) => total + minutesOf(c)
           + (skipCardioWarmup ? 0 : schedule?.warmupMinutes ?? 0) + (skipCardioWarmup ? 0 : schedule?.cooldownMinutes ?? 0), balanceMinutes),
         balanceMinutes, warmup, stretch,
         variants: availableCourseVariants(state.bundle, templates, { week: seg.week, day, half: choice?.half, picks: choice?.picks, now })
-          .map(id => readinessFor(templates, String(seg.product))?.variants.find(v => v.id === id)?.label ?? id),
+          .map(id => {
+            const label = spec?.variants.find(v => v.id === id)?.label ?? id;
+            return isLessonProduct(seg.product) && id === "grip" && label === "D 日握力累了换超人式"
+              ? "全身循环握力累了换超人式" : label;
+          }),
         minutes: minutesOf(r.course),
         training: r.course.coaching?.training === true,
         moves: movesOf(r.course),
