@@ -693,7 +693,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         } else {
             val completed = stored.toCompletedSessionState(
                 defaultStopReason = if (prog.status != WorkoutProgressCheckpoint.STATUS_COMPLETED) {
-                    if (previous) "训练日期已变，不能继续上次的课。请保存实际已练部分。"
+                    if (stored.lacksTeenSafety) "上次开练时没有新版撞头和天气核对，不能续练。请保存实际已练部分，回到今天页联网刷新。"
+                    else if (previous) "训练日期已变，不能继续上次的课。请保存实际已练部分。"
                     else "档案、日期或可练范围有变化。请先保存上次实际已练部分。"
                 } else null,
             )

@@ -1,5 +1,5 @@
 import { addDays, dateInZone, dayNumber, hhmmInZone } from "./date.ts";
-import { lessonDayText } from "./lesson-label.ts";
+import { isLessonProduct, lessonDayText } from "./lesson-label.ts";
 import type { ReadinessSpec } from "./day.ts";
 
 export interface TimedEntry {
@@ -89,6 +89,26 @@ export interface WeekRules {
   reduced: boolean;
 }
 
+export function suggestedDay(rules: WeekRules, date: string) {
+  const { schedule, reduced, days } = rules;
+  const index = (reduced ? schedule.reduced : schedule.standard).indexOf(weekday(date));
+  return index < 0 ? undefined : days[schedule.fixed ? 0 : index];
+}
+
+/** 预排也核对相邻两日，不能因此提前占用下一处方周的次数。 */
+export function adjacentFormalProblem(rules: WeekRules, formal: ReadonlyMap<string, string>, date: string, day: string) {
+  for (const delta of [-1, 1]) {
+    const other = addDays(date, delta);
+    if (!formal.has(other)) continue;
+    const [earlier, later] = delta < 0 ? [formal.get(other), day] : [day, formal.get(other)];
+    if (rules.schedule.adjacent.some(([a, b]) => a === earlier && b === later)) continue;
+    const pair = delta < 0 ? [other, date] : [date, other];
+    const next = isLessonProduct(rules.product) ? "请在周课表另选可用空日，挪不开就跳过这次" : "请按成品核对日期";
+    return pair.join(" 与 ") + " 的正式训练需要间隔。" + next;
+  }
+  return null;
+}
+
 /** 合并前后实际记录、未撤发布和本次变更后核对。自然周换日不重置处方。 */
 export function formalProblem(rules: WeekRules, formal: ReadonlyMap<string, string>) {
   const { start, target, schedule, days, reduced } = rules;
@@ -101,12 +121,8 @@ export function formalProblem(rules: WeekRules, formal: ReadonlyMap<string, stri
       if (!(reduced ? schedule.reduced : schedule.standard).includes(weekday(date))) return `${date} 不在成品指定日期，不挪日或补课`;
     } else if (used.has(day)) return `${date} 的 ${lessonDayText(rules.product, day)}在同一处方周已安排或已练过`;
     used.add(day);
-    for (const delta of [-1, 1]) {
-      const other = addDays(date, delta);
-      if (!formal.has(other)) continue;
-      const pair = delta < 0 ? [formal.get(other), day] : [day, formal.get(other)];
-      if (!schedule.adjacent.some(([a, b]) => a === pair[0] && b === pair[1])) return `${date} 与 ${other} 的正式训练需要间隔，请调整日期`;
-    }
+    const issue = adjacentFormalProblem(rules, formal, date, day);
+    if (issue) return issue;
   }
   return null;
 }

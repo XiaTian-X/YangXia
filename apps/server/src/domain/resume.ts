@@ -3,12 +3,13 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   addDays, advanceBlockedBy, advanceSchool, auditProfileBundle, buildAssessContext, dateInZone, doctorNeed,
   gap, missingScreening, nextWeekEntry, nextWeekGoalRevert, preExportErrors, presentIssue, productInfo, profileDayState,
-  readinessFor, reviewDataName, reviewForm, weekGoal, type SegmentEntry,
+  reviewDataName, reviewForm, weekGoal, type SegmentEntry,
 } from "@yangxia/course-core";
 import type { LoadedProfileState } from "../db/bundle.ts";
 import { planState } from "../db/calendar.ts";
 import { AppError } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { assertConsent } from "./consent-ops.ts";
 import { checkBeforeAdvance, forMutation } from "./profile-ops.ts";
 
@@ -62,7 +63,7 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
   }
   const current: SegmentEntry | undefined = bundle.profile.segments?.at(-1);
   const info = current && productInfo(t.manifest, current.product);
-  if (!current || !info || !readinessFor(t, current.product)?.schedule || !t.plans?.products[current.product]) {
+  if (!current || !info || !trainingReadiness(t, current.product)?.schedule || !t.plans?.products[current.product]) {
     issues.add("请先核对当前成品及配套周课表规则。");
     return result();
   }

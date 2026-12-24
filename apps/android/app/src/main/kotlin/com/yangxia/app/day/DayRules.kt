@@ -17,6 +17,7 @@ internal val dayJson = Json { ignoreUnknownKeys = true; explicitNulls = false; e
 
 internal const val DAY_FORMAT = "yangxia.day/1"
 internal const val ACTIVITY_FORMAT = "yangxia.activity/1"
+private const val HOT_QUOTE = "这天每个动作少做一组"
 
 @Serializable
 data class Symptoms(val pain: Boolean = false, val dizzy: Boolean = false, val chest: Boolean = false) {
@@ -25,17 +26,24 @@ data class Symptoms(val pain: Boolean = false, val dizzy: Boolean = false, val c
 }
 
 @Serializable
-data class Question(val id: String, val text: String, val outcome: String, val notice: String, val symptom: String? = null, val recovery: String? = null, val medical: Boolean = false) {
+data class Question(
+    val id: String, val text: String, val outcome: String, val notice: String,
+    val symptom: String? = null, val recovery: String? = null, val medical: Boolean = false,
+    val variants: List<String>? = null, val relax: List<String>? = null, val optionalRest: Boolean? = null,
+) {
     val safety get() = medical || symptom != null || recovery != null || outcome in listOf("今天不练", "生病停练")
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable data class Variant(
     val id: String, val label: String, val evidence: List<String> = emptyList(),
     val day: String? = null, val move: String? = null, val reps: Int? = null, val breathing: String? = null,
     val order: Int? = null,
     val kind: String? = null, val from: String? = null, val to: String? = null,
-    val prescription: String? = null, val byWeek: Map<String, SwapDose> = emptyMap(),
-    val checks: List<String> = emptyList(),
+    val prescription: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val byWeek: Map<String, SwapDose> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val checks: List<String> = emptyList(),
+    val setsLess: Int? = null, val levelsDown: Int? = null,
 )
 @Serializable data class SwapDose(val sets: Int, val reps: Int, val rest: Int)
 @Serializable data class Relax(val id: String, val label: String, val text: String, val seconds: Int? = null, val week3Seconds: Int? = null, val inhaleSeconds: Int = 0, val exhaleSeconds: Int = 0) {
@@ -62,9 +70,40 @@ data class Readiness(
         require(questions.map { it.id }.distinct().size == questions.size)
         require(questions.all { it.text.isNotBlank() && it.outcome in decisions && it.symptom in listOf(null,"pain","chest","dizzy") && it.recovery in listOf(null,"adult","teen","senior") })
         require(variants.all { it.id in variantIds })
+        if (age == "a13") require(teenSafetyReady()) { REFRESH_TEEN }
+        else require(variants.none { it.id == "hot" })
+    }
+
+    // 旧端与新版的规则格式号相同。离线或恢复播放时也必须能执行这三题。
+    private fun teenSafetyReady(): Boolean {
+        fun question(id: String) = questions.singleOrNull { it.id == id }?.takeIf {
+            it.notice.isNotBlank() && it.symptom == null && it.recovery == null && it.relax == null && it.optionalRest == null
+        }
+        fun stop(id: String, medical: Boolean) = question(id)?.let {
+            it.outcome == "今天不练" && it.medical == medical && it.variants == null
+        } == true
+        val weather = question("hot") ?: return false
+        val hot = variants.singleOrNull { it.id == "hot" } ?: return false
+        return venue == "bw" && stop("hit-head", false) && stop("head-medical", true) &&
+            weather.outcome == "精简版" && !weather.medical && weather.variants == listOf("hot") &&
+            hot == Variant("hot", "天热少一组", evidence = listOf(HOT_QUOTE), setsLess = 1) &&
+            schedule?.guideVariants?.contains("hot") == true
     }
 
     fun label(id: String) = variants.firstOrNull { it.id == id }?.label ?: if (id.isEmpty()) "原课" else "暂不可用"
+}
+
+internal const val REFRESH_TEEN = "青少年练前核对缺少完整的撞头或天热规则，暂时不能开练或续练。请联网刷新，仍不完整时请管理人更新服务和配套模板。"
+
+internal fun checkedReadiness(raw: String, expectedAge: String? = null): Readiness = try {
+    dayJson.decodeFromString<Readiness>(raw).also {
+        require(expectedAge == null || expectedAge == it.age)
+        it.checkSupported()
+    }
+} catch (e: IllegalArgumentException) {
+    if (expectedAge == "a13" || runCatching { dayJson.parseToJsonElement(raw).jsonObject["age"] == JsonPrimitive("a13") }.getOrDefault(false))
+        throw DayUnavailable(REFRESH_TEEN)
+    throw e
 }
 
 private val gripRows = setOf("table-row", "door-row")
@@ -84,12 +123,12 @@ internal fun CourseDto.isGripRow(itemIndex: Int) = allItems().getOrNull(itemInde
 
 internal val decisions = setOf("今天不练","生病停练","按非训练日过","最低可行","精简版","照常")
 internal val equipmentVariants = setOf("low-bar","swap-smith","swap-leg","swap-press","swap-row") + gymSwaps.keys
-internal val variantIds = equipmentVariants + setOf("short","pe","lower","minimum-push","minimum-squat","grip")
+internal val variantIds = equipmentVariants + setOf("short","pe","lower","hot","minimum-push","minimum-squat","grip")
 internal val activities = listOf("球类","跑步","游泳","骑车","跳绳","太极和广场舞","徒步","散步","其他")
 internal fun decisionOf(variant: String) = when (variant) {
     "", "grip", in equipmentVariants -> "照常"
     "minimum-push","minimum-squat" -> "最低可行"
-    "short","pe","lower" -> "精简版"
+    "short","pe","lower","hot" -> "精简版"
     else -> error("课程版本不兼容，请更新并刷新")
 }
 
@@ -169,6 +208,7 @@ data class DayEvent(
     val recoveryAssignmentId: String? = null,
     val guide: String? = null,
     val guideCourseRecordId: String? = null,
+    val teenSafetyChecked: Boolean? = null,
 ) {
     fun wire() = dayJson.encodeToJsonElement(this).jsonObject
 }
@@ -218,6 +258,9 @@ internal fun checkedLesson(c: CachedCourseEntity, all: List<CachedCourseEntity>,
     check(c.batchId.isNotBlank() && c.snapshotHash.isNotBlank() && c in parts && parts.size == c.parts &&
         parts.withIndex().all { (i,p) -> p.part == i + 1 && p.parts == c.parts }) { "课程不全或已换版，请刷新后再练" }
     val batch = parts.map(::checkPart)
+    if (c.variant == "hot") check(batch.size == 1 && spec?.age == "a13" && batch.first().validHotLesson(c)) {
+        "天热减量课缺少本次依据或叠加了其他版本，请重新取课，不按整量开练"
+    }
     if (c.variant !in gymSwaps) return CheckedLesson(batch[c.part - 1])
     val ordinary = c.copy(variant = "")
     val original = all.filter { it.status == "active" && it.sameGroup(ordinary) }.sortedBy { it.part }
@@ -226,6 +269,27 @@ internal fun checkedLesson(c: CachedCourseEntity, all: List<CachedCourseEntity>,
     }
     val item = checkGymSwap(c, checkNotNull(spec) { "缺少本次器材规则，请刷新" }, batch, original.map(::checkPart))
     return CheckedLesson(batch[c.part - 1], item)
+}
+
+/** 处方由核心库按训练单核对。这里只核实实收字段，不在手机上从原课推算另一份剂量。 */
+private fun DeliveryEnvelopeDto.validHotLesson(row: CachedCourseEntity): Boolean {
+    fun evidence(quote: List<String>) = quote.firstOrNull() == HOT_QUOTE && quote.drop(1).any { it.isNotBlank() }
+    val source = course.source
+    if (course.age != "a13" || course.edited == true || source.plan != "yangxia.plans/1" ||
+        source.day != row.day || source.week != row.week || source.segment != row.segment ||
+        half || row.half || source.half == true || course.coaching?.training == true || course.coaching?.part != null ||
+        course.coaching?.manualStand != null || course.coaching?.manualAlternate?.let { !evidence(it.quote) } == true) return false
+    val separate = followItems()
+    if (!row.hasFollowList() || separate.size != follow.size || separate.any { it.first.isBlank() || it.second.isBlank() }) return false
+    return course.blocks.isNotEmpty() && course.blocks.all { block ->
+        block.kind == "sets" && block.items.isNotEmpty() && block.items.all { item ->
+            item.exercise.isNotBlank() && (item.sets ?: 0) > 0 && evidence(item.quote) && when (item.mode) {
+                "timed" -> (item.duration ?: 0) > 0
+                "reps", "alternating" -> (item.reps ?: 0) > 0 && item.tempo != null
+                else -> false
+            }
+        }
+    }
 }
 
 private fun checkPart(c: CachedCourseEntity): DeliveryEnvelopeDto {
@@ -272,6 +336,14 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         catch (_: Exception) { error("当天规则不兼容，请更新并联网刷新") }
     }
 
+    /** 同一份原始规则交给核心复核，避免安卓显示模型忽略不认识的调整字段。 */
+    internal suspend fun supportedSpec(raw: String, age: String? = null): Readiness {
+        val spec = checkedReadiness(raw, age)
+        if (spec.age == "a13" && call("isTeenSafetyReady", dayJson.parseToJsonElement(raw)) != JsonPrimitive(true))
+            throw DayUnavailable(REFRESH_TEEN)
+        return spec
+    }
+
     suspend fun decide(spec: String, yes: Set<String>, day: String): Decision =
         dayJson.decodeFromJsonElement(call("decideReadiness", dayJson.parseToJsonElement(spec), dayJson.encodeToJsonElement(yes), JsonPrimitive(day)))
 
@@ -296,7 +368,7 @@ class DayRules(private val js: QuickJsTimelineProvider) {
     /** 先叠加未传的限制，再合并本机已练的事实。迟到回应不能消除这些限制。 */
     suspend fun view(cache: DayCache, date: String, pending: List<PendingDay>, sessions: List<PendingSessionEntity>): DayView {
         if (cache.blocked != null) throw DayUnavailable(cache.blocked)
-        val spec = dayJson.decodeFromString<Readiness>(cache.spec).also { it.checkSupported() }
+        val spec = supportedSpec(cache.spec)
         val rows = pending.filter { it.profileId == cache.profileId && it.owner == cache.owner }
         val base = dayJson.decodeFromString<DayState>(cache.state)
         base.calendar?.checkSupported()
@@ -308,7 +380,14 @@ class DayRules(private val js: QuickJsTimelineProvider) {
             val sx = dayJson.decodeFromJsonElement<Symptoms>(raw)
             if (!sx.any) null else DayEvent(localDate(m),sx,id=m.idempotencyKey,decision="今天不练").wire()
         }
-        val merged = call("foldDay", JsonPrimitive(date), JsonArray(rows.map { dayJson.parseToJsonElement(it.event) } + safety), dayJson.parseToJsonElement(cache.state))
+        val events = rows.map {
+            val raw = dayJson.parseToJsonElement(it.event).jsonObject
+            // 升级前的补答没有核对撞头两题。仅在本机合并时忽略旧核销，原事件原样补传。
+            if (spec.age == "a13" && "checkedIds" in raw && raw["teenSafetyChecked"] != JsonPrimitive(true))
+                JsonObject(raw - "checkedIds")
+            else raw
+        }
+        val merged = call("foldDay", JsonPrimitive(date), JsonArray(events + safety), dayJson.parseToJsonElement(cache.state))
         val s = dayJson.decodeFromJsonElement<DayState>(merged)
         check(s.date == date && s.decision in decisions && s.recoveries.all { it.kind in setOf("adult","teen","senior") })
         val starts = s.starts.map { it.id }.toSet()

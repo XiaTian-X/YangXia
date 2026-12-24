@@ -555,6 +555,7 @@ class Mi6UiLayoutTest {
             SummaryScreen(profileCode="样例",course=course,initialSetsDone=course.allItems().map { 1 },
                 busy=false,onSubmit={_,_,_,_ -> },onDiscard={},balancePolicy=current)
         }
+        rule.onNodeWithText("喝了酒的当天不做平衡练习。").assertExists()
         rule.onNodeWithText(hint).assertDoesNotExist()
         rule.onNodeWithTag("senior-solo").assertDoesNotExist()
         rule.onNodeWithTag("senior-accompanied").performScrollTo().performClick()

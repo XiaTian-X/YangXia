@@ -25,9 +25,10 @@ internal fun DayView.availableParts(rows: List<CachedCourseEntity>, result: Deci
     return rows.filter { course ->
         course.part == part &&
             (bound == null || course.batchId == bound.batchId && course.variant == bound.variant && course.half == bound.half) &&
-            (part > 1 || course.variant in result.variants) &&
+            (part > 1 && result.decision == "照常" || course.variant in result.variants) &&
             (state.allowedVariants?.contains(course.variant) != false) &&
-            (state.recoveries.isEmpty() || course.half)
+            (state.recoveries.isEmpty() || course.half) &&
+            (course.variant != "hot" || runCatching { checkEnvelope(course, rows, spec) }.isSuccess)
     }
 }
 
@@ -43,6 +44,7 @@ internal data class DayRecommendation(
 
 internal fun DayView.recommendation(
     rows: List<CachedCourseEntity>, result: Decision, part: Int, activityOnly: Boolean, assignment: String? = null,
+    hot: Boolean = false,
 ): DayRecommendation {
     val rest = "按非训练日过"
     if (state.decision == rest || result.decision == rest) {
@@ -58,6 +60,9 @@ internal fun DayView.recommendation(
         state.appointments.any { it.kind == "recovery" && !it.completed && (assignment == null || it.id == assignment) && recoveryLesson(it.id) != null })
         DayRecommendation("按今天的独立活动安排", "查看活动")
     else DayRecommendation("今天先休息", "保留今天的限制", "当前调整不适用于已排的独立活动。")
+    if (hot && availableParts(rows, result, part).isEmpty())
+        return DayRecommendation("今天没有适用的天热减量课", "保留限制，今天不练",
+            "今天没有同时满足这些条件的课，先不开始，不用改选照常。")
     if (rows.isEmpty() && state.recoveries.isEmpty())
         return DayRecommendation("仅记录今天的情况", "保存今天的情况", "暂无可播放的课。记录当天情况不算训练。")
     if (dayGroups(rows).any(::groupIncomplete))
@@ -92,8 +97,11 @@ internal fun DayView.recommendation(
         }
     }
     val half = parts.isNotEmpty() && parts.all { it.half }
-    val version = if (result.decision == "照常" && half) "半量课"
-        else (if (half) "半量 · " else "") + result.decision
+    val version = when {
+        parts.singleOrNull()?.variant == "hot" -> spec.label("hot")
+        result.decision == "照常" && half -> "半量课"
+        else -> (if (half) "半量 · " else "") + result.decision
+    }
     return DayRecommendation(version, "采用$version")
 }
 
@@ -126,6 +134,7 @@ internal fun DailyAdjustments(
     info: DayRecommendation?, result: Decision?, continuing: Boolean, choose: (Question) -> Unit, apply: () -> Unit,
 ) {
     val (rest, adjustable) = questions.partition { it.outcome == "按非训练日过" }
+    val weather = adjustable.singleOrNull { it.id == "hot" }
     val gap = Arrangement.spacedBy(6.dp)
     @Composable fun Choice(q: Question) {
         val on = q.id in selected
@@ -136,6 +145,7 @@ internal fun DailyAdjustments(
                 color = if (on) C.AccentStrong else C.Ink, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal) },
             modifier = Modifier.heightIn(min = 48.dp).testTag("day-${q.id}"))
     }
+    if (weather != null) Choice(weather)
     if (rest.isNotEmpty()) {
         Text(if (locked) "今天按非训练日过。追加情况也会立即生效，不能取消。" else "点选以下任一项，立即改为非训练日，今天不能取消。",
             color = C.Ink2, fontSize = 14.sp, lineHeight = 20.sp)
@@ -143,7 +153,7 @@ internal fun DailyAdjustments(
     }
     val title = when {
         locked -> "还有其他情况吗？"
-        age == "a13" -> "今天的状态"
+        age == "a13" -> "今天的其他情况"
         else -> "精力和时间"
     }
     val hint = when {
@@ -151,11 +161,15 @@ internal fun DailyAdjustments(
         selected.isEmpty() -> " · 可多选"
         else -> " · 可多选，再点取消"
     }
-    if (!locked || adjustable.isNotEmpty()) Text(title + hint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-    FlowRow(horizontalArrangement = gap, verticalArrangement = gap) { adjustable.forEach { Choice(it) } }
+    val other = adjustable.filterNot { it == weather }
+    if (weather == null || other.isNotEmpty()) {
+        if (!locked || other.isNotEmpty()) Text(title + hint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = gap, verticalArrangement = gap) { other.forEach { Choice(it) } }
+    }
     // 空选择只作预览，不能替本人作答。预览采用当前可用课程和已保存限制的交集。
     if (selected.isEmpty()) {
         val answer = when {
+            weather != null -> if (locked || continuing) "天不热，没有新增情况" else "天不热，也没有上述情况"
             locked || continuing -> "没有新增情况"
             age == "a13" || adjustable.isEmpty() -> "没有上述情况，状态如常"
             else -> "没有上述情况，精力和时间都够"
@@ -171,7 +185,8 @@ internal fun DailyAdjustments(
         RecommendationText(info, result)
         if (!locked && result.decision in setOf("精简版", "最低可行") && info.explanation == null)
             Text("采用后，今天不能换回更强的课。", color = C.WarnInk, fontSize = 14.sp)
-        Action(info.action, !busy, "day-apply", apply)
+        val label = if (weather != null && weather.id !in selected) "天不热，${info.action}" else info.action
+        Action(label, !busy, "day-apply", apply)
     }
 }
 

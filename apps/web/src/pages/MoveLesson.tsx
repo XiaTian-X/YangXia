@@ -65,6 +65,7 @@ export function MoveLesson({ data, from, dates, edits, holds, disabled, describe
         {options.filter(o => o.conflict).map(o => <div key={o.date} class="muted">{label(o.date)} · {o.conflict}</div>)}
       </details>}
       {chosen && <>
+        {chosen.notice && <div class="banner info" role="status">{chosen.notice}。</div>}
         <div class="week-columns">
           {byDate(items).map(d => <div class="stack week-editor" key={d}>
             <strong>{label(d)} · {d === from ? "移走主课" : "移入主课"}</strong>

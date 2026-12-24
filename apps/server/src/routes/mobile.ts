@@ -2,17 +2,18 @@
 import { registerMobileVoices } from "./mobile-voices.ts";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { courseLabel, recordedTitle, type Course, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, readinessFor, revertibleItems } from "@yangxia/course-core";
+import { courseLabel, recordedTitle, type Course, type ReadinessEvent, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, revertibleItems } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } from "../auth/permissions.ts";
-import { requireClientVersion, requireIdentityClient, supportsGymSwaps } from "../auth/client-version.ts";
+import { requireClientVersion, requireIdentityClient, requireTeenSafety, supportsGymSwaps, supportsTeenSafety } from "../auth/client-version.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import { ActivityAction, recordActivityAction } from "../domain/activity-window.ts";
 import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
 import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
-import { AppError } from "../db/lock.ts";
+import { AppError, type ProfileRowMeta } from "../db/lock.ts";
 import { ChangeTarget, changeNotice, confirmChange } from "../domain/change-plan.ts";
 import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
 import { withdrawalsPath } from "../domain/withdraw.ts";
@@ -83,16 +84,23 @@ function checkUploadGrant(c: Context, ctx: ServerContext, actor: AuthActor, meta
   throw new AppError(409, "GRANT_CHANGED", "档案授权已变化，请保留本机待传记录并核对身份。");
 }
 
-function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
+function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, id: string, purpose: "read" | "receipt" = "read") {
   const db = ctx.getDb();
   const t = ctx.templates.current();
   const { meta, bundle, activeCourseRows } = loadProfileState(db, id);
   const now = ctx.now();
   const screeningRequired = missingScreening(t.manifest, bundle.profile).length > 0;
-  const allowed = !screeningRequired && meta.age !== "a06" && !mobileConsent(db, t, actor, meta).blocked;
-  const readiness = allowed ? readinessFor(t, productOf(bundle)) : null;
+  const consent = !screeningRequired && meta.age !== "a06" ? mobileConsent(db, t, actor, meta) : null;
+  const allowed = consent && !consent.blocked;
+  const plan = planState(db, id);
+  const teenReceipt = purpose === "receipt" && meta.age === "a13";
+  const locksOnly = teenReceipt && (!supportsTeenSafety(c) || (plan.managed && c.req.header("x-yangxia-calendar") !== "1"));
+  const readiness = allowed && !locksOnly ? trainingReadiness(t, productOf(bundle)) : null;
+  if (purpose === "read" && allowed) requireReadable(c, readiness, meta.age);
+  // 升级时风险告知可能已过期。只在补传回执中按“收记录”核对健康确认，不向取课入口放行。
+  const canCollectDayEvents = !!readiness || (teenReceipt && !!consent &&
+    !meta.withdraw_requested_at && !consent.status.items.some(item => item.needsHealthUpdate));
   const today=dateInZone(now,bundle.timeZone);
-  const plan=planState(db,id);
   const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31");
   const pilot=pilotProduct(readiness);
   const canManage=pilot && actor.sessionKind==="mobile_account" && manages(actor,meta) && !meta.adult_pending;
@@ -103,7 +111,7 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
     todayHint=old.some(a=>a.entry.kind==="empty") ? "rest" : old.length ? "expired" :
       intents(db,id,"draft",today,today).length ? "draft" : undefined;
   }
-  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:performed(db,id,bundle).stretched,
+  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:readiness ? performed(db,id,bundle).stretched : [],
     ...(pilot ? {pilot,canManage,todayHint,hintDate:today} : {})};
   const available=activeCourseRows.filter(r=>r.batch_id && !plan.paused && (!plan.managed ||
     assignments.some(a=>a.id===r.assignment_id && a.batchId===r.batch_id)));
@@ -112,11 +120,11 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
     profileVersion: meta.version,
     timezone: meta.timezone,
     screeningRequired,
-    canCollectDayEvents: !!readiness,
+    canCollectDayEvents,
     readiness: readiness ? { ...readiness, version: 1 } : null,
-    dayState: readiness ? {
+    dayState: canCollectDayEvents ? {
       ...currentDay(db, id, bundle, t, today), calendar,
-      ...(meta.has_conflict ? { recheckOn: dateInZone(now, bundle.timeZone), halfReminder: false }
+      ...(!readiness || meta.has_conflict ? { recheckOn: today, halfReminder: false }
         : offlineTiming(buildAssessContext(bundle, t, { now }))),
     } : null,
     activeCourseRecordIds: readiness ? available.map(r=>r.id).sort() : [],
@@ -124,14 +132,22 @@ function daySnapshot(ctx: ServerContext, actor: AuthActor, id: string) {
 }
 
 // 协议 3 会拒绝包含陌生版本的整份当天规则，包括还没有发布替代课的档案。
-function needsUpgrade(c: Context, spec: ReturnType<typeof readinessFor>) {
+function needsGymUpgrade(c: Context, spec: ReturnType<typeof trainingReadiness>) {
   return !supportsGymSwaps(c) && !!spec?.variants.some(v => gymSlotSwap(v.id));
 }
 
-function requireReadable(c: Context, spec: ReturnType<typeof readinessFor>) {
-  if (needsUpgrade(c, spec)) {
+function requireReadable(c: Context, spec: ReturnType<typeof trainingReadiness>, age: string | null) {
+  requireTeenSafety(c, age);
+  if (age === "a13" && spec?.age !== "a13")
+    throw new AppError(409, "READINESS_UNAVAILABLE", "青少年练前规则不完整，请先更新配套模板，再联网刷新。");
+  if (needsGymUpgrade(c, spec)) {
     throw new AppError(426, "UPGRADE_REQUIRED", "请安装支持健身房逐项器材核对的新版养夏，再联网取课。待传记录仍可同步。");
   }
+}
+
+function requireCurrentRules(c: Context, ctx: ServerContext, meta: ProfileRowMeta) {
+  const product = currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
+  requireReadable(c, trainingReadiness(ctx.templates.current(), product), meta.age);
 }
 
 function requireCalendar(c:Context,managed?:boolean) {
@@ -149,13 +165,13 @@ function requireActivitySupport(c:Context,snapshot:ReturnType<typeof daySnapshot
 }
 
 function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string) {
-  const snapshot = daySnapshot(ctx, actor, id);
+  const snapshot = daySnapshot(c, ctx, actor, id, "receipt");
   // 旧端仍需当天限制和版本才能确认补传并出队。不给新规则，也不保留旧缓存的开练资格。
   if (unsupportedActivities(c, snapshot) && snapshot.dayState) return {
     ...snapshot, readiness: null, activeCourseRecordIds: [],
     dayState: { ...snapshot.dayState, recheckOn: snapshot.dayState.date },
   };
-  return needsUpgrade(c, snapshot.readiness) || (snapshot.dayState?.calendar.managed && c.req.header("x-yangxia-calendar")!=="1") ? { ...snapshot, readiness: null, activeCourseRecordIds: [] } : snapshot;
+  return needsGymUpgrade(c, snapshot.readiness) || (snapshot.dayState?.calendar.managed && c.req.header("x-yangxia-calendar")!=="1") ? { ...snapshot, readiness: null, activeCourseRecordIds: [] } : snapshot;
 }
 
 export function registerMobileRoutes(
@@ -163,10 +179,9 @@ export function registerMobileRoutes(
   ctx: ServerContext,
 ): void {
   registerMobileVoices(app, ctx, (c, actor, id) => {
-    const daily = daySnapshot(ctx, actor, resolveTargetProfileId(actor, id));
+    const daily = daySnapshot(c, ctx, actor, resolveTargetProfileId(actor, id));
     requireCalendar(c, daily.dayState?.calendar.managed);
     requireActivitySupport(c, daily);
-    requireReadable(c, daily.readiness);
     return daily.activeCourseRecordIds;
   });
 
@@ -177,6 +192,8 @@ export function registerMobileRoutes(
     const meta=assertProfileAccess(ctx.getDb(),actor,id,"read_basic");
     checkUploadGrant(c,ctx,actor,meta);
     assertNotWithdrawn(meta);
+    // 手机以此判断旧缓存能否继续使用。即使版本号没变，也要复核青少年规则和客户端。
+    if (meta.age === "a13") requireCurrentRules(c, ctx, meta);
     return c.json({version:meta.version,templateHash:ctx.templates.current().templateHash});
   });
 
@@ -300,10 +317,9 @@ export function registerMobileRoutes(
         entryAction = "history_locked";
       }
     }
-    const daily = daySnapshot(ctx, actor, profileId);
+    const daily = daySnapshot(c, ctx, actor, profileId);
     requireCalendar(c,daily.dayState?.calendar.managed);
     requireActivitySupport(c,daily);
-    requireReadable(c, daily.readiness);
     const activeRows = consent.blocked || !daily.readiness
       ? []
       : (db
@@ -390,10 +406,9 @@ export function registerMobileRoutes(
     const meta = assertProfileAccess(db, actor, row.profile_id, "read_basic");
     assertConsent(db, ctx.templates.current(), meta, "出课");
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
-    const daily = daySnapshot(ctx, actor, row.profile_id);
+    const daily = daySnapshot(c, ctx, actor, row.profile_id);
     requireCalendar(c,daily.dayState?.calendar.managed);
     requireActivitySupport(c,daily);
-    requireReadable(c, daily.readiness);
     if (!row.batch_id || !daily.activeCourseRecordIds.includes(id)) {
       throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
     }
@@ -454,6 +469,7 @@ export function registerMobileRoutes(
       const db=ctx.getDb();
       const meta=assertProfileAccess(db,actor,id,"submit_session");
       checkUploadGrant(c,ctx,actor,meta);
+      if (request.activityAction.action === "start" && meta.age === "a13") requireCurrentRules(c, ctx, meta);
       ctx.templates.recheckProfile(db,id,ctx.now());
       recordActivityAction(db,ctx.templates.current(),actor,id,request.activityAction,ctx.now());
       return c.json({ok:true,status:"accepted",...uploadReceipt(c,ctx,actor,id)});
@@ -464,15 +480,17 @@ export function registerMobileRoutes(
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, actor, id, "submit_session");
     checkUploadGrant(c, ctx, actor, meta);
-    const submitted=body.event as {courseRecordId?:unknown;recoveryAssignmentId?:unknown;guide?:unknown}|null;
-    if (!body.offline && (submitted?.courseRecordId || submitted?.guide || submitted?.recoveryAssignmentId)) {
+    const submitted = body.event as Partial<ReadinessEvent> | null;
+    if (!body.offline && (submitted?.courseRecordId || submitted?.guide || submitted?.recoveryAssignmentId ||
+        (meta.age === "a13" && (submitted?.relaxIds?.length || submitted?.relax?.length)))) {
       requireCalendar(c,planState(db,id).managed);
-      if (c.req.header("x-yangxia-activities")!=="1") requireActivitySupport(c,daySnapshot(ctx,actor,id));
-      const product = currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
-      requireReadable(c, readinessFor(ctx.templates.current(), product));
+      requireCurrentRules(c, ctx, meta);
+      if (c.req.header("x-yangxia-activities")!=="1") requireActivitySupport(c,daySnapshot(c,ctx,actor,id));
     }
     ctx.templates.recheckProfile(db, id, ctx.now());
-    const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now(), c.req.header("x-yangxia-activities")==="1");
+    const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now(), {
+      singleActivity: c.req.header("x-yangxia-activities") === "1", teenSafety: supportsTeenSafety(c),
+    });
     return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id) }, result.status === "accepted" ? 201 : 200);
   });
 

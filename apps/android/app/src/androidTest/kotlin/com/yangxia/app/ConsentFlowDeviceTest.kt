@@ -94,6 +94,8 @@ class ConsentFlowDeviceTest {
             }
             val req = Req(first[0], first[1].substringBefore("?"), String(buf), headers["x-yangxia-client"], first[1].substringAfter("?", ""), headers["x-yangxia-grant"])
             check(headers["x-yangxia-identity"] == "1")
+            if (req.path == "/api/mobile/today")
+                check(headers["x-yangxia-course"] == "4" && headers["x-yangxia-teen-safety"] == "1")
             log += req
             val (code, body) = if (req.path == "/api/auth/me") identity.me() else identity.decorate(req, handle(req))
             val bytes = body.toByteArray()

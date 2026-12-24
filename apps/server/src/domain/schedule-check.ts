@@ -25,7 +25,6 @@ import {
   preExportErrors,
   productInfo,
   profileDayState,
-  readinessFor,
   reviewDataName,
   severeObese,
   uncoveredChoiceGroups,
@@ -40,6 +39,7 @@ import { assertProfileAccess, minorAge, type AuthActor } from "../auth/permissio
 import { loadProfileState } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { entryRequiredForCalendar } from "./calendar.ts";
 import { assertNotWithdrawn, consentActor, consentContext, consentRecords } from "./consent-ops.ts";
 import { dayConflicts } from "./day-ops.ts";
@@ -514,7 +514,7 @@ export function checkSchedule(
   }
 
   if (child) block("PARENT_GUIDE", null, "这份家长版按成品原文阅读，没有跟练课程。", { role: "监护人", affects: publish });
-  else if (!readinessFor(t, seg.product))
+  else if (!trainingReadiness(t, seg.product))
     block("READINESS_UNAVAILABLE", null, "缺少配套练前规则，请部署者更新模板。", { role: "部署者", affects: publish });
   else if (senior && !input.confirmedNoFall)
     block(

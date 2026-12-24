@@ -164,7 +164,8 @@ internal fun StretchGuide(
                                     .padding(horizontal = 9.dp, vertical = 2.dp),
                             )
                         }
-                        Text(step.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp, color = YangXiaColors.Ink)
+                        Text(if (warmup) v.spec.warmupText(step) else step.text,
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp, color = YangXiaColors.Ink)
                         Text(step.breathing, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
                     }
                     if (duration == null) {

@@ -10,11 +10,11 @@ import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { usePreparations } from "./PreparationList.tsx";
 import type { DocumentHint } from "./DocsMealPage.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
-import { cardioNotice, focusWeekTarget, missingFollow, plannedLesson, resetFormalChoice, verifiedDates, type CalendarReceipt, type Hold } from "./week-planning.ts";
+import { cardioNotice, focusWeekTarget, missingFollow, plannedLesson, resetFormalChoice, verifiedDates, withdrawalOnly, type CalendarReceipt, type Hold } from "./week-planning.ts";
 import { matchesDestination, reviewDestination, type ReviewHandoff } from "./review-handoff.ts";
 import { WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
 
-const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
+const variantName = (id: string) => ({ short: "精简版", pe: "体育课后", hot: "天热少一组", lower: "降一级少一组", "minimum-push": "最低可行 · 俯卧撑", "minimum-squat": "最低可行 · 深蹲", grip: "握力替换", "low-bar": "低杠划船", "swap-smith": "替换史密斯深蹲", "swap-leg": "替换腿举", "swap-press": "替换坐姿推举", "swap-row": "坐姿划船换支撑划船", "swap-flat": "上斜哑铃卧推换哑铃平板卧推", "swap-cable": "坐姿划船换龙门架低位划船" } as Record<string, string>)[id] ?? "其他版本";
 
 function publishedLesson(record: ScheduleResponse["activeCourses"][number]) {
   const { course } = record.envelope;
@@ -112,8 +112,11 @@ export function SchedulePage({
   const dirty = !!Object.keys(edits).length || !!holds.length;
   useLayoutEffect(() => { markDirty(dirty); return () => markDirty(false); }, [dirty]);
   const writingCalendar = useRef(false);
-  const uncertainCalendar = useRef<CalendarReceipt>();
-  const checkingPublish = () => uncertainCalendar.current?.action === "publish" && uncertainCalendar.current.calendar.pilot;
+  type WriteReceipt = CalendarReceipt & { withdrawing: boolean };
+  const withdrawnMessage = "已撤回原安排，同日草稿不受影响。请让手机联网同步。";
+  const uncertainCalendar = useRef<WriteReceipt>();
+  const checkingPublish = () => uncertainCalendar.current?.action === "publish" &&
+    (uncertainCalendar.current.calendar.pilot || uncertainCalendar.current.withdrawing);
   const [published, setPublished] = useState<CalendarReceipt>();
   const [focusTarget,setFocusTarget] = useState("");
   const list = usePreparations(canPrepare);
@@ -186,17 +189,17 @@ export function SchedulePage({
         setHolds(old => calendar.pilot ? old.filter(h => h.date >= date && h.date <= calendar.through) : []);
         const pending = uncertainCalendar.current;
         const matched = pending && verifiedDates(pending, sched);
-        if (pending?.action === "publish" && pending.calendar.pilot && matched?.size) {
+        if (pending && checkingPublish() && matched?.size) {
           // 丢失响应后只读核对原操作，完整匹配再给取课入口。
           uncertainCalendar.current = undefined;
-          setPublished(pending);
+          setPublished(pending.withdrawing ? undefined : pending);
           setUnconfirmed(false);
           setError(null);
           setAction(undefined);
-          setNotice(null);
+          setNotice(pending.withdrawing ? withdrawnMessage : null);
         } else if (checkingPublish()) {
           // 仍不齐全时保留原版本、日期与全部时段。单击刷新、回前台和自动重读都不能解除核对。
-          setError("重读后仍不能核实上一次发布。请先逐日核对已发布的时段、课程和本页未保存的修改。没有自动重发。");
+          setError(pending?.withdrawing ? "重读后仍不能核实撤回结果。请核对原安排是否已撤回、同日草稿是否保留。没有再次撤回。" : "重读后仍不能核实上一次发布。请先逐日核对已发布的时段、课程和本页未保存的修改。没有自动重发。");
           setAction("calendar");
           setUnconfirmed(true);
         } else {
@@ -204,7 +207,7 @@ export function SchedulePage({
         }
         // 只保留原日期仍可编辑的选择。新一天绝不把昨天的未保存内容平移到今天。
         setEdits(old => Object.fromEntries(Object.entries(old)
-          .filter(([d]) => d >= date && d <= calendar.through && !calendar.locked.includes(d) && !matched?.has(d))));
+          .filter(([d]) => d >= date && d <= calendar.through && !calendar.locked.includes(d) && (withdrawalOnly(sched) || !matched?.has(d)))));
       }
       setData(sched);
       refresh(n=>n+1);
@@ -231,7 +234,7 @@ export function SchedulePage({
   };
   const endCheck = () => {
     if (!checkingPublish() || loading || busy ||
-        !window.confirm("仍无法核实上一次发布。结束本次核对不会撤回或再次发布课程。请按最新课表逐日核对，确定结束？")) return;
+        !window.confirm(uncertainCalendar.current?.withdrawing ? "仍无法核实撤回结果。结束核对不会再次撤回。请按最新课表核对原安排和草稿，确定结束？" : "仍无法核实上一次发布。结束本次核对不会撤回或再次发布课程。请按最新课表逐日核对，确定结束？")) return;
     uncertainCalendar.current = undefined;
     reload();
   };
@@ -407,7 +410,8 @@ export function SchedulePage({
   const writeCalendar = async (write: CalendarWrite) => {
     if (!canManage || entryRequired || !data?.calendar || !data.date || !data.templateHash || busy || loading || unconfirmed || writingCalendar.current) return;
     writingCalendar.current = true;
-    const sent: CalendarReceipt = { action: write.action, entries: write.entries ?? [], profileId: data.profileId,
+    const withdrawing = write.action === "publish" && withdrawalOnly(data);
+    const sent: WriteReceipt = { withdrawing, action: write.action, entries: write.entries ?? [], profileId: data.profileId,
       product: data.currentSegment?.product, calendar: data.calendar, templateHash: data.templateHash, date: data.date, version: data.version + 1 };
     setPublished(undefined);
     setBusy(true);
@@ -420,11 +424,12 @@ export function SchedulePage({
           ...(data.age === "a65" && write.action === "publish" ? { confirmedNoFall } : {}) },
       });
       if (result.ok !== true || result.version !== sent.version) throw Error("未能核实处理结果。");
-      const readBack = sent.calendar.pilot && !!sent.entries.length;
+      const readBack = (sent.calendar.pilot || withdrawing) && !!sent.entries.length;
       const saved = readBack ? verifiedDates(sent, await load(true)) : new Set(sent.entries.map(entry => entry.date));
       if (readBack && !saved.size) throw Error("未能完整核对这次调整，请刷新并核对全部涉及日期。");
-      setEdits(old => Object.fromEntries(Object.entries(old).filter(([date]) => !saved.has(date))));
-      if (readBack && write.action === "publish") setPublished(sent);
+      if (!withdrawing) setEdits(old => Object.fromEntries(Object.entries(old).filter(([date]) => !saved.has(date))));
+      if (withdrawing) setNotice(withdrawnMessage);
+      else if (readBack && write.action === "publish") setPublished(sent);
       else setNotice({
         save: "已保存草稿，未发布到手机。",
         publish: "已发布日期安排，请让手机联网同步。更新个人计划单后可查看新安排。",

@@ -28,7 +28,6 @@ import {
   evaluateAssessment,
   exportProfileCourse,
   availableCourseVariants,
-  readinessFor,
   missingScreening,
   profileDayState,
   sameJson,
@@ -72,6 +71,7 @@ import { historicalRepeat, reviewChanges, savedReview, weekBundle } from "./revi
 import { isStart, noteDayConflict, readEvents } from "../db/day-data.ts";
 import { AppError, withProfileLock, type ProfileRowMeta } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { assertHandoverReview, assertConsent, assertNotWithdrawn, insertConsentInTx, type ConfirmInput } from "./consent-ops.ts";
 
 type Obj = Record<string, any>;
@@ -330,6 +330,19 @@ function gymConflictHint(issues: Issue[]) {
   } : {};
 }
 
+// 旧整课也有通用练前检查，单看检查名不能证明发布时包含新题和同批减组课。
+function currentTeenCourse(row: CourseDbRow, active: CourseDbRow[], templates: TemplatesSnapshot) {
+  if (row.template_hash !== templates.templateHash) return false;
+  const { envelope } = courseRowToEnvelope(row);
+  const { id, source } = envelope.course;
+  if (id !== row.course_id || source?.segment !== row.segment || source.week !== row.week || source.day !== row.day ||
+      row.variant !== (source.variant ?? "") || !!row.half !== !!source.half ||
+      sha256Hex(JSON.stringify(envelope)) !== row.snapshot_hash) return false;
+  return row.variant !== "hot" || (row.part === 1 && row.parts === 1 && !row.half && active.some(r =>
+    r.batch_id === row.batch_id && r.assignment_id === row.assignment_id && r.day === row.day &&
+    r.week === row.week && r.segment === row.segment && !r.half && !r.variant));
+}
+
 /** 在已有事务内检测当前档案的全部活跃课程，将命中作废条件的置 invalidated 并返回清单。 */
 export function invalidateAffectedCoursesInTx(
   db: DatabaseSync,
@@ -363,9 +376,11 @@ export function invalidateAffectedCoursesInTx(
     : detectInvalidatedCourses(state.bundle, templates, candidates, { now });
   const missing = missingScreening(templates.manifest, state.bundle.profile).length > 0;
   const product = String(currentSegment(state.bundle.profile)?.product ?? "");
-  const ready = readinessFor(templates, product);
+  const ready = trainingReadiness(templates, product);
   const conflicts=recheckFormal(db,state,templates);
   for (const row of state.activeCourseRows) {
+    if (state.meta.age === "a13" && (ready?.age !== "a13" || !currentTeenCourse(row, state.activeCourseRows, templates)))
+      invalid.push({ name: row.id, courseId: row.course_id, reason: "青少年练前规则或课程版本已变化，请核对配套模板后重新发布" });
     if(row.assignment_id) {
       const conflict=conflicts.get(row.assignment_id);
       if(conflict) invalid.push({name:row.id,courseId:row.course_id,reason:conflict});
@@ -1598,7 +1613,7 @@ export function publishInTx(db: DatabaseSync,templates:TemplatesSnapshot,actor:A
       half: input.half,
       now,
     };
-    if (!readinessFor(templates, String(currentSegment(state.bundle.profile)?.product ?? ""))) {
+    if (!trainingReadiness(templates, String(currentSegment(state.bundle.profile)?.product ?? ""))) {
       throw new AppError(422, "READINESS_UNAVAILABLE", "这份成品没有新版练前规则，请配套更新模板后再发课");
     }
     const exp = exportProfileCourse(state.bundle, templates, selection);
@@ -2337,6 +2352,8 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
   const seg = currentSegment(p);
   const plan = templates.plans.products[String(seg?.product ?? p.product ?? "")];
   if (!seg || !plan) return out;
+  const spec = trainingReadiness(templates, seg.product);
+  if (p.age === "a13" && spec?.age !== "a13") return out;
   const ctx = buildAssessContext(state.bundle, templates, { now });
   if (!doctorNeed(ctx).ok || courseTimeIssues(ctx).some(i => i.level === "error")) return out;
   // 动作编号换成中文名（和交给手机的信封同一种说法）
@@ -2349,10 +2366,12 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
       const r = exportCourse({ plans: templates.plans, rules: templates.rules, manifest: templates.manifest, profile: p, week: seg.week, day, half: choice?.half, picks: choice?.picks, ...dayContext(ctx, seg.week, day) });
       if (!r.course) continue;
       const parts = r.parts ?? null;
-      const spec = readinessFor(templates,seg.product);
       const sequence = (map: import("@yangxia/course-core").ReadinessSpec["warmups"]) => {
         const guide = map?.[day] ?? map?.all;
-        return guide ? [guide.source,...guide.steps.map(s=>s.name),...guide.notes] : ["本日无完整分步依据，请按成品原文核对"];
+        if (!guide) return ["本日无完整分步依据，请按成品原文核对"];
+        const steps = guide.steps.map(s => map === spec?.warmups && s.name === "猫牛式" && s.text.includes("换站姿版")
+          ? s.name + " · " + s.text : s.name);
+        return [guide.source, ...steps, ...guide.notes];
       };
       const schedule = spec?.schedule;
       const half = !!choice?.half;

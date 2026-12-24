@@ -7,12 +7,16 @@ import com.yangxia.app.player.*
 import com.yangxia.app.service.WorkoutPhaseStatus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.*
+import com.yangxia.app.ui.screens.availableParts
+import com.yangxia.app.ui.screens.recommendation
 import java.io.File
 import java.net.ConnectException
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -75,6 +79,94 @@ class DayRulesTest {
     private fun pending(e: DayEvent) = PendingDay(e.id,"p","owner",e.wire().toString(),0,true)
     private fun exercise(body: suspend DayRules.() -> Unit) = runBlocking {
         QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { DayRules(it).body() }
+    }
+
+    private fun teenCaches() = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
+        .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject.values
+        .map { it.jsonObject }.filter { it["age"] == JsonPrimitive("a13") }
+        .map { cache.copy(spec = JsonObject(it + ("version" to JsonPrimitive(1))).toString()) }
+
+    @Test fun teenHeadReportsDistinguishTodayFromMedicalReviewAfterMidnight() = exercise {
+        val tomorrow = "2026-12-04"
+        for (raw in teenCaches()) {
+            val v = view(raw, date, emptyList(), emptyList())
+            assertEquals(v.spec, supportedSpec(dayJson.encodeToString(v.spec)))
+            val altered = raw.spec.replace("\"setsLess\":1", "\"setsLess\":1,\"take\":1")
+            assertTrue(runCatching { supportedSpec(altered) }.exceptionOrNull() is DayUnavailable)
+            val combined = decide(raw.spec, setOf("hot", "hit-head", "head-medical"), "A")
+            assertTrue(combined.medical && combined.variants.isEmpty() && combined.relax.isEmpty())
+            assertEquals(v.spec.questions.filter { it.id in setOf("hit-head", "head-medical") }.map { it.notice }, combined.notices)
+            for (id in listOf("hit-head", "head-medical")) {
+                val event = answerEvent(v, setOf(id), null, "A", "reported")
+                check(state, event)
+                assertEquals("今天不练", event.decision)
+                assertEquals(id == "head-medical", event.medical == true)
+                assertFalse(event.wire().toString().contains(id))
+                val prior = DayEvent(date, decision = "照常", priorId = event.id, priorDate = date, checkedIds = listOf(event.id))
+                val old = listOf(pending(event), pending(prior))
+                assertEquals(listOf(event.id), view(raw, date, old, emptyList()).state.pendingIds)
+                assertEquals(listOf(event.id), view(raw, tomorrow, old, emptyList()).state.pendingIds)
+                val revised = prior.copy(id = "new", teenSafetyChecked = true)
+                check(view(raw, date, old, emptyList()).state, revised)
+                val rows = old + pending(revised)
+                val today = view(raw, date, rows, emptyList()).state
+                assertTrue(today.cannotStart && today.cannotRelax && today.pendingIds.isEmpty())
+                val next = view(raw, tomorrow, rows, emptyList()).state
+                assertEquals(id == "head-medical", next.cannotStart)
+                assertEquals(id == "head-medical", next.cannotRelax)
+                assertTrue(view(raw, tomorrow, rows.take(1), emptyList()).state.pendingIds.contains(event.id))
+            }
+        }
+    }
+
+    @Test fun teenWeatherAppliesToEveryPartAndNeverChangesToOrdinaryOrAnotherAdjustment() = exercise {
+        for (raw in teenCaches()) {
+            val v = view(raw, date, emptyList(), emptyList())
+            val normal = decide(raw.spec, emptySet(), "A")
+            assertTrue("" in normal.variants && "hot" !in normal.variants)
+            val weather = decide(raw.spec, setOf("hot"), "A")
+            assertEquals(listOf("hot"), weather.variants)
+            assertFalse(weather.optionalRest)
+            assertTrue(weather.relax.isEmpty())
+            for (other in listOf("cold", "pe", "exam")) {
+                val mixed = decide(raw.spec, setOf("hot", other), "A")
+                assertTrue(mixed.variants.isEmpty() && mixed.relax.isEmpty() && !mixed.optionalRest)
+            }
+            val sample = CourseItemDto(exercise = "sample", name = "样例", mode = "timed", sets = 1, duration = 1,
+                quote = listOf("这天每个动作少做一组", "合成原文"))
+            fun lesson(id: String, half: Boolean = false, training: Boolean = false, item: CourseItemDto = sample): CachedCourseEntity {
+                val course = CourseDto(id = "teen", age = "a13", source = CourseSourceDto(day = "A", variant = id, half = half,
+                    plan = "yangxia.plans/1", segment = 1), coaching = CoachingDto(training = training),
+                    blocks = listOf(CourseBlockDto(items = listOf(item))))
+                val env = DeliveryEnvelopeDto(course = course, checks = listOf(PreSessionCheckDto(kind = "readiness")))
+                return CachedCourseEntity("row-$id", "p", "teen", "样例", 1, 1, "A", half, "hash",
+                    dayJson.encodeToString(env), null, "active", null, "t", batchId = "batch", variant = id)
+            }
+            val regular = lesson("", item = sample.copy(sets = 2, quote = listOf("合成原文")))
+            val hot = lesson("hot")
+            val rows = listOf(regular, lesson("short"), lesson("low-bar"), hot)
+            assertEquals(listOf(hot), v.availableParts(rows, weather, 1))
+            assertTrue(v.availableParts(rows - hot, weather, 1).isEmpty())
+            assertTrue(v.recommendation(rows - hot, weather, 1, false, hot = true).explanation.orEmpty().contains("不用改选照常"))
+            for (invalid in listOf(lesson("hot", half = true), lesson("hot", training = true),
+                lesson("hot", item = sample.copy(sets = null)), lesson("hot", item = sample.copy(quote = listOf("合成原文"))),
+                lesson("hot", item = sample.copy(quote = sample.quote.take(1)))))
+                assertTrue(runCatching { checkEnvelope(invalid, listOf(invalid), v.spec) }.isFailure)
+            val hotEnv = checkEnvelope(hot, rows, v.spec)
+            val answers = DayAnswers(v.identity, setOf("hot"), safetyChecked = true, teenSafetyChecked = true, warmup = { true })
+            assertTrue(runCatching { openEvent(v, hot, hotEnv, answers.copy(teenSafetyChecked = false)) }.isFailure)
+            val start = openEvent(v, hot, hotEnv, answers)
+            assertEquals("精简版", start.decision)
+            assertEquals("hot", start.variant)
+            assertTrue(runCatching { openEvent(v, regular, checkEnvelope(regular, rows, v.spec), answers) }.isFailure)
+            val first = Start("first", "before", "batch", "", false, 1, 2)
+            val later = v.copy(state = v.state.copy(starts = listOf(first), completedStartIds = listOf("first"),
+                closedStartIds = listOf("first"), allowedVariants = listOf("")))
+            val next = regular.copy(part = 2, parts = 2)
+            assertTrue(later.availableParts(listOf(next), weather, 2).isEmpty())
+            assertTrue(runCatching { openEvent(later, next, checkEnvelope(regular, rows, v.spec), answers) }.isFailure)
+            assertEquals(listOf(next), later.availableParts(listOf(next), normal, 2))
+        }
     }
 
     @Test fun recheckBlocksPlaybackAndRelaxationAtProfileMidnightButKeepsReports() = exercise {

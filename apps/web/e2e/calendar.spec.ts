@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildReviewRecord, buildSession, type ReviewForm } from "@yangxia/course-core";
 import { api } from "./api.ts";
 import { startLiveTestServer } from "./server.ts";
-import { createByApi } from "./wizard.ts";
+import { createByApi, readNotice } from "./wizard.ts";
 import type { ScheduleResponse } from "../src/types.ts";
 
 type Server = Awaited<ReturnType<typeof startLiveTestServer>>;
@@ -18,13 +18,16 @@ async function reserve(page: Page, name: string, start: string, end: string) {
   await time(page, name + "开始时间").fill(start);
   await time(page, name + "结束时间").fill(end);
 }
-async function setup(page: Page, srv: Server) {
+async function init(page: Page, srv: Server) {
   await page.goto(srv.baseUrl);
   await page.locator('input[name="setupCode"]').fill(srv.setupCode);
   await page.locator('input[name="password"]').fill("AdminPass123!");
   await page.locator('input[name="confirmPassword"]').fill("AdminPass123!");
   await button(page, "创建管理员并进入").click();
   await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+}
+async function setup(page: Page, srv: Server) {
+  await init(page, srv);
   const answers = { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" };
   const intake = await api(page, "/api/intake/form", answers);
   const screening = Object.fromEntries((intake.form.screening.items as string[]).map(key => [key, "否"]));
@@ -820,4 +823,94 @@ test("改日期入口先核对原账号与档案，既不自动选档也不在�
     expect(new URL(page.url()).hash).toBe("");
     expect(new URL(page.url()).search).toBe("");
   }finally{await srv.close()}
+});
+
+for (const lost of [false, true]) test("旧青少年模板撤回已失效的 A 日时保留同日的 B 日草稿" + (lost ? "，丢失回执后只读核对" : ""), async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    const answers = { stage: "初中", product: "13-17岁-纯徒手版" };
+    const { form } = await api(page, "/api/intake/form", answers);
+    const screening = Object.fromEntries(form.screening.items.map((item: string) => [item, "否"]));
+    const { id } = await createByApi(page, api, "/api/profiles/from-intake", {
+      isManaged: true, input: {
+        code: "周历少年", school: { stage: "初中", entry: 2025 }, choices: ["door-row"],
+        timezone: "Asia/Shanghai", startDate: "2026-11-02", wake: "07:00",
+        answers: { ...answers, screening, conditions: { 家长在旁边: false, 没地方跳: true } },
+      }, initialAssessment: { schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0, tests: [] },
+    });
+    await page.reload();
+    await button(page, "家庭与档案").click();
+    for (const kind of ["健康信息", "风险告知"]) {
+      const row = page.locator(`[data-consent="${kind}-本人-训练"]`);
+      await row.getByRole("button", { name: "本人在场，一起看" }).click();
+      await readNotice(page, kind === "健康信息" ? /健康信息告知全文/ : /安全须知全文/);
+      await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+      await expect(row).toContainText("网页当面确认");
+    }
+    const read = () => api<ScheduleResponse>(page, "/api/profiles/" + id + "/schedule");
+    const entry = { date: "2026-11-03", kind: "formal", day: "A", start: "15:00", end: "18:00" };
+    const draft = { ...entry, day: "B", start: "14:00" };
+    for (const action of ["publish", "save"]) {
+      const { templateHash, date, version } = await read();
+      await api(page, "/api/profiles/" + id + "/calendar", {
+        action, expectedVersion: version, templateHash, date, entries: [action === "publish" ? entry : draft],
+      });
+    }
+    const confirmation = calendar(page).getByRole("region", { name: "核对调整" });
+    if (!lost) {
+      // 同一份发布和草稿在正常模板下按整天替换，先核对提示，不实际清除。
+      await page.reload();
+      await date(page, entry.date).click();
+      await button(page, "当天留空").click();
+      await button(page, "按日发布").click();
+      await expect(confirmation).toContainText("发布留空会替换整天的安排，如有同日草稿，也会一并清除。");
+      await expect(confirmation).not.toContainText("保留草稿");
+      await confirmation.getByRole("button", { name: "取消" }).click();
+      await button(page, "放弃当天修改").click();
+    }
+    srv.earlierTeenReadiness();
+    if (!lost) {
+      // 仅模拟已锁定的查询结果。下一次重读同一日期时验证可撤回状态。
+      await page.route("**/schedule", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.calendar.locked = [entry.date];
+        await route.fulfill({ response, json: body });
+      }, { times: 1 });
+      await page.reload();
+      await expect(button(page, "撤回 11/03 的安排")).toBeDisabled();
+      await expect(calendar(page)).toContainText("当天已有记录，已锁定，无法撤回。请用原手机联网同步后核对。");
+    }
+    await page.reload();
+    await expect(calendar(page)).toContainText("原发布已失效 · 15:00–18:00 A 日");
+    await expect(calendar(page)).toContainText("已存草稿 · 14:00–18:00 B 日 · 未发布");
+    await expect(calendar(page)).not.toContainText("已锁定，无法撤回");
+    await button(page, "撤回 11/03 的安排").click();
+    await expect(confirmation).toContainText("保留草稿 · 14:00–18:00 B 日");
+    await expect(confirmation).not.toContainText("一并清除");
+    let writes = 0;
+    if (lost) await page.route("**/calendar", async route => {
+      writes++;
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await button(page, "确认撤回").click();
+    if (lost) {
+      await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+      await page.route("**/schedule", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.calendar.drafts = [];
+        await route.fulfill({ response, json: body });
+      }, { times: 1 });
+      await button(page, "重新读取并检查").click();
+      await expect(page.getByText(/重读后仍不能核实撤回结果/)).toBeVisible();
+      await button(page, "重新读取并检查").click();
+    }
+    await expect(page.getByText("已撤回原安排，同日草稿不受影响。请让手机联网同步。")).toBeVisible();
+    if (lost) expect(writes).toBe(1);
+    await expect(calendar(page)).toContainText("已存草稿 · 14:00–18:00 B 日 · 未发布");
+    expect((await read()).calendar).toMatchObject({ published: [], withdrawableDates: [], drafts: [draft] });
+  } finally { await srv.close(); }
 });

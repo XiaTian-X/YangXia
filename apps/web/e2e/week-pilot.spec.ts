@@ -2,32 +2,106 @@ import { expect, test, type Page } from "@playwright/test";
 import { ASSESS_FORMAT } from "@yangxia/course-core";
 import type { ScheduleResponse } from "../src/types.ts";
 import { startLiveTestServer } from "./server.ts";
-import { createByApi } from "./wizard.ts";
+import { createByApi, createProfileByWizard, readNotice } from "./wizard.ts";
 import { api } from "./api.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const day = (page: Page, n: number) => page.getByRole("button", { name: new RegExp("^2026-11-0" + n + " ") });
 
-async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
+async function init(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
   await page.goto(srv.baseUrl);
   await page.locator('input[name="setupCode"]').fill(srv.setupCode);
   await page.locator('input[name="password"]').fill("AdminPass123!");
   await page.locator('input[name="confirmPassword"]').fill("AdminPass123!");
   await button(page, "创建管理员并进入").click();
   await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
+}
+
+async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>, startDate = "2026-11-02") {
+  await init(page, srv);
   const answers = { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" };
   const intake = await api(page, "/api/intake/form", answers);
   const screening = Object.fromEntries((intake.form.screening.items as string[]).map(key => [key, "否"]));
   const created = await createByApi(page, api, "/api/profiles/from-intake", {
-    input: { answers: { ...answers, screening, conditions: { 高血压: false } }, startDate: "2026-11-02", timezone: "Asia/Shanghai",
+    input: { answers: { ...answers, screening, conditions: { 高血压: false } }, startDate, timezone: "Asia/Shanghai",
       wake: "07:00", code: "周历样例", birth: "1995-05", body: "不记", choices: ["table-row"] },
-    initialAssessment: { schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0,
+    initialAssessment: { schema: ASSESS_FORMAT, date: startDate, kind: "入门", base: 0,
       tests: [{ id: "pushup-test", level: 2, value: 8 }] },
   });
   const path = "/api/profiles/" + created.id;
   const read = () => api<ScheduleResponse>(page, path + "/schedule");
   return { path, read };
 }
+
+test("周六改到周日遇到已排的下周一，改期和手选都说清日期、可用空日和跳过", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    srv.setNow(new Date("2026-11-04T03:00:00Z"));
+    const { path, read } = await fixture(page, srv, "2026-11-04");
+    srv.setNow(new Date("2026-11-07T11:00:00Z"));
+    const data = await read();
+    await api(page, path + "/calendar", { expectedVersion: data.version, templateHash: data.templateHash, date: data.date,
+      action: "publish", pilotRevision: 1, entries: [
+        { date: "2026-11-07", kind: "formal", day: "D", start: "19:30", end: "22:00" },
+        { date: "2026-11-09", kind: "formal", day: "A", start: "15:00", end: "18:00" },
+      ] });
+    const before = (await read()).calendar!.published;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(page.locator("#day-overview")).toContainText(/跨周也要看.*全身循环.*不能挪到周日/);
+    await button(page, "今天的课改日期").click();
+    const move = page.getByRole("region", { name: "改正式课日期" });
+    await expect(move.getByRole("button", { name: /11\/08/ })).toHaveCount(0);
+    const issue = /2026-11-08.*2026-11-09.*需要间隔.*空日.*跳过/;
+    await expect(move).toContainText(issue);
+    await button(page, "保留原课表").click();
+    await day(page, 7).click();
+    await button(page, "当天留空").click();
+    await day(page, 8).click();
+    await page.getByRole("combobox", { name: "正式课", exact: true }).selectOption("D");
+    await expect(page.getByRole("region", { name: "当天安排" })).toContainText(issue);
+    await expect(button(page, "发布本周安排")).toBeDisabled();
+    await expect(page.getByText("让模型按偏好再排一版")).toHaveCount(0);
+    expect((await read()).calendar!.published).toEqual(before);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally { await srv.close(); }
+});
+
+test("青少年正式课预览及已发版本标出天热少一组，网页没有练前代答", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    await button(page, "家庭与档案").click();
+    await createProfileByWizard(page, {
+      code: "青少年样例", stage: "初中", product: "13-17岁-纯徒手版",
+      conditions: [["家长能不能在旁边", "否"], ["能跳的地方", "否"]], gear: ["门框划船"],
+      school: { stage: "初中", entry: "2025" }, startDate: "2026-11-02",
+      entry: async pg => {
+        await pg.getByRole("group", { name: "最近 3 个月平均每周几天力量练习" })
+          .getByRole("button", { name: "2 天及以上" }).click();
+      },
+    });
+    for (const kind of ["健康信息", "风险告知"]) {
+      const row = page.locator(`[data-consent="${kind}-本人-训练"]`);
+      await row.getByRole("button", { name: "本人在场，一起看" }).click();
+      await readNotice(page, kind === "健康信息" ? /健康信息告知全文/ : /安全须知全文/);
+      await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+      await expect(row).toContainText("网页当面确认");
+    }
+    await button(page, "排课中心").click();
+    await day(page, 3).click();
+    await page.getByRole("combobox", { name: "正式课", exact: true }).selectOption("A");
+    const preview = page.getByRole("region", { name: "手机跟练预览" });
+    await preview.getByRole("button", { name: "正式训练" }).click();
+    await expect(preview).toContainText("天热少一组");
+    await page.getByLabel("A 日开始时间").fill("15:00");
+    await page.getByLabel("A 日结束时间").fill("18:00");
+    await button(page, "按日发布").click();
+    await button(page, "确认发布").click();
+    await expect(page.locator(".card-soft .tag").filter({ hasText: /A 日.*天热少一组/ })).toBeVisible();
+    await expect(page.getByRole("checkbox", { name: /撞过头|撞头后|今天天热/ })).toHaveCount(0);
+  } finally { await srv.close(); }
+});
 
 test("首周只排第一练，丢失回执重读核对后才指向本档绑定，不能自动生成绑定码", async ({page}) => {
   const srv = await startLiveTestServer();
@@ -49,6 +123,8 @@ test("首周只排第一练，丢失回执重读核对后才指向本档绑定�
     await expect(starter).toContainText("腿臀训练");
     await button(page,"只排今天").click();
     await expect(page.getByRole("combobox",{name:"正式课",exact:true})).toHaveValue("A");
+    await expect(page.getByRole("region", { name: "手机跟练预览" })).toContainText(/猫牛式.*跪着膝盖还是疼.*换站姿版/);
+    await expect(page.getByText(/天热少一组/)).toHaveCount(0);
     await expect(page.getByLabel("腿臀训练开始时间")).toHaveValue("");
     await page.getByLabel("腿臀训练开始时间").fill("23:59");
     await expect(page.getByText("当天剩余时间不够，请把开始时间提前。")).toBeVisible();

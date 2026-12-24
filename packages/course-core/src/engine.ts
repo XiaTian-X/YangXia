@@ -6,7 +6,7 @@
 // - generateProfileSheet / evaluateAssessment / prepareSessionImport：计划单、评估重算与练习记录导入核对
 import { isReceipt, type OfflineReceipt } from "./offline.ts";
 import { adverseDays, weekDaySummary, dayRecordIssues, daySafetyIssues, profileDayState, readinessFor } from "./day-profile.ts";
-import { gymSlotSwap, hasSymptoms } from "./day.ts";
+import { gymSlotSwap, hasSymptoms, isTeenSafetyReady } from "./day.ts";
 import { trainingExportFor, trainingIssues, week1Decision } from "./training.ts";
 import {
   ASSESS_FORMAT,
@@ -493,6 +493,12 @@ export function exportProfileCourse(
   const pre = preExportErrors(bundle, templates, { now });
   if (bundle.calendar?.paused) pre.push({level:"error",path:"calendar",message:"计划已暂停，请先核对恢复条件"});
   if (input.offline && bundle.calendar) pre.push({level:"error",path:"calendar",message:"按日期发布的安排须在支持周课表的手机上核对"});
+  const product = currentSegment(bundle.profile)?.product;
+  if (product && templates.manifest.products.find(p => p.name === product)?.age === "a13" &&
+      !isTeenSafetyReady(readinessFor(templates, product))) {
+    pre.push({ level: "error", path: "readiness", message: "青少年练前规则不完整，请更新配套模板，联网刷新后再排课。" });
+  }
+  if (input.offline && input.variant === "hot") pre.push({ level: "error", path: "variant", message: "天热少一组需要在新版手机上核对，不能导出独立课程" });
   if (input.offline && gymSlotSwap(input.variant)) pre.push({ level: "error", path: "variant", message: "这项替代需在手机逐次核对，不能导出独立课程" });
   const dayState = profileDayState(bundle, templates, dateInZone(now, tz));
   if (dayState.recoveries.length && !input.half) pre.push({ level: "error", path: "当天状态", message: "病后第一次只用半量，先核对恢复条件" });

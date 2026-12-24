@@ -1,17 +1,26 @@
 // 只采用服务端给出的建议日，合并已有选择后再按同一处方周核对。
 // 预排只是意向，不能提前借用本周的时长、可发次数或动作预览。
-import { clockMinutes, formalProblem, weekday } from "@yangxia/course-core";
+import { adjacentFormalProblem, clockMinutes, formalProblem, suggestedDay, weekday } from "@yangxia/course-core";
 import { useState, type Dispatch, type StateUpdater } from "preact/hooks";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
-import { inPrescription, plannedLesson, skipMainToday, timeIssues, withChanges, type Hold } from "./week-planning.ts";
+import { draftFormals, inPrescription, plannedLesson, skipMainToday, timeIssues, withChanges, type CalendarEdits, type Hold } from "./week-planning.ts";
 
-export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: CalendarEntry[], today: string) {
+export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: CalendarEntry[], today: string, edits: CalendarEdits = {}) {
   const existing = new Set(changes.map(e => e.date));
   const skip = (d: string) => d === today && skipMainToday(cal);
   const available = week.filter(d => !skip(d) && !cal.locked.includes(d) && !existing.has(d) &&
     !cal.published.some(e => e.date === d) && !cal.clearedDates?.includes(d));
   const known = withChanges(cal, changes.filter(e => inPrescription(cal, e.date)));
+  const drafts = draftFormals(cal, edits);
+  const policy = cal.policy;
+  const adjacent = (date: string, day: string) => {
+    if (!policy) return;
+    const issue = adjacentFormalProblem(policy, known, date, day);
+    if (issue) return issue;
+    const intent = adjacentFormalProblem(policy, drafts, date, day);
+    if (intent) return "与草稿冲突。" + intent;
+  };
   const formal: CalendarEntry[] = [];
   const alongside = new Map<string, CalendarEntry[]>();
   if (cal.pilot) for (const d of week) {
@@ -25,26 +34,25 @@ export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: C
   if (week.includes(today) && skip(today)) skipped.set(today, "今天有记录或限制，暂不自动安排。请在原手机“今天”核对。");
   for (const e of cal.suggestions) {
     if ((!available.includes(e.date) && !alongside.has(e.date)) || e.kind !== "formal" || !e.day) continue;
-    if (cal.policy && inPrescription(cal, e.date)) {
-      const issue = formalProblem(cal.policy, new Map(known).set(e.date, e.day));
-      if (issue) {
-        skipped.set(e.date, issue);
-        continue;
-      }
-      known.set(e.date, e.day);
+    const issue = (policy && inPrescription(cal, e.date) && formalProblem(policy, new Map(known).set(e.date, e.day))) ||
+      adjacent(e.date, e.day);
+    if (issue) {
+      skipped.set(e.date, issue);
+      continue;
     }
+    known.set(e.date, e.day);
     formal.push(e);
   }
   const other = available.filter(d => !formal.some(e => e.date === d));
-  const policy = cal.policy;
   const recommended = policy && (policy.reduced ? policy.schedule.reduced : policy.schedule.standard);
   const manual = !!policy && !policy.schedule.fixed && recommended?.length === 0 && policy.days.length > 0;
-  if (recommended) {
+  if (policy && recommended) {
     for (const d of other) {
       if (skipped.has(d)) continue;
+      const day = suggestedDay(policy, d);
       if (manual) skipped.set(d, "可手选正式课");
       else if (!recommended.includes(weekday(d))) skipped.set(d, "成品未建议这天练正式课");
-      else skipped.set(d, "已有训练或间隔限制");
+      else skipped.set(d, (day && adjacent(d, day)) || "已有训练或间隔限制");
     }
   }
   return { formal, other, skipped, manual, alongside };

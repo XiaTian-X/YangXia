@@ -294,6 +294,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     warn("source.plan", "这份课程不是用 course export 从训练单导出的：用 npm run course -- export 重新导出，不要手写处方", "COURSE_NOT_EXPORTED");
   }
   if (!fromPlan) {
+    if (course.source.variant === "hot") err("source.variant", "天热少一组须按青少年训练单核对，不能手写");
     if (gymSlotSwap(course.source.variant)) err("source.variant", "专用器材替代须按训练单导出并在手机核对");
     if (course.coaching?.manualStand || course.coaching?.seniorGuide) err("coaching.seniorGuide", "长者陪护要求和坐站起须从训练单导出");
     if (course.coaching?.manualAlternate) err("coaching.manualAlternate", "手动交替卡只给训练单导出的课程");

@@ -167,7 +167,9 @@ internal fun DayPanel(
                 problem == REFRESH_DAY -> "当前没有可用的当天安排，请先核对原档。"
                 else -> problem
             })
-            if (saved?.profileId == profile.profileId && saved.notice == null && saved.next != null &&
+            if (problem == REFRESH_TEEN) {
+                Action("刷新今天的课程", !busy, "practice-refresh", actions.reload)
+            } else if (saved?.profileId == profile.profileId && saved.notice == null && saved.next != null &&
                 saved.result != SaveResult.WITHDRAWN) {
                 Text("请联网刷新。仍未取到时，请有管理权限的人到网页「排课中心」按原训练日核对发布结果。")
                 Action("刷新今天的课程", !busy, "practice-refresh", actions.reload)
@@ -448,12 +450,16 @@ private fun DayLimits(v: DayView, product: String) {
         s.needsSync -> "先联网刷新并核对档案"
         s.conflict -> "当天开练记录有冲突。请先同步所有设备，再到网页「排课中心 → 每周状态与其他运动」与本人核对。"
         s.pendingIds.isNotEmpty() -> "已停练，继续补完安全问题"
+        spec.age == "a13" && s.medicalIds.isNotEmpty() -> "继续停练，先核对医生是否同意恢复"
         s.fallIds.isNotEmpty() -> "摔倒后先停练，告诉家人并问医生"
         else -> if (s.blocked) s.decision else "请先完成病后复核"
     }, true) {
         if (v.restoreReview) Text("请恢复匹配的备份，或从保留原记录的设备补传，再联网刷新。不要另填新报告代替原记录。核对完成前仍保留限制。")
         if (s.decision != "按非训练日过") Text("不能换一节课继续。若有其他情况，请一并核对。")
-        if (s.medicalIds.isNotEmpty()) Text("先问医生，并在网页「排课中心 → 每周状态与其他运动」核对本次医生同意。不能只换成半量课。")
+        if (s.medicalIds.isNotEmpty()) Text(
+            if (spec.age == "a13") "先按《安全须知》处理。医生同意恢复后，请同步所有设备，和有管理权限的家长一起在网页「排课中心 → 每周状态与其他运动」核对本次医生同意。"
+            else "先问医生，并在网页「排课中心 → 每周状态与其他运动」核对本次医生同意。不能只换成半量课。"
+        )
         if (s.symptoms.any) Text("已记下不适。停止训练，按《安全须知》处理，必要时就医。")
         for (id in s.fallIds) Text("摔倒报告 · ${id.takeLast(8)}")
         for (r in s.recoveries.filter { it.kind == "senior" }) Text("病后报告 · ${r.id.takeLast(8)}")
@@ -463,7 +469,8 @@ private fun DayLimits(v: DayView, product: String) {
             Text("未关联的报告请到「评估与复盘 → 评估 → 触发 → 核对手机报告」选对应编号。按实际发生日期填写，已有对应评估可直接关联。已关联的不用重做，按待办继续。")
         }
         if (s.recoveries.isNotEmpty()) Text(spec.recovery)
-        if (spec.moveDay.isNotBlank()) Text(originalGuide(product, spec.moveDay))
+        if (spec.moveDay.isNotBlank() && (spec.age != "a13" || s.decision == "按非训练日过" && !s.requiresReview))
+            Text(spec.moveDayGuide(product))
     }
 }
 
@@ -514,8 +521,9 @@ private fun Questions(
     var recovery by remember(s.recoveries) { mutableStateOf(emptySet<String>()) }
     var reporting by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf<String?>(null) }
-    val more = spec.questions.filterNot { it.safety }
-    val needChoice = !continuation && more.isNotEmpty()
+    // 拆课沿用首次选定的版本，天气改变时也不能在下一部分继续整量。
+    val more = spec.questions.filter { !it.safety && (!continuation || it.id == "hot") }
+    val needChoice = more.isNotEmpty()
     val dirty = !applied && yes.isNotEmpty() && !rest && more.none { it.id in yes && it.outcome == "按非训练日过" }
     SideEffect {
         focus.dirty = dirty
@@ -645,10 +653,10 @@ private fun Questions(
         catch (_: Exception) { failed = true }
     }
     val result = answer.value?.let { if (formal && next == 1) v.continuingDecision(it, yes, day) else it }
-    val info = result?.let { v.recommendation(rows, it, next, !formal && activity, target?.id) }
+    val info = result?.let { v.recommendation(rows, it, next, !formal && activity, target?.id, "hot" in yes) }
     Panel(when {
         ready -> if (info == null) "今天怎么安排" else ""
-        spec.age == "a13" -> "今天的学习和运动"
+        spec.age == "a13" -> if (continuation) "现在的天气" else "今天的天气、学习和运动"
         else -> "今天有哪些变化？"
     }) {
         if (!ready) {
@@ -726,6 +734,7 @@ private fun Questions(
         result.decision in setOf("今天不练","生病停练")
     if (!newStop && !s.paused) {
         val answers = DayAnswers(v.identity, yes, true, recovered = recovery,
+            teenSafetyChecked = spec.age == "a13" && applied && more.any { it.id == "hot" },
             stillCurrent = {
                 current.get() && v.guideIdentity !in a.writes.guideStops &&
                     s.appointments.none { !it.completed && it.activityState != "skipped" &&
@@ -772,7 +781,7 @@ private fun Questions(
             if (postpone) Text(spec.moveDay)
         }
         if (rest) {
-            if (spec.moveDay.isNotBlank()) Text(originalGuide(p.product, spec.moveDay))
+            if (spec.moveDay.isNotBlank()) Text(spec.moveDayGuide(p.product))
             val unscheduled = permitted.filter { v.permitsTemporary(it.id) }
             if (unscheduled.isNotEmpty()) RelaxPanel(v, unscheduled, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy, p.product)
         } else if (!s.blocked && yes.isEmpty() && s.calendar?.managed != true) {
@@ -817,7 +826,7 @@ private fun CourseChoice(
     if (dayGroups(rows).any(::groupIncomplete)) return
     val choices = v.availableParts(rows, result, part)
     if (choices.isEmpty()) {
-        if (v.spec.moveDay.isNotBlank()) Text(originalGuide(p.product, v.spec.moveDay))
+        if ("hot" !in answers.yes && v.spec.moveDay.isNotBlank()) Text(v.spec.moveDayGuide(p.product))
         return
     }
     var id by remember(choices.map { it.courseRecordId }) { mutableStateOf(choices.singleOrNull()?.courseRecordId) }
@@ -854,7 +863,8 @@ private fun CourseChoice(
         CourseHead(c, env, minutes.filterNotNull().takeIf { it.size == group.size }?.sum(), trainingTag(env,c,p), group.size > 1)
         trainingLine(env,c,p)?.let { TrainingLineCard(it) }
         Text(when (decisionOf(c.variant)) {
-            "精简版" -> "算训练次数，也算进阶次数。不能作为加量依据。"
+            "精简版" -> (if (c.variant == "hot") "${v.spec.label(c.variant)}。只按这份课练，不补组。" else "") +
+                "算训练次数，也算进阶次数。不能作为加量依据。"
             "最低可行" -> "只计入训练下限，不算进阶次数，也不能作为加量依据。"
             else -> if (c.half) "本次是半量课，沿用半量周限制。" else if (c.variant == "grip") "握力累了换超人式" else v.spec.label(c.variant)
         })
@@ -1103,7 +1113,7 @@ private fun OtherSport(
     var confirm by remember { mutableStateOf(false) }
     Panel("记其他运动") {
         Text("这是你自行安排的活动，养夏未提供处方。单独汇总，不抵计划训练，也不作为加量依据。不适会用于安全判断。")
-        if (limited) Text("当前有限制，只能记录允许的活动。这张表只记实际情况。", color = C.WarnInk)
+        if (limited) Text("这里只补记已经做过的运动。列表里的项目不代表现在可以做，原有的停练和恢复要求仍然有效。", color = C.WarnInk)
         val n = minutes.toIntOrNull() ?: 0
         if (!confirm) {
             if (recorded) {
@@ -1208,6 +1218,7 @@ private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean, reported: Map<
         } else Text("还剩 ${ids.size} 条。请本人只回想 $date 这一次（${id.takeLast(8)}）。除了已记下的情况，当时还有下面这些情况吗？想不起来请先不提交。")
         Text(if (known != null) "今天继续停练。刚才已报的情况不能取消，其他答案只在本机临时核对。"
             else "新增限制从今天起保留。逐题答案只在本机临时使用。补完后仍按当天限制执行。")
+        if (date != v.date && v.spec.age == "a13") Text("下面原题里的“今天”指 $date。今天新发生的情况请另行报告。", color = C.WarnInk)
         for (q in questions) {
             if (q.id == known) continue
             Text(q.text)
@@ -1226,7 +1237,8 @@ private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean, reported: Map<
         }
         Action("已逐项核对当时的情况", !busy && adding == null && questions.all { it.id in answers }, "prior-done") {
             if (identity in writes.supplements) return@Action
-            a.save(v,DayEvent(v.date,decision="照常",priorId=id,priorDate=date,checkedIds=listOf(id)))
+            a.save(v, DayEvent(v.date, decision = "照常", priorId = id, priorDate = date, checkedIds = listOf(id),
+                teenSafetyChecked = true.takeIf { v.spec.age == "a13" }))
         }
     }
 }
