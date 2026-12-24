@@ -696,7 +696,16 @@ describe("个人计划单", () => {
     expect(text).toMatch(/未经专业审核，不是医学建议/);
     expect(text).toMatch(/<!-- 养夏计划单 段=1 周=7 开始=\d{4}-\d{2}-\d{2} 模板=\S+ 进度=\d{4}-\d{2}-\d{2}\/\d+ -->/);
     expect(text).toMatch(/第 2 轮 · 第 3 周/);
-    expect(text).toMatch(/### A 日[\s\S]*### D 日/);
+    expect(text).toMatch(/### 腿臀训练 · 力量[\s\S]*### 全身循环 · 综合/);
+    expect(text).toMatch(/全身循环 · 综合\n\n\*\*循环前另做[^\n]*\n- 照成品做：徒手有氧[^\n]*\n\n循环 \d+ 轮/);
+    expect(text).toContain("半量课跳过，不补做。精简课按本次清单核对。");
+    expect(text!.match(/照成品做：徒手有氧/g)).toHaveLength(1);
+    const old = text!.replace(/\*\*循环前另做[^\n]*\n(- 照成品做：徒手有氧[^\n]*)\n\n(循环 \d+ 轮[^\n]*)/, "$2\n$1")
+      .replace("腿臀训练 · 力量", "A 日").replace("胸肩与核心 · 力量", "B 日")
+      .replace("背部与手臂 · 力量", "C 日").replace("全身循环 · 综合", "D 日");
+    expect(levels(c, NAME, old)).toEqual([]);
+    expect(levels(c, NAME, old.replace("B 日", "胸肩与核心 · 力量"))).toEqual(["error"]);
+    expect(levels(c, NAME, old.replace("腿", "臂") + " ")).toEqual(["error"]);
     expect(text).toMatch(/照成品做：徒手有氧（有氧：这一周做间歇/);
     expect(text).toMatch(/散步：每周 ≥ 5 天/);
     expect(text).toMatch(/周期末评估：第 12 周的周复盘之后/);

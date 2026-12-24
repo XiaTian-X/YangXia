@@ -2,6 +2,7 @@
 // 零运行时依赖，浏览器、Node、QuickJS 都能用。
 // 注意：package.ts（含嵌入块字面量）和 node.ts（含 node:fs）严禁从这里导出，均仅从 @yangxia/course-core/node 导出。
 export type * from "./types.ts";
+export { courseLabel, courseTitle, isLessonProduct, lessonLabel, lessonDay, lessonDayText, recordedTitle, type LessonLabel } from "./lesson-label.ts";
 export { isCalendarDate } from "./date.ts";
 export { bmiCuts } from "./assess.ts";
 export { PREPARATION_NOTICE, PREPARATION_NOTICE_VERSION } from "./consent.ts";
@@ -22,7 +23,7 @@ export { MANIFEST_FORMAT, productCode, type Manifest, type ManifestExercise, typ
 export { checkDeclaration, checkNotes, DECLARATION, PROFILE_FORMAT, SESSION_FORMAT, isProfileCode, validateProfile, validateSession, type ValidateProfileOptions } from "./profile.ts";
 export { bedtimeFor, bedtimeNote, checkProfileWithTemplates, missingScreening, notCoveredItems, screeningFor } from "./intake.ts";
 export { checkProgress, pauseGapEvidence, checkProgressLog, FEELS, localDate, progressOn, retainProgressConditions, REVIEW_FORMAT, reviewDataName, reviewName, trainingDates, validateProgressShape, validateReview, validateSegments, type SegmentEntry, type SessionFile } from "./progress.ts";
-export { addOnDefs, addOnsFromLog, allowedLevels, baseTempo, checkPlanCourse, conditionValue, courseIdFor, coursePartOf, currentSegment, dayRows, exportCourse, figureFor, habitPassWeeks, hasTraining, isStartCourse, MAX_PARTS, maxWeek, partLessonKey, PLANS_FORMAT, planDays, planType, progressRow, revertibleItems, ROUND_WEEKS, roundOf, roundWeek, RULES_FORMAT, ruleValue, stableParam, startLevel, trainingCount, type AddOnDef, type ExportInput, type ExportResult, type LadderLevel, type PlanRow, type PlanCue, type PlansData, type ProductPlan, type RulesData, type TrainingExport } from "./plan.ts";
+export { addOnDefs, addOnsFromLog, allowedLevels, baseTempo, checkPlanCourse, conditionValue, courseIdFor, coursePartOf, sessionLessonTitle, currentSegment, dayRows, exportCourse, figureFor, habitPassWeeks, hasTraining, isStartCourse, MAX_PARTS, maxWeek, partLessonKey, PLANS_FORMAT, planDays, planType, progressRow, revertibleItems, ROUND_WEEKS, roundOf, roundWeek, RULES_FORMAT, ruleValue, stableParam, startLevel, trainingCount, type AddOnDef, type ExportInput, type ExportResult, type LadderLevel, type PlanRow, type PlanCue, type PlansData, type ProductPlan, type RulesData, type TrainingExport } from "./plan.ts";
 export { playbackText, offlineReceipt, type OfflineReceipt } from "./offline.ts";
 export { buildSession, PlayedSets, setsDoneFromPlayed, type Feeling, type ItemNote, type SessionInput, type Symptoms } from "./session.ts";
 export { ASSESS_FORMAT, annualFrom, ageAt, assessRules, balanceHold, bmiOf, cardioDecision, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, lastEndRecord, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";

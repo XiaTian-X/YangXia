@@ -12,6 +12,7 @@ RUN npm ci --workspace=@yangxia/course-core --workspace=@yangxia/web
 
 COPY packages/course-core ./packages/course-core
 COPY apps/web ./apps/web
+COPY contracts/lesson-catalog.json ./contracts/
 RUN npm run build -w @yangxia/web
 
 FROM node:24-slim

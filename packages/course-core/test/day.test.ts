@@ -175,6 +175,8 @@ describe("当天状态只保留执行限制和实际活动", () => {
     const hits = queryExternalMoves(t, r.products[0], r.aliases[0] ?? r.name);
     expect(hits.some(x => x.name === r.name)).toBe(true);
     expect(hits.every(x => !("hint" in x))).toBe(true);
+    const plank = queryExternalMoves(t, "18-39岁-居家版", "平板支撑").find(m => m.name === "平板支撑");
+    expect(plank?.locations?.map(l => l.lesson)).toEqual(["腿臀训练", "上肢推拉合练（仅减量段）", "全身循环"]);
   });
 });
 
@@ -235,7 +237,7 @@ describe("场地只在现场核对，版本不能替代其他限制", () => {
     const stable = week > 4;
     const product = stable ? adult + "（稳定期）" : adult;
     const profile = { product, choices: ["door-row"], segments: [
-      { n: 1, start: date, product, type: stable ? "稳定" : "标准", phase: stable ? "稳定" : "起始", week },
+      { n: 1, start: date, product, type: "标准", phase: stable ? "稳定" : "起始", week },
     ] };
     const items = (variant: string) => lesson(product, "C", variant, { profile, week }).course!.blocks.flatMap(b => b.items);
     const [row, ...rest] = items("low-bar");

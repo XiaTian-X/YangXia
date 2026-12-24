@@ -1,4 +1,5 @@
 // 归入周复盘和评估的只是实际训练及不适证据。当天状态和其他运动始终分开保存。
+import { lessonLabel } from "./lesson-label.ts";
 import { linkedFallDates, linkedTrigger } from "./trigger-links.ts";
 import { ageAt, assessRules, fallScreeningNeedsReview } from "./assess.ts";
 import type { ProfileBundle, TemplateBundle } from "./engine.ts";
@@ -26,7 +27,14 @@ export function entryDayNotice(templates: TemplateBundle, product: string): stri
 export function queryExternalMoves(templates: TemplateBundle, product: string, query: string) {
   const q = query.trim().toLowerCase();
   return (templates.rules?.externalMoves ?? []).filter(r => r.products.includes(product) &&
-    [r.name, ...r.aliases].some(x => x.toLowerCase().includes(q))).map(({ hint: _hint, ...row }) => ({ ...row, products: [product], ...(row.locations ? { locations: row.locations.filter(x => x.product === product) } : {}) }));
+    [r.name, ...r.aliases].some(x => x.toLowerCase().includes(q))).map(({ hint: _hint, ...row }) => {
+      const locations = row.locations?.filter(x => x.product === product).map(x => {
+        const label = lessonLabel(product, x.day);
+        if (!label || x.kind === "optional" || x.kind === "addOn") return x;
+        return { ...x, lesson: label.title + (x.day === "B+C" ? "（仅减量段）" : "") };
+      });
+      return { ...row, products: [product], ...(locations ? { locations } : {}) };
+    });
 }
 
 /** 手机与离线包使用同一条陪护限制。缺题、重答或不明均要求家人在场。 */

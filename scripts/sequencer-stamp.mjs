@@ -19,6 +19,7 @@ export const STAMP_PATHS = [
   "apps/sequencer/third-party",
   "packages/course-core/src",
   "package-lock.json",
+  "contracts/lesson-catalog.json",
   "contracts/fixtures/courses/ok-a18-home-w1-a.json",
 ];
 
