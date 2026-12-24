@@ -1,7 +1,7 @@
 // 养夏 · 跟练：导入课程 → 今天的课 → 跟练（全屏，可暂停）→ 练完填练习记录；设置；更多里是导出、编辑、方案库、录报数声。
 // 界面照设计画布"养夏跟练界面设计"（v4 阶段 8b）。手机导航在底部，平板在顶部，电脑在左边；跟练页盖住整个屏幕。
 import {
-  breathFloor, buildTimeline, courseClips, DEFAULT_SETTINGS, mergeSettings, normalizeSettings, requiresEquipmentCheck, setsDoneFromPlayed, settingsOf, validateCourse,
+  breathFloor, buildTimeline, courseClips, DEFAULT_SETTINGS, lessonLabel, mergeSettings, normalizeSettings, requiresEquipmentCheck, setsDoneFromPlayed, settingsOf, validateCourse,
   type Course, type Issue, type MotionClip, type PlaybackSettings, type Timeline, type TimelineEvent,
 } from "@yangxia/course-core";
 import { notices } from "virtual:yangxia-figures";
@@ -21,6 +21,7 @@ import { hudFigure } from "../figure/hud.ts";
 import { FigurePlayer } from "../figure/player.ts";
 import { applyEvent, drawHud, HUD_HEIGHT, HUD_WIDTH, initialHud, stepHud } from "../hud/draw.ts";
 import { embeddedCourse } from "../live/embedded.ts";
+import { ADJUSTED_MEDIA, courseDisplay, mediaScope } from "../live/course-display.ts";
 import { KeepAwake } from "../live/keepAwake.ts";
 import { liveFrame } from "../live/view.ts";
 import { useRecordDelivery } from "./useRecordDelivery.ts";
@@ -39,6 +40,8 @@ import { VoiceStudio } from "./VoiceStudio.tsx";
 
 type View = "today" | "settings" | "more";
 const READY_TEXT = "点\"开始跟练\"，或导出音频、字幕、视频";
+// 教学节选本身没有正式课程凭据，不借用它的旧文件名，也不把它改成计划课。
+const sampleName = (lessonLabel(sample.source.product, sample.source.day)?.title ?? "跟练") + "（样例节选）";
 const EQUIPMENT_WARNING = "这节课需要每次核对器材和场地。请在新版安卓端选课，离线编排器不能播放或导出。";
 /** 普通编排器的标题（课程包打开时换成课程名） */
 const PLAIN_TITLE = typeof document !== "undefined" ? document.title : "养夏 · 跟练编排器";
@@ -51,6 +54,8 @@ export function App() {
   const [course, setCourse] = useState<Course | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const edited = course?.edited === true;
+  const display = useMemo(() => course && courseDisplay(course), [course]);
+  const courseText = display ? `${display.label} · 仅自动跟练` : undefined;
   const [company, setCompany] = useState<Supervision | null>(null);
   const [check, setCheck] = useState<"start" | "resume" | null>(null);
   // 用户选的设置（没载入课程时：默认值加本机偏好）；实际怎么播还要套这节课的下限，见下面的 eff
@@ -129,6 +134,11 @@ export function App() {
   // 没在跟练时图停在哪（预览的那一段、停下或练完的时刻），按段记，时间轴变了也对得上
   const figureAnchor = useRef<FigureAnchor>({ kind: "start" });
   const hud = useRef(initialHud());
+  const resetPreview = () => {
+    // 同名、同设置换课时下面的显示设置 effect 不会重跑，只沿用这三项。
+    const { bgMode, layoutMode, courseText } = hud.current;
+    hud.current = { ...initialHud(), bgMode, layoutMode, courseText, tagText: "自动跟练预览", phaseText: READY_TEXT };
+  };
   const player = useRef<LivePlayer | null>(null);
   const curIdx = useRef(-1);
   const startedAt = useRef(new Date());
@@ -187,16 +197,14 @@ export function App() {
     }
     figureAnchor.current = { kind: "start" };
     setActiveStage(null);
-    if (a.preview) {
-      hud.current.repText = "READY";
-      hud.current.phaseText = READY_TEXT;
-    }
+    if (a.preview) resetPreview();
   }, [timeline]);
 
   useEffect(() => {
     hud.current.bgMode = eff.background;
     hud.current.layoutMode = eff.layout;
-  }, [eff.background, eff.layout]);
+    hud.current.courseText = courseText;
+  }, [eff.background, eff.layout, courseText]);
 
   // e2e：按某一时刻重画一帧，和导出的视频对比
   useEffect(() => {
@@ -204,11 +212,11 @@ export function App() {
     (window as unknown as { __hudAt?: (t: number) => OffscreenCanvas }).__hudAt = (t) => {
       const c = new OffscreenCanvas(HUD_WIDTH, HUD_HEIGHT);
       const f = figureState.current;
-      drawHud(c.getContext("2d") as unknown as CanvasRenderingContext2D, { ...initialHud(), bgMode: "magenta", layoutMode: eff.layout }, HUD_WIDTH, HUD_HEIGHT,
+      drawHud(c.getContext("2d") as unknown as CanvasRenderingContext2D, { ...initialHud(), bgMode: "magenta", layoutMode: eff.layout, courseText }, HUD_WIDTH, HUD_HEIGHT,
         f.course && timeline ? hudFigure(f.course, timeline, f.clips, figures.current, t) : null);
       return c;
     };
-  }, [timeline, eff.layout]);
+  }, [timeline, eff.layout, courseText]);
 
   // 画面：每帧平滑一次再画。导出页的预览画整个画面；跟练页只画动作示意
   useEffect(() => {
@@ -267,42 +275,40 @@ export function App() {
   }, [playing]);
 
   /** 载入课程；载入成功返回 true。 */
-  const load = (raw: unknown, from: string): boolean => {
+  const load = (raw: unknown, from: string, onRejected?: (reason: string) => void): boolean => {
+    // 方案库与「今天」分属不同页面，拒绝原因随这次操作返回，不读上次的 notice。
+    const reject = (reason: string) => {
+      setNotice(onRejected ? "" : reason + (course ? "仍显示原先的课。" : ""));
+      onRejected?.(reason);
+      return false;
+    };
     if (pendingRecord.current) {
       setLoadBlocked(true);
       go("today");
       return false;
     }
     if (liveRun.current || player.current?.running || manualStart.current) {
-      setNotice("跟练中不能换课程：先结束跟练（练习记录按这次练的课程记）。");
-      return false;
+      return reject("跟练中不能换课程。请先结束跟练，练习记录按这次练的课程记。");
     }
     setCheck(null);
     const { course: c, issues: is } = validateCourse(raw);
-    setIssues(is);
     if (!c) {
+      if (onRejected) return reject(is.find(i => i.level === "error")?.message ?? "课程内容不完整。");
+      setIssues(is);
       setNotice(`${from}不是合格的课程，见下面的错误。`);
       return false;
     }
-    if (outdated(c)) {
-      setNotice(OLD_SENIOR + (course ? "仍显示原先的课。" : ""));
-      return false;
-    }
-    if (requiresEquipmentCheck(c)) {
-      setNotice(EQUIPMENT_WARNING + (course ? "仍显示原先的课。" : ""));
-      return false;
-    }
+    if (outdated(c)) return reject(OLD_SENIOR);
+    if (requiresEquipmentCheck(c)) return reject(EQUIPMENT_WARNING);
+    setIssues(is);
     setCourse(c);
     // 默认 ← 课程的 presentation ← 本机偏好 ← 档案里的播放偏好（档案优先于本机，方案第十节第 14 条）；下限在 eff 里套
     setSettings(mergeSettings(c, { ...loadPrefs(), ...normalizeSettings(c.coaching?.prefs) }));
     figureAnchor.current = { kind: "start" };
     setActiveStage(null);
     setPackaged(null);
-    setNotice(`已载入：${c.name}`);
-    const h = hud.current;
-    h.tagText = c.name;
-    h.repText = "READY";
-    h.phaseText = READY_TEXT;
+    setNotice(`已载入：${courseDisplay(c).label}`);
+    resetPreview();
     return true;
   };
 
@@ -342,8 +348,8 @@ export function App() {
     if (load(e.raw, "课程包里的课程")) setPackaged({ exported: e.exported });
   }, []);
   useEffect(() => {
-    document.title = packaged && course ? `养夏 · ${course.name}` : PLAIN_TITLE;
-  }, [packaged, course]);
+    document.title = packaged && display ? `养夏 · ${display.label}` : PLAIN_TITLE;
+  }, [packaged, display]);
 
   const stop = async () => {
     if (player.current?.running) await player.current.stop(false);
@@ -509,14 +515,15 @@ export function App() {
   };
 
   const runExport = async (kind: "wav" | "srt" | "webm") => {
-    if (!input || !course || busy) return;
+    if (!input || !course || !display || busy) return;
     const { timeline } = input;
     if (outdated(course) || course.age === "a65") { setNotice(outdated(course) ? OLD_SENIOR : SENIOR_MEDIA); return; }
+    if (display.adjusted) { setNotice(ADJUSTED_MEDIA); return; }
     if (requiresEquipmentCheck(course)) { setNotice(EQUIPMENT_WARNING); return; }
     // 本次导出不沿用上次的成功提示，也不覆盖中途载入新课或读取失败的提示。
     setNotice("");
     const report = (message: string) => setNotice(current => current ||
-      (currentInput.current === input ? message : `之前的「${course.name}」导出任务（按当时设置） · ${message}`));
+      (currentInput.current === input ? message : `之前的「${display.label}」导出任务（按当时设置） · ${message}`));
     setBusy(kind);
     setProgress(0);
     let done = `已发起 ${kind.toUpperCase()} 下载，请在浏览器下载记录中核对。`;
@@ -533,7 +540,7 @@ export function App() {
         const failed = exportFigures ? await exportFigures.prepare(courseClips(course, clips), clips, abort.current.signal) : [];
         if (failed.length) done += `（有 ${failed.length} 段动作示意没加载成功，视频里不显示）`;
         else if (exportFigures && unpackIssue && hasFigure(course)) done += "（动作示意没加载成功，视频里不显示）";
-        const blob = await exportWebm(input, { hud: { bgMode, layoutMode: eff.layout }, signal: abort.current.signal,
+        const blob = await exportWebm(input, { hud: { bgMode, layoutMode: eff.layout, courseText }, signal: abort.current.signal,
           figure: exportFigures ? (t) => hudFigure(course, timeline, clips, exportFigures, t) : undefined,
           onProgress: (stage, pct) => setProgress(stage === "audio" ? 2 : pct) });
         download(blob, exportName(course, "webm"));
@@ -632,9 +639,14 @@ export function App() {
   const frame = playing && run ? liveFrame(run.course, run.timeline, liveIdx, liveT) : null;
 
   const alternateVoiceHint = eff.voiceBake ? "语音报总数，不念左右。" : "";
-  const exportPanel = course && timeline && (
+  const scope = course ? mediaScope(course) : [];
+  const exportPanel = course && timeline && display && (
     <div class="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <canvas class="hud" ref={canvas} width={HUD_WIDTH} height={HUD_HEIGHT} aria-label="视频画面预览" />
+      <div>
+        <h2 class="h2" data-export-course style={{ overflowWrap: "anywhere" }}>{display.title}</h2>
+        <div class="eyebrow">{[display.details, "仅自动跟练"].filter(Boolean).join(" · ")}</div>
+      </div>
+      <canvas class="hud" ref={canvas} width={HUD_WIDTH} height={HUD_HEIGHT} aria-label={`${display.label} · 自动跟练视频预览`} />
       <div class="chips" aria-label="点一段看那一段的画面">
         {timeline.stages.map((st) => (
           <button key={st.id} data-stage={st.id} class={`chip ${st.isRest ? "rest" : ""} ${activeStage === st.id ? "active" : ""}`}
@@ -643,12 +655,10 @@ export function App() {
       </div>
       {course.blocks.flatMap(b => b.items).filter(it => it.alternate).map(it =>
         <p class="note" key={it.exercise}>{it.name}每次换边，先{it.alternate!.first === "leftLeg" ? "左腿配右手" : "右腿配左手"}。{alternateVoiceHint}</p>)}
-      {(course.coaching?.part || course.coaching?.manualAlternate || course.offlineFollow?.length || (course.source.plan && !course.offlineFollow)) ?
+      {(course.coaching?.part || scope.length) ?
         <div class="issue warning" data-media-scope>
           <div>音频、视频和字幕只含本部分自动跟练。请先到「今天」核对原安排的顺序和用量。</div>
-          {course.coaching?.manualAlternate && <div>平板肩点请到「今天」看手动卡和顺序。</div>}
-          {!!course.offlineFollow?.length && <div>请保留原课，到「今天 → 照成品另做」核对顺序和本次用量。</div>}
-          {course.source.plan && !course.offlineFollow && <div>旧课可能缺少另做项目，请重新导出课程。</div>}
+          {scope.map(line => <div key={line}>{line}</div>)}
         </div> : null}
       {breathWarning && <p class="issue warning" data-breath-warning>{breathWarning}</p>}
       <div class="export-menu">
@@ -664,13 +674,14 @@ export function App() {
       )}
       {busy && <p class="note" role="status" style={{ margin: 0 }}>正在导出 {busy.toUpperCase()}…</p>}
       {notice && !busy && <p class="note" role="status" style={{ margin: 0 }}>{notice}</p>}
-      <p class="note" style={{ margin: 0 }}>{eff.voiceBake ? "导出的音频、视频用内置语音（系统语音录不进去）。" : "已关闭语音报数。"}背景、布局、动作示意在"设置 → 视频导出"里改。</p>
+      <p class="note" style={{ margin: 0 }}>{eff.voiceBake ? "音频、视频使用本页录制的口令或内置语音，不含系统朗读。" : "已关闭语音报数。"}背景、布局、动作示意在"设置 → 视频导出"里改。</p>
     </div>
   );
 
   const moreContent = (() => {
     switch (moreSub) {
-      case "export": return course?.age === "a65" ? <p class="card">{SENIOR_MEDIA}</p> : exportPanel;
+      case "export": return course?.age === "a65" ? <p class="card">{SENIOR_MEDIA}</p>
+        : display?.adjusted ? <p class="card">{ADJUSTED_MEDIA}</p> : exportPanel;
       case "editor": return course && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {edited ? <p class="issue warning">已手动修改，可能与原课不一致。记录不作加量依据，交回前请重新检查。</p>
@@ -683,16 +694,19 @@ export function App() {
               return;
             }
             setIssues(r.issues);
-            if (r.course) setCourse({ ...r.course, edited: true });
+            if (r.course) {
+              setCourse({ ...r.course, edited: true });
+              setNotice("");
+            }
           }} />
         </div>
       );
       case "library": return (
         <div class="card">
           <Library course={course} settings={settings}
-            onLoad={(s: Scheme) => {
+            onLoad={(s: Scheme, onRejected) => {
               // 载入成功才换设置；方案里存的整份设置之上，档案里的播放偏好仍然优先
-              if (load(s.course, `方案「${s.name}」`)) {
+              if (load(s.course, "本机方案", onRejected)) {
                 setSettings(mergeSettings(s.course, { ...normalizeSettings(s.settings), ...normalizeSettings(s.course.coaching?.prefs) }));
                 go("today");
               }
@@ -704,7 +718,10 @@ export function App() {
       case "studio": return busy
         ? <p class="card">正在导出，结束后可以试听和录音。</p>
         : <VoiceStudio parts={trial} onChange={setTrial} />;
-      case "voice": return <div class="card"><Recorder bank={bank} phrases={spoken} onChanged={() => setVoiceVersion((v) => v + 1)} /></div>;
+      case "voice": return <div class="card">
+        {display && <h2 class="h2" style={{ overflowWrap: "anywhere" }}>{display.label}</h2>}
+        <Recorder bank={bank} phrases={spoken} onChanged={() => setVoiceVersion((v) => v + 1)} />
+      </div>;
       case "notices": return (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }} data-notices>
           <p style={{ margin: 0, lineHeight: 1.7 }}>养夏跟练把养夏计划模板导出的一天训练编成带语音报数、呼吸提示的跟练，也能导出音频、视频和字幕。
@@ -741,7 +758,7 @@ export function App() {
               issues={issues} notice={notice} breathWarning={breathWarning} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
               alternateVoiceHint={alternateVoiceHint} packagedOn={packaged ? packaged.exported ?? "" : null}
               onStart={() => void start()} onExport={() => openMore("export")} onReadFile={(f) => void readFile(f)}
-              onSample={() => load(sample, "样例")} onLibrary={() => openMore("library")} />)}
+              onSample={() => load({ ...sample, name: sampleName }, "样例")} onLibrary={() => openMore("library")} />)}
         {view === "settings" && (
           <div class="page">
             <h1 class="h1" style={{ fontSize: 30 }}>设置</h1>

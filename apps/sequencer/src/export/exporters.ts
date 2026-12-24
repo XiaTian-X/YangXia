@@ -5,6 +5,7 @@ import { AudioBufferSource, BufferTarget, canEncodeAudio, canEncodeVideo, Canvas
 import { eventWaveform, renderOffline, type RenderInput } from "../audio/render.ts";
 import { SAMPLE_RATE as VOICE_RATE } from "../audio/voice-synth.ts";
 import { audioBufferToWav } from "../audio/sounds.ts";
+import { courseDisplay } from "../live/course-display.ts";
 import { applyEvent, drawHud, HUD_HEIGHT, HUD_WIDTH, initialHud, stepHud, type HudFigure, type HudState } from "../hud/draw.ts";
 
 export async function exportWav(input: RenderInput): Promise<Blob> {
@@ -40,7 +41,7 @@ export async function webmSupport(): Promise<WebmSupport | null> {
 }
 
 export interface WebmOptions {
-  hud: Pick<HudState, "bgMode" | "layoutMode">;
+  hud: Pick<HudState, "bgMode" | "layoutMode" | "courseText">;
   /** 这一刻的动作示意；不传或返回 null 就不画。和实时跟练用同一个函数。 */
   figure?: (t: number) => HudFigure | null;
   onProgress?: (stage: "audio" | "video", pct: number) => void;
@@ -134,7 +135,25 @@ export function download(blob: Blob, filename: string): void {
   }
 }
 
-/** 导出文件名：养夏_<课程名>.<扩展名>（去掉文件名里不能用的字符）。 */
+/** 三种媒体共用主干，保留分段、版本和来源周。不将档案代号或离线凭据写进媒体名。 */
 export function exportName(course: Course, ext: string): string {
-  return `养夏_${course.name.replace(/[\\/:*?"<>|\s·]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "")}.${ext}`;
+  const { title, hasOrigin, details } = courseDisplay(course);
+  const { source } = course;
+  const part = course.coaching?.part;
+  const suffix = hasOrigin ? [
+    source.product, source.segment && `第${source.segment}段`, `第${source.week}周`,
+    details.replace(/\s/g, ""), ext !== "json" && "自动跟练",
+  ] : [part && `第${part.n}部分共${part.of}部分`];
+  const clean = (s: string) => s.replace(/[\\/:*?"<>|\s·]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  const tail = clean(suffix.filter(Boolean).join("_"));
+  // 长自取名也须留出扩展名及完整分段信息。按 UTF-8 字节预算截短标题。
+  const encoder = new TextEncoder();
+  const end = tail ? "_" + tail : "";
+  const room = 240 - encoder.encode(end).length - 5; // 按最长的 .webm 或 .json 保留，共用同一主干
+  let stem = "养夏_";
+  for (const ch of clean(title) || "跟练") {
+    if (encoder.encode(stem + ch).length > room) break;
+    stem += ch;
+  }
+  return stem + end + "." + ext;
 }

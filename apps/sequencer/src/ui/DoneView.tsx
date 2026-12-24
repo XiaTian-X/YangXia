@@ -5,6 +5,7 @@ import { FollowItems } from "./FollowItems.tsx";
 import { FEELS, playbackText, type Course, type ItemNote } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { unitsOf } from "../live/view.ts";
+import { courseDisplay, followNotice } from "../live/course-display.ts";
 import { sessionRecord, type Feeling } from "../export/exporters.ts";
 import { changedDay, hasBalance, SeniorCheck, type Supervision } from "./SeniorCheck.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
@@ -119,10 +120,11 @@ export function DoneView({ session, dayChanged, company, onCompany, form, onForm
   const allSets = !session.manualOnly && setsDone === setsPlanned;
   const canReviewNext = session.completed && !anySymptom && !expired && !session.stopReason;
   const follow = session.course.offlineFollow;
+  const followWarning = followNotice(session.course);
   const manual = session.course.coaching?.manualAlternate || session.course.coaching?.manualStand || session.course.coaching?.seniorGuide;
   const title = !session.completed ? "这次先练到这里"
     : part && part.of > 1 ? `第 ${part.n}／${part.of} 部分播放结束`
-    : manual || follow?.length || (src.plan && !follow) ? "自动播放结束" : "播放结束，请核对本次练习";
+    : manual || follow?.length || followWarning ? "自动播放结束" : "播放结束，请核对本次练习";
   const { sending, checking } = delivery;
   const discard = useRef<HTMLDialogElement>(null);
   const deliver = (share: boolean) => {
@@ -153,14 +155,16 @@ export function DoneView({ session, dayChanged, company, onCompany, form, onForm
               <FollowItems course={session.course} edited={session.edited} />
             </details>
           </>}
-          {src.plan && !follow && <p>旧课可能没有列全另做项目，请对照原计划核对。</p>}
+          {followWarning && <p data-follow-notice>{followWarning}</p>}
           {canReviewNext && hasBalance(session.course) &&
             <Balance session={session} company={company} onCompany={onCompany} />}
           {session.course.coaching?.manualStand && <p>这里只统计自动跟练。坐站起按实际情况告诉复盘的人，已做过的不用重复。</p>}
           {session.course.coaching?.manualAlternate && <p>这里只统计自动跟练部分。手动肩点不写进记录，做过的不用重复。</p>}
           {canReviewNext && session.course.coaching?.manualAlternate?.at === rows.length &&
             <ManualCounter course={session.course} paused={false} finished />}
-          <div class="eyebrow" style={{ fontSize: 14, marginTop: 2 }}>{src.day ? `第 ${src.week} 周 · ${src.day} 日` : session.course.name}</div>
+          <div class="eyebrow" data-record-course style={{ fontSize: 14, marginTop: 2, overflowWrap: "anywhere" }}>
+            {courseDisplay(session.course).label}{src.plan && ` · 第 ${src.week} 周`}
+          </div>
         </div>
         <div class="stats">
           <div><b>{`${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`}</b><span>用时</span></div>
