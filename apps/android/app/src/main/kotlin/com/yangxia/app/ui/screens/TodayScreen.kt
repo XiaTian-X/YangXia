@@ -119,11 +119,14 @@ fun TodayScreen(
     val invalidatedCourses = if (canDescribe)
         courses.filter { it.profileId == activeProfile?.profileId && it.status == "invalidated" } else emptyList()
     val saved = dayActions?.writes?.justSaved?.takeIf { it.receipt == message }
+    val pendingReports = day?.pendingReportDates.orEmpty().takeIf { canDescribe }.orEmpty()
+    val reportPending = pendingReports.isNotEmpty()
     val hidden = saved != null && (!canDescribe || saved.profileId != activeProfile?.profileId ||
         day?.cache?.owner != saved.owner ||
         saved.result == SaveResult.WITHDRAWN)
     // 从网页回来先看到核对结果。只切换滚动位置，保留回答、待写记录和前后台监听。
-    val scroll = key(activeProfile?.profileId, day?.cache?.owner, day?.date, day?.state?.calendar?.pendingChange == true) {
+    val scroll = key(activeProfile?.profileId, day?.cache?.owner, day?.date, day?.state?.calendar?.pendingChange == true,
+        activeProfile?.hasConflict) {
         rememberScrollState()
     }
 
@@ -149,6 +152,10 @@ fun TodayScreen(
                 }
             }
 
+            if (activeProfile != null && activeProfile.age in setOf("a18", "a40") &&
+                (reportPending || day?.state?.symptoms?.any == true || activeProfile.hasConflict)) {
+                Banner(title = "请先停练", body = EMERGENCY_NOTICE, bg = YangXiaColors.DangerSoft, fg = YangXiaColors.Danger)
+            }
             if (clockSkewAlert != null) {
                 Banner(
                     title = "手机的时间比服务器快，先停了同步",
@@ -156,11 +163,27 @@ fun TodayScreen(
                     bg = YangXiaColors.DangerSoft, fg = YangXiaColors.Danger,
                 )
             }
+            if (reportPending) {
+                val date = pendingReports.first()
+                Banner(
+                    title = if (pendingReports.size == 1) "$date 的不适记录还在本机"
+                        else "$date 等 ${pendingReports.size} 天的不适记录还在本机",
+                    body = "尚未核实服务器收件。安全后请用这台手机联网同步，不用重记或重练。",
+                    bg = YangXiaColors.WarnSoft, fg = YangXiaColors.WarnInk,
+                )
+                if (clockSkewAlert == null) OutlinedButton(
+                    onClick = onSyncPending, enabled = !busy, modifier = Modifier.testTag("pending-report-sync"),
+                ) { Text("同步本机记录") }
+            }
             if (activeProfile?.hasConflict == true) {
+                // 旧缓存、扫码绑定、待核授权或离线时不给原周详情，也不把本机待核误报成已收件。
+                val calendar = day?.state?.calendar
+                val details = canDescribe && !isMobileBound && !reportPending && dayActions?.offline == false &&
+                    (calendar?.pilot != true || calendar.canManage) && entryAction == null && error == null
                 Banner(
                     title = "请先核对记录和进度",
-                    body = activeProfile.conflictMessage ?: REVIEW_CONFLICT,
-                    bg = YangXiaColors.WarnSoft, fg = YangXiaColors.Warn,
+                    body = activeProfile.conflictMessage?.takeIf { details } ?: REVIEW_CONFLICT,
+                    bg = YangXiaColors.WarnSoft, fg = YangXiaColors.WarnInk,
                 )
             }
             if (!error.isNullOrBlank()) Banner(title = null, body = error, bg = YangXiaColors.DangerSoft, fg = YangXiaColors.Danger)

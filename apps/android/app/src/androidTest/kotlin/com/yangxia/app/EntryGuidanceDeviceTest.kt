@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.day.DayScreen
 import com.yangxia.app.day.EntryAction
+import com.yangxia.app.day.PlanCalendar
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.ConnectionForm
@@ -79,6 +80,37 @@ class EntryGuidanceDeviceTest {
         rule.onNodeWithText("家庭与档案", substring = true).assertExists()
         rule.onNodeWithText("重新确定首次开始日", substring = true).assertExists()
         rule.onNodeWithText("继续补办", substring = true).assertExists()
+    }
+
+    @Test fun originalReportNeedsReceiptAndCurrentAuthorityBeforeShowingTheOriginalWeek() {
+        val original = "2026-11-29 的不适记录已收到。第 1 段第 4 周（2026-11-23 起）仍需核对。点网页底栏「排课」→「去核对周复盘」。没看到时展开「其他待办与提醒」。办理后回「今天」刷新。"
+        val p = CachedProfileEntity("p1", "合成甲", "a18", "样例", true, true, original, null, "")
+        var waiting by mutableStateOf(true)
+        var bound by mutableStateOf(false)
+        var offline by mutableStateOf(false)
+        val day = blankDay().copy(blocked = true, calendar = PlanCalendar(false, false, emptyList(), pilot = true, canManage = true))
+        rule.setContent {
+            YangXiaTheme {
+                val controls = fixtureActions(p.profileId, p.age, day)
+                val view = checkNotNull(controls.screen.view).copy(
+                    pendingReportDates = if (waiting) listOf("2026-11-29") else emptyList(),
+                )
+                val actions = DayActions(DayScreen(view),controls.rules,controls.save,controls.hit,controls.open,{},offline = offline)
+                TodayScreen(listOf(p),p,bound,emptyList(),emptyList(),null,false,null,null,
+                    {},{},{ waiting = false },{},dayActions = actions)
+            }
+        }
+        rule.onNodeWithText("2026-11-29 的不适记录还在本机").assertExists()
+        rule.onNodeWithText("立即拨打 120", substring = true).assertIsDisplayed()
+        rule.onNodeWithText(original).assertDoesNotExist()
+        rule.onNodeWithTag("pending-report-sync").performScrollTo().performClick()
+        rule.onNodeWithText(original).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("pending-report-sync").assertDoesNotExist()
+        rule.runOnIdle { offline = true }
+        rule.onNodeWithText(original).assertDoesNotExist()
+        rule.runOnIdle { offline = false; bound = true }
+        rule.onNodeWithText(original).assertDoesNotExist()
+        rule.onNodeWithText("有管理权限的人到网页「排课」，按页首提示", substring = true).assertExists()
     }
 
     @Test fun uploadFailureStillOffersRetryWithoutAnEntryHint() {

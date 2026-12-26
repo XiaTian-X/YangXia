@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -73,14 +74,20 @@ import kotlinx.coroutines.delay
 import kotlin.math.ceil
 
 /** 跟练页常驻的安全声明全文（v1 审查定的必须项：含"疼、头晕、胸闷马上停下"）。 */
-const val WORKOUT_SAFETY_TEXT = "未经专业审核，不是医学建议，不能替代医生的判断。疼、头晕、胸闷马上停下。"
+private const val WORKOUT_DISCLAIMER = "未经专业审核，不是医学建议，不能替代医生的判断。"
+private const val WORKOUT_STOP = "疼、头晕、胸闷马上停下。"
+internal const val BASIC_SAFETY_TEXT = WORKOUT_DISCLAIMER + WORKOUT_STOP
+const val WORKOUT_SAFETY_TEXT = BASIC_SAFETY_TEXT + EMERGENCY_ACTION
 
 @Composable
-fun WorkoutSafetyNote(modifier: Modifier = Modifier) {
+fun WorkoutSafetyNote(modifier: Modifier = Modifier, adult: Boolean = false) {
     Text(
         text = buildAnnotatedString {
-            append("未经专业审核，不是医学建议，不能替代医生的判断。")
-            withStyle(SpanStyle(color = YangXiaColors.WorkoutStop, fontWeight = FontWeight.Bold)) { append("疼、头晕、胸闷马上停下。") }
+            append(WORKOUT_DISCLAIMER)
+            withStyle(SpanStyle(color = YangXiaColors.WorkoutStop, fontWeight = FontWeight.Bold)) {
+                append(WORKOUT_STOP)
+                if (adult) append(EMERGENCY_ACTION)
+            }
         },
         color = Color(0xFFC9D4CD),
         fontSize = 16.sp,
@@ -120,13 +127,42 @@ fun WorkoutScreen(
 ) {
     // 与动作、讲解、暂停和专项热身共用一行，不参与时间轴，也不随每秒倒计时抢读。
     val lesson = remember(state.course) { state.course?.lessonName() }
-    Column(Modifier.fillMaxSize().background(YangXiaColors.WorkoutGround)) {
-        if (lesson != null) Text(lesson.label, color = YangXiaColors.WorkoutAccent, fontSize = 13.sp,
-            lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 3.dp)
-                .horizontalScroll(rememberScrollState()).testTag("workout-lesson"))
-        Box(Modifier.weight(1f)) {
-            WorkoutContent(state, motionRawMap, motionMetaMap, onTogglePause, onPrevStage, onNextStage,
-                onFinish, onGripStop, manualSets)
+    val course = state.course
+    val timeline = state.plan?.timeline
+    val manualStep = state.status == WorkoutPhaseStatus.PAUSED && (state.specificPending != null || state.standPending)
+    val frame = remember(timeline, course, state.elapsedSec, manualStep) {
+        if (timeline != null && course != null && !manualStep) {
+            val idx = LiveViewMath.eventIndexAt(timeline.events, state.elapsedSec)
+            LiveViewMath.liveFrame(course, timeline, idx, state.elapsedSec)
+        } else null
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(YangXiaColors.WorkoutGround)) {
+        // 横屏大字时将动作与进度并入课名栏，避免换项预告、动图及常驻急救提示争抢左栏高度。
+        val wideHeader = maxWidth > maxHeight && LocalDensity.current.fontScale > 1.2f &&
+            frame != null && frame.mode != "breathing" && frame.mode != "explain"
+        val lessonWidth = maxWidth * 0.34f
+        Column(Modifier.fillMaxSize()) {
+            if (wideHeader && frame != null) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).testTag("workout-title").horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(frame.title.ifBlank { "准备开始" }, color = YangXiaColors.WorkoutInk,
+                            fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold)
+                        if (frame.sub.isNotBlank()) Text(frame.sub, color = YangXiaColors.WorkoutInkMuted,
+                            fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                    if (lesson != null) Text(lesson.label, color = YangXiaColors.WorkoutAccent, fontSize = 13.sp,
+                        lineHeight = 18.sp, modifier = Modifier.widthIn(max = lessonWidth)
+                            .horizontalScroll(rememberScrollState()).testTag("workout-lesson"))
+                }
+            } else if (lesson != null) Text(lesson.label, color = YangXiaColors.WorkoutAccent, fontSize = 13.sp,
+                lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 3.dp)
+                    .horizontalScroll(rememberScrollState()).testTag("workout-lesson"))
+            Box(Modifier.weight(1f)) {
+                WorkoutContent(state, frame, wideHeader, motionRawMap, motionMetaMap, onTogglePause, onPrevStage, onNextStage,
+                    onFinish, onGripStop, manualSets)
+            }
         }
     }
 }
@@ -134,6 +170,8 @@ fun WorkoutScreen(
 @Composable
 private fun WorkoutContent(
     state: WorkoutSessionState,
+    frame: LiveFrame?,
+    wideHeader: Boolean,
     motionRawMap: Map<String, String>,
     motionMetaMap: Map<String, MotionClipMetaDto>,
     onTogglePause: () -> Unit,
@@ -143,11 +181,13 @@ private fun WorkoutContent(
     onGripStop: () -> Unit,
     manualSets: androidx.compose.runtime.MutableIntState?,
 ) {
+    val adult = adultEmergency(state.course?.age)
     val pending = state.specificPending
     if (pending != null && state.status == WorkoutPhaseStatus.PAUSED) {
         Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("专项热身 · ${state.course?.allItems()?.getOrNull(pending)?.name.orEmpty()}", fontWeight = FontWeight.Bold, fontSize = 21.sp)
+            if (adult) Text(EMERGENCY_NOTICE, color = YangXiaColors.Danger)
             Text(originalGuide(state.course?.source?.product, state.specific[pending].orEmpty()), fontSize = 18.sp, lineHeight = 26.sp)
             Text("正式组已暂停。按成品核对本项，已做过的无需重复。有不适请停止，保存记录并如实补报。")
             Button(onClick = onTogglePause, modifier = Modifier.fillMaxWidth()) { Text("已按原文核对，继续正式训练") }
@@ -161,12 +201,6 @@ private fun WorkoutContent(
     }
     val course = state.course
     val timeline = state.plan?.timeline
-    val frame: LiveFrame? = remember(timeline, course, state.elapsedSec) {
-        if (timeline != null && course != null) {
-            val idx = LiveViewMath.eventIndexAt(timeline.events, state.elapsedSec)
-            LiveViewMath.liveFrame(course, timeline, idx, state.elapsedSec)
-        } else null
-    }
     val figure: FigureFrame? = remember(timeline, course, motionMetaMap, state.elapsedSec) {
         if (timeline != null && course != null) LiveViewMath.motionAt(timeline, course, motionMetaMap, state.elapsedSec) else null
     }
@@ -199,7 +233,7 @@ private fun WorkoutContent(
         timeline?.let { tl -> tl.events.getOrNull(LiveViewMath.eventIndexAt(tl.events, state.elapsedSec)) }
     }
     if (frame != null && course != null && evNow != null) {
-        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating, manual = manual)
+        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating, manual = manual, adult = adult)
         val practice = evNow.view.practice
         val explain = evNow.view.explain
         if (frame.mode == "breathing" && practice != null) {
@@ -217,20 +251,20 @@ private fun WorkoutContent(
         modifier = Modifier
             .fillMaxSize()
             .background(YangXiaColors.WorkoutGround)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = if (wideHeader) 4.dp else 12.dp),
     ) {
         val isLandscape = maxWidth > maxHeight
         val compact = !isLandscape && maxHeight < 640.dp
 
         if (isLandscape) {
             val largeText = LocalDensity.current.fontScale > 1.2f
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (wideHeader) 4.dp else 6.dp)) {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Column(
                         modifier = Modifier.weight(1.08f).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TitleBlock(frame, titleSp = 18)
+                        if (!wideHeader) TitleBlock(frame, titleSp = 18)
                         MotionLottieCard(
                             figure = figure,
                             rawJson = figure?.let { motionRawMap[it.clip] },
@@ -238,11 +272,11 @@ private fun WorkoutContent(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             paused = isPaused,
                         )
-                        if (!largeText) WorkoutSafetyNote()
+                        if (!largeText) WorkoutSafetyNote(adult = adult)
                     }
                     Column(
                         modifier = Modifier.weight(1.16f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (wideHeader) 4.dp else 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         SegmentBar(fills)
@@ -251,7 +285,7 @@ private fun WorkoutContent(
                     }
                     Column(
                         modifier = (if (largeText) Modifier.width(landscapeControlWidth()) else Modifier.weight(0.82f)).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (wideHeader) 4.dp else 10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             LeftClock(leftText, manual)
@@ -267,7 +301,7 @@ private fun WorkoutContent(
                         }
                     }
                 }
-                if (largeText) WorkoutSafetyNote()
+                if (largeText) WorkoutSafetyNote(adult = adult)
             }
         } else {
             Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp)) {
@@ -296,7 +330,7 @@ private fun WorkoutContent(
                     StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = if (compact) 52.dp else 60.dp)
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(YangXiaColors.WorkoutTrack))
-                WorkoutSafetyNote()
+                WorkoutSafetyNote(adult = adult)
             }
         }
     }

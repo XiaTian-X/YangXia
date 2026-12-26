@@ -70,7 +70,7 @@ class ConsentUiDeviceTest {
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
 
     private val longText = (listOf("这份计划不是医学建议，不能替代医生的判断；计划目前未经专业审核。", "## 安全须知", "### 先问医生的情况") +
-        (1..30).map { "- 第 $it 条：**胸痛、胸闷**坐下休息几分钟仍不缓解，马上打 120，不要自己走去医院" } + "这份计划的边界：一般性参考。").joinToString("\n")
+        (1..30).map { "- 第 $it 条：突发**胸痛、胸闷**，在中国大陆立即拨打 120，不等症状缓解，不自行驾车" } + "这份计划的边界：一般性参考。").joinToString("\n")
 
     private fun shot(name: String) {
         runCatching {
