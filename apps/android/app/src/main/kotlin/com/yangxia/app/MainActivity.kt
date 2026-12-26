@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 val profiles by vm.profiles.collectAsState()
                 val courses by vm.courses.collectAsState()
                 val day by vm.dayScreen.collectAsState()
+                val weekGuide by vm.repo.review.collectAsState()
                 val offline by vm.repo.offline.collectAsState()
                 val pendingSessions by vm.pendingSessions.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
@@ -234,6 +235,10 @@ class MainActivity : ComponentActivity() {
                                 vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar, writes = vm.dayWrites,
                                 activity = vm.repo::activityAction, webAddress = creds?.serverUrl.orEmpty(),
                                 reload = { vm.refreshAll() },
+                                reviewWeek = if (busy || error != null || activeConsent.first.firstLook != null ||
+                                    activeConsent.first.required != null || entryForActive != null) null
+                                    else weekGuide?.forProfile(creds, activeProfile, day.view, android.os.SystemClock.elapsedRealtime()),
+                                webAccount = creds?.username.orEmpty(),
                                 lessonVolume = devicePrefs.voiceVol, forceOfflineVoice = devicePrefs.forceOfflineVoice,
                             ),
                             consentRequired = activeConsent.first.required,

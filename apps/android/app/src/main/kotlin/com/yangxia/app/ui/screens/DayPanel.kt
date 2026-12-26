@@ -84,6 +84,8 @@ class DayActions(
     val reload: () -> Unit = {},
     val lessonVolume: Int = 0,
     val forceOfflineVoice: Boolean = false,
+    val reviewWeek: ReviewWeek? = null,
+    val webAccount: String = "",
 )
 
 @Composable
@@ -279,16 +281,29 @@ internal fun DayPanel(
         PracticeActions(after, links, s.training?.period.orEmpty(), locked, actions.reload)
     }
     Panel("今天 · ${v.date}") {
+        val week = actions.reviewWeek?.takeIf {
+            !locked && !heldByReceipt && !profile.hasConflict && !actions.offline && !v.hasConsumedUnclosedStart &&
+                it.matches(v) && calendar?.missingRows(courses) == false
+        }
         if (calendar != null && (calendar.managed || calendar.paused || emptyPilotDay)) {
-            SchedulePreview(v, calendar, actions, locked, recordSport, focus, focusable, target, lessons)
+            SchedulePreview(v, calendar, actions, locked, recordSport, focus, focusable, target, lessons,
+                profile, week)
             SlotSwitchNotice(focus, focusable, locked)
-        } else PersonalAgenda(v, locked, recordSport)
+        } else {
+            PersonalAgenda(v, locked, recordSport)
+            // 没启用周课表的原发布仍可照常跟练。
+            if (week != null) ReviewPath(week, profile, actions, false)
+        }
         Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）" +
             if (s.needsSync) "" else "\n${s.recheckOn} 起须联网复核",
             fontSize = 13.sp, lineHeight = 18.sp, color = if (actions.offline) C.WarnInk else C.Ink2)
         if (calendar?.pendingChange == true) ChangeReadback(calendar, actions, busy, identity)
         else if (s.needsSync) Text("请联网点「刷新」并完成复核。复核前暂停跟练和放松引导，仍可补报、同步。", color = C.WarnInk)
-        if (!s.needsSync && s.halfReminder) Text("中断后回来第一次只做一半的量。请按当天核对结果确认半量课。", color = C.WarnInk)
+        if (!s.needsSync && s.halfReminder) Text(
+            "中断后首次恢复正式训练，只做一半的量。请按当天核对结果确认半量课。" +
+                if (calendar?.assignments?.any { it.date == v.date && it.kind == "recovery" } == true)
+                    "独立活动按各自时段核对。" else "",
+            color = C.WarnInk)
         Text(if (actions.offline) "离线时看不到其他设备的新限制。今天只用这台手机，换设备前先联网同步。"
             else "今天只用这一台，换设备前先联网同步。", color = C.WarnInk, fontSize = 13.sp, lineHeight = 18.sp)
         SyncDays(v.queued, busy, actions.sync)

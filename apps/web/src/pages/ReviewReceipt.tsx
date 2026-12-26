@@ -11,7 +11,8 @@ export interface SavedWeek {
   segment: number;
   week: number;
   version: number;
-  destination?: { start: string; week: number };
+  destination?: { start: string; week: number; attempt?: number };
+  keepTraining?: boolean;
   goalReverted?: string | null;
   restricted: boolean;
   paused: boolean;
@@ -60,8 +61,9 @@ export function ReviewReceipt({ profile, saved, inspect, schedule }: {
       saved.paused ? <>
         <strong>训练计划仍暂停。请核对中断期间的记录和恢复条件。</strong>
         <div><button class="btn primary" onClick={() => schedule()}>到排课中心核对恢复条件</button></div>
-      </> : !destination ? <p>暂未推进训练周。下次从「评估与复盘 → 周复盘与个人进度」打开 {saved.start} 开始的原周，继续决定下一步。</p> : <>
-        <strong>{destination.week === saved.week ? "重练" : "进入"}第 {destination.week} 周 · {destination.start} 至 {addDays(destination.start, 6)}</strong>
+      </> : !destination ? <p>暂未推进训练周。下次在「周复盘与个人进度」打开 {saved.start} 开始的原周，继续决定下一步。</p> : <>
+        <strong>{destination.week === saved.week ? "重练" : "进入"}第 {destination.week} 周{destination.attempt && ` · 第 ${destination.attempt} 遍`} · {destination.start} 至 {addDays(destination.start, 6)}</strong>
+        {saved.keepTraining && <p>本段保留开头呼吸练习、全程领呼吸和动作讲解，不再做掌握评估。</p>}
         {saved.restricted ? <>
           <p>不适记录已保留，重练不会解除原有限制。请先按成品要求处理，核对剩余限制。</p>
           <div><button class="btn primary" onClick={() => schedule()}>查看剩余限制</button></div>

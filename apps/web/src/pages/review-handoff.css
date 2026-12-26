@@ -32,7 +32,12 @@
 .review-extra > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .review-extra[open] > summary { margin-bottom: 12px; }
 .review-extra > .stack > .section { padding: 12px 0 0; border: 0; }
+.change-plan-shortcut { align-self: flex-start; }
+.change-plan-shortcut > .btn { border: 0; background: transparent; color: var(--ink-2); padding: 4px; }
+.review-page .notice button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 470px) {
+  .review-page .page-head h1 { font-size: 22px; }
+  .review-page .page-head p { margin: 4px 0 0; }
   .review-page .section { padding: 14px; }
   .review-page .section .section { padding: 8px 0; border: 0; }
   .review-days { gap: 2px; }
