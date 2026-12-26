@@ -220,6 +220,10 @@ internal class VoiceCache(
             } catch (_: SecurityException) {
                 drop(scope)
             }
+        } else if (ids.isEmpty() && scope in progress && progress[scope] != VoiceStatus.NO_MATCH) {
+            // 重开开关或旧许可已过期时，索引可能已经为空。没有可用课时不会再收到下载结果。
+            progress[scope] = VoiceStatus.NO_MATCH
+            changed.value++
         }
     }
 

@@ -38,7 +38,7 @@ internal fun CourseDto.hasRecordedWindow(): Boolean {
     val s = source
     val c = coaching ?: return false
     val explain = c.explain ?: return false
-    if (s.plan != "yangxia.plans/1" || s.templates != "v2026.12.13" || products[s.product] != age ||
+    if (edited == true || s.plan != "yangxia.plans/1" || s.templates != "v2026.12.13" || products[s.product] != age ||
         s.week != 1 || s.day != "A" || s.phase != "起始" || s.type != "标准" || s.half == true ||
         !s.variant.isNullOrEmpty() || c.training != true || c.part != null || explain.charsPerSecond != 4.0) return false
     val item = blocks.firstOrNull()?.takeIf { it.kind == "sets" }?.items?.firstOrNull() ?: return false
