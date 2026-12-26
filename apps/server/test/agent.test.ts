@@ -9,6 +9,7 @@ import { loadAgentLlmConfig } from "../src/agent/runtime/config.ts";
 import type { AgentEvent, AgentRuntime, AgentTurnRequest } from "../src/agent/runtime/interface.ts";
 import { appendMessage, cleanupExpiredThreads, createPendingConfirmation } from "../src/agent/store/threads.ts";
 import { ALL_BUSINESS_TOOLS } from "../src/agent/tools/registry.ts";
+import { isSharedMenu } from "../src/agent/tools/shared-menu.ts";
 import { runMigrations } from "../src/db/database.ts";
 import { MIGRATIONS } from "../src/db/schema.ts";
 import {
@@ -30,6 +31,8 @@ it("菜单正文首行使用带一个引用符的正式声明", () => {
   const prompt = buildSystemPrompt("meal-plan");
   expect(prompt).toContain(`「${DECLARATION}」`);
   expect(prompt).not.toContain(`> ${DECLARATION}`);
+  expect(prompt).toContain("mealSharedOnly");
+  expect(buildSystemPrompt("general")).toContain("mealSharedOnly");
 });
 
 function collectTsFiles(dir: string): string[] {
@@ -527,6 +530,58 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     expect(toolResults.mealRedline.ok).toBe(false);
     expect(toolResults.mealOk.ok).toBe(true);
   });
+
+  it("专业方案生效后即使助手没读到新状态也只能存共用菜名，不向助手追加登记明细", async () => {
+    const results: Record<string, any> = {};
+    const shared = `${DECLARATION}\n\n# 全家一周菜单\n- 周一早餐：牛奶、水煮蛋、馒头\n- 周一晚餐：杂粮饭、番茄龙利鱼、蒜蓉西兰花`;
+    const { srv, cookie } = await setupAdmin({
+      now: new Date("2026-11-02T03:00:00Z"),
+      agentRuntimeFactory: () => createMockRuntime(async function* (req) {
+        const save = req.tools.find(t => t.name === "save_meal_plan")!;
+        results.denied = await save.execute({ title: "第1周", contentMd: shared + "\n你那一份主食减半。" });
+        results.summary = await req.tools.find(t => t.name === "get_profile_state")!.execute({});
+        results.shared = await save.execute({ title: "第1周", contentMd: shared });
+        yield { type: "done", finishReason: "stop", text: "" };
+      }),
+    });
+    const snapshot = srv.ctx.templates.current();
+    const family = snapshot.readDoc("全家餐饮模板");
+    expect(isSharedMenu("第1周", shared, family)).toBe(true);
+    expect(isSharedMenu("减少主食", shared, family)).toBe(false);
+    expect(isSharedMenu("第1周", shared, null)).toBe(false);
+    expect(isSharedMenu("第1周", shared.replace("馒头", "馒头（每人半个）"), family)).toBe(false);
+    expect(isSharedMenu("第1周", shared.replace(DECLARATION, ""), family)).toBe(false);
+    const post = (path: string, body: unknown) => srv.req(path, { method: "POST", cookie, csrf: true,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const profile = makeA18HomeProfile(snapshot.manifest, "共用餐单", { household: ["a18", "a06"] });
+    const id = (await (await post("/api/profiles", { profile })).json()).id;
+    await completeA18HomeEntryFixture(srv, cookie, id);
+    const base = "/api/profiles/" + id;
+    const thread = (await (await post("/api/agent/threads", { profileId: id, skill: "meal-plan" })).json()).thread;
+    srv.setNow(new Date("2026-11-03T16:00:00Z"));
+    const state = await (await srv.req(base + "/management", { cookie })).json();
+    const patch = await post(base + "/management", {
+      expectedVersion: state.version, change: { kind: "dietByPro", date: "2026-11-04", pro: true },
+    });
+    expect(patch.status, await patch.clone().text()).toBe(200);
+    await readSseEvents(await post("/api/agent/threads/" + thread.id + "/messages", { text: "只排共用菜谱" }));
+    expect(results.denied).toMatchObject({ ok: false, code: "SHARED_MENU_ONLY" });
+    expect(results.denied.message).toContain("饮食与模板 → 写菜单");
+    expect(results.summary.data.mealSharedOnly).toBe(true);
+    expect(results.summary.data.dietByPro).toBeUndefined();
+    expect(results.summary.data.personalNote).toBeUndefined();
+    expect(results.shared.ok, JSON.stringify(results.shared)).toBe(true);
+    const { documents: docs, dietNote } = await (await srv.req(base + "/documents", { cookie })).json();
+    expect(dietNote).toContain("从 2026-11-04 起");
+    expect(docs.filter((d: { docType: string }) => d.docType === "menu")).toMatchObject([{ contentMd: shared }]);
+
+    // 只留训练告知，旧对话再次保存时应先指出菜单告知缺失，手写同样需要确认。
+    srv.ctx.getDb().prepare("DELETE FROM consents WHERE profile_id=? AND scope='菜单'").run(id);
+    await readSseEvents(await post("/api/agent/threads/" + thread.id + "/messages", { text: "再排一次" }));
+    expect(results.denied).toMatchObject({ ok: false, code: "CONSENT_REQUIRED" });
+    expect(results.denied.message).not.toContain("写菜单");
+    expect(results.shared).toMatchObject({ ok: false, code: "CONSENT_REQUIRED" });
+  });
 });
 
 describe("阶段 3：对抗性安全、青少年只读隔离、熔断护栏与取消中止", () => {
@@ -650,6 +705,7 @@ describe("阶段 3：对抗性安全、青少年只读隔离、熔断护栏与�
     expect(teenStateResult?.data?.readOnlyView).toBe(true);
     expect(teenStateResult?.data?.screeningSummary).toBeUndefined();
     expect(teenStateResult?.data?.conditions).toBeUndefined();
+    expect(teenStateResult?.data?.mealSharedOnly).toBeUndefined();
     expect(teenStateResult?.data?.auditIssues).toBeUndefined();
 
     // 青少年尝试确认任何高危卡片 -> 403

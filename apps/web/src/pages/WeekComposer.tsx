@@ -8,7 +8,7 @@ import { draftFormals, inPrescription, plannedLesson, skipMainToday, timeIssues,
 
 export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: CalendarEntry[], today: string, edits: CalendarEdits = {}) {
   const existing = new Set(changes.map(e => e.date));
-  const skip = (d: string) => d === today && skipMainToday(cal);
+  const skip = (d: string) => (!!cal.weekStart && d < cal.weekStart) || (d === today && skipMainToday(cal));
   const available = week.filter(d => !skip(d) && !cal.locked.includes(d) && !existing.has(d) &&
     !cal.published.some(e => e.date === d) && !cal.clearedDates?.includes(d));
   const known = withChanges(cal, changes.filter(e => inPrescription(cal, e.date)));
@@ -31,7 +31,10 @@ export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: C
     }
   }
   const skipped = new Map<string, string>();
-  if (week.includes(today) && skip(today)) skipped.set(today, "今天有记录或限制，暂不自动安排。请在原手机“今天”核对。");
+  if (week.includes(today) && skipMainToday(cal)) skipped.set(today, "今天有记录或限制，暂不自动安排。请在原手机“今天”核对。");
+  if (cal.weekStart) for (const d of week) {
+    if (d < cal.weekStart) skipped.set(d, `训练周 ${cal.weekStart} 开始，这天不自动填入`);
+  }
   for (const e of cal.suggestions) {
     if ((!available.includes(e.date) && !alongside.has(e.date)) || e.kind !== "formal" || !e.day) continue;
     const issue = (policy && inPrescription(cal, e.date) && formalProblem(policy, new Map(known).set(e.date, e.day))) ||
@@ -89,7 +92,7 @@ export function FinishTime({ start, end, minutes, disabled, fill }: {
   const finish = clockMinutes(start) + minutes;
   if (finish >= 1440) return <small class="week-issue">当天剩余时间不够，请把开始时间提前。</small>;
   const until = [Math.floor(finish / 60), finish % 60].map(t => String(t).padStart(2, "0")).join(":");
-  return <button type="button" class="btn small" disabled={disabled} onClick={() => fill(until)}>填入结束时间 {until}</button>;
+  return <button type="button" class="btn small" disabled={disabled} onClick={() => fill(until)}>填入结束时间 {until}（另做项目另计）</button>;
 }
 
 // 仅对整组均有时长的建议给快捷填入。预排、半量或自选项目不能套用标准课的时长。
@@ -169,6 +172,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds, openTim
       {include && <>
         <MorningNotice cal={cal}/>
         <FormalTimes label="正式课统一" slot={training} set={setTraining} disabled={disabled} budgets={unified.map(forFill)}/>
+        {planned.some(e => plannedLesson(data, e).before) && <small>自动填入的结束时间不含全身循环另做的有氧。请为它多留时间，可点日期单独调整。</small>}
         {cal.pilot && <details class="week-custom">
           <summary>调整建议日或周末时间</summary>
           <div class="stack">

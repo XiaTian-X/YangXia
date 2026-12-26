@@ -49,7 +49,16 @@ data class PlanCalendar(
     val hintDate: String? = null,
     // 离开原安排办理改课后，只有完整的当天回读能解除本机等待。
     val pendingChange: Boolean = false,
+    // 训练周的生效日与网页可编辑的自然周分别核对。旧响应没有这些字段。
+    val weekStart: String? = null,
+    val weekEnd: String? = null,
+    val through: String? = null,
+    val nextStart: String? = null,
+    val awaitingStart: Boolean = false,
 ) {
+    internal fun beforeStart(date: String) = weekStart != null && date < weekStart
+    internal val unverifiedStart get() = !managed && weekStart == null && expectedRows.isNotEmpty()
+
     internal fun missingRows(active: List<CachedCourseEntity>): Boolean {
         if (paused) return false
         val ids = active.filter { it.status == "active" }.mapTo(mutableSetOf()) { it.courseRecordId }
@@ -71,6 +80,11 @@ data class PlanCalendar(
     }
 
     internal fun checkSupported() {
+        weekStart?.let { require(LocalDate.parse(it).toString() == it) }
+        weekEnd?.let { require(weekStart != null && LocalDate.parse(weekStart).plusDays(6).toString() == it) }
+        through?.let { require(LocalDate.parse(it).toString() == it) }
+        nextStart?.let { require(through != null && it <= through && LocalDate.parse(it).toString() == it) }
+        require(!awaitingStart || weekStart != null)
         require(!paused || !pauseId.isNullOrBlank())
         require(managed || assignments.isEmpty())
         require(assignments.distinctBy { it.id }.size == assignments.size)
@@ -111,7 +125,11 @@ internal val DayState.training get() = appointments.singleOrNull { it.kind == "f
 internal val DayState.paused get() = calendar?.paused == true
 internal fun DayState.allowsBatch(batchId: String, day: String? = null): Boolean {
     if (paused) return false
-    if (calendar?.managed != true) return true
+    if (calendar == null) return true
+    if (!calendar.managed) {
+        // 预发不代表今天能练。老缓存只有清单而没有起日时，先重取一次当天资料。
+        return !calendar.beforeStart(date) && !calendar.awaitingStart && !calendar.unverifiedStart
+    }
     val a = training ?: return false
     return a.kind == "formal" && batchId.isNotBlank() && a.batchId == batchId && (day == null || day == a.day)
 }

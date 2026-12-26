@@ -66,6 +66,8 @@ function emptyPreview(cal: ScheduleCalendar, entry: CalendarEntry, unplanned: bo
   if (cal.locked.includes(date)) return "当天已锁定，请按上方提示核对。";
   if (cal.clearedDates?.includes(date)) return "当天已发布留空，不发课，也不提醒缺课。计划照常进行。";
   if (!cal.weekStart || !cal.weekEnd) return weekUnverified;
+  if (date < cal.weekStart && !cal.withdrawableDates?.includes(date))
+    return `这天早于训练周起日，不能发布新安排。请从 ${cal.weekStart} 起选择日期。`;
   if (unplanned) return "这天还没安排。可选课程或活动，想明确休息请点“当天留空”。";
   if (draftOnly(cal, entry)) return "当天留空可先存草稿，不会暂停计划。放行后再核对和发布。";
   if (cal.withdrawableDates?.includes(date) || cal.staleDates?.includes(date) ||
@@ -136,6 +138,7 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned }: { data: S
     {existing ? <p>这次活动已保留，按原来的预留时段和记录核对。无需重新安排。</p> :
     entry.kind === "empty" ? <p>{emptyPreview(data.calendar, entry, unplanned)}</p> :
     !data.calendar.weekStart || !data.calendar.weekEnd ? <p>{weekUnverified}</p> :
+    entry.date < data.calendar.weekStart ? <p>这天早于训练周起日。请从 {data.calendar.weekStart} 起选择日期，不用重复复盘。</p> :
     !inWeek ? <p>这一天所在的训练周尚未放行。可先存草稿，复盘后再核对训练日类型、动作和时长。</p> :
     formal && !day ? <p>原安排来自其他成品，请重新选择正式课后核对动作。</p> :
     formal && !preview ? result?.error ? <div class="banner warn">{result.error}
@@ -375,7 +378,9 @@ export function WeeklySchedule(props: Props) {
   const today = data.date!;
   const schedule = data as Schedule;
   const scope = JSON.stringify([data.profileId, data.version, data.templateHash, data.currentSegment?.product, today, cal.through, cal.weekStart, cal.weekEnd, cal.paused, cal.locked, cal.protectedActivities, cal.movingTodayBlocked, cal.allowInitialHalfToday, holds]);
-  const [choice, select] = useState(today);
+  // 原周末办理下一周后，默认停在新训练周的起日。仍允许手动回看前一天的旧发布。
+  const [choice, select] = useState(cal.weekStart && cal.weekStart > today && cal.weekStart <= cal.through
+    ? cal.weekStart : today);
   const [moveTo, setMoveTo] = useState("");
   const [timeSource, setTimeSource] = useState<{ date: string; scope: string }>();
   const [move, setMove] = useState<{ from: string; scope: string }>();
@@ -407,6 +412,9 @@ export function WeeklySchedule(props: Props) {
   const weekKnown = !!cal.weekStart && !!cal.weekEnd;
   const canOnlyWithdraw = withdrawalOnly(data);
   const within = (d: string) => inPrescription(cal, d);
+  const beforeStart = (d: string) => !!cal.weekStart && d < cal.weekStart;
+  const awaitingStart = !!cal.weekStart && today < cal.weekStart;
+  const firstTab = cal.nextStart && cal.weekStart && cal.weekStart >= cal.nextStart ? "下周预排" : "本周";
   const options = (rows: CalendarEntry[]) => formalOf(rows) ? cal.trainingOptions : cal.recoveryOptions;
   const allOptions = [...cal.recoveryOptions, ...cal.trainingOptions];
   const describe = (row?: CalendarEntry) => row?.kind === "formal"
@@ -505,7 +513,7 @@ export function WeeklySchedule(props: Props) {
   const change = (items: CalendarEntry[]) => {
     if (!readOnly) applyEdits({ [selected]: normalize(selected, items) }, !items.length);
   };
-  const fillDays = editable.filter(d => (!cal.pilot || choices(d)[0]?.kind !== "empty") &&
+  const fillDays = editable.filter(d => !beforeStart(d) && (!cal.pilot || choices(d)[0]?.kind !== "empty") &&
     (!onlyEmpty || entries(d)[0].kind === "empty") &&
     !conflicts(fillId, entries(d)) && !recoveryOf(entries(d)).some(r => r.relaxId === fillId) &&
     options(entries(d)).some(option => option.id === fillId));
@@ -516,7 +524,7 @@ export function WeeklySchedule(props: Props) {
   const suggestions = suggestion.formal.filter(e => !suggestion.alongside.has(e.date));
   // 只显示服务端实际给出的建议，且不覆盖草稿或明确留空。用户选择后才在本页填入。
   const back = props.reviewReturn;
-  const returning = !!back && !back.draft && !Object.keys(edits).length;
+  const returning = !!back && !back.draft && !back.published && !Object.keys(edits).length;
   const starting = returning || props.firstLesson && weekKnown && !next && !forWeek.length;
   const first = starting && suggestions.find(e => within(e.date) && e.day && data.days.includes(e.day) && unplanned(e.date) &&
     (!back || e.date === back.suggestion));
@@ -534,9 +542,10 @@ export function WeeklySchedule(props: Props) {
     reached.current = true;
     // 同一页面只定位一次。普通刷新不能把使用者从另一日的修改或确认框拉走。
     if (Object.keys(edits).length || moving || review) return;
-    if (back.draft) changeDate(back.draft);
+    if (back.draft || back.published) changeDate((back.draft ?? back.published)!);
     else {
-      if (back.suggestion) changeDate(back.suggestion, "week");
+      const target = back.suggestion ?? back.manual ?? (dates.includes(back.start) ? back.start : undefined);
+      if (target) changeDate(target, "week");
       if (prompt.current) focusWeekTarget(prompt.current);
     }
   }, [back, disabled, props.blocked]);
@@ -589,7 +598,11 @@ export function WeeklySchedule(props: Props) {
       aria-label={back ? "安排下一练" : "安排第一练"}>
       <h3 class="h2">{back ? "安排下一练" : "安排第一练"}</h3>
       {back && <span>第 {back.week} 周 · 先按当前训练周核对。建议只在你选择后填入，发布前仍可调整。</span>}
-      {first ? <>
+      {awaitingStart && cal.weekStart && week.at(-1)! < cal.weekStart ? <>
+        <span>这个训练周从 {cal.weekStart} 开始。</span>
+        {dates.includes(cal.weekStart) ? <div><button class="btn" disabled={disabled} onClick={() => changeDate(cal.weekStart!)}>
+          查看{firstTab} · {shortDate(cal.weekStart)}</button></div> : <span>请在预排开放后再来安排。</span>}
+      </> : first ? <>
         {!back && first.date !== today && <span>今天没有建议的正式课。{suggestion.skipped.get(today)}</span>}
         <strong>建议 {first.date} · {weekday(first.date)} · {describe(first)}</strong>
         <div class="row">
@@ -660,11 +673,16 @@ export function WeeklySchedule(props: Props) {
       </div> : week.some(d => !within(d)) && <div class="banner info">
         <strong>{week.filter(d => !within(d)).map(shortDate).join("、")} 新安排仅可保存意向</strong>
         {withdrawable.length > 0 && <span>{withdrawable.map(shortDate).join("、")} 仍有旧安排。可点日期，选“当天留空”后按日发布以撤回。</span>}
+        {awaitingStart && cal.weekStart && week.some(beforeStart) && <span>这个训练周从 {cal.weekStart} 开始。
+          {dates.includes(cal.weekStart) ? `可在「${firstTab}」选 ${shortDate(cal.weekStart)} 提前安排。到当天再回手机刷新。` : "请在预排开放后再来安排。"}
+        </span>}
+        {week.some(d => !!cal.weekEnd && d > cal.weekEnd) && <>
         <span>第 {data.currentSegment?.week} 训练周为 {cal.weekStart} 至 {cal.weekEnd}。请按提醒核对这一周的记录。复盘后还需回来发布。</span>
         <div><button class="btn small" disabled={disabled} onClick={() => props.openTask({
           target: "review", start: cal.weekStart, code: "WEEK_REVIEW", role: "有管理权限的人", level: "notice", affects: [],
           message: "核对训练周的记录",
         })}>查看复盘条件</button></div>
+        </>}
       </div>}
       <div class="week-layout" onInput={() => setReview(undefined)}>
         <div class="week-sidebar stack">
@@ -789,13 +807,14 @@ export function WeeklySchedule(props: Props) {
         <summary>{shortDate(selected)} {weekday(selected)} · 调整当天、按日发布与跟练预览</summary>
       <div class="week-columns">
         <section class="week-editor stack" aria-label="当天安排">
-          {back && (back.draft === selected || back.suggestion === selected) && <div class="banner info">
-            <strong>{data.code} · {shortDate(selected)} {weekday(selected)} · {edits[selected] ? "修改未保存" : back.draft ? "已存草稿" : "尚未安排"}</strong>
+          {back && (back.draft ?? back.published ?? back.suggestion ?? back.manual) === selected && <div class="banner info">
+            <strong>{data.code} · {shortDate(selected)} {weekday(selected)} · {edits[selected] ? "修改未保存" : back.draft ? "已存草稿" : back.published ? "已发布，回手机「今天」刷新" : "尚未安排"}</strong>
             <span>第 {back.week} 周 · {cal.weekStart} 至 {cal.weekEnd}。请核对当天所有时段，下方可只发布这一天。</span>
           </div>}
           <div class="row-between">
             <h3 class="h3">{selected} · {weekday(selected)}</h3>
             <span class="tag">{!weekKnown ? "训练周待核对" : within(selected) ? "按当前处方周核对" :
+              beforeStart(selected) ? (withdrawable.includes(selected) ? "训练周开始前，可撤回旧安排" : "训练周开始前，仅存草稿") :
               withdrawable.includes(selected) ? "待放行，可留空撤回旧安排" : "待放行，仅存草稿"}</span>
           </div>
           {locked(selected) && <div class="banner info">
@@ -873,7 +892,8 @@ export function WeeklySchedule(props: Props) {
               const activity = permitted.find(o => o.id === row.relaxId);
               return <div key={row.day || row.relaxId} class={"week-slot " + row.kind}>
                 <button type="button" class="week-link" aria-pressed={row === preview} onClick={() => setPreviewId(row.day ?? row.relaxId)}>{name}</button>
-                {row.kind === "formal" ? <><div class="muted">含热身、正式训练和练后整理，请为手动环节另留时间。</div>
+                {row.kind === "formal" ? <><div class="muted">含热身、正式训练和练后整理，请为手动环节另留时间。
+                  {plannedLesson(data, row).before && <strong>自动填入的结束时间不含另做的有氧，请相应延长时段。</strong>}</div>
                   <MorningNotice cal={cal}/></>
                   : fixed ? <div class="muted">已记录，保留原时段</div> :
                     activity?.seconds ? <div class="muted">{duration(activity.seconds)}</div> : null}

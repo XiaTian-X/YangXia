@@ -19,6 +19,7 @@ import {
   conclusionLines,
   inspectEndSummary,
   generateProfileSheet,
+  mealGuidance,
   intakeConditions,
   intakeForm,
   isProfileCode,
@@ -52,7 +53,8 @@ import type {
 import type { ServerContext } from "../context.ts";
 import { generatePairingCode, newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
-import { loadProfileState, storedLessonTitle, type CourseDbRow, type DocumentDbRow } from "../db/bundle.ts";
+import { loadProfileState, storedLessonTitle, type CourseDbRow, type DocumentDbRow, type AssessmentDbRow } from "../db/bundle.ts";
+import { endHistories } from "../db/end-history.ts";
 import { AppError } from "../db/lock.ts";
 import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
@@ -132,6 +134,7 @@ const UpdateProfileSchema = z.object({
 });
 
 const SubmitAssessmentSchema = z.object({
+  templateHash: z.string().optional(),
   expectedVersion: z.number().int().positive().optional(),
   record: z.record(z.string(), z.unknown()),
   logicalPath: z.string().max(120).optional(),
@@ -151,7 +154,7 @@ const SubmitReviewSchema = z.object({
   profilePatch: z.record(z.string(), z.unknown()).optional(),
 });
 
-const ReviewFormSchema = z.object({ symptoms: z.boolean().optional(), startDate: z.iso.date().optional(), focusConflict: z.boolean().optional() });
+const ReviewFormSchema = z.object({ symptoms: z.boolean().optional(), startDate: z.iso.date().optional(), focusConflict: z.boolean().optional(), receiptOperationId:z.string().regex(/^[a-f0-9]{64}$/).optional() });
 
 const ProgressLogSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
@@ -197,6 +200,8 @@ const InvalidateCourseSchema = z.object({
 });
 
 const OpenNextSegmentSchema = z.object({
+  expectedDate: z.string().optional(),
+  templateHash: z.string().optional(),
   outsideExamWeek: z.boolean().optional(),
   expectedVersion: z.number().int().positive().optional(),
   optionId: z.string().min(1).max(40),
@@ -736,8 +741,11 @@ export function registerProfileRoutes(
     if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
     const snap = ctx.templates.current();
     const rows = db
-      .prepare("SELECT id, kind, assess_date, logical_path, archived_segment, assessment_json, created_at FROM assessments WHERE profile_id = ? ORDER BY assess_date DESC, created_at DESC")
-      .all(id) as Record<string, unknown>[];
+      .prepare("SELECT * FROM assessments WHERE profile_id = ? ORDER BY assess_date DESC, created_at DESC")
+      .all(id) as unknown as AssessmentDbRow[];
+    const histories = endHistories(db, id, rows);
+    const starts = new Map(db.prepare("SELECT operation_id,week_start FROM end_review_receipts WHERE profile_id=?")
+      .all(id).map(r => [String(r.operation_id), String(r.week_start)]));
 
     const kind = c.req.query("kind");
     const endSummary =
@@ -747,16 +755,27 @@ export function registerProfileRoutes(
 
     return c.json({
       version: state.meta.version,
-      assessments: rows.map((r) => ({
+      assessments: rows.map((r) => {
+        const history = histories.get(r.id);
+        const record = history?.record ?? JSON.parse(r.assessment_json);
+        return {
         id: r.id,
         kind: r.kind,
         date: r.assess_date,
         logicalPath: r.logical_path,
         archivedSegment: r.archived_segment,
-        record: JSON.parse(String(r.assessment_json)),
-        conclusionText: conclusionLines(JSON.parse(String(r.assessment_json))?.conclusion),
+        record,
+        conclusionText: history?.broken ? ["修订记录待核对，暂不能使用这份结论。"] : conclusionLines(record.conclusion),
+        ...(history && (history.broken || history.chain.length > 1) && {
+          originalConclusionText: conclusionLines(history.original.conclusion),
+          revisions: history.broken ? [] : history.chain.slice(1).map((entry, i) => ({
+            at: entry.created_at, start:starts.get(entry.operation_id), from: JSON.parse(history.chain[i].conclusion_json).result,
+            to: JSON.parse(entry.conclusion_json).result,
+          })),
+        }),
         createdAt: r.created_at,
-      }) satisfies AssessmentListItem),
+        } satisfies AssessmentListItem;
+      }),
       assessRules: snap.rules ? assessRules(snap.rules) : null,
       endSummary,
     });
@@ -828,7 +847,7 @@ export function registerProfileRoutes(
     const grant = c.req.header("X-YangXia-Grant");
     if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
     const now = ctx.now(), t = ctx.templates.current();
-    const result = reviewWorkspace(db, state, t, now, body);
+    const result = reviewWorkspace(db, state, t, now, { ...body, actorId:actor.userId });
     return c.json({ declaration: DECLARATION, ...result,
       today: dateInZone(now, state.meta.timezone), templateHash: t.templateHash } satisfies ReviewFormResponse);
   });
@@ -908,13 +927,19 @@ export function registerProfileRoutes(
           .prepare("SELECT * FROM documents WHERE profile_id = ? AND doc_type = 'plan' ORDER BY updated_at DESC")
           .all(id) as unknown as DocumentDbRow[]);
     // 日期、模板、补传记录也能使旧单失效。历史保留，只有当前仍可按原样生成的那张能当本周单。
-    const current = meta.identity_state === "active" && !meta.adult_pending && rows.some(d => d.doc_type === "plan" && !d.readonly_legacy && d.archived_segment == null)
-      && !mobileConsent(db, ctx.templates.current(), actor, meta).blocked
-      ? generateProfileSheet(loadProfileState(db, id).bundle, ctx.templates.current(), { now: ctx.now() })
+    const now = ctx.now();
+    const eligible = meta.identity_state === "active" && !meta.adult_pending && !meta.withdraw_requested_at &&
+      !mobileConsent(db, ctx.templates.current(), actor, meta).blocked;
+    const current = eligible && rows.some(d => d.doc_type === "plan" && !d.readonly_legacy && d.archived_segment == null)
+      ? generateProfileSheet(loadProfileState(db, id).bundle, ctx.templates.current(), { now })
       : null;
+    // 提示仅随当前管理视图返回，不写回历史文档、家庭菜单或只读成员视图。
+    const dietNote = canManage && eligible && (meta.age === "a18" || meta.age === "a40")
+      ? mealGuidance(JSON.parse(meta.profile_json), dateInZone(now, meta.timezone)).personalNote : null;
     return c.json({
       declaration: DECLARATION,
       version: meta.version,
+      ...(dietNote ? { dietNote } : {}),
       ...(canManage ? {
         household: JSON.parse(meta.profile_json).household ?? [],
         householdNeedsReview: !!JSON.parse(meta.profile_json).householdNeedsReview,
@@ -1017,7 +1042,9 @@ export function registerProfileRoutes(
     const actor = c.get("actor");
     const id = c.req.param("id");
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     // 本人改了开始日期：按那一天重算（要照实告诉的话、被拒的原因可能跟着变）；不合格式的按建议的那天
     const start = c.req.query("start");
     const r = nextSegmentOptionsOp(db, ctx.templates.current(), id, ctx.now(), start && /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : undefined);
@@ -1029,7 +1056,9 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = OpenNextSegmentSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     const res = openNextSegmentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, version: res.version, option: res.option, segments: res.profile.segments, invalidatedCourses: res.invalidatedCourses } satisfies OpenNextSegmentResponse, 201);
   });
@@ -1039,7 +1068,9 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = UndoNextSegmentSchema.parse(await c.req.json().catch(() => ({})));
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     const res = undoNextSegmentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, version: res.version, segments: res.profile.segments });
   });
@@ -1049,7 +1080,9 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = ArchiveSegmentSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertProfileAccess(db, actor, id, "manage");
+    const meta = assertProfileAccess(db, actor, id, "manage");
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     const res = archiveSegmentOp(db, ctx.templates.current(), actor, id, body.segment, body.expectedVersion, ctx.now());
     return c.json({ ok: true, ...res });
   });

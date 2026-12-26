@@ -255,9 +255,11 @@ export async function createByApi(page: Page, api: Api, path: "/api/profiles" | 
   const risk = await api(page,"/api/intake/receipt",{...identity,product,health:health.receipt,consent:consents[1]});
   const route = "/api/intake/prepare";
   const payload = { input, consents,isManaged:body.isManaged, memberUserId:body.memberUserId,memberVerified:body.memberVerified,
-    gate:{}, asOf:risk.today, receipts:{health:health.receipt,risk:risk.receipt} };
+    gate:age === "a40" && body.initialAssessment?.prereqs ?
+      { prereqs:body.initialAssessment.prereqs, checkupReady:body.initialAssessment.prereqs.checkup === true } : {},
+    asOf:risk.today, receipts:{health:health.receipt,risk:risk.receipt} };
   const checked = await api(page,route,{...payload,action:"check"});
-  const gate = {dayChecked:checked.gate.needsTest};
+  const gate = {...payload.gate,dayChecked:checked.gate.needsTest};
   const opened = await api(page,route,{...payload,action:"open",ticket:checked.ticket,gate});
   return api(page,route,{...payload,action:"start",ticket:opened.ticket,gate,initialAssessment:body.initialAssessment});
 }

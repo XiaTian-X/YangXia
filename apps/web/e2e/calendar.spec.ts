@@ -89,6 +89,47 @@ test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑�
   } finally { await srv.close(); }
 });
 
+test("周日提前定下周重练，默认定位周一，前一天只存意向且不回头催复盘", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    srv.setNow(new Date("2026-11-08T06:00:00Z"));
+    await api(page, "/api/auth/login", {username:"admin",password:"AdminPass123!",kind:"web"});
+    const {form,version} = await api(page, path + "/reviews/form", {symptoms:false});
+    await api(page, path + "/reviews", {expectedVersion:version, startDate:form.start, week:1, next:"repeat",
+      reviewJson:buildReviewRecord(form, {trainings:0,symptoms:false,"habits.散步":3,"habits.冥想":4}),
+      reviewMd:DECLARATION+"\n\n本周未练"});
+    await page.reload();
+    await expect(date(page,"2026-11-09")).toHaveAttribute("aria-pressed","true");
+    await button(page,"本周").click();
+    await expect(calendar(page)).toContainText("可在「下周预排」选 11/09 提前安排");
+    await expect(button(page,"查看复盘条件")).toHaveCount(0);
+    await date(page,"2026-11-08").click();
+    await expect(calendar(page)).toContainText("早于训练周起日");
+    await expect(button(page,"按日发布")).toBeDisabled();
+    await button(page,"下周预排").click();
+    await expect(date(page,"2026-11-09")).toHaveAttribute("aria-pressed","true");
+    await expect(page.getByText(/本训练周从 2026-11-09 开始/)).toBeVisible();
+    await page.getByRole("button",{name:/发布第 1 周 腿臀训练课程/}).click();
+    await expect(page.getByText(/已提前发布第 1 周.*2026-11-09 起回手机/)).toBeVisible();
+  } finally { await srv.close(); }
+});
+
+test("首次发布留空提示核对日期，不声称撤回了原安排", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await setup(page, srv);
+    await page.reload();
+    await date(page, "2026-11-02").click();
+    await button(page, "当天留空").click();
+    await button(page, "按日发布").click();
+    await button(page, "确认发布").click();
+    const result = page.getByRole("status").filter({hasText:"本次仅发布留空"});
+    await expect(result).toContainText("核对留空日期");
+    await expect(result).not.toContainText("撤回");
+  } finally { await srv.close(); }
+});
+
 test("缺训练周边界时，留空不承诺保存或撤回，保留锁定和已发布事实并指向真实入口", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
@@ -340,6 +381,31 @@ for (const paused of [false, true]) test(`跨周恢复不预选进度，迟到�
   } finally { await srv.close(); }
 });
 
+test("提前练的补传保留原记录，核对页不能勾选计入，也不要求确认当天没练", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await setup(page, srv);
+    await page.route("**/day-overview", async route => {
+      const r = await route.fetch();
+      await route.fulfill({response:r, json:{...await r.json(), conflicts:[{
+        key:"early", date:"2026-11-02", options:[{id:"a", name:"腿臀训练", part:1, group:"g", availableFrom:"2026-11-03"}],
+      }, {
+        key:"awaiting", date:"2026-11-01", availableFrom:"2026-11-02", options:[],
+      }]}});
+    });
+    await page.reload();
+    const panel = page.locator("#day-conflict-2026-11-02");
+    await expect(panel).toContainText("训练周从 2026-11-03 开始");
+    await expect(panel.getByRole("checkbox")).toBeDisabled();
+    await expect(panel.getByRole("button", {name:/均不计训练/})).toBeEnabled();
+    await expect(panel).not.toContainText("当天没有实际训练");
+    const waiting = page.locator("#day-conflict-2026-11-01");
+    await expect(waiting).toContainText("尚未收到练习总结");
+    await expect(waiting.getByRole("checkbox")).toHaveCount(0);
+    await expect(waiting.getByRole("button", {name:/均不计训练/})).toBeEnabled();
+  } finally {await srv.close();}
+});
+
 test("开练回执后未播放，先同步核实未练再恢复，保留回执且不补造训练", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
@@ -471,6 +537,8 @@ test("一次填写两种时段，整周核对后直接发布。正式课和独�
     await expect(fill).toHaveCount(0);
     await start.fill("16:00");
     await expect(end).toHaveValue("");
+    await expect(calendar(page)).toContainText("结束时间不含全身循环另做的有氧");
+    await expect(fill).toContainText("另做项目另计");
     const { dayPreview } = await api<ScheduleResponse>(page, path + "/schedule");
     const budget = Math.max(...suggestions.filter(e => e.kind === "formal").map(e => dayPreview[e.day!]!.budgetMinutes!));
     const until = [16 + Math.floor(budget / 60), budget % 60].map(n => String(n).padStart(2, "0")).join(":");

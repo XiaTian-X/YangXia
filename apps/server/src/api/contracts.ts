@@ -153,6 +153,21 @@ export type ReviewFormResponse = ReturnType<typeof import("../domain/review-hist
 export interface NextSegmentResponse extends NextSegmentOptions {
   declaration: string;
   version: number | null;
+  /** 已到起日、不能撤回的开段也能核对。仅原档案管理人可读取。 */
+  current?: {
+    profileId: string;
+    templateHash: string;
+    today: string;
+    paused: boolean;
+    /** 试点起始段暂停后，恢复核对是否要求先办段末。 */
+    pauseNeedsEnd?: boolean;
+    count: number;
+    previousStart?: string;
+    archiveWait?: string;
+    undoBlocked?: string;
+    previousArchived?: boolean;
+    last: { n: number; week: number; start: string; product: string; type: string; phase: string; training: boolean; goal: string };
+  };
   /** 刚开的新一段还能撤回（开始日期没到、这一段没发过课）：刷新、切页以后网页照这个显示"开好了"和撤回。 */
   undoable?: NextSegmentUndoable | null;
 }
@@ -189,6 +204,8 @@ export interface ProgressLogResponse {
 }
 
 export interface AssessmentListItem {
+  originalConclusionText?: string[];
+  revisions?: { at: string; from: string; to: string; start?: string }[];
   id: unknown;
   kind: unknown;
   date: unknown;

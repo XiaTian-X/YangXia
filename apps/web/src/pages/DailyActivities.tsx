@@ -39,7 +39,9 @@ export function DailyActivities({ cal, days, following, choices, disabled, holds
       activityChange(cal, date, before, holds, action, id, slot);
     return { date, old, ...change };
   });
-  const applicable = plan.filter(d => !d.reason).map(d => d.date);
+  // 只有自动添加活动需要排除起日前的意向。手选草稿、调整已存活动和预留时间仍可用。
+  const intentOnly = (date: string) => action === "add" && !!cal.weekStart && date < cal.weekStart;
+  const applicable = plan.filter(d => !d.reason && !intentOnly(d.date)).map(d => d.date);
   const chosen = plan.filter(d => selected.includes(d.date));
   const valid = ready && chosen.length > 0 && !chosen.some(d => d.reason);
   return <details class="week-daily">
@@ -95,6 +97,7 @@ export function DailyActivities({ cal, days, following, choices, disabled, holds
                   setSelected(prior => on ? [...prior, date] : prior.filter(d => d !== date));
                 }}/>
               <span>{shortDate(date)} 周{"一二三四五六日"[weekday(date) - 1]}
+                {intentOnly(date) && " · 仅存意向，需手选"}
                 {old && old.start && old.end && " · " + old.start + "–" + old.end}
                 {following?.includes(date) && " · 下周"}
                 {reason && <small> · {reason}</small>}

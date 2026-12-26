@@ -13,13 +13,17 @@ import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary, Schedu
 import { isAdult } from "../lib/preparation.ts";
 import { useEntryRepair } from "./PreparationList.tsx";
 import { EntryAssessment } from "./EntryAssessment.tsx";
+import { EndAssessment, type EndTransfer } from "./EndAssessment.tsx";
+import { clearDatedAnswers, datedEndForm } from "./end-receipt.ts";
 import { MasteryPanel } from "./MasteryPanel.tsx";
 
 type Kind = "入门" | "段末" | "周期末" | "触发" | "培训";
 /** 阶段 9："培训"是掌握评估（培训期那一周的周末做）。 */
 const KINDS: Kind[] = ["入门", "段末", "周期末", "触发", "培训"];
 
-export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview, onGoProfiles, onEntryTask, task, transfer, hold }: {
+export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview, onGoProfiles, onEntryTask, task, transfer, hold, end, onKind }: {
+  onKind?: (kind: Kind) => void;
+  end?: EndTransfer;
   transfer?: ReviewTransfer;
   hold?: (value: boolean) => void;
   profile: ProfileSummary;
@@ -33,16 +37,21 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   onGoReview?: () => void;
 }) {
   const [kind, setKind] = useState<Kind>(transfer?.pending ? "培训" : initialKind ?? "入门");
+  const pilotEnd = kind === "段末" && end && (end.draft || (profile.currentSegment?.week === 4 &&
+    isAdult(profile.age) && /-(居家|纯徒手)版$/.test(profile.product ?? "")));
+  const [endBusy,setEndBusy] = useState(false);
   const adultEntry = kind === "入门" && isAdult(profile.age);
   const inspectEntry=isAdult(profile.age) && !profile.adultPending && !profile.withdrawRequestedAt && (kind==="入门" || kind==="触发");
   const entry=useEntryRepair(profile,inspectEntry);
   // 未完成入门时，满一年不能从普通触发页单交。其他触发和手机报告仍按原有流程。
   const joint=kind==="触发" && inspectEntry && !entry.repair?.complete &&
     (entry.repair?.annual || entry.loading || entry.error || entry.needsConsent);
-  const [form, setForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
+  const [sourceForm, setForm] = useState<Omit<AssessmentForm, "lines"> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [values, setValues] = useState<FormValues>({});
   const [date, setDate] = useState(() => dateInZone(new Date(), profile.timezone));
+  const dated = sourceForm && datedEndForm(sourceForm, date);
+  const form = dated?.form;
   useEffect(() => setDate(dateInZone(new Date(), profile.timezone)), [profile.id, profile.timezone]);
   const [list, setList] = useState<AssessmentListItem[]>([]);
   const [version, setVersion] = useState<number | undefined>(undefined);
@@ -101,6 +110,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
           if (f.today) setDate(f.today);
           setTemplateHash(f.templateHash);
         }
+        if (f.today && (kind === "段末" || kind === "周期末")) setDate(f.today);
         setForm(f.form);
       }
       setList(l.assessments ?? []);
@@ -119,9 +129,9 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   }, [profile.id, kind]);
   useEffect(() => {
     // 从只读复盘回来时只走核对请求，避免旧表单覆盖已核实的日期和答案。
-    if (!transfer?.pending) void load();
+    if (!transfer?.pending && !pilotEnd) void load();
     return () => { ++pending.current; };
-  }, [profile.id, kind]);
+  }, [profile.id, kind, !!pilotEnd]);
 
   const missing = form ? missingFields({ ...form, lines: [] }, values) : [];
   const target = task?.kind === kind ? task : undefined;
@@ -182,7 +192,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     }
   };
   const submit = async () => {
-    if (writing.current || uncertain || kind === "培训" && (result || !form?.mastery || !version)) return;
+    if (writing.current || uncertain || (!advanced && dated?.blocked) || kind === "培训" && (result || !form?.mastery || !version)) return;
     const ticket = pending.current;
     writing.current = true;
     setBusy(true);
@@ -246,8 +256,8 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
         </div>
         <div class="pills" role="tablist" aria-label="评估种类" style={{ background: "var(--surface-2)", padding: "4px", borderRadius: "14px" }}>
           {KINDS.map((k) => (
-            <button key={k} type="button" role="tab" disabled={waiting} aria-selected={k === kind} class="pill" aria-pressed={k === kind}
-              style={{ minHeight: "40px", border: 0 }} onClick={() => { setKind(k); }}>{k}</button>
+            <button key={k} type="button" role="tab" disabled={waiting || endBusy} aria-selected={k === kind} class="pill" aria-pressed={k === kind}
+              style={{ minHeight: "40px", border: 0 }} onClick={() => { setKind(k); onKind?.(k); }}>{k}</button>
           ))}
         </div>
       </div>
@@ -255,6 +265,12 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
       {transfer?.draft && <div class="notice plain" role="status">
         {transfer.draft.data.form.start} 起的原周 · {reviewStatus(transfer.draft)}
         {transfer.draft.dirty && "填写暂留在当前页，关闭或刷新页面会丢失。"}
+      </div>}
+      {pilotEnd ? <EndAssessment profile={profile} task={target} transfer={end} isAdmin={isAdmin}
+        reviewStart={transfer?.draft?.data.form.start} hold={v=>{setEndBusy(v);hold?.(v);}} onChanged={onChanged} onReview={onGoReview}/> : <>
+      {end?.draft && <div class="notice warn row-between">
+        <span>{end.draft.sent ? "段末评估保存结果待核对。" : "段末评估尚未保存，填写暂留在本页。"}</span>
+        <button type="button" class="btn" disabled={waiting} onClick={()=>{setKind("段末");onKind?.("段末");}}>回到段末评估</button>
       </div>}
       {uncertain && <div class="notice warn stack" role="alert" ref={notice} tabIndex={-1}>
         <strong>还不能确认掌握评估是否保存</strong>
@@ -325,11 +341,14 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
               <h2>评估日期</h2>
               <label class="field2" for="as-date" style={{ maxWidth: "240px" }}>
                 哪天做的
-                <input id="as-date" type="date" value={date} onInput={(e) => setDate((e.target as HTMLInputElement).value)} />
+                <input id="as-date" type="date" value={date} onInput={e => {
+                  if (form.bodyDates && e.currentTarget.value !== date) setValues(clearDatedAnswers);
+                  setDate(e.currentTarget.value);
+                }} />
               </label>
               {switching && <p class="notice plain">跨年龄段或换场地请用本页上方的“换场地或年龄段”，先核对新成品告知。其他触发原因仍可在这里单独登记。</p>}
             </section>
-            {!advanced && (
+            {!advanced && (dated?.blocked ? <div class="notice warn" role="alert">{dated.blocked}</div> :
               <FormRenderer task={reason} sections={form.sections} values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />
             )}
             {isAdmin && (
@@ -345,14 +364,14 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
           <aside class="side">
             <section class="section">
               <h2>还要填</h2>
-              <div class="num" style={{ fontSize: "40px", fontWeight: 700, lineHeight: 1 }}>{advanced ? "—" : missing.length}</div>
+              <div class="num" style={{ fontSize: "40px", fontWeight: 700, lineHeight: 1 }}>{advanced || dated?.blocked ? "—" : missing.length}</div>
               <div class="muted">项（只算现在要问的）</div>
-              {!advanced && missing.length > 0 && (
+              {!advanced && !dated?.blocked && missing.length > 0 && (
                 <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "13px", color: "var(--ink-2)" }}>
                   {missing.slice(0, 6).map((f) => <li key={f.key}>{f.label}</li>)}
                 </ul>
               )}
-              <button class="btn primary big" disabled={busy || switching || (existing ? !selected.length : !date || (!advanced && missing.length > 0))} onClick={() => void submit()}>
+              <button class="btn primary big" disabled={busy || switching || (existing ? !selected.length : !date || (!advanced && (!!dated?.blocked || missing.length > 0)))} onClick={() => void submit()}>
                 {busy ? "正在提交…" : existing ? "核对后关联已有评估" : "提交，由服务端重算结论"}
               </button>
             </section>
@@ -378,6 +397,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
           </aside>
         </div>
       )}
+      </>}
     </div>
   );
 }

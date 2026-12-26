@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, addDays } from "@yangxia/course-core";
+import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, addDays, buildSession, type Course } from "@yangxia/course-core";
+import { loadProfileState } from "../src/db/bundle.ts";
 import type { ScheduleCheckResponse } from "../src/api/contracts.ts";
 import { createSession } from "../src/auth/middleware.ts";
 import {
@@ -107,6 +108,233 @@ describe("手机今日详情只向独立成年本人提示原周", () => {
       start: addDays(start, 21), week: 2, date: addDays(start, 27), kind: "review",
     });
   });
+
+  it.each(["repeat", "advance"] as const)("第七天选 %s 后，扫码手机也按最后一遍的起日取无日期课", async next => {
+    const f = await mobile();
+    await f.move("2026-11-08");
+    if (next === "advance") await passTrainingWeek(f.s, f.cookie(), f.id, start);
+    await f.save(0, 1, next);
+    const week = next === "advance" ? 2 : 1;
+    const first = await f.request(f.path + "/courses/publish", { week, day: "A" }, 201);
+    const { token } = f.session(f.userId, true);
+    const before = await f.today(token);
+    expect(before.activeCourses).toEqual([]);
+    expect(before.dayState.calendar).toMatchObject({ canManage: false, weekStart: "2026-11-09", weekEnd: "2026-11-15" });
+    for (const key of ["awaitingStart", "todayHint", "nextStart", "through"])
+      expect(before.dayState.calendar).not.toHaveProperty(key);
+    expect((await f.today()).dayState.calendar).toMatchObject({ awaitingStart: true, nextStart: "2026-11-09" });
+    f.s.setNow(new Date("2026-11-08T16:00:00Z"));
+    expect((await f.today(token)).activeCourseRecordIds).toContain(first.id);
+  });
+
+  it("按日预发仍允许查看未来课，到当天才能热身、开练", async () => {
+    const f = await mobile();
+    await f.move("2026-11-08");
+    await f.save(0, 1, "repeat");
+    const { date, version, templateHash } = await f.schedule();
+    const start = "2026-11-09";
+    await f.request(f.path + "/calendar", { action: "publish", date, expectedVersion: version, templateHash,
+      entries: [{ date: start, kind: "formal", day: "A", start: "13:00", end: "17:00" }] });
+    const { token } = f.session();
+    const pre = await f.today(token);
+    expect(pre.dayState.calendar.assignments).toMatchObject([{ date: start, kind: "formal" }]);
+    expect(pre.dayState.calendar).not.toHaveProperty("awaitingStart");
+    const [row] = pre.activeCourses;
+    const request = (day: string, warmup: boolean) => f.s.req("/api/mobile/day-events", {
+      token, headers: f.headers, method: "POST", body: JSON.stringify({ profileId: f.id, event: {
+        schema: DAY_FORMAT, date: day, decision: "照常", symptoms: { pain: false, dizzy: false, chest: false },
+        ...(warmup ? { id: "warmup", guide: "warmup", guideCourseRecordId: row.id } :
+          { id: "begin", courseRecordId: row.id, batchId: row.batchId, half: row.half, variant: row.variant, part: row.part, parts: row.parts }),
+      } }),
+    });
+    for (const warmup of [true, false]) expect((await request(date, warmup)).status).toBe(409);
+    expect((await f.today(token)).dayState.starts).toEqual([]);
+    f.s.setNow(new Date("2026-11-08T16:00:00Z"));
+    for (const warmup of [true, false]) expect((await request(start, warmup)).status).toBe(201);
+  });
+
+  it("未换周的有效无日期课过七天仍可用，不以训练周末自动撤课", async () => {
+    const f = await mobile();
+    const first = await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);
+    await f.move("2026-11-09");
+    const response = await f.today();
+    expect(response.dayState.calendar.weekEnd).toBe("2026-11-08");
+    expect(response.activeCourseRecordIds).toContain(first.id);
+  });
+
+  it("已推周时原周的真实开练仍可补传和同号重试，不成为今天的开练", async () => {
+    const f = await mobile();
+    const old = await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);
+    await f.move("2026-11-08");
+    await passTrainingWeek(f.s, f.cookie(), f.id, start);
+    await f.save(0, 1, "advance");
+    await f.request(f.path + "/courses/publish", { week: 2, day: "A" }, 201);
+    const { token } = f.session();
+    const body = JSON.stringify({ profileId: f.id, offline: true, event: {
+      schema: DAY_FORMAT, date: start, id: "original", decision: "照常",
+      symptoms: { pain: false, dizzy: false, chest: false }, courseRecordId: old.id,
+      batchId: old.batchId, variant: "", half: false, part: 1, parts: old.parts.length,
+    } });
+    for (const status of ["accepted", "duplicate"]) {
+      const reply = await f.s.req("/api/mobile/day-events", { method: "POST", headers: f.headers, token, body });
+      expect(await reply.json()).toMatchObject({
+        status, activeCourseRecordIds: [], dayState: { date: "2026-11-08", starts: [] },
+      });
+    }
+    expect(f.db.prepare("SELECT local_day FROM day_events WHERE profile_id=? AND id='original'").all(f.id))
+      .toEqual([{ local_day: start }]);
+    expect((await f.request(f.path + "/day-overview")).conflicts[0]).not.toHaveProperty("availableFrom");
+  });
+
+  it("重练同一周时，旧批次原日的真实开练保留，不能按新一遍误判为提前开练", async () => {
+    const f = await mobile();
+    await f.move("2026-11-08");
+    await f.save(0, 1);
+    f.s.setNow(new Date("2026-11-08T04:00:00Z"));
+    const old = await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);
+    // 还原保留原随机编号的旧批次，发课晚于单存但早于真正决定重练。
+    f.db.prepare("UPDATE courses SET batch_id='prior' WHERE profile_id=? AND batch_id=?").run(f.id, old.batchId);
+    f.s.setNow(new Date("2026-11-08T05:00:00Z"));
+    await f.request(f.path + "/reviews", { expectedVersion: (await f.schedule()).version, startDate: start,
+      week: 1, next: "repeat", reviewMd: DECLARATION,
+      reviewJson: { trainings: 4, symptoms: false, habits: { 散步: 5, 冥想: 5 }, moves: [] } }, 201);
+    const upload = (id: string) => f.request("/api/mobile/day-events", { profileId: f.id, offline: true, event: {
+      schema: DAY_FORMAT, date: "2026-11-08", id, decision: "照常", symptoms: { pain: false, dizzy: false, chest: false },
+      courseRecordId: old.id, batchId: "prior", variant: "", half: false, part: 1, parts: old.parts.length,
+    } }, 201);
+    expect((await upload("original")).dayState.conflict).toBe(false);
+    // 另一个开练编号按原规则要求核对，不得将原回执变成新一遍的提前练习。
+    expect((await upload("another")).dayState.conflict).toBe(true);
+    expect((await f.request(f.path + "/day-overview")).conflicts[0]).not.toHaveProperty("availableFrom");
+  });
+
+  it("旧总结缺行号，所有同号批次均未生效时按最早可证的起日说明，不可勾回", async () => {
+    const f = await mobile();
+    await f.move("2026-11-08");
+    await passTrainingWeek(f.s, f.cookie(), f.id, start);
+    await f.save(0,1,"advance");
+    const publish = () => f.request(f.path + "/courses/publish", {week:2,day:"A"}, 201);
+    const first = await publish();
+    await f.move("2026-11-15");
+    await f.request(f.path + "/reviews", {
+      startDate:"2026-11-09", week:2, next:"repeat", reviewMd:DECLARATION,
+      reviewJson:{trainings:0,symptoms:false,steadyCheck:false,habits:{散步:4,冥想:4},moves:[]},
+    },201);
+    const second = await publish();
+    const course: Course = first.envelope.course;
+    expect(second.envelope.course.id).toBe(course.id);
+    const session = buildSession(course, {
+      startedAt:new Date("2026-11-08T04:00Z"),endedAt:new Date("2026-11-08T04:30Z"),feeling:"正好",
+      symptoms:{pain:false,dizzy:false,chest:false},
+      setsDone:Object.fromEntries(course.blocks.flatMap(b=>b.items.map(i=>b.kind==="circuit"?b.rounds:i.sets??1))
+        .map((sets,index)=>[index,sets])),
+    });
+    const reply=await f.request("/api/mobile/sessions",{profileId:f.id,idempotencyKey:"early-old",session},201);
+    expect(reply.staleCourse).toBe(true);
+    expect((await f.request(f.path+"/day-overview")).conflicts[0].options[0].availableFrom).toBe("2026-11-09");
+    expect(loadProfileState(f.db, f.id).bundle.sessions).toHaveLength(0);
+  });
+
+  it("原周真实旧总结迟传时课号与重练新批次相同，证据不足先核对，不永久禁选", async () => {
+    const f = await mobile();
+    const publish = () => f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);
+    const previous = await publish();
+    const course: Course = previous.envelope.course;
+    await f.move("2026-11-08");
+    await f.save(0, 1, "repeat");
+    const current = await publish();
+    expect(current.envelope.course.id).toBe(course.id);
+    expect(current.batchId).not.toBe(previous.batchId);
+    const session = buildSession(course, {
+      startedAt: new Date(start + "T05:00Z"), endedAt: new Date(start + "T05:40Z"), feeling: "正好",
+      symptoms: { pain: false, dizzy: false, chest: false },
+      setsDone: Object.fromEntries(course.blocks.flatMap(b => b.items.map(i => b.kind === "circuit" ? b.rounds : i.sets ?? 1))
+        .map((sets, index) => [index, sets])),
+    });
+    const receipt = await f.request("/api/mobile/sessions", { profileId: f.id, idempotencyKey: "old", session }, 201);
+    expect(receipt.staleCourse).toBe(true);
+    expect(f.db.prepare("SELECT course_record_id FROM workout_sessions WHERE profile_id=?").get(f.id))
+      .toMatchObject({ course_record_id: null });
+    const { conflicts, version } = await f.request(f.path + "/day-overview");
+    expect(conflicts).toMatchObject([{ date: start, options: [{ id: expect.stringMatching(/^legacy:/) }] }]);
+    const choice = conflicts[0].options[0];
+    expect(choice).not.toHaveProperty("availableFrom");
+    expect(receipt.dayState.conflictIds).toEqual([choice.id]);
+    await f.request(f.path + "/day-conflicts/resolve", { key: conflicts[0].key, expectedVersion: version, keep: [choice.id] });
+    const state = loadProfileState(f.db, f.id).bundle;
+    expect(state.dayConflict).toBe(false);
+    expect(state.sessions).toHaveLength(1);
+    expect((await f.today()).dayState.proofIds).toContain(choice.id);
+  }, 30_000);
+
+  it.each([true, false])("原周更正并继续推进后，重练前一天的提前开练仍待核（批次带起日 %s）", async stamped => {
+    const f = await mobile();
+    const date = "2026-11-08", next = "2026-11-09";
+    await f.move(date);
+    await f.save(0, 1, "repeat");
+    const row = await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);
+    expect(row.batchId).toMatch(/^w2026-11-09_/);
+    if (!stamped) f.db.prepare("UPDATE courses SET batch_id='prior' WHERE profile_id=? AND batch_id=?").run(f.id, row.batchId);
+    await f.move("2026-11-10");
+    const body = { expectedVersion: (await f.schedule()).version, startDate: start, week: 1, reviewMd: DECLARATION + "\n补记",
+      reviewJson: { trainings: 4, symptoms: false, habits: { 散步: 5, 冥想: 5 }, moves: [] } };
+    const { preview } = await f.request(f.path + "/reviews", { ...body, preview: true });
+    await f.request(f.path + "/reviews", { ...body, confirmation: preview.confirmation }, 201);
+    await f.move("2026-11-15");
+    await passTrainingWeek(f.s, f.cookie(), f.id, next);
+    await f.save(7, 1, "advance");
+    const event = { schema: DAY_FORMAT, date, id: "early", decision: "照常",
+      symptoms: { pain: false, dizzy: false, chest: false }, courseRecordId: row.id,
+      batchId: stamped ? row.batchId : "prior", variant: "", half: false, part: 1, parts: row.parts.length };
+    const ack = await f.request("/api/mobile/day-events", { profileId: f.id, event, offline: true }, 201);
+    expect(ack.dayState.conflictIds).toEqual(["early"]);
+    expect((await f.request(f.path + "/day-overview")).conflicts).toMatchObject([{ date, availableFrom: next }]);
+  }, 30_000);
+
+  it.each(["advance", "repeat", "legacy", "different-day"] as const)("同段提前开练的全量总结只留档 %s", async mode => {
+    const f = await mobile();
+    const day = "2026-11-08", next = "2026-11-09";
+    await f.move(day);
+    if (mode !== "repeat") await passTrainingWeek(f.s, f.cookie(), f.id, start);
+    await f.save(0, 1, mode === "repeat" ? "repeat" : "advance");
+    const row = await f.request(f.path + "/courses/publish", { week: mode === "repeat" ? 1 : 2, day: "A" }, 201);
+    const course: Course = row.envelope.course;
+    const symptoms = { pain: false, dizzy: false, chest: false };
+    const date = mode === "different-day" ? next : day;
+    if (date === next) await f.move(date);
+    if (mode !== "legacy") {
+      const event = { schema: DAY_FORMAT, id: "early", date, symptoms, decision: "照常",
+        courseRecordId: row.id, batchId: row.batchId, variant: "", half: false, part: 1, parts: row.parts.length };
+      const ack = await f.request("/api/mobile/day-events", { profileId: f.id, event, offline: true }, 201);
+      expect(ack.dayState.conflict).toBe(date < next);
+    }
+    const setsDone = Object.fromEntries(course.blocks.flatMap(b => b.items.map(i => b.kind === "circuit" ? b.rounds : i.sets ?? 1))
+      .map((sets, index) => [index, sets]));
+    const session = buildSession(course, { setsDone, feeling: "正好", symptoms,
+      startedAt: new Date(day + "T01:00Z"), endedAt: new Date(day + "T01:40Z") });
+    const saved = await f.request("/api/mobile/sessions", {
+      profileId: f.id, idempotencyKey: "early", completed: true, session, courseRecordId: row.id,
+      courseSnapshotHash: row.snapshotHash, startEventId: mode === "legacy" ? undefined : "early",
+    }, 201);
+    expect(saved).toMatchObject({ staleCourse: true, dayState: { conflict: true, completedStartIds: [] } });
+    const { conflicts, version } = await f.request(f.path + "/day-overview");
+    expect(conflicts).toMatchObject([{ date, options: [{ availableFrom: next }] }]);
+    const attention = (await f.check()).items.find(i => i.code === "DAY_CONFLICT");
+    expect(attention?.message).toContain("有练习记录待核对");
+    expect(attention?.message).not.toContain("多份开练");
+    const id = conflicts[0].options[0].id;
+    if (mode === "legacy") expect(id).toMatch(/^legacy:/);
+    expect(saved.dayState.conflictIds).toEqual([id]);
+    expect((await f.today()).dayState.conflictIds).toEqual([id]);
+    const confirm = (keep: string[], status: number) => f.request(f.path + "/day-conflicts/resolve",
+      { key: conflicts[0].key, expectedVersion: version, keep }, status);
+    await confirm([id], 422);
+    await confirm([], 200);
+    expect((await f.today()).dayState).toMatchObject({ conflict: false, conflictIds: [], proofIds: [id] });
+    expect(loadProfileState(f.db, f.id).bundle.sessions).toHaveLength(0);
+    expect(f.db.prepare("SELECT completed, stale_course FROM workout_sessions WHERE profile_id=?").all(f.id))
+      .toEqual([{ completed: 0, stale_course: 1 }]);
+  }, 30_000);
 
   it("周三开始、跨年不按自然周翻页，第七天两次散步各自保留", async () => {
     const first = "2026-12-30";

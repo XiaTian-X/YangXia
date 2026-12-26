@@ -306,7 +306,9 @@ class DailyChoiceDeviceTest {
         tap("day-arrange")
         rule.onNodeWithTag("today-parts-incomplete").performScrollTo().assertIsDisplayed()
             .assertTextContains("请先联网点「刷新」", substring = true)
-            .assertTextContains("有管理权限的人到网页「排课中心」核对是否需要重新发布", substring = true)
+            .assertTextContains("取齐后再继续，不要混用不同批次", substring = true)
+            .assertTextContains("有管理权限的人到手机网页「排课 → 本周 → 对应日期」", substring = true)
+            .assertTextContains("电脑「排课中心」核对发布", substring = true)
         absent("day-start", "warmup-confirm")
         val start = Start("open", row.courseRecordId, row.batchId, "", false, 1, 2)
         rule.runOnIdle { current = sample(state = today.copy(starts = listOf(start))) }
@@ -1517,6 +1519,55 @@ class DailyChoiceDeviceTest {
         rule.runOnIdle { current = emptyDay(beforePublishing.copy(awaitingWeek = true)) }
         rule.onNodeWithTag("calendar-empty").assertTextContains("还没有取回本周安排", substring = true)
         absent("week-directions")
+    }
+
+    @Test fun nextTrainingWeekNeverDirectsMeToPublishToday() {
+        val start = LocalDate.parse(today.date).plusDays(1).toString()
+        val pre = beforePublishing.copy(weekStart = start, through = start, nextStart = start)
+        // 旧的正文还在本机。周起日前看不到它，不影响补报入口。
+        show(sample(state = today.copy(calendar = pre)))
+        rule.onNodeWithTag("calendar-empty").assertTextContains("下周预排 → $start", substring = true)
+        absent("day-safe", "day-arrange", "warmup-confirm", "day-start")
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+        rule.runOnIdle { current = emptyDay(pre.copy(awaitingStart = true)) }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("课程已提前发布", substring = true)
+        rule.runOnIdle { current = emptyDay(pre.copy(managed = true, assignments = listOf(main.copy(date = start)))) }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("查看后续安排", substring = true)
+        tap("calendar-preview")
+        rule.onNodeWithText("已看到后续安排", substring = true).assertExists()
+        absent("day-safe", "day-start")
+    }
+
+    @Test fun completedTodayStillShowsTomorrowAndRefreshWithoutOfferingAnotherStart() {
+        val tomorrow = LocalDate.parse(today.date).plusDays(1).toString()
+        val next = beforePublishing.copy(weekStart = tomorrow, through = tomorrow, awaitingStart = true)
+        val start = Start("done", "lesson-A-", "batch-A", "", false, 1, 1)
+        val done = today.copy(calendar = next, starts = listOf(start),
+            completedStartIds = listOf(start.id), closedStartIds = listOf(start.id))
+        show(sample(state = done).copy(rows = emptyList()))
+        rule.onNodeWithTag("calendar-next-start").assertTextContains(tomorrow, substring = true)
+            .assertTextContains("课程已提前发布", substring = true).assertTextContains("刷新", substring = true)
+        absent("day-safe", "day-start", "warmup-confirm", "calendar-empty")
+        rule.onNodeWithTag("day-report").assertIsEnabled()
+        rule.runOnIdle { current = sample(state = done.copy(calendar = next.copy(awaitingStart = false))) }
+        absent("calendar-next-start")
+    }
+
+    @Test fun lastWeekSeparatesReviewAssessmentAndPublishing() {
+        val start = LocalDate.parse(today.date).minusDays(6).toString()
+        val week = ReviewWeek("review", today.date, start, 4)
+        reviewWeek = week
+        show(emptyDay(beforePublishing))
+        tap("week-directions")
+        rule.onNodeWithText("保存本周复盘后", substring = true)
+            .assertTextContains("段末评估", substring = true).assertTextContains(start, substring = true)
+        rule.onNodeWithText("复盘、评估和开下一段都不会自动发课", substring = true).assertExists()
+        rule.onNodeWithText("到当天再刷新", substring = true).assertExists()
+        rule.runOnIdle { reviewWeek = week.copy(kind = "check") }
+        tap("week-directions")
+        rule.onNodeWithText("点底栏「排课」，先处理列出的事项。").assertExists()
+        rule.onNodeWithText("已存内容不用重填", substring = true).assertDoesNotExist()
+        assertTrue(launchUrls.isEmpty() && current?.events?.isEmpty() == true)
     }
 
     @Test fun halfReminderNamesOnlyFormalTrainingOnATwoWalkDay() {

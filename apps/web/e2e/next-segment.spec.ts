@@ -61,7 +61,9 @@ test("开下一段：第 4 周复盘 → 段末评估 → 网页上开第 2 段�
     await page.getByRole("button", { name: '去"评估与复盘"' }).click();
     const card = page.locator("section.ns-card");
     await expect(card.getByRole("heading", { name: "第 1 段练完了，开第 2 段" })).toBeVisible();
-    await expect(card.locator(".verdict")).toHaveText("添装备");
+    await expect(card.locator(".verdict")).toHaveText("可选器材");
+    await expect(card.getByText(/无需为开段购买器材/)).toBeVisible();
+    await expect(card.getByText(/成品依据 · 原文「添装备」/)).toBeVisible();
     await expect(card.getByText("「完成 ≥ 14 练」")).toBeVisible();
     // 不预选；没选不能提交
     const opts = card.getByRole("group", { name: "开法" });
@@ -161,6 +163,35 @@ async function homeThroughEnd(page: Page, srv: Awaited<ReturnType<typeof startLi
 
   return pid;
 }
+
+test("周二开段，批量添加只选周二起的日期，周一意向仍可手选", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.setViewportSize({ width:360, height:800 });
+    const path = "/api/profiles/" + await homeThroughEnd(page,srv);
+    const opts = await api(page,path+"/next-segment");
+    await api(page,path+"/next-segment",{optionId:"repeat-standard",trainingChoice:true,start:day(29),expectedVersion:opts.version});
+    await page.reload();
+    await page.getByText("更多操作 · 批量添加或留空").click();
+    await page.getByLabel("批量选择恢复项目").selectOption("lunch");
+    await expect(page.getByRole("button",{name:"补到适用日期（6 天）"})).toBeEnabled();
+    await page.getByText("添加日常活动或保留时段",{exact:true}).click();
+    const panel=page.locator(".week-daily");
+    await panel.getByLabel("日常活动项目").selectOption("lunch");
+    await panel.getByLabel("日常活动开始时间").fill("12:30");
+    await panel.getByLabel("日常活动结束时间").fill("13:00");
+    const monday = panel.getByRole("checkbox",{name:/11\/30 .*仅存意向/});
+    await monday.check();
+    await panel.getByRole("button",{name:"适用工作日"}).click();
+    await expect(monday).not.toBeChecked();
+    await expect(panel.locator("input:checked")).toHaveCount(4);
+    await panel.getByRole("button",{name:"适用日期",exact:true}).click();
+    await expect(monday).not.toBeChecked();
+    await expect(panel.locator("input:checked")).toHaveCount(6);
+    await panel.getByRole("button",{name:"填入预览（6 天）"}).click();
+    await expect(page.getByRole("button",{name:"发布本周安排",exact:true})).toBeEnabled();
+  } finally { await srv.close(); }
+});
 
 test("减量段无建议日时可按日期选择正式课，不把可手选的日期说成已有安排", async ({page}) => {
   const srv = await startLiveTestServer();
@@ -394,3 +425,233 @@ test("成年交接双方分别操作，空账号能接收，换版前本人可�
     await expect(page.locator("#wd-code")).toBeVisible();
   } finally { await srv.close(); }
 });
+
+// 只用接口铺到起始第 2 周。本人从复盘到新段第 1 周的日历发布均走页面。
+const click = (page: Page, name: string) => page.getByRole("button", { name, exact:true }).click();
+
+for (const concurrent of [false, true]) {
+  test("开段请求未送达，重读不重发" + (concurrent ? "，另一页已选不同方向" : "，原段不变"), async ({ page }) => {
+    const srv = await startLiveTestServer();
+    try {
+      await page.setViewportSize({ width: 360, height: 800 });
+      const path = "/api/profiles/" + await homeThroughEnd(page, srv);
+      const before = await api(page, path);
+      await page.reload();
+      await page.getByRole("button", { name: /^评估与?复盘$/ }).click();
+      const options = page.getByRole("group", { name: "开法" });
+      await options.getByRole("button", { name: /进稳定期/ }).click();
+      let attempts = 0;
+      await page.route("**" + path + "/next-segment", async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        attempts++;
+        // 不调用 route.fetch，原请求根本没有抵达服务端。
+        return route.abort();
+      });
+      const open = "照规则核对后开第 2 段";
+      await click(page, open);
+      const pending = page.locator(".ns-uncertain");
+      await expect(pending).toContainText("还没查到新段");
+      await expect(page.getByRole("tab", { name: "评估", exact: true })).toBeDisabled();
+      expect((await api(page, path)).version).toBe(before.version);
+
+      if (concurrent) {
+        const other = await page.context().newPage();
+        try {
+          await other.goto(srv.baseUrl);
+          await other.getByRole("button", { name: /^评估与?复盘$/ }).click();
+          await other.getByRole("group", { name: "开法" }).getByRole("button", { name: /再开一段标准段/ }).click();
+          await other.getByRole("group", { name: "这一段第 1 周要不要培训期" }).getByRole("button", { name: /要培训期/ }).click();
+          await click(other, open);
+          await expect(other.locator(".ns-done")).toContainText("第 1 周是培训期");
+        } finally { await other.close(); }
+      }
+
+      await pending.getByRole("button", { name: "核对保存结果" }).click();
+      if (concurrent) {
+        await expect(pending).toContainText("无法确认是这次操作");
+        await pending.getByRole("button", { name: "查看当前段，不重新提交" }).click();
+        await expect(page.getByText(/当前是第 2 段第 1 周.*18-39岁-居家版。未重复提交/)).toBeVisible();
+      } else {
+        await expect(page.locator(".ns-card")).toContainText("未见新段");
+        await expect(options.locator('[aria-pressed="true"]')).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "先选一种开法" })).toBeDisabled();
+      }
+      await expect(page.getByRole("tab", { name: "评估", exact: true })).toBeEnabled();
+      await expect(page.locator(".ns-done")).toHaveCount(0);
+      const after = await api(page, path);
+      expect(after.version).toBe(before.version + Number(concurrent));
+      expect(after.profile.segments).toHaveLength(before.profile.segments.length + Number(concurrent));
+      expect(after.profile.segments.at(-1)).toMatchObject(concurrent ?
+        { n: 2, week: 1, start: day(28), training: true, product: "18-39岁-居家版" } :
+        { n: 1, week: 4, start: day(21) });
+      expect(attempts).toBe(1);
+    } finally { await srv.close(); }
+  });
+}
+
+for (const mode of ["成功","回执丢失","回执和重读丢失","未送达","跨日拒绝","他端先撤回"] as const) {
+  test("撤回开段只按最新段定位 · " + mode, async ({page}) => {
+    const srv = await startLiveTestServer();
+    try {
+      await page.setViewportSize({ width: 360, height: 800 });
+      const path = "/api/profiles/" + await homeThroughEnd(page, srv);
+      if (mode === "跨日拒绝") await at(page, srv, day(28) + "T15:59:00Z");
+      await page.reload();
+      await page.getByRole("button", { name: /^评估与?复盘$/ }).click();
+      const card = page.locator(".ns-card");
+      const tomorrow = card.getByRole("button", {name:/明天/});
+      if (mode === "成功") {
+        // 选了培训期后再改日期，重新算候选期间仍停在日期附近。
+        await card.getByRole("button", {name:/再开一段标准段/}).click();
+        await card.getByRole("group", {name:"这一段第 1 周要不要培训期"}).getByRole("button",{name:/要培训期/}).click();
+        await tomorrow.evaluate(el => el.scrollIntoView({block:"center"}));
+        const y = (await tomorrow.boundingBox())!.y;
+        await tomorrow.click();
+        await expect(tomorrow).toHaveAttribute("aria-pressed","true");
+        await expect(tomorrow).toBeInViewport();
+        expect(Math.abs((await tomorrow.boundingBox())!.y - y)).toBeLessThan(8);
+      } else await tomorrow.click();
+      await card.getByRole("button", {name:/进稳定期/}).click();
+      await click(page,"照规则核对后开第 2 段");
+      const undo = page.getByRole("button", {name:"撤回这次开段"});
+      await expect(undo).toBeEnabled();
+      const segment = path + "/next-segment";
+      const before = await api(page, segment);
+      expect(before.current.last.start).toBe(day(29));
+      await expect(page.getByRole("button", { name: "归档第 1 段" })).toHaveCount(0);
+      await expect(page.getByText(/第 1 段先保留，.*新段开始后可归档/)).toBeVisible();
+      if (mode === "跨日拒绝") srv.setNow(new Date(day(28) + "T16:01:00Z"));
+      if (mode === "他端先撤回") await api(page, segment + "/undo", {expectedVersion:before.version});
+      let attempts = 0;
+      await page.route("**" + segment + "/undo", async route => {
+        attempts++;
+        if (mode === "未送达") return route.abort();
+        if (mode.startsWith("回执")) {
+          expect((await route.fetch()).status()).toBe(200);
+          return route.abort();
+        }
+        return route.continue();
+      });
+      if (mode === "回执和重读丢失") await page.route("**" + segment, route => route.abort(), {times:1});
+      await undo.click();
+      if (mode === "回执和重读丢失" || mode === "未送达") {
+        const pending = page.locator(".ns-uncertain");
+        await expect(pending.getByRole("alert")).toContainText("先不要重复撤回或发课");
+        await expect(page.locator(".ns-done")).toHaveCount(0);
+        await expect(undo).toHaveCount(0);
+        await expect(page.getByRole("button",{name:/去排课中心发/})).toHaveCount(0);
+        await click(page,"核对撤回结果");
+      }
+      const retained = mode === "跨日拒绝" || mode === "未送达";
+      if (retained) {
+        await expect(page.getByText(/当前为第 2 段第 1 周/)).toContainText(mode === "未送达" ? "未查到撤回记录" : "不能撤回");
+        await expect(undo).toHaveCount(mode === "未送达" ? 1 : 0);
+      } else {
+        await expect(card).toContainText("当前为第 1 段第 4 周");
+        await expect(card).toContainText(mode === "他端先撤回" ? "本次撤回未执行" : "已撤回第 2 段");
+        await expect(card.locator(".ns-opt[aria-pressed=true]")).toHaveCount(0);
+        await expect(page.locator(".ns-done")).toHaveCount(0);
+      }
+      await expect(page.getByText("第 2 段开好了")).toHaveCount(0);
+      const after = await api(page, segment);
+      expect(after.current.last.n).toBe(retained ? 2 : 1);
+      expect(after.version).toBe(before.version + Number(!retained));
+      expect(attempts).toBe(1);
+    } finally { await srv.close(); }
+  });
+}
+
+async function reviewInBrowser(page: Page, w: number) {
+  await page.getByRole("button",{name:/^评估与?复盘$/}).click();
+  await expect(page.getByLabel("核对哪一周")).toHaveValue(day((w-1)*7));
+  await page.locator("summary").filter({ hasText:"看记录或补充实际次数" }).click();
+  await page.locator("#rv-tr").fill("4");
+  await page.getByRole("group",{name:"有没有疼痛、头晕、胸闷"}).getByRole("button",{name:"没有"}).click();
+  for(const habit of ["散步","冥想"])
+    await page.getByRole("spinbutton",{name:new RegExp(habit+"：这一周达标几天")}).fill("5");
+  const cardio = page.getByRole("group", {name:/这一周的稳态有氧/});
+  if (w === 2) await cardio.getByRole("button", {name:"否"}).click();
+  else await expect(cardio).toHaveCount(0);
+  const choices = page.getByRole("group",{name:w===4 ? "本周保存后做什么" : "下一周怎么走"});
+  if (w===4) await expect(choices.getByRole("button", { name:/只保存本周/ })).toBeEnabled();
+  await choices.getByRole("button",{
+    name:w===4 ? /保存并做段末评估/ : new RegExp("进入第 "+(w+1)+" 周")
+  }).click();
+  await click(page, w===4 ? "保存并做段末评估" : "保存并进入第 "+(w+1)+" 周");
+  if (w<4) await expect(page.locator(".review-receipt")).toContainText("进入第 "+(w+1)+" 周");
+}
+
+for (const older of [false,true]) for (const home of [true,false]) for (const stable of [true,false]) {
+  const age = older ? "40-64" : "18-39";
+  const product = age+"岁-"+(home?"居家版":"纯徒手版");
+  test("连续办理 · "+product+(stable?" 转稳定":" 重开起始")+"并按日发布", async ({page}) => {
+    const srv = await startLiveTestServer();
+    try {
+      await page.setViewportSize({width:360,height:800});
+      await page.goto(srv.baseUrl);
+      for (const [key,val] of [["setupCode",srv.setupCode!],["password",PASS],["confirmPassword",PASS]])
+        await page.locator('input[name="'+key+'"]').fill(val);
+      await click(page,"创建管理员并进入");
+      await expect(page.getByRole("heading",{name:"尚未建立或选择档案"})).toBeVisible();
+      const input=await intakeInput(page,{stage:older?"40–64 岁":"18–39 岁",venue:home?"home":"bw",product,conditions:{高血压:false}},
+        {code:"青禾",birth:older?"1980-05":"1995-05",body:"不记",choices:[home?"table-row":"no-row-support"]});
+      const {id}=await createByApi(page,api,"/api/profiles/from-intake",{
+        input,initialAssessment:{schema:ASSESS_FORMAT,date:day(0),kind:"入门",base:2,
+          ...(older?{prereqs:{checkup:true,bpOk:true}}:{}),
+          tests:[{id:"pushup-test",level:2,value:8},...home?[]:[{id:"wallsit-test",value:20}]]},
+      });
+      await at(page,srv,day(7)+"T02:00:00Z");
+      await review(page,id,1,"advance",{trainings:4});
+      for (const w of [2,3,4]) {
+        await at(page,srv,day(7*w-1)+"T08:00:00Z");
+        await page.reload();
+        await reviewInBrowser(page,w);
+      }
+      await page.locator("#f-tests-pushup-test-level").selectOption("2");
+      await page.locator("#f-tests-pushup-test-value").fill("8");
+      if(home) await click(page,"稳态分钟");
+      await page.locator(home?"#f-tests-bike-test-value":"#f-tests-wallsit-test-value").fill("20");
+      await click(page,"保存段末评估");
+      await expect(page.getByRole("heading",{name:"段末评估已保存"})).toBeVisible();
+      await click(page,"查看下一段安排");
+      const card=page.locator("section.ns-card");
+      const options=card.getByRole("group",{name:"开法"});
+      await expect(options.locator('[aria-pressed="true"]')).toHaveCount(0);
+      await options.getByRole("button",{name:stable?/进稳定期/:/再开一段标准段/}).click();
+      await expect(options).toContainText("本周期目标 · 保持");
+      if(stable) await expect(card.getByRole("group",{name:/要不要培训/})).toHaveCount(0);
+      else await card.getByRole("group",{name:/要不要培训/}).getByRole("button",{name:"要培训期"}).click();
+      await expect(card.getByRole("group",{name:"开始日期"}).locator("button")).toHaveCount(1);
+      let opened=0;
+      await page.route("**/profiles/"+id+"/next-segment",async route=>{
+        if (route.request().method()!=="POST") return route.continue();
+        opened++;
+        if(!stable) return route.continue();
+        const res = await route.fetch();
+        expect(res.status()).toBe(201);
+        await route.abort();
+      });
+      await click(page,"照规则核对后开第 2 段");
+      await expect(page.locator(".ns-done")).toContainText(stable?"稳定期":"第 1 周是培训期");
+      if (stable) await expect(page.locator(".ns-done")).toContainText("本周期目标 · 保持");
+      await click(page,"去排课中心发第 1 周的课");
+      const suggest = page.getByRole("region",{name:"安排下一练"});
+      await expect(suggest).toContainText(day(28));
+      await click(page,"将建议加入预览");
+      await page.getByLabel("腿臀训练开始时间").fill("15:00");
+      await page.getByLabel("腿臀训练结束时间").fill("18:00");
+      await page.getByRole("checkbox",{name:"午餐后散步"}).check();
+      await page.getByLabel("午餐后散步开始时间").fill("12:30");
+      await page.getByLabel("午餐后散步结束时间").fill("12:45");
+      await click(page,"按日发布");
+      await page.getByRole("region",{name:"核对调整"}).getByRole("button",{name:/确认发布/}).click();
+      await expect(page.getByText(/首项 · .*午餐后散步/)).toBeVisible();
+      await expect(page.getByText(/第一节正式课 · .*腿臀训练/)).toBeVisible();
+      const read=await api(page,"/api/profiles/"+id+"/schedule");
+      expect(read.currentSegment).toMatchObject({n:2,week:1,phase:stable?"稳定":"起始",product:product+(stable?"（稳定期）":"")});
+      expect(read.calendar.published.map((r:Obj)=>r.kind).sort()).toEqual(["formal","recovery"]);
+      expect(!!read.activeCourses.find((c:Obj)=>!c.variant).envelope.course.coaching?.training).toBe(!stable);
+      expect(opened).toBe(1);
+    } finally {await srv.close();}
+  });
+}

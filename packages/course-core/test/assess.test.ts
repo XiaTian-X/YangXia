@@ -5,6 +5,8 @@ import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
 import { ASSESS_FORMAT, type AssessContext, ageAt, assessRules, bmiCuts, checkAssessments, doctorNeed, gap, segmentEnd, validateAssessment } from "../src/assess.ts";
 import { exportCourse, checkPlanCourse } from "../src/plan.ts";
+import { assessmentForm } from "../src/assess-form.ts";
+import { evaluateAssessment } from "../src/engine.ts";
 import { REVIEW_FORMAT, checkProgressLog } from "../src/progress.ts";
 import { validateProfile } from "../src/profile.ts";
 import { CONTRACTS, FIX, fitAge, fixtureManifest, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
@@ -167,6 +169,69 @@ describe("段末结论（下一轮的方向）", () => {
   it("缺复盘数据：算不出来", () => {
     const { p, rv } = twoSegs("18-39岁-纯徒手版", 4);
     expect(end(p, rv.slice(0, 3))).toMatchObject({ error: expect.stringMatching(/缺 第 4 周/) });
+  });
+});
+
+describe("段末按实际日和当前记录选择核对", () => {
+  const t = { manifest, plans, rules, readProduct: () => null };
+  const date = plus(START, 28), older = plus(date, -1);
+  const opts = { now: new Date(date + "T03:00:00Z") };
+  const body = { height:170, weight:65, waist:78 };
+  const tests = [{ id:"pushup-test", level:2, value:8 }, { id:"wallsit-test", value:30 }];
+  const fixture = (patch: Record<string,unknown> = {}) => {
+    const {p,rv} = twoSegs("18-39岁-纯徒手版", 4);
+    p.segments.pop();
+    Object.assign(p, { body:"记", bodyLog:[{date:START,body:"不记"},{date,body:"记"}] }, patch);
+    return { ...ctx(p,rv,[]), courses:[], docs:[] };
+  };
+  const form = (b: ReturnType<typeof fixture>) => {
+    const f = assessmentForm(b,t,"段末",opts);
+    if ("error" in f) throw Error(f.error);
+    return f;
+  };
+  const record = (at: string, numbers?: object) => rec(at,"段末",{segment:1,tests,...(numbers ? {body:numbers} : {})});
+
+  it("首次身高只记一次，不能把待写副本当成已有身高，也不能修改输入",()=>{
+    const b = fixture(), input = record(date, body);
+    expect(form(b).bodyDates).toEqual([{from:plus(START,21),rule:"omit"},{from:date,rule:"record"}]);
+    expect(form(b).sections.find(s=>s.id==="body")?.notes.join()).not.toContain("身高只在入门记");
+    expect(evaluateAssessment(b,t,"段末",record(older),opts).issues).toEqual([]);
+    expect(evaluateAssessment(b,t,"段末",record(older,body),opts).issues.some(i=>i.message.includes("不能有身体数据"))).toBe(true);
+    const saved = evaluateAssessment(b,t,"段末",input,opts);
+    expect(saved).toMatchObject({issues:[],conclusion:{bmi:22.5,result:"添装备"}});
+    expect(input.raw.conclusion).toBeUndefined();
+    b.assessments.push(input);
+    expect(form(b).sections.flatMap(s=>s.fields.map(f=>f.key))).not.toContain("body.height");
+    const again = {...input, name:"另一份.json"};
+    expect(evaluateAssessment(b,t,"段末",again,opts).issues.some(i=>i.message.includes("这里不再记"))).toBe(true);
+    expect(evaluateAssessment(b,t,"段末",record(older),opts)).toMatchObject({issues:[],conclusion:{result:"添装备"}});
+  });
+
+  it("旧日原本要记，当前已停记或首次身高在评估之后，不追数也不用后来身高补算",()=>{
+    const stopped = fixture({body:"停记",bodyLog:[{date:START,body:"记"},{date,body:"停记"}]});
+    expect(form(stopped).bodyDates).toEqual([{from:plus(START,21),rule:"stopped"},{from:date,rule:"omit"}]);
+    expect(form(stopped).sections.some(s=>s.id==="body")).toBe(false);
+    expect(evaluateAssessment(stopped,t,"段末",record(older),opts).error).toMatch(/不再记录/);
+    expect(evaluateAssessment(stopped,t,"段末",record(older,body),opts).error).toMatch(/停止收集/);
+    const future = fixture({bodyLog:[{date:START,body:"记"}]});
+    future.assessments.push(record(date,body));
+    expect(form(future).bodyDates?.[0].rule).toBe("beforeHeight");
+    expect(evaluateAssessment(future,t,"段末",record(older,body),opts).error).toMatch(/早于首次记录身高/);
+  });
+  it("只能保持时不追问其他目标，儿童四周基准用病日折算且分项显示",()=>{
+    for (const b of [fixture({body:"不记",bodyLog:[]}),fixture({dietByPro:[{date,pro:true}]})]) {
+      const goal = form(b).sections.find(s=>s.id==="goal");
+      expect(goal?.fields).toEqual([]);
+      expect(goal?.notes.join()).toMatch(/只能保持/);
+      expect(goal?.notes.join()).not.toMatch(/减脂|增肌|进食困扰/);
+    }
+    const {p,rv} = twoSegs("6-12岁-户外与游戏版（家长版）",0,{all:{sickDays:1}});
+    p.segments.pop();
+    p.segments[0].habitTargets = {按时上床:{line:16}};
+    const f = form({...ctx(p,rv,[]),courses:[],docs:[]});
+    expect(f.summary[0]).toContain("四周基准 16 天，按病日折算后 14 天");
+    expect(f.summary[0]).toContain("四周基准 20 天，按病日折算后 18 天");
+    expect(f.bodyDates).toBeUndefined();
   });
 });
 

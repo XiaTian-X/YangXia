@@ -147,6 +147,20 @@ describe("开下一段：第三节的每一行", () => {
     expect(errs({ ...bundle, profile: w.profile }, t, now)).toEqual([]);
   });
 
+  it.each([4, 3, 2])("40–64 岁每周 %i 练：末周不适时等一周无不适复盘，不因原结论已经是原样或减量而漏提示", async trainings => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    for (const symptoms of [false, true]) {
+      const { bundle, now } = flow(t, "a40", { trainings, review:w => ({ symptoms:w === 4 && symptoms }) });
+      const options = nextSegmentOptions(bundle, t, { now }).options;
+      const repeat = options.find(o => o.id === (trainings === 2 ? "repeat-reduced" : "repeat-standard"))!;
+      expect(repeat.rejected).toBeNull();
+      const text = repeat.tell.join();
+      expect(text.includes("第 1 周起可以升级")).toBe(!symptoms);
+      expect(text.includes("一周没有不适的复盘")).toBe(symptoms);
+    }
+  });
+
   it("真实模板：健身房进入下一阶段 → 能进健身房稳定期", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
@@ -374,7 +388,8 @@ describe("开下一段：拼上以后才出现的错误", () => {
     const r = nextSegmentOptions(bundle, t, { now });
     expect(r.options.map((o) => o.id)).toEqual(["cycle-continue", "cycle-continue-maintain"]);
     expect(r.options[0].entry.goal).toBe("减脂");
-    expect(r.options[0].rejected?.next).toMatch(/按保持开/);
+    expect(r.options[0].rejected?.next).toMatch(/若下方的保持选项可用.*本人改选.*处理列出的限制/);
+    expect(r.options[0].rejected?.next).not.toContain("可以按保持开");
     const keep = r.options[1];
     expect(keep.rejected).toBeNull();
     expect(keep.entry).not.toHaveProperty("goal");
