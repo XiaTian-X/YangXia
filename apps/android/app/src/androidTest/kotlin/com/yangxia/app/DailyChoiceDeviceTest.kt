@@ -76,6 +76,7 @@ class DailyChoiceDeviceTest {
     private val launchUrls = mutableListOf<String>()
     private val activityActions = mutableListOf<Pair<String, String>>()
     private var todayVisible by mutableStateOf(true)
+    private var reviewWeek by mutableStateOf<ReviewWeek?>(null)
 
     private fun sample(
         product: String = "18-39岁-居家版", day: String = "A", id: String = "one", state: DayState = today,
@@ -141,6 +142,7 @@ class DailyChoiceDeviceTest {
                     original
                 },
                 webAddress = "https://example.test/base/",
+                reviewWeek = reviewWeek, webAccount = "松果",
                 calendarBrowser = { { url ->
                     check(current?.view?.state?.calendar?.pendingChange == true)
                     launchUrls.add(url)
@@ -180,7 +182,12 @@ class DailyChoiceDeviceTest {
         rule.waitUntil(10_000) { rule.onAllNodes(matcher and isEnabled()).fetchSemanticsNodes().size == 1 }
         val button = rule.onNode(matcher and isEnabled())
         // 页面里的按钮需要滚入视口。对话框底部的确认和返回按钮没有滚动父容器。
-        if (hasAnyAncestor(hasScrollAction()).matches(button.fetchSemanticsNode())) button.performScrollTo()
+        if (hasAnyAncestor(hasScrollAction()).matches(button.fetchSemanticsNode())) {
+            button.performScrollTo()
+            // 当天规则异步返回或补答后，按钮上下的提示可能改变高度。按新位置再滚一次，不重复点击。
+            rule.waitForIdle()
+            if (!button.isDisplayed()) button.performScrollTo()
+        }
         button.assertIsDisplayed().performClick()
         rule.waitUntil(10_000) { !busy }
         rule.waitForIdle()
@@ -1419,7 +1426,7 @@ class DailyChoiceDeviceTest {
     @Test fun firstDraftAndUnscheduledDayPointToPublishingWithoutRoutineQuestions() {
         show(emptyDay(beforePublishing.copy(todayHint = "draft")))
         rule.onNodeWithTag("calendar-empty").assertTextContains("草稿尚未发布", substring = true)
-            .assertTextContains("排课中心 → 本周 → ${today.date}", substring = true)
+            .assertTextContains("手机网页「排课 → 本周 → ${today.date}", substring = true)
             .assertTextContains("回手机刷新", substring = true)
         rule.onNodeWithTag("day-report").assertIsEnabled()
         absent("day-safe", "day-arrange", "day-text", "day-start")
@@ -1461,8 +1468,9 @@ class DailyChoiceDeviceTest {
         val plan = pilot.copy(assignments = emptyList(), hintDate = date).withReceipt(pilot, emptyList(), fresh = true)
         assertFalse(plan.awaitingWeek)
         fun checkReviewHint() {
-            rule.onNodeWithTag("calendar-empty").assertTextContains("排课中心 → 本周 → $date", substring = true)
-                .assertTextContains("若网页提示本周尚未放行，先到「评估与复盘」完成上周复盘", substring = true)
+            rule.onNodeWithTag("calendar-empty").assertTextContains("手机网页「排课 → 本周 → $date", substring = true)
+                .assertTextContains("若提示先复盘，到「评估复盘 → 周复盘与个人进度」核对网页标明的训练周", substring = true)
+            absent("week-directions")
             absent("day-safe", "day-start")
         }
         show(emptyDay(plan.copy(todayHint = "draft"), date))
@@ -1473,6 +1481,89 @@ class DailyChoiceDeviceTest {
         rule.onNodeWithTag("calendar-empty").assertTextEquals("今天计划休息")
         rule.onNodeWithTag("day-report").assertIsEnabled()
         absent("day-safe", "day-start")
+    }
+
+    @Test fun originalWeekPointsToAccountProfileAndWebMenuWithoutBorrowingReschedule() {
+        val start = LocalDate.parse(today.date).minusDays(7).toString()
+        val week = ReviewWeek("review", today.date, start, 1, 2)
+        reviewWeek = week
+        show(emptyDay(beforePublishing.copy(todayHint = "draft")))
+        rule.onNodeWithTag("calendar-empty").assertTextContains("还没复盘", substring = true)
+        rule.onNodeWithText("第 1 周 · 第 2 遍", substring = true).assertExists()
+        absent("day-safe", "day-arrange", "day-start", "day-move")
+        tap("week-directions")
+        rule.onNodeWithText("https://example.test/base", substring = true).assertExists()
+        rule.onNodeWithText("「更多」核对账号「松果」", substring = true)
+            .assertTextContains("右上角选档案「样例」", substring = true)
+        rule.onNodeWithText("评估复盘 → 周复盘与个人进度", substring = true)
+            .assertTextContains(start, substring = true)
+            .assertTextContains("也可只保存本周", substring = true)
+        rule.onNodeWithText("底栏「排课」发布", substring = true).assertTextContains("「今天」点「刷新」", substring = true)
+        assertTrue(activityActions.isEmpty() && launchUrls.isEmpty() && current?.events?.isEmpty() == true)
+        rule.runOnIdle { reviewWeek = week.copy(kind = "decide") }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("复盘已保存，下一周还没定", substring = true)
+        rule.onNodeWithText("「更多」核对账号", substring = true).assertDoesNotExist()
+        tap("week-directions")
+        rule.onNodeWithText("已存内容不用重填", substring = true)
+            .assertTextContains("「下一周怎么走」选方向，点下方确认按钮", substring = true)
+        rule.runOnIdle { reviewWeek = week.copy(kind = "check") }
+        tap("week-directions")
+        rule.onNodeWithText("点底栏「排课」，先处理列出的事项。").assertExists()
+        rule.onNodeWithText("「下一周怎么走」", substring = true).assertDoesNotExist()
+        rule.runOnIdle { reviewWeek = week.copy(kind = "decide") }
+        rule.runOnIdle { current = emptyDay(beforePublishing.copy(canManage = false)) }
+        absent("week-directions")
+        rule.onNodeWithText("复盘已保存", substring = true).assertDoesNotExist()
+        rule.runOnIdle { current = emptyDay(beforePublishing.copy(awaitingWeek = true)) }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("还没有取回本周安排", substring = true)
+        absent("week-directions")
+    }
+
+    @Test fun halfReminderNamesOnlyFormalTrainingOnATwoWalkDay() {
+        val noon = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
+        val night = noon.copy(id = "night", relaxId = "walk", start = "20:00", end = "20:30")
+        val plan = pilot.copy(assignments = listOf(noon, night))
+        val state = today.copy(calendar = plan, halfReminder = true)
+        show(sample(state = state).copy(rows = emptyList()))
+        rule.onNodeWithText("今天只有独立活动", substring = true).assertExists()
+        rule.onNodeWithText("首次恢复正式训练，只做一半的量", substring = true)
+            .assertTextContains("独立活动按各自时段核对", substring = true)
+        absent("day-start")
+        rule.runOnIdle { current = sample(state = state.copy(recheckOn = today.date)).copy(rows = emptyList()) }
+        rule.onNodeWithText("首次恢复正式训练", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun lastDayDraftAndExpiredPlanRemainVisibleAlongsideTheReview() {
+        val start = LocalDate.parse(today.date).minusDays(6).toString()
+        reviewWeek = ReviewWeek("review", today.date, start, 1, 1)
+        show(emptyDay(beforePublishing.copy(todayHint = "draft")))
+        rule.onNodeWithTag("calendar-empty").assertTextContains("草稿尚未发布", substring = true)
+        rule.onNodeWithTag("week-directions").assertTextContains("还没复盘", substring = true)
+        rule.runOnIdle { current = emptyDay(beforePublishing.copy(todayHint = "expired")) }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("安排已失效", substring = true)
+        rule.onNodeWithTag("week-directions").assertExists()
+        rule.runOnIdle { reviewWeek = reviewWeek?.copy(kind = "check") }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("核对条件", substring = true)
+        absent("day-start", "day-safe")
+    }
+
+    @Test fun weekendNoticeDoesNotReplaceARestDayOrPreventPractice() {
+        reviewWeek = ReviewWeek("review", today.date, LocalDate.parse(today.date).minusDays(6).toString(), 1)
+        show(emptyDay(beforePublishing.copy(todayHint = "rest")))
+        rule.onNodeWithTag("calendar-empty").assertTextEquals("今天计划休息")
+        rule.onNodeWithTag("week-directions").assertExists()
+        absent("day-safe", "day-start")
+        rule.runOnIdle { current = sample(state = today.copy(calendar = beforePublishing)) }
+        rule.onNodeWithTag("week-directions").assertExists()
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("calendar-empty")
+        rule.runOnIdle { current = sample(state = today.copy(calendar = pilot.copy(hintDate = today.date))) }
+        rule.onNodeWithTag("week-directions").assertExists()
+        tap("day-safe")
+        rule.onNodeWithTag("day-arrange").assertIsEnabled()
+        rule.runOnIdle { current = emptyDay(beforePublishing).let { it.copy(view = it.view.copy(
+            state = it.view.state.copy(symptoms = Symptoms(chest = true), blocked = true, decision = "今天不练"))) } }
+        absent("week-directions", "day-start", "day-safe")
     }
 
     @Test fun firstUnscheduledDayKeepsRecoveryGuidanceAndReporting() {
@@ -1501,7 +1592,10 @@ class DailyChoiceDeviceTest {
         absent("day-safe", "day-arrange", "day-start")
         rule.runOnIdle { current = sample(state = today.copy(calendar = plan.copy(paused = true, pauseId = "pause"))) }
         rule.onNodeWithTag("calendar-paused").assertExists()
-        rule.onNodeWithText("再到网页「排课中心」核对恢复条件。确认恢复后需重新发布安排。", substring = true).assertExists()
+        rule.onNodeWithText("排课中心 → 恢复计划", substring = true)
+            .assertTextContains("请先同步所有设备", substring = true)
+            .assertTextContains("请管理人到网页", substring = true)
+            .assertTextContains("核对恢复条件。确认恢复后需重新发布安排。", substring = true)
         rule.onNodeWithTag("day-report").assertIsEnabled()
         absent("day-safe", "day-arrange", "day-start")
         tap("day-report")
