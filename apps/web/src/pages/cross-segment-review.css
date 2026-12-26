@@ -1,0 +1,36 @@
+.cross-review { overflow-wrap: anywhere; }
+.cross-review h2 { margin: 0; font-size: 19px; }
+.cross-review p { margin: 0; }
+.cross-review dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 0;
+}
+.cross-review dt, .cross-review dd {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cross-review dt {
+  padding-right: 16px;
+  color: var(--ink-2);
+}
+.review-page .cross-review button, .review-receipt button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cross-history > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  padding-block: 8px;
+}
+.cross-history[open] > summary { margin-bottom: 12px; }
+
+/* 小屏预览把改动和确认留在同一视觉区域，不缩字号或按钮，也不截断多条评估。 */
+@media (max-width: 679px) {
+  .cross-review[data-preview], .cross-review[data-preview] > .stack { gap: 6px; }
+  .cross-review[data-preview] .notice { padding: 6px 10px; }
+  .cross-review[data-preview] dt, .cross-review[data-preview] dd { padding-block: 3px; }
+}

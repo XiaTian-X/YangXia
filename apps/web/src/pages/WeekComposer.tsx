@@ -113,7 +113,7 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds, openTim
   data: ScheduleResponse & { calendar: ScheduleCalendar };
   suggestion: ReturnType<typeof weekSuggestion>;
   disabled: boolean;
-  apply: (rows: CalendarEntry[]) => void;
+  apply: (rows: CalendarEntry[], recovery?: { id: string; slot: Slot }, omitted?: CalendarEntry[]) => void;
 }) {
   const { calendar: cal } = data;
   const { other, manual, alongside } = suggestion;
@@ -215,7 +215,8 @@ export function WeekComposer({ data, suggestion, disabled, apply, holds, openTim
     </small>}
     {issue && <span class="week-issue" role="alert">{issue}</span>}
     {rows.length > 0 && <button class="btn primary" disabled={disabled || !ready || !!issue}
-      onClick={() => apply(rows)}>{manual || !include ? "填入独立恢复活动" : "按建议安排"}</button>}
+      onClick={() => apply(rows, option && remaining.length ? { id: option.id, slot: recovery } : undefined,
+        include ? formal.filter(e => omit.includes(e.date)).map(e => ({ ...e, ...(useWeekend && weekday(e.date) >= 6 ? weekend : training) })) : [])}>{manual || !include ? "填入独立恢复活动" : "按建议安排"}</button>}
     <small>{canFill ? "按档案当地时间安排。保留已选和明确留空的日期，预览后再发布。" :
       "点日期可逐日调整，已锁定的日期只能查看。"}</small>
   </section>;

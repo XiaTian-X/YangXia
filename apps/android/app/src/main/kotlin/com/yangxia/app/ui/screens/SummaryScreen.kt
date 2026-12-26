@@ -273,6 +273,8 @@ fun SummaryScreen(
             if (course.coaching?.manualAlternate != null) Text("这里只统计自动跟练部分。肩点手动组数不写进记录，已做过的不用重复。")
             stopReason?.let { Text(it, color = YangXiaColors.Danger) }
             Section("练的时候有没有这些情况", sub = "按实际情况补报。点选后立即停练，不能撤销。") {
+                if (adultEmergency(course.age))
+                    Text(EMERGENCY_NOTICE, color = YangXiaColors.Danger, modifier = Modifier.testTag("summary-emergency"))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SYMPTOM_OPTIONS.forEach { s ->
                         val on = s in symptoms
@@ -283,7 +285,9 @@ fun SummaryScreen(
                 }
                 if (symptoms.isNotEmpty()) {
                     Text(
-                        (if (trainingDate != null) "请先停练，原课不再继续。" else if (more) "今天先停下，第 ${part.n + 1} 部分不练。" else "") + "下次先不加量，照成品\"疼了怎么办\"处理；头晕站不稳、胸闷胸痛，去看医生。",
+                        (if (trainingDate != null) "请先停练，原课不再继续。" else if (more) "今天先停下，第 ${part.n + 1} 部分不练。" else "") +
+                            (if (adultEmergency(course.age)) "下次先不加量，按《安全须知》处理。头晕站不稳请就医。安全后再记录。"
+                             else "下次先不加量，照成品\"疼了怎么办\"处理；头晕站不稳、胸闷胸痛，去看医生。"),
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(YangXiaColors.DangerSoft).padding(12.dp),
                         color = Color(0xFF7A2416),
                         fontSize = 14.sp,

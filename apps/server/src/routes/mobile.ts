@@ -13,7 +13,7 @@ import { ActivityAction, recordActivityAction } from "../domain/activity-window.
 import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow, type LoadedProfileState } from "../db/bundle.ts";
 import { currentDay, mobileWeekStart, productOf, submitDayEvent } from "../domain/day-ops.ts";
-import { mobileReviewGuide } from "../domain/mobile-review.ts";
+import { mobileReviewGuide, previousReviewNotice } from "../domain/mobile-review.ts";
 import { conflictStart, pendingEndRepair } from "../domain/review-history.ts";
 import { pilotEnd } from "../domain/end-revision.ts";
 import { AppError, type ProfileRowMeta } from "../db/lock.ts";
@@ -341,7 +341,10 @@ export function registerMobileRoutes(
     const state = loadProfileState(db, profileId);
     const daily = daySnapshot(c, ctx, actor, state);
     const conflict = manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null;
-    if (conflict && !consent.blocked && pilotEnd(state.bundle, ctx.templates.current())) {
+    const previous = conflict && !consent.blocked && daily.dayState?.calendar.canManage
+      ? previousReviewNotice(db, state, ctx.templates.current(), new Date(daily.serverNow)) : undefined;
+    if (previous) conflict.message = previous;
+    else if (conflict && !consent.blocked && pilotEnd(state.bundle, ctx.templates.current())) {
       const focus = conflictStart(db, state);
       const repair = pendingEndRepair(db,state,ctx.templates.current(),new Date(daily.serverNow));
       if (focus) conflict.message = (repair?.message ?? conflict.message ?? "请先同步所有设备，再核对原周。") +

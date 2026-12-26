@@ -2,7 +2,7 @@ import { addDays, isCalendarDate, type NextChoice } from "@yangxia/course-core";
 import type { ReviewFormResponse, ScheduleResponse } from "../types.ts";
 import { hasPublishedCourse, inPrescription, savedDraft, skipMainToday } from "./week-planning.ts";
 import { weekSuggestion } from "./WeekComposer.tsx";
-import { matchesEndRevision, type EndRevision } from "./end-revision.ts";
+import { matchesEndRevision, validWithdrawal, type EndRevision } from "./end-revision.ts";
 
 /** 保留提交时的原周与去向。网络中断后，不能用当前表单或仅凭“已有复盘”当回执。 */
 export interface ReviewSubmission {
@@ -13,6 +13,7 @@ export interface ReviewSubmission {
   reviewMd: string;
   next?: NextChoice;
   repeatInstead: boolean;
+  undoNextSegment?: true;
 }
 
 function canonical(value: unknown) {
@@ -22,6 +23,8 @@ function canonical(value: unknown) {
 
 export function reviewMatch(before: ReviewFormResponse, sent: ReviewSubmission, read: ReviewFormResponse, revision?: EndRevision) {
   const old = before.form;
+  if (sent.undoNextSegment && (sent.next || sent.repeatInstead ||
+      !validWithdrawal(before, before.crossSegment, revision))) return "different";
   const row = read.weeks.find(w => w.start === old.start);
   if (sent.expectedVersion !== before.version || sent.startDate !== old.start || sent.week !== old.week ||
       !Number.isSafeInteger(read.version) || read.form.start !== old.start || read.form.product !== old.product || read.form.week !== old.week ||
@@ -35,13 +38,19 @@ export function reviewMatch(before: ReviewFormResponse, sent: ReviewSubmission, 
       read.saved.record.week === old.week && !sent.next && !sent.repeatInstead)
     return receiptMatches ? "savedEarlier" : "compareLatest";
   if (read.version === sent.expectedVersion && canonical(read.saved) === canonical(before.saved) &&
-      read.historical === before.historical) return "unchanged";
+      read.historical === before.historical && (!sent.undoNextSegment ||
+        !read.endReceipt && read.today === before.today && read.templateHash === before.templateHash &&
+        canonical(read.weeks) === canonical(before.weeks) &&
+        canonical(read.crossSegment) === canonical(before.crossSegment))) return "unchanged";
   if (read.version !== targetVersion || !receiptMatches ||
       !row.saved || read.saved?.md !== sent.reviewMd ||
       canonical(read.saved.record) !== canonical(sent.reviewJson)) return "different";
   // 更正原周时不允许悄悄推周，改为重练也只能替换最后那一周。
   const expected = before.weeks.map(({ n, start, week }) => ({ n, start, week }));
-  if (sent.repeatInstead) {
+  if (sent.undoNextSegment) {
+    // 同一笔办理必须同时读回原周内容、段末办理编号和只撤去最后一段的周列表。
+    expected.pop();
+  } else if (sent.repeatInstead) {
     if (!before.historical || expected.at(-2)?.start !== old.start) return "different";
     expected.at(-1)!.week = old.week;
   } else if (sent.next === "advance" || sent.next === "repeat") {

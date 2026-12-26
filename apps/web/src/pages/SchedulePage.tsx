@@ -11,6 +11,7 @@ import { usePreparations } from "./PreparationList.tsx";
 import type { DocumentHint } from "./DocsMealPage.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
 import { cardioNotice, focusWeekTarget, missingFollow, plannedLesson, resetFormalChoice, verifiedDates, withdrawalOnly, type CalendarReceipt, type Hold } from "./week-planning.ts";
+import { publicationDays, publishedDay, weekCounts } from "./week-planning-view.ts";
 import { matchesDestination, reviewDestination, type ReviewHandoff } from "./review-handoff.ts";
 import { WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
 
@@ -120,6 +121,8 @@ export function SchedulePage({
   const [unconfirmed,setUnconfirmed]=useState(false);
   const [action,setAction] = useState<"plan"|"publish"|"calendar"|"invalidate">();
   const [edits, setEdits] = useState<CalendarEdits>({});
+  const [keep, setKeep] = useState<Record<string, string>>({});
+  useEffect(() => setKeep({}), [profile?.id, profile?.timezone, profile?.product]);
   const [holds, setHolds] = useState<Hold[]>([]);
   const dirty = !!Object.keys(edits).length || !!holds.length;
   useLayoutEffect(() => { markDirty(dirty); return () => markDirty(false); }, [dirty]);
@@ -212,6 +215,12 @@ export function SchedulePage({
           setError(null);
           setAction(undefined);
           setNotice(pending.withdrawing ? withdrawnMessage : null);
+        } else if (pending?.action === "save" && pending.calendar.pilot && matched?.size) {
+          uncertainCalendar.current = undefined;
+          setUnconfirmed(false);
+          setAction(undefined);
+          setError(null);
+          setNotice("已核对草稿，未发布到手机。");
         } else if (checkingPublish()) {
           // 仍不齐全时保留原版本、日期与全部时段。单击刷新、回前台和自动重读都不能解除核对。
           setError(pending?.withdrawing ? "重读后仍不能核实撤回结果。请核对原安排是否已撤回、同日草稿是否保留。没有再次撤回。" : "重读后仍不能核实上一次发布。请先逐日核对已发布的时段、课程和本页未保存的修改。没有自动重发。");
@@ -222,7 +231,7 @@ export function SchedulePage({
         }
         // 只保留原日期仍可编辑的选择。新一天绝不把昨天的未保存内容平移到今天。
         setEdits(old => Object.fromEntries(Object.entries(old)
-          .filter(([d]) => d >= date && d <= calendar.through && !calendar.locked.includes(d) && (withdrawalOnly(sched) || !matched?.has(d)))));
+          .filter(([d]) => d >= date && d <= calendar.through && (calendar.pilot || !calendar.locked.includes(d)) && (withdrawalOnly(sched) || !matched?.has(d)))));
       }
       setData(sched);
       refresh(n=>n+1);
@@ -271,6 +280,8 @@ export function SchedulePage({
   },[profile?.id, busy]);
   const attention=useRef<HTMLDivElement>(null);
   const delivery=published && data && !notice && !error && verifiedDates(published, data).size ? published : undefined;
+  const deliveredDays = delivery && data?.calendar && publicationDays(delivery.date, data.calendar, delivery.entries);
+  const received = deliveredDays && weekCounts(deliveredDays, d => publishedDay(data!.calendar!, d));
   useEffect(()=>{
     if(!error && !notice && !delivery) return;
     attention.current?.focus({preventScroll:true});
@@ -665,6 +676,8 @@ export function SchedulePage({
       {delivery && canManage && data &&
         <div ref={attention} class="banner ok" tabIndex={-1} role="status">
           <strong>已发布日期安排</strong>
+          {received && deliveredDays && <span>服务器当前发布 · {deliveredDays[0]} 至 {deliveredDays.at(-1)} · {received.days} 天有安排，
+            {received.formal} 节主课，{received.activities} 项独立活动，主动留空 {received.blank} 天。</span>}
           {self && canChangePlan
             ? <PhonePickup data={data} receipt={delivery} hasEdits={Object.keys(edits).length > 0}
                 pair={() => onOpenTask("profiles", {code:"PAIR_DEVICE", role:"本人", target:"profile", level:"notice", affects:[], message:"核对原档并绑定手机"})}/>
@@ -693,7 +706,7 @@ export function SchedulePage({
 
       {/* 发布跟练课程卡片 */}
       {data.supportedForWorkout && canManage && !entryRequired && data.calendar && data.date && data.templateHash &&
-        <WeeklySchedule reviewReturn={returning} data={data} holds={holds} setHolds={setHolds} edits={edits} setEdits={setEdits} disabled={loading || busy || unconfirmed}
+        <WeeklySchedule keep={keep} setKeep={setKeep} reviewReturn={returning} data={data} holds={holds} setHolds={setHolds} edits={edits} setEdits={setEdits} disabled={loading || busy || unconfirmed}
           firstLesson={!returning && self && check?.publish === "checked" && !profile.consentBlocked && !data.hasConflict &&
             data.calendar.pilot && data.currentSegment?.phase === "起始" && data.currentSegment.n === 1 && data.currentSegment.week === 1 &&
             !data.calendar.managed && !data.calendar.completed && !data.activeCourses.length &&

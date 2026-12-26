@@ -45,6 +45,7 @@ import { management } from "./management.ts";
 import { inspectRepair } from "./entry-repair.ts";
 import { auditProfileForMutation, isPreEntryOnboarding, type PublishCourseInput } from "./profile-ops.ts";
 import { conflictStart, currentReview, pendingEndRepair } from "./review-history.ts";
+import { crossSegmentReview } from "./cross-review.ts";
 
 type Input = Partial<PublishCourseInput> & { expectedVersion: number; templateHash?: string; date?: string };
 const both: Item["affects"] = ["plan", "publish"];
@@ -468,10 +469,16 @@ export function checkSchedule(
   }
   if (meta.has_conflict && !endRepair) {
     const start = conflictStart(db, state);
+    const original = (p.segments as SegmentEntry[]).find(s=>s.start===start);
+    const cross = original && crossSegmentReview(db,meta,bundle,t,now,original,start);
     block(
       "PROFILE_CONFLICT",
       "review",
-      `练习记录与复盘或进度有冲突，请先同步所有设备，再核对${start ? start + " 起的" : ""}复盘和进度依据。`,
+      cross && original ? `第 ${original.n} 段第 ${original.week} 周（${start} 起）` +
+        (cross.corrected ? "复盘更正已保存，段末结论仍需核对。" :
+          (cross.reportDate ? `${cross.reportDate} 的不适记录已收到。` : "")+"请先同步所有手机，再核对原周复盘。") +
+        (cross.blocked ? cross.message : "请预览对下一段的影响。") :
+        `练习记录与复盘或进度有冲突，请先同步所有设备，再核对${start ? start + " 起的" : ""}复盘和进度依据。`,
       { start, affects: publish },
     );
   }

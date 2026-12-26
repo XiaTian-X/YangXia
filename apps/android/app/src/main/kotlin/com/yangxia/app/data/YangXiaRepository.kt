@@ -84,7 +84,7 @@ internal class GuideStop(view: DayView, symptom: Symptoms) {
     }
 }
 
-internal const val REVIEW_CONFLICT = "请先同步所有设备，再到网页「评估与复盘」核对。处理前暂停发课。"
+internal const val REVIEW_CONFLICT = "请先停练，安全后同步所有设备。请有管理权限的人到网页「排课」，按页首提示核对原周，再回「今天」刷新。"
 
 data class SyncReport(
     val syncedCount: Int,
@@ -476,7 +476,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     CachedProfileEntity(
                         profileId = p.id, code = p.code, age = p.age, product = p.product,
                         supportedForWorkout = p.hasWorkoutCourses && p.age != "a06",
-                        hasConflict = p.hasConflict, conflictMessage = old?.conflictMessage,
+                        // 名单只有冲突标记，没有原周或收件证据。等本次「今天」核权后再显示具体内容。
+                        hasConflict = p.hasConflict, conflictMessage = null,
                         playbackJson = if (old != null && playbackWrites[p.id] !== beforeRead[p.id]) old.playbackJson
                             else p.playback?.toString() ?: old?.playbackJson, updatedAt = now,
                         trainingSegment = old?.trainingSegment, trainingWeek = old?.trainingWeek,
@@ -1657,8 +1658,14 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         // 写入更新的限制与出队原子化。清单不完整只可收紧，重新取今天之前不可开练。
                         val applied = ledger.ack(id, owner, result)
                         if (applied && ids != null) {
-                            val calendar = days.cache(id)?.let { dayJson.decodeFromString<DayState>(it.state).calendar }
+                            val accepted = days.cache(id)?.let { dayJson.decodeFromString<DayState>(it.state) }
+                            val calendar = accepted?.calendar
                             if (calendar != null && (calendar.awaitingWeek || calendar.missingRows(db.courseDao().listByProfile(id))))
+                                refresh += id
+                            // 日事件收件不附原周待办。跨日补传不适且服务器要求当日重核时，批次末只取一次完整「今天」。
+                            // 练习回执另有明确的档案冲突标记。重读失败仍保留收件与锁定，不能静默恢复旧课。
+                            if (accepted != null && calendar?.pilot == true && (result.hasConflict ||
+                                    day?.offline == true && accepted.recheckOn == accepted.date && day.hasEarlierReport(accepted.date)))
                                 refresh += id
                         } else if (result.readiness != null && result.profileVersion != null &&
                             result.profileVersion >= (days.cache(id)?.version ?: 0)) {

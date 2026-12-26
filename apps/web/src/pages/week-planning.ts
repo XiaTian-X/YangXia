@@ -95,6 +95,16 @@ export function hasPublishedCourse(read: ScheduleResponse, row: CalendarEntry & 
   return true;
 }
 
+/** 只针对这一天，比较当前发布与另存草稿。刷新变动后原来的保留选择和确认都会失效。 */
+export function publicationKey(cal: ScheduleCalendar, date: string, includeDraft = true) {
+  const posted = on(cal.published, date).sort(sortTime).map(e => [
+    copy(e), e.id, e.batchId, !!e.completed, e.activityState,
+  ]);
+  return JSON.stringify([posted, !!cal.clearedDates?.includes(date), !!cal.staleDates?.includes(date),
+    includeDraft && savedDraft(cal, date).sort(sortTime).map(e => copy(e)),
+    includeDraft && !!cal.unknownFormalDates?.includes(date)]);
+}
+
 /** 日期批量写入必须整批回读，断线时也不能只清掉匹配的一天或自动重发。 */
 export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
   const none = new Set<string>();
@@ -108,6 +118,14 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
   if (retain && (!withdrawalOnly(read) || !cal.managed || cal.paused ||
       sent.entries.some(e => e.kind !== "empty" || !sent.calendar.withdrawableDates?.includes(e.date)))) return none;
   const dates = byDate(sent.entries);
+  if (cal.pilot && (sent.action === "publish" || sent.action === "save")) {
+    // 同一天跨过预排开窗时只比对原有窗口。未选的发布、留空和草稿必须仍在原位。
+    for (let d = sent.date, n = 0; d <= sent.calendar.through && n < 14; d = addDays(d, 1), n++) {
+      const retained = !dates.includes(d);
+      if ((retained || sent.action === "save") &&
+          publicationKey(cal, d, retained) !== publicationKey(sent.calendar, d, retained)) return none;
+    }
+  }
   for (const d of dates) {
     const items = on(sent.entries, d);
     const draft = savedDraft(cal, d);
@@ -242,7 +260,18 @@ export function timeIssues(rows: CalendarEntry[], cal: ScheduleCalendar, holds: 
     return ["请保留已记录的活动与原预留时段。"];
   const issue = timelineIssue(rows, formalOf(rows) ? cal.trainingOptions : cal.recoveryOptions, cal.exclusiveGroups,
     new Set(kept.map(e => e.relaxId!)));
-  if (issue) return [issue];
+  if (issue) {
+    if (issue.startsWith("时间重叠")) {
+      const ordered = [...rows].sort(sortTime);
+      const index = ordered.findIndex((e,i) => i > 0 && e.start! < ordered[i - 1].end!);
+      if (index > 0) {
+        const name = (e: CalendarEntry) => e.kind === "formal" ? "正式课" :
+          (formalOf(rows) ? cal.trainingOptions : cal.recoveryOptions).find(o => o.id === e.relaxId)?.label ?? "独立活动";
+        return [name(ordered[index - 1]) + "和" + name(ordered[index]) + issue];
+      }
+    }
+    return [issue];
+  }
   const hold = holds.find(h => rows.some(e => overlaps(e, h)));
   return hold ? [hold.start + "–" + hold.end + " 是已保留的时间，请换时段。"] : [];
 }

@@ -213,6 +213,11 @@ data class DayEvent(
     fun wire() = dayJson.encodeToJsonElement(this).jsonObject
 }
 
+internal fun PendingDay.hasEarlierReport(today: String): Boolean = runCatching {
+    val report = dayJson.decodeFromString<DayEvent>(event)
+    report.symptoms.any && (report.priorDate ?: report.date) < today
+}.getOrDefault(false)
+
 data class DayView(
     val cache: DayCache,
     val spec: Readiness,
@@ -221,6 +226,8 @@ data class DayView(
     val restoreReview: Boolean = false,
     val retryStartId: String? = null,
     val localActivities: List<PersonalActivity> = emptyList(),
+    /** 只显示当前身份已存本机、尚未核实收件的不适日期，不以此推断原周是否能撤回。 */
+    val pendingReportDates: List<String> = emptyList(),
 ) {
     val profileId get() = cache.profileId
     val date get() = state.date
@@ -394,17 +401,21 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         val otherStart = mine.any { localDate(it) == date && it.startEventId !in starts }
         // 只有服务器能证明回退前的义务已核对。不能拿待传的新事件抵销旧编号。
         val review = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { !coversAfterRestore(base.copy(date = date), it) }
+        val reports = rows.map { dayJson.decodeFromString<DayEvent>(it.event) }
         val state = s.copy(
             blocked = s.blocked || s.symptoms.any || otherStart,
             conflict = s.conflict || base.conflict || base.conflictIds.isNotEmpty() || review,
-            calendar = base.calendar?.withPending(rows.map { dayJson.decodeFromString<DayEvent>(it.event) }),
+            calendar = base.calendar?.withPending(reports),
             halfReminder = base.halfReminder,
             conflictIds = base.conflictIds,
             proofIds = base.proofIds,
             closedStartIds = (s.closedStartIds + base.closedStartIds + mine.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
             completedStartIds = (s.completedStartIds + base.completedStartIds + mine.filter { it.completed == true }.mapNotNull { it.startEventId }).filter { it in starts }.distinct(),
         )
-        return DayView(cache, spec, state, rows.size, review, localActivities =
+        val reportDates = reports.mapNotNull { if (it.symptoms.any) it.priorDate ?: it.date else null }
+        return DayView(cache, spec, state, rows.size, review,
+            pendingReportDates = (reportDates + safety.map { it.getValue("date").jsonPrimitive.content }).distinct().sorted(),
+            localActivities =
             if (spec.age in setOf("a18", "a40") && spec.venue in setOf("home", "bw"))
                 rows.mapNotNull { it.personalActivity(cache, date) } else emptyList())
     }

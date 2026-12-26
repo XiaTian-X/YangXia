@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addDays, courseIdFor } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../src/types.ts";
+import { activityBlock, allCalendarDays, gapReason, publicationDays, publishedDay, repeatedDraftTimes, weekCounts } from "../src/pages/week-planning-view.ts";
 import { weekSuggestion } from "../src/pages/WeekComposer.tsx";
 import { matchesDestination, reviewDestination } from "../src/pages/review-handoff.ts";
 import {
@@ -420,5 +421,98 @@ describe("成人周预览", () => {
     rejected(add([source]), "重核");
     cal.locked = [day(4)];
     rejected(add([]), "锁定");
+  });
+});
+
+describe("日期覆盖和仅补空日", () => {
+  it("周三开段按今天至周日计，下周前两天仍在原训练周，之后只能预排", () => {
+    const data = schedule([]);
+    const cal = data.calendar;
+    Object.assign(cal, { weekStart:day(3), weekEnd:day(9), nextStart:day(8), through:day(14) });
+    const [thisWeek, next] = allCalendarDays(day(3), cal);
+    expect(thisWeek).toEqual([3,4,5,6,7].map(day));
+    expect(next).toEqual([8,9,10,11,12,13,14].map(day));
+    expect(publicationDays(day(6), cal, [formal(8,"A")])).toEqual(next);
+    expect(publicationDays(day(6), cal, [formal(7,"B"),formal(8,"A")])).toEqual([day(7),day(8)]);
+    expect(activityBlock(data, day(2), false)).toContain("起日");
+    expect(activityBlock(data, day(8), false)).toBeUndefined();
+    expect(activityBlock(data, day(9), false)).toBeUndefined();
+    expect(activityBlock(data, day(10), false)).toContain("预排");
+  });
+
+  it("同日主课和两项只算一天，锁定有发布按原课计，建议和历史记录不算，留空不算缺项", () => {
+    const data = schedule([lunch, source, walk]);
+    const cal = data.calendar;
+    cal.locked = [day(4),day(5)];
+    cal.clearedDates = [day(6)];
+    cal.suggestions = [formal(7,"B")];
+    const choices = (d: string) => publishedDay(cal, d);
+    expect(weekCounts(dates, choices)).toEqual({days:1,formal:1,activities:2,blank:1});
+    expect(dates.filter(d => !gapReason(data,d,choices(d),false))).toEqual([day(7)]);
+    expect(gapReason(data,day(7),[],true)).toContain("待办");
+    cal.locked = [];
+    cal.movingTodayBlocked = true;
+    expect(activityBlock(data, day(4), false)).toContain("限制");
+    cal.staleDates = [day(7)];
+    expect(gapReason(data,day(7),[],false)).toContain("重核");
+  });
+
+  it("原发布另有草稿留空，补其他日期后只看实际发布，未选日期丢失或被替换均不能确认", () => {
+    const current = schedule([lunch]);
+    current.calendar.drafts = [{ date:day(4),kind:"empty" }];
+    current.calendar.savedDraftDates = [day(4)];
+    const added = activity(5,"walk","19:30","20:00");
+    const pending: CalendarReceipt = {
+      action:"publish", entries:[added], calendar:current.calendar, product:current.currentSegment!.product,
+      profileId:"test", date:day(4), version:3, templateHash:"t",
+    };
+    const read = { ...current, profileId:"test",version:3,templateHash:"t",
+      calendar:{...current.calendar,published:[...current.calendar.published,{...added,id:"new"}]} };
+    expect([...verifiedDates(pending, read)]).toEqual([day(5)]);
+    expect(weekCounts(dates, d => publishedDay(read.calendar,d)).days).toBe(2);
+    for (const patch of [
+      { drafts:[] }, { published:[{...added,id:"new"}] },
+      { published:[{...lunch,id:"unexpected"},{...added,id:"new"}] },
+      { published:[{...lunch,id:"item-0",start:"12:10"},{...added,id:"new"}] },
+    ]) expect(verifiedDates(pending,{...read,calendar:{...read.calendar,...patch}}).size).toBe(0);
+  });
+});
+
+describe("本周草稿的重复活动时段", () => {
+  it("至少两个不同日期一致，分活动比较，不能用多数覆盖例外或借下周草稿", () => {
+    const data = schedule([]);
+    const cal = data.calendar;
+    cal.nextStart = day(8);
+    cal.weekEnd = day(9);
+    const times = () => repeatedDraftTimes(data, dates, d => on(cal.drafts,d), [], false);
+    cal.drafts = [lunch, { ...lunch, date:day(8) }];
+    expect(times().size).toBe(0);
+    cal.drafts.push({...lunch, date:day(5)});
+    expect(times().get("lunch")).toEqual({start:"12:30",end:"12:45"});
+    cal.drafts.push({...lunch, date:day(6), start:"12:20"});
+    expect(times().size).toBe(0);
+    cal.drafts.push(...[4,5].map(n => activity(n,"walk","19:00","19:30")));
+    expect([...times()]).toEqual([["walk",{start:"19:00", end:"19:30"}]]);
+  });
+
+  it("跳过过短、冲突、已发、明确留空、已锁定、待核、预排和被本页修改的日期", () => {
+    const data = schedule([]);
+    const second = {...lunch, date:day(5)};
+    const original = { ...data.calendar, drafts:[lunch, second] };
+    for (const patch of [
+      { weekStart:day(5) }, { weekEnd:day(4) }, { locked:[day(5)] }, { staleDates:[day(4)] },
+      { clearedDates:[day(4)] }, { savedDraftDates:[day(4)] }, { movingTodayBlocked:true },
+      { published:[{...second,id:"other"}] }, { drafts:[lunch,lunch] },
+      { drafts:[lunch,second,activity(5,"walk","12:15","12:55")] },
+      { drafts:[walk,{...walk,date:day(5)}] },
+    ]) {
+      data.calendar = {...original,...patch};
+      expect(repeatedDraftTimes(data,dates,d=>on(data.calendar.drafts,d),[],false).size).toBe(0);
+    }
+    data.calendar = original;
+    const current = (d:string) => on(original.drafts,d);
+    expect(repeatedDraftTimes(data,dates,current,[],true).size).toBe(0);
+    expect(repeatedDraftTimes(data,dates,current,[{date:day(4),start:"12:10",end:"12:36"}],false).size).toBe(0);
+    expect(repeatedDraftTimes(data,dates,d=> d===day(4) ? [{...lunch,start:"12:00"}] : current(d),[],false).size).toBe(0);
   });
 });

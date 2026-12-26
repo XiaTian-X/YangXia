@@ -303,3 +303,244 @@ for (const complete of [true, false]) test(`旧版已保存的更正 · ${comple
     }
   } finally { await srv.close(); }
 });
+
+async function openFutureWeek(page: Page, srv: Server, late: boolean, managed = false, published = false, standard = false) {
+  const { id, path } = await seed(page, srv, undefined, 1, managed);
+  const { version } = await api(page, path + "/next-segment");
+  await api(page, path + "/next-segment", { optionId: standard ? "repeat-standard" : "enter-stable",
+    ...(standard && { trainingChoice: true }), start: day(29), expectedVersion: version });
+  if (published) await api(page, path + "/courses/publish", { week: 1, day: "A" });
+  if (late) await api(page, "/api/mobile/day-events", { profileId: id, offline: true, event: {
+    schema: DAY_FORMAT, id: "late-next", date: day(27), decision: "今天不练", symptoms: { pain: true, dizzy: false, chest: false },
+  } });
+  await page.reload();
+  if (late) {
+    await button(page, "去核对周复盘").click();
+    await expect(page.locator(".cross-review")).toContainText("报告已收到");
+    await expect(page.locator(".cross-review")).toContainText(day(27));
+  } else {
+    await page.getByRole("button", { name: /^评估与?复盘$/ }).click();
+    await page.getByLabel("核对哪一周").selectOption(day(21));
+    await expect(page.getByLabel("核对哪一周")).toHaveValue(day(21));
+  }
+  return path;
+}
+
+for (const mode of ["本人补记", "补传", "代管先单存再断网", "确认时跨日"]) test("跨段更正 · " + mode, async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const separate = mode === "代管先单存再断网";
+    const path = await openFutureWeek(page, srv, mode !== "本人补记", separate);
+    const requests: Record<string, unknown>[] = [];
+    await page.route("**" + path + "/reviews", async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (!separate || body.preview || !body.undoNextSegment) return route.continue();
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      return route.abort();
+    });
+    if (mode === "本人补记") {
+      await expect(page.locator(".cross-review")).toHaveCount(0);
+      await page.getByRole("group", { name: "有没有疼痛、头晕、胸闷" }).getByRole("button", { name: "有", exact: true }).click();
+      await expect(page.locator(".cross-review")).toContainText("本次填写");
+    }
+    if (separate) {
+      await button(page, "先只更正复盘").click();
+      await button(page, "只保存复盘更正").click();
+      await expect(page.locator(".review-page")).toContainText("第 2 段未撤回");
+      await button(page, "核对段末结论").click();
+    } else await button(page, "预览更正").click();
+    const cross = page.locator(".cross-review");
+    const confirm = button(page, (separate ? "更新结论" : "保存更正") + "并撤回第 2 段");
+    await expect(confirm).toBeEnabled();
+    await expect(cross).toContainText("添装备 → 原样");
+    await expect(cross).toContainText(day(29));
+    await expect(cross).toContainText("120");
+    expect(requests.filter(r => r.undoNextSegment)).toHaveLength(1);
+    expect(requests.at(-1)).toMatchObject({ preview: true, undoNextSegment: true, startDate: day(21) });
+    expect(requests.at(-1)?.next).toBeUndefined();
+    if (mode === "确认时跨日") srv.setNow(new Date(day(28) + "T16:01Z"));
+    await confirm.click();
+    if (mode === "确认时跨日") {
+      await expect(page.locator(".review-page")).toContainText("已到开始日期");
+      await expect(confirm).toHaveCount(0);
+      expect((await api(page,path + "/reviews/form",{startDate:day(21)})).weeks).toHaveLength(5);
+      return;
+    }
+    if (separate) {
+      await expect(page.locator(".review-page")).toContainText("已保存的复盘更正仍在");
+      await expect(page.locator(".review-page")).not.toContainText("还不能确认复盘是否已保存");
+      await button(page, "核对办理结果").click();
+    }
+    await expect(receipt(page)).toContainText(day(29) + " 开始的第 2 段已撤回");
+    await expect(receipt(page)).toContainText("已回到第 1 段第 4 周");
+    await expect(receipt(page)).toContainText("今天 → 刷新");
+    await expect(receipt(page).getByRole("heading")).toBeInViewport();
+    expect(requests.filter(r => !r.preview && r.undoNextSegment)).toHaveLength(1);
+    expect(requests.filter(r => !r.preview && !r.undoNextSegment)).toHaveLength(separate ? 1 : 0);
+    await button(page, "查看原周记录").click();
+    await expect(page.getByLabel("核对哪一周")).toHaveValue(day(21));
+    await expect(page.locator(".review-page")).toContainText("已回填第 2 版");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally { await srv.close(); }
+});
+
+test("跨段更正 · 单存后跨日再核对，可重读原周且不重复保存", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await openFutureWeek(page, srv, true, true);
+    let writes = 0;
+    page.on("request", req => {
+      if (req.url().endsWith(path + "/reviews") && !req.postDataJSON().preview) writes++;
+    });
+    await button(page, "先只更正复盘").click();
+    await button(page, "只保存复盘更正").click();
+    await expect(button(page, "核对段末结论")).toBeEnabled();
+    srv.setNow(new Date(day(28) + "T16:01Z"));
+    await button(page, "核对段末结论").click();
+    const review = page.locator(".review-page");
+    await expect(review).toContainText("已到开始日期");
+    await expect(review).not.toContainText("尚未保存。请核对填写");
+    await expect(review).toContainText("原周复盘已保存");
+    await expect(button(page, "核对段末结论")).toBeDisabled();
+    await button(page, "重新读取原周记录").click();
+    await expect(page.locator(".cross-review")).toContainText("已到开始日期");
+    await expect(button(page, "核对段末结论")).toHaveCount(0);
+    const current = await api(page, path + "/reviews/form", { startDate: day(21) });
+    expect(current.weeks).toHaveLength(5);
+    expect(current.saved.record.symptoms).toBe(true);
+    expect(current.history).toHaveLength(1);
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+test("跨段更正 · 不影响开段时仅预览复盘，不因预览或取消提交", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await openFutureWeek(page,srv,false);
+    const requests: Record<string,unknown>[] = [];
+    page.on("request",req => {
+      if (req.url().endsWith(path + "/reviews")) requests.push(req.postDataJSON());
+    });
+    await page.locator(".review-page summary").filter({ hasText: "看记录或补充实际次数" }).click();
+    await page.locator("#rv-tr").fill("3");
+    await button(page,"预览更正").click();
+    await expect(page.locator(".cross-review")).toContainText("本次更正不影响原开段选择");
+    await expect(button(page,"保存更正并撤回第 2 段")).toHaveCount(0);
+    await button(page,"返回原周").click();
+    expect(requests.map(r=>[r.preview,r.undoNextSegment])).toEqual([[true,true],[true,undefined]]);
+    await button(page,"预览更正").click();
+    await button(page,"只保存复盘更正").click();
+    await expect(page.locator(".review-page")).toContainText("第 2 段未撤回");
+    const read = await api(page,path + "/reviews/form",{startDate:day(21)});
+    expect(read.weeks).toHaveLength(5);
+    expect(read.saved.record.trainings).toBe(3);
+  } finally { await srv.close(); }
+});
+
+test("跨段更正 · 新段已发课，预览仅允许更正原周，不能撤回新段", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await openFutureWeek(page,srv,true,false,true);
+    const cross = page.locator(".cross-review");
+    await expect(cross).toContainText("发过课");
+    await page.getByText("查看受影响记录 · 原周和后续安排").click();
+    const affected = "第 2 段第 1 周（" + day(29) + " 起）";
+    await expect(page.locator(".cross-history")).toContainText(affected);
+    await expect(page.locator(".cross-history")).not.toContainText(/(?:segments|段)\[/);
+    await button(page,"预览复盘更正").click();
+    await expect(cross).toContainText(affected);
+    await expect(cross).not.toContainText(/(?:segments|段)\[/);
+    await expect(button(page,"保存更正并撤回第 2 段")).toHaveCount(0);
+    await button(page,"只保存复盘更正").click();
+    await expect(page.locator(".review-page")).toContainText("第 2 段未撤回");
+    const read = await api(page, path + "/reviews/form", { startDate: day(21) });
+    expect(read.weeks).toHaveLength(5);
+    expect(read.saved.record.symptoms).toBe(true);
+    expect(read.history).toHaveLength(1);
+  } finally { await srv.close(); }
+});
+
+test("跨段更正 · 结论已变但标准段仍适用，只存真实更正，不重复引向联办", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await openFutureWeek(page,srv,true,false,false,true);
+    const cross = page.locator(".cross-review");
+    await button(page,"预览更正").click();
+    await expect(cross).toContainText("只保存原周事实");
+    await expect(cross).not.toContainText("本次更正不影响原开段选择");
+    await expect(button(page,"保存更正并撤回第 2 段")).toHaveCount(0);
+    await button(page,"只保存复盘更正").click();
+    await expect(page.locator(".review-page")).toContainText("第 2 段未撤回");
+    await expect(cross).toContainText("复盘已更正，段末结论未更新");
+    await expect(button(page,"核对段末结论")).toHaveCount(0);
+    await expect(button(page,"预览更正")).toHaveCount(0);
+    const read = await api(page, path + "/reviews/form", { startDate: day(21) });
+    expect(read.weeks).toHaveLength(5);
+    expect(read.saved.record.symptoms).toBe(true);
+    expect(read.history).toHaveLength(1);
+  } finally { await srv.close(); }
+});
+
+test("跨段更正 · 不完整预览拒绝提交，写后结果不符只读回本次办理号", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await openFutureWeek(page,srv,true);
+    let previews = 0, writes = 0;
+    await page.route("**" + path + "/reviews", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (route.request().postDataJSON().preview) {
+        if (++previews === 1) delete json.preview.withdrawal;
+      } else {
+        writes++;
+        json.preview.withdrawal.start = day(30);
+      }
+      await route.fulfill({ response, json });
+    });
+    await button(page, "预览更正").click();
+    await expect(page.locator(".review-page")).toContainText("无法核对更正预览");
+    await expect(button(page,"保存更正并撤回第 2 段")).toHaveCount(0);
+    expect(writes).toBe(0);
+    await button(page,"预览更正").click();
+    await button(page,"保存更正并撤回第 2 段").click();
+    await expect(receipt(page)).toHaveCount(0);
+    await button(page,"核对办理结果").click();
+    await expect(receipt(page)).toContainText(day(29)+" 开始的第 2 段已撤回");
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+// 从冲突待办进入。要先测位置再点确认，避免浏览器自动滚动掩盖短屏上被导航栏挡住的问题。
+for (const viewport of [{ width: 360, height: 580 }, { width: 416, height: 588 }]) {
+  test(`跨段更正 · ${viewport.width}×${viewport.height} 预览聚焦后能读到安全提示并看到确认`, async ({ page }) => {
+    const srv = await startLiveTestServer();
+    try {
+      const path = await openFutureWeek(page, srv, true);
+      await page.setViewportSize(viewport);
+      await page.reload();
+      await button(page, "去核对周复盘").click();
+      const card = page.locator(".cross-review");
+      const confirm = button(page, "保存更正并撤回第 2 段");
+      await button(page, "预览更正").click();
+      await expect(confirm).toBeEnabled();
+      await expect(card.getByRole("status")).toBeFocused();
+      await expect(card).toContainText("120");
+      await expect(card).toContainText("添装备 → 原样");
+      await expect(card).toContainText(day(29));
+      await expect.poll(() => confirm.evaluate(node => {
+        const main = node.closest(".cross-review")!;
+        const header = document.querySelector(".appbar")!.getBoundingClientRect();
+        const nav = document.querySelector(".bottomnav")!.getBoundingClientRect();
+        const first = main.querySelector('[role="status"]')!.getBoundingClientRect();
+        const last = node.getBoundingClientRect();
+        return first.top >= header.bottom && last.bottom <= nav.top && last.left >= 0 && last.right <= innerWidth &&
+          document.documentElement.scrollWidth <= innerWidth && document.elementFromPoint(last.x + last.width / 2,
+            last.y + last.height / 2) === node;
+      })).toBe(true);
+      await button(page, "返回原周").click();
+      expect((await api(page, path + "/reviews/form", { startDate: day(21) })).weeks).toHaveLength(5);
+    } finally { await srv.close(); }
+  });
+}

@@ -87,7 +87,10 @@ internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting:
         }
         futureWeek -> held + "开始日还不在可排日期内。请到网页「排课」查看预排开放时间。"
         awaitingStart -> "已到训练周开始日，请联网点「刷新」取回课程。"
-        weekEnd != null && date > weekEnd -> "这个训练周已于 $weekEnd 结束。请联网刷新，按网页「排课」提示核对原周后再安排。"
+        weekEnd != null && date > weekEnd -> "这个训练周已于 $weekEnd 结束。" +
+            (if (offline || awaiting || hintDate != date) "若还没同步，请先联网点「刷新」。" else "") +
+            if (canManage) "请到手机网页「排课」查看待办。若已更正，到「评估复盘」核对下一段的条件和限制。"
+            else "请有管理权限的人到网页「排课」核对后续安排。"
         later && todayHint == null && !offline && !awaiting && hintDate == date -> "今天没有已发布的安排。" + preview
         offline || awaiting || !pilot || hintDate != date -> "暂时无法核对今天的安排。请联网刷新，仍未取到时请管理人在$path 核对。"
         !canManage -> "今天暂未取到可用安排。请先联网刷新，仍没有请有管理权限的人在$path 核对发布结果。"
@@ -241,7 +244,8 @@ internal fun DayActions.saveGuideStop(v: DayView, stop: GuideStop) {
 @Composable
 internal fun StopGuide(v: DayView, a: DayActions, onStop: () -> Unit = {}) {
     val context = LocalContext.current
-    Text("出现不适，请立即停止。回到安全姿势后点选实际情况，立即记录并停练。", color = C.WarnInk)
+    Text(if (adultEmergency(v.spec.age)) "出现不适，请立即停止。" + EMERGENCY_ACTION + "安全后再点选实际情况。"
+        else "出现不适，请立即停止。回到安全姿势后点选实际情况，立即记录并停练。", color = C.WarnInk)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((label, symptom) in listOf(
             "疼痛" to Symptoms(pain = true), "头晕" to Symptoms(dizzy = true), "胸闷" to Symptoms(chest = true)

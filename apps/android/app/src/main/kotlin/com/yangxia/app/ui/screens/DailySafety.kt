@@ -25,6 +25,16 @@ import com.yangxia.app.day.Question
 import com.yangxia.app.day.Readiness
 import com.yangxia.app.ui.theme.YangXiaColors as C
 
+// 不依赖在线规则、语音或当天问卷的选项。急症不能先等保存或补答。
+internal const val EMERGENCY_ACTION = "突发胸痛、胸闷等急症，在中国大陆立即拨打 120。"
+internal const val EMERGENCY_NOTICE = "突发胸痛、胸闷、胸口压迫感或呼吸困难，在中国大陆立即拨打 120。" +
+    "不等症状缓解，不等保存、登录或同步，不自行驾车。"
+internal fun adultEmergency(age: String?) = age == "a18" || age == "a40"
+
+// 已缓存的旧提示有两个版本，共用这一句。仅替换界面中的原句，保留病后恢复和就医要求。
+internal const val LEGACY_ADULT_WAIT = "胸痛、胸闷坐下休息几分钟仍不缓解"
+internal fun String.currentEmergencyNotice() = replace("$LEGACY_ADULT_WAIT，马上打 120。", EMERGENCY_NOTICE)
+
 internal enum class SafetyTopic(val tag: String, val title: String) {
     HEAD("head", "撞头与恢复"),
     PAIN("pain", "疼痛与肿胀"),
@@ -96,6 +106,9 @@ internal fun DailySafety(
 ) {
     val topics = remember(spec) { spec.safetyTopics() }
     var expanded by remember(spec) { mutableStateOf(emptySet<SafetyTopic>()) }
+    if (adultEmergency(spec.age)) {
+        Text(EMERGENCY_NOTICE, color = C.Danger, modifier = Modifier.testTag("day-emergency"))
+    }
     Text(
         when {
             expanded.isNotEmpty() -> "只报告符合的情况，今天不能改回。拿不准先停下。"
