@@ -345,6 +345,55 @@ describe("reviewForm：周复盘要填什么、下一周怎么走", () => {
   const keysOf = (f: ReturnType<typeof reviewForm>, id: string) => ("error" in f ? [] : (f.sections.find((s) => s.id === id)?.fields ?? []).map((x) => x.key));
 
   it.each([
+    ["13-17岁-纯徒手版", { 按时上床: { days: 4 } }, "按时上床", /4 天以上/, "动够60分钟", /5 天以上/],
+    ["6-12岁-户外与游戏版（家长版）", { 按时上床: { line: 16 } }, "按时上床", /每周提醒 4 天.*四周基准 16 天/, "动够60分钟", /每周提醒 5 天.*四周基准 20 天/],
+    ["65岁以上-椅子辅助版", { 散步: { minutes: 15 }, 放松: { minutes: 3 } }, "放松", /每次 3 分钟.*5 天以上/, "散步", /每次 15 分钟.*5 天以上/],
+  ] as const)("按原段首周的调整分项显示目标，换段恢复，补填和重练不串段 · %s", async (product, targets, first, want, other, control) => {
+    const s = await setup(product, {}, { habitBase: { 散步: 20 } });
+    if (!s) return;
+    const initial = s.bundle.profile.segments[0];
+    const weeks = [
+      initial,
+      { ...initial, n: 2, start: "2026-11-30", habitTargets: targets },
+      { ...initial, n: 2, start: "2026-12-07", week: 2 },
+      { ...initial, n: 2, start: "2026-12-14", week: 2 },
+      { ...initial, n: 3, start: "2027-01-04" },
+      { ...initial, n: 3, start: "2027-01-11", week: 2 },
+    ];
+    // 历史周也会截到对应的实际起日再生成表单。
+    const inspect = (count: number) => {
+      const profile = { ...s.bundle.profile, segments: weeks.slice(0, count) };
+      const f = reviewForm({ ...s.bundle, profile }, s.t);
+      if ("error" in f) throw Error(f.error);
+      return f.sections.find(section => section.id === "habits")!;
+    };
+    for (const count of [4, 3]) {
+      const section = inspect(count);
+      const field = (name: string) => section.fields.find(f => f.key === "habits." + name)!;
+      expect(field(first).label).toMatch(want);
+      expect(field(other).label).toMatch(control);
+      expect(field(first).input).toMatchObject({ type: "int", min: 0, max: 7 });
+      if (product.startsWith("6-12")) expect(section.notes.join("")).toMatch(/生病.*折算/);
+    }
+    const next = inspect(6).fields.find(f => f.key === "habits." + first)!;
+    expect(next.label).not.toMatch(want);
+    expect(next.label).toMatch(product.startsWith("6-12") ? /每周提醒 5 天.*四周基准 20 天/ : /5 天以上/);
+    if (product.startsWith("65")) expect(inspect(2).fields.map(f => f.key)).toEqual(["habits.散步"]);
+  });
+
+  it("成人原周或减量周的散步、冥想目标各为每周 5 天", async () => {
+    for (const type of ["标准", "减量"]) {
+      const s = await setup("18-39岁-居家版", { type, week: 2 });
+      if (!s) return;
+      const f = reviewForm(s.bundle, s.t);
+      if ("error" in f) throw Error(f.error);
+      const habits = f.sections.find(section => section.id === "habits")!;
+      expect(habits.fields.map(x => x.key)).toEqual(["habits.散步", "habits.冥想"]);
+      for (const field of habits.fields) expect(field.label).toContain("5 天以上");
+    }
+  });
+
+  it.each([
     ["18-39岁-纯徒手版", ["door-row", "table-row"], ["door-row"]],
     ["18-39岁-纯徒手版", ["no-row-support", "table-row"], []],
     ["13-17岁-纯徒手版", ["a13-bar-row", "door-row"], []],

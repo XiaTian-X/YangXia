@@ -53,6 +53,42 @@ class CalendarRulesTest {
     }
     private fun pending(e: DayEvent) = PendingDay(e.id, "p", "owner", e.wire().toString(), 0, true)
 
+    @Test fun undatedBatchWaitsForTrainingWeekEvenWithOldRows() {
+        val unassigned = PlanCalendar(false, false, emptyList(), expectedRows = listOf(row.courseRecordId))
+        val early = day.copy(state = state.copy(calendar = unassigned.copy(weekStart = tomorrow)))
+        assertFalse(early.permitsCourse(row))
+        assertFalse(early.state.cannotRelax)
+        assertThrows(IllegalStateException::class.java) {
+            early.verifyPhase(early.guideEvent(row, "warmup"), listOf(row))
+        }
+        assertFalse(early.state.copy(starts = listOf(start)).active(start.id, row.courseRecordId))
+        assertTrue(early.copy(state = early.state.copy(date = tomorrow)).permitsCourse(row))
+        assertFalse(day.copy(state = state.copy(calendar = unassigned)).permitsCourse(row))
+        assertFalse(state.copy(calendar = unassigned, starts = listOf(start)).active(start.id, row.courseRecordId))
+        assertFalse(state.copy(calendar = unassigned.copy(weekStart = today, awaitingStart = true)).allowsBatch("batch"))
+        assertTrue(unassigned.emptyMessage(today, true, false).contains("联网"))
+        assertThrows(IllegalArgumentException::class.java) {
+            unassigned.copy(weekStart = tomorrow, weekEnd = tomorrow).checkSupported()
+        }
+    }
+
+    @Test fun currentWeekAndCalendarWindowAreDifferent() {
+        val sat = PlanCalendar(false, false, emptyList(), pilot = true, canManage = true,
+            hintDate = today, weekStart = tomorrow, through = tomorrow)
+        fun PlanCalendar.message(date: String = today) = emptyMessage(date, false, false)
+        assertTrue(sat.message().contains("本周 → $tomorrow"))
+        assertFalse(sat.message().contains("本周 → $today"))
+        assertFalse(sat.copy(canManage = false).message().contains("网页"))
+        assertFalse(sat.emptyMessage(today, true, false).contains("提前安排"))
+        assertTrue(sat.copy(awaitingStart = true).message().contains("已提前发布"))
+        assertTrue(sat.copy(awaitingStart = true).message(tomorrow).contains("取回课程"))
+        val sun = sat.copy(hintDate = tomorrow, weekStart = "2026-12-21", through = "2026-12-27", nextStart = "2026-12-21")
+        assertTrue(sun.message(tomorrow).contains("下周预排 → 2026-12-21"))
+        assertTrue(sun.copy(nextStart = null, through = tomorrow).message(tomorrow).contains("开放时间"))
+        assertTrue(sat.copy(managed = true, assignments = listOf(next)).message().contains("查看后续安排"))
+        assertTrue(sat.copy(weekStart = "2026-12-12", weekEnd = "2026-12-18").message().contains("已于"))
+    }
+
     @Test fun anEmptyListIsNotEvidenceOfRestOrOfAnUnpublishedDraft() {
         val online = calendar.copy(pilot = true, canManage = true, hintDate = today, todayHint = "draft", assignments = emptyList())
         assertTrue(online.emptyMessage(today, false, false).contains("草稿"))

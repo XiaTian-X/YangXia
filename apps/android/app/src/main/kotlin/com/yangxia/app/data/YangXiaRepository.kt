@@ -1112,7 +1112,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val creds = tokenStore.loadCredentials() ?: return false
         val grant = creds.grants[id] ?: return false
         val cache = days.cache(id)?.takeIf { it.owner == creds.ownerOrNull(id) && it.blocked == null } ?: return false
-        val calendar = runCatching { dayJson.decodeFromString<DayState>(cache.state).calendar }.getOrNull() ?: return false
+        val base = runCatching { dayJson.decodeFromString<DayState>(cache.state) }.getOrNull() ?: return false
+        val calendar = base.calendar ?: return false
         if (calendar.pendingChange) return false
         var changed = false
         try {
@@ -1124,7 +1125,10 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             changed = latest.version != cache.version || latest.templateHash != calendar.templateHash
             // 回执可能先更新周历版本，今日响应也可能在预计算或写入正文前中断。
             val incomplete = calendar.awaitingWeek || calendar.missingRows(db.courseDao().listByProfile(id))
-            if ((changed || incomplete) && days.cache(id) == cache) refreshTodayForProfile(id, creds)
+            // 换日或预排开窗不会增加档案版本。仅重取时间提示失败，不作废仍有效的离线安排。
+            val windowChanged = latest.date != null && (base.date != latest.date ||
+                calendar.unverifiedStart || calendar.nextStart != latest.nextStart)
+            if ((changed || incomplete || windowChanged) && days.cache(id) == cache) refreshTodayForProfile(id, creds)
             else stateLock.withLock {
                 if (currentAccess(creds, id) != null) voices.request(this@YangXiaRepository, creds, id)
             }
@@ -1263,7 +1267,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                             }
                             throw e
                         }
-                        "READINESS_UNAVAILABLE", "UPGRADE_REQUIRED" -> {
+                        "READINESS_UNAVAILABLE", "UPGRADE_REQUIRED", "COURSE_NOT_STARTED" -> {
                             // 取完今天后，规则可能已变化。明确拒绝适用于整档，不能退回本机计算或写回前几节课。
                             val blocked = withContext(NonCancellable) {
                                 stateLock.withLock {

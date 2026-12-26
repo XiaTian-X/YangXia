@@ -311,7 +311,7 @@ export function App() {
 
   const leaveWizard=()=>!wizardActive || window.confirm("离开会丢失还没保存的填写内容。要留下进度，请先在准备页保存。确定离开？");
   const leaveReview = () => tab !== "assess" || !reviewDirty ||
-    window.confirm("离开会丢失本页未保存的复盘填写。取消可留在原周，确定离开？");
+    window.confirm("离开会丢失本页未保存的复盘填写或评估。取消可留在原周，确定离开？");
   const leaveCalendar = (action: string) => tab !== "schedule" || !calendarDirty ||
     window.confirm(`周课表有未保存的修改。取消可留在这里，先保存草稿。确定放弃这些修改${action}？`);
   const handleNavigate = (nextTab: TabId, nextDocHint?: DocumentHint) => {

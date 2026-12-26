@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { DAY_FORMAT, dateInZone, hasTraining, type DayEvent, type ReadinessEvent } from "@yangxia/course-core";
-import type { SessionDbRow } from "./bundle.ts";
+import { DAY_FORMAT, dateInZone, hasTraining, isCalendarDate, type DayEvent, type ReadinessEvent, type SegmentEntry } from "@yangxia/course-core";
+import type { CourseDbRow, SessionDbRow } from "./bundle.ts";
 
 export function readEvents(db: DatabaseSync, profileId: string): DayEvent[] {
   return db.prepare("SELECT event_json FROM day_events WHERE profile_id=? ORDER BY local_day, rowid")
@@ -16,7 +16,37 @@ export function isStart(e: DayEvent): e is ReadinessEvent & { courseRecordId: st
   return e.schema === DAY_FORMAT && !!e.courseRecordId;
 }
 
-export function sessionKey(row: SessionDbRow) {
+/** 只识别能证明早于本批次的开练。旧课补传不能套用后来推进或重练的那一周。 */
+export function earlyCourseStart(db: DatabaseSync, profile: Record<string, any>, row: CourseDbRow, date: string): string | undefined {
+  if (!row.batch_id || row.assignment_id) return;
+  // 只读服务端签发时保存的批次，客户端提供的编号不能自行指定起日。
+  const stamped = /^w(\d{4}-\d{2}-\d{2})_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(row.batch_id);
+  if (stamped && isCalendarDate(stamped[1])) return date < stamped[1] ? stamped[1] : undefined;
+  if (!Array.isArray(profile.segments) || row.archived_segment != null && row.archived_segment !== row.segment) return;
+  const weeks: SegmentEntry[] = profile.segments;
+  const matches = weeks.filter(w => w.n === row.segment && w.week === row.week);
+  const first = matches[0];
+  if (!first || !isCalendarDate(first.start)) return;
+  if (date < first.start) return first.start;
+  // 旧批次没有起日。同段同周可能练多遍，只认上一遍明确推进的审计，单存复盘或后来更正均不算。
+  // 同一毫秒内无法判定发布在推进前还是推进后时，不把新遍的起日套给旧课。
+  for (let i = matches.length - 1; i > 0 && matches[i].start > date; i--) {
+    const week = matches[i], prior = matches[i - 1];
+    if (!isCalendarDate(week.start) || weeks[weeks.indexOf(week) - 1] !== prior) continue;
+    const moved = db.prepare(`SELECT 1 FROM reviews r JOIN audit_logs a ON a.profile_id=r.profile_id
+      WHERE r.profile_id=? AND r.segment=? AND r.week=? AND r.start_date=?
+        AND (r.archived_segment IS NULL OR r.archived_segment=r.segment)
+        AND a.action='review.submit_and_advance' AND a.rule_or_reason=? AND a.created_at>=r.created_at
+        AND (a.created_at<? OR a.created_at=? AND a.rowid<(
+          SELECT min(p.rowid) FROM audit_logs p WHERE p.profile_id=a.profile_id
+            AND p.action='course.publish' AND p.created_at=a.created_at
+        )) LIMIT 1`).get(row.profile_id, row.segment, row.week, prior.start,
+      `seg${row.segment}-w${row.week}`, row.created_at, row.created_at);
+    if (moved) return week.start;
+  }
+}
+
+export function sessionKey(row: Pick<SessionDbRow, "id" | "start_event_id">) {
   return row.start_event_id ?? "legacy:" + row.id;
 }
 

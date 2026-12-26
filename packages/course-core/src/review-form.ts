@@ -165,9 +165,23 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     ? habitRules.filter((h) => h.products.includes(code) && h.segments.includes("标准") && h.per === "week" && h.weeks.includes(roundWeek(e.week)))
     : habitRules.filter((h) => h.products.includes(code) && h.segments.includes(type) && h.weeks.includes(e.week));
   if (habits.length) {
-    sections.push({ id: "habits", title: "习惯（这一周达标几天）", notes: [`这里只列${phase === "稳定" ? "周期末" : "段末"}要考核的几项；照打卡记录填，记不清的按没做到填`],
-      fields: habits.map((h) => ({ key: `habits.${h.habit}`, label: h.per === "week" ? `${h.habit}：这一周达标几天（${h.days} 天以上算达标）` : `${h.habit}：这一周达标几天（这一段合计 ${h.days} 天以上算达标）`,
-        required: true, input: { type: "int", min: 0, max: 7 } })) });
+    // 调整值仅在这一段的第一项。重练与补填时仍按原段逐项读取，与计划单、段末结论一致。
+    const targets = ss.find(s => s.n === e.n)?.habitTargets ?? {};
+    const notes = [`这里只列${phase === "稳定" ? "周期末" : "段末"}要考核的几项。照打卡记录填，记不清的按没做到填。`];
+    if (habits.some(h => h.per === "segment")) {
+      notes.push("每周天数只作提醒，按四周累计判定。生病的日子不计入，段末按成品规则折算或不评。");
+    }
+    sections.push({ id: "habits", title: "习惯（这一周达标几天）", notes,
+      fields: habits.map((h) => {
+        const target = targets[h.habit];
+        const minutes = target?.minutes ? `每次 ${target.minutes} 分钟，` : "";
+        const line = target?.line ?? h.days;
+        const criterion = h.per === "week"
+          ? `${minutes}${target?.days ?? h.days} 天以上算达标`
+          : `每周提醒 ${line / h.weeks.length} 天，四周基准 ${line} 天`;
+        return { key: `habits.${h.habit}`, label: `${h.habit}：这一周达标几天（${criterion}）`,
+          required: true, input: { type: "int", min: 0, max: 7 } };
+      }) });
   }
 
   // 按年龄段
@@ -191,7 +205,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     const q = interval.flatMap((c: Obj) => (c.quotes ?? []).map((x: Obj) => x.text));
     sections.push({ id: "cardio", title: "有氧：稳态自查", notes: q, fields: [
       { key: "steadyCheck", label: "这一周的稳态有氧做完能说完整句子、第二天不觉得累吗", required: true, input: { type: "yesno" },
-        note: "过了，下一周才上间歇；有高血压（或没确认）、BMI 37.5 以上又没问过医生的一直做稳态" },
+        note: "答否时继续稳态，不会单凭这一项阻止进入下一周。答是后还要核对其他条件。有高血压（或没确认）、BMI 37.5 以上又没问过医生的一直做稳态。" },
     ] });
   }
 

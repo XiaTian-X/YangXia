@@ -72,7 +72,7 @@ export type CalendarReceipt = {
 };
 
 /** 只见到周历时段还不够。同批正式课的原版应已完整交付，派生版本不替代缺少的原版部分。 */
-function hasPublishedCourse(read: ScheduleResponse, row: CalendarEntry & { batchId?: string }) {
+export function hasPublishedCourse(read: ScheduleResponse, row: CalendarEntry & { batchId?: string }) {
   const segment = read.currentSegment;
   if (!segment || !row.batchId || !row.day || !Array.isArray(read.activeCourses)) return false;
   const parts = read.activeCourses.filter(c => c.batchId === row.batchId && c.variant === "");

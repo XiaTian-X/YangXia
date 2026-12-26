@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { lessonDayText, moveDayNotice, type ExternalMove, type ReadinessSpec, type weekDaySummary } from "@yangxia/course-core";
 import { apiRequest, formatApiError } from "../lib/api.ts";
 
-type Choice = { id: string; name: string; part: number; group: string };
+type Choice = { id: string; name: string; part: number; group: string; availableFrom?: string };
 type Overview = {
   version: number;
   moveDay?: string;
   medical: { count: number; key: string };
   school?: ReadinessSpec["school"];
   weeks: (ReturnType<typeof weekDaySummary> & { start: string })[];
-  conflicts: { date:string; key: string; options: Choice[] }[];
+  conflicts: { date:string; key: string; options: Choice[]; availableFrom?: string }[];
 };
 const relaxNames: Record<string, string> = { walk: "散步", stretch: "拉伸", breathe: "呼吸放松", ride: "慢骑", warmup: "热身" };
 
@@ -26,7 +26,8 @@ function Resolve({ id, issue, version, saved }: {
   const [busy, setBusy] = useState(false);
   const selected = issue.options.filter(x => keep.includes(x.id));
   const [noTraining, setNoTraining] = useState(false);
-  const unmatched = issue.options.length === 0;
+  const unmatched = issue.options.length === 0 && !issue.availableFrom;
+  const allEarly = !unmatched && issue.options.every(o => o.availableFrom);
   async function submit() {
     if (busy || (unmatched && !noTraining)) return;
     setBusy(true);
@@ -40,18 +41,20 @@ function Resolve({ id, issue, version, saved }: {
   }
   return <section class="banner warn" id={"day-conflict-"+issue.date} tabIndex={-1}>
     <strong>{issue.date} {unmatched ? "有开练回执，尚未收到练习记录" : "的开练和练习记录需要核对"}</strong>
+    {issue.availableFrom && !issue.options.length && <p>训练周从 {issue.availableFrom} 开始。收到更早的开练回执，尚未收到练习总结。请在原设备保存并同步已有记录。</p>}
     <p>先同步所有设备，并和本人核对。{unmatched
       ? "实际练过，请先在原手机查找这次练习记录。还没保存的先保存，有待传记录时到“今天”点“立即同步”，再回网页刷新。原手机或记录丢失、无法核实时，请保持暂停，不要勾选“当天没有实际训练”。"
-      : "只选同一次训练实际完成的部分。"}保留原记录和不适，当天不能再开练。</p>
+      : allEarly ? "这些记录都早于课程开始日，核对后不计训练。" : "只选同一次训练实际完成且可计入的部分。"}保留原记录和不适，当天不能再开练。</p>
     {unmatched && <label class="row">
       <input type="checkbox" disabled={busy} checked={noTraining} onChange={e => setNoTraining(e.currentTarget.checked)} />
       已同步所有设备并和本人核实，当天没有实际训练
     </label>}
     {issue.options.map((o, i) => <label class="row" key={o.id}>
       <input type="checkbox" checked={keep.includes(o.id)}
-        disabled={busy || selected.some(x => x.id !== o.id && (x.group !== o.group || x.part === o.part))}
+        disabled={busy || !!o.availableFrom || selected.some(x => x.id !== o.id && (x.group !== o.group || x.part === o.part))}
         onChange={e => setKeep(e.currentTarget.checked ? [...keep, o.id] : keep.filter(x => x !== o.id))} />
       记录 {i + 1} · {choiceTitle(o)}
+      {o.availableFrom && <span>训练周从 {o.availableFrom} 开始，这条更早的记录保留，不计训练。</span>}
     </label>)}
     <button type="button" class="btn" disabled={busy || (unmatched && !noTraining)} onClick={submit}>
       {unmatched ? "确认当天未练" : keep.length ? "只计所选记录" : "核对完毕，这一天均不计训练"}

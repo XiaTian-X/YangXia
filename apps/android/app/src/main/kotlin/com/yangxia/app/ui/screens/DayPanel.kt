@@ -246,7 +246,8 @@ internal fun DayPanel(
             .associate { it.id to v.assignmentName(it, courses) }
     }
     // 首次按日发布前，只有草稿也会返回 managed=false。保留原来不绑日期的实课与已开练记录。
-    val emptyPilotDay = calendar?.pilot == true && slots.isEmpty() && rows.isEmpty() && s.starts.isEmpty()
+    val emptyPilotDay = calendar != null && (calendar.pilot || calendar.beforeStart(v.date) || calendar.unverifiedStart || calendar.awaitingStart) &&
+        slots.isEmpty() && rows.isEmpty() && s.starts.isEmpty()
     val localStarts = writes.localStarts[identity].orEmpty()
     val active = slots.firstOrNull { !it.completed && it.kind == "recovery" && it.activityState != "skipped" &&
         (it.id == timer?.assignmentId || it.activityState == "started" || it.id in localStarts) }
@@ -293,6 +294,11 @@ internal fun DayPanel(
             PersonalAgenda(v, locked, recordSport)
             // 没启用周课表的原发布仍可照常跟练。
             if (week != null) ReviewPath(week, profile, actions, false)
+            // 今天的实练记录与明天的预发课各自保留。这里只提示日期，不能替换完成或不适状态。
+            if (calendar != null && calendar.awaitingStart && calendar.beforeStart(v.date) && s.starts.isNotEmpty()) {
+                Text("新训练周从 ${calendar.weekStart} 开始。课程已提前发布，到开始日请联网点「刷新」取课。",
+                    modifier = Modifier.testTag("calendar-next-start"), color = C.Ink2)
+            }
         }
         Text((if (actions.offline) "离线 · " else "") + "上次同步 $time（${v.cache.timezone}）" +
             if (s.needsSync) "" else "\n${s.recheckOn} 起须联网复核",

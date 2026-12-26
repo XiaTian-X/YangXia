@@ -107,7 +107,7 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
     const known = knownFormal(db, state, t, policy);
     const from = addDays(policy.start, -1), until = addDays(policy.start, 7);
     for (const [date, day] of known) if (date >= from && date <= until) occupied.push([date, day]);
-    for (let d = today; d <= through; d = addDays(d, 1)) {
+    for (let d = today < policy.start ? policy.start : today; d <= through; d = addDays(d, 1)) {
       const day = suggestedDay(policy, d);
       if (!day || locked.includes(d) || known.has(d)) continue;
       const issue = d >= policy.start && d <= weekEnd!
@@ -209,7 +209,9 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
     const replacing = publish && intents(db, id, "published", date, date).some(r => r.entry.kind !== "empty");
     if (withdrawalOnly && !replacing) refuse(upgradeNotice);
     // 尚未放行只能存意向。允许明确撤回旧课，但不能借新留空提前切换整份档案的发布方式。
-    if (publish && (date < policy.start || date > end) && !(empty && replacing))
+    if (publish && date < policy.start && !(empty && replacing))
+      refuse(`${date} 早于本训练周。请从 ${policy.start} 起选择日期，原意向可以保留。`);
+    if (publish && date > end && !(empty && replacing))
       refuse(`${date} 对应的处方周尚未放行，请先保存意向并完成复盘。`);
     const original=published.filter(a=>a.date===date);
     const frozen=finishedActivities(original);

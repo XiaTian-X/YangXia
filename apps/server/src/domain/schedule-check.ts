@@ -1,6 +1,7 @@
 // 只在当前网页管理会话中解释训练限制。不给客户端发核准凭据，写操作仍在各自的锁内重算。
 import type { DatabaseSync } from "node:sqlite";
 import {
+  addDays,
   ageAt,
   assessRules,
   blockingGaps,
@@ -43,7 +44,7 @@ import { dayConflicts } from "./day-ops.ts";
 import { management } from "./management.ts";
 import { inspectRepair } from "./entry-repair.ts";
 import { auditProfileForMutation, isPreEntryOnboarding, type PublishCourseInput } from "./profile-ops.ts";
-import { conflictStart, currentReview } from "./review-history.ts";
+import { conflictStart, currentReview, pendingEndRepair } from "./review-history.ts";
 
 type Input = Partial<PublishCourseInput> & { expectedVersion: number; templateHash?: string; date?: string };
 const both: Item["affects"] = ["plan", "publish"];
@@ -106,7 +107,7 @@ function nextTask(next: NextSegmentOptions, start: string): Pick<Item, "target" 
   }
   if (next.status === "needReview") return { target: "review", start, message: `请先完成 ${start} 起的周复盘。` };
   if (next.status === "ready") return { target: "nextSegment", message: "请核对下一段选项。" };
-  if (next.status === "wait" && next.waitUntil) return { target: null, message: `请到 ${next.waitUntil} 再核对下一段。` };
+  if (next.status === "wait" && next.waitUntil) return { target: null, message: `${addDays(next.waitUntil, -1)} 可回到“评估与复盘”核对，下一段最早 ${next.waitUntil} 开始。` };
   return { target: null, message: "请先处理其他限制，再重新核对下一段。" };
 }
 
@@ -209,6 +210,9 @@ export function checkSchedule(
 
   const state = loadProfileState(db, id);
   const { bundle } = state;
+  const endRepair = pendingEndRepair(db, state, t, now);
+  if (endRepair) block("PROFILE_CONFLICT", "review", endRepair.start + " 起的复盘已保存。" +
+      (endRepair.canRepair ? "请核对段末结论，无需重填。" : endRepair.message), { start:endRepair.start });
   if (bundle.calendar?.paused && !entryRequiredForCalendar(db, state)) {
     block("PLAN_PAUSED",null,"计划已暂停，请先到周课表核对恢复条件。");
     return result;
@@ -296,7 +300,8 @@ export function checkSchedule(
   if (has("DAY_PENDING")) block("DAY_PENDING", "phone", "请本人同步手机，补完之前的安全核对后再同步。", { role: self, ...stop });
   if (has("DAY_CONFLICT")) {
     for (const { date: start } of dayConflicts(db, id, meta.version, meta.timezone)) {
-      block("DAY_CONFLICT", "day", `${start} 有多份开练记录。请先同步所有设备，再和本人逐条核对。`, { start });
+      const repeated = (bundle.dayEvents ?? []).filter(e => e.date === start && "courseRecordId" in e && e.courseRecordId).length > 1;
+      block("DAY_CONFLICT", "day", `${start} ${repeated ? "有多份开练记录" : "有练习记录待核对"}。请先同步所有设备，再和本人核对当天记录。`, { start });
     }
   }
   if (has("DAY_MEDICAL"))
@@ -461,7 +466,7 @@ export function checkSchedule(
       });
     }
   }
-  if (meta.has_conflict) {
+  if (meta.has_conflict && !endRepair) {
     const start = conflictStart(db, state);
     block(
       "PROFILE_CONFLICT",
@@ -485,6 +490,7 @@ export function checkSchedule(
   }
   if (pre.length) {
     const known = new Set([
+      ...(endRepair ? ["CONCLUSION_MISMATCH"] : []),
       "DAY_PENDING",
       "DAY_CONFLICT",
       "DAY_MEDICAL",

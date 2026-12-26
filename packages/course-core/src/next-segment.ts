@@ -78,7 +78,7 @@ export interface NextSegmentOptions {
   message: string;
   /** 刚练完的那一段。 */
   segment: number | null;
-  basis: { assessment: string; kind: "段末" | "周期末" | "触发"; date: string; result: string; quotes: string[] } | null;
+  basis: { assessment: string; kind: "段末" | "周期末" | "触发"; date: string; result: string; quotes: string[]; adjustment?: string } | null;
   blocked: { reason: string; issues: Issue[] } | null;
   options: NextSegmentOption[];
   start: { earliest: string; latest: string; suggested: string } | null;
@@ -120,7 +120,7 @@ function nextStep(issues: Issue[], last: SegmentEntry): string {
   const text = issues.map((i) => i.message).join("\n");
   if (/训练次数不能少于练习记录数/.test(text)) return `第 ${last.week} 周复盘之后手机又补传了练习记录：先改第 ${last.week} 周复盘的训练次数，再来开下一段`;
   if (/跨段|满 40 岁|满 65 岁|满 18 岁/.test(text)) return "新一段开始那天已经换了年龄段：先做跨段的触发评估、换成对应的成品（见网页换版）";
-  if (issues.some((i) => i.code === GOAL_REVERT || /\.goal\b/.test(i.path))) return "这个目标过不了门槛：可以按保持开";
+  if (issues.some((i) => i.code === GOAL_REVERT || /\.goal\b/.test(i.path))) return "暂不能按这个目标开段。若下方的保持选项可用，可由本人改选；否则请先处理列出的限制。";
   return "照报错先处理，处理完再来开下一段";
 }
 
@@ -261,12 +261,21 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   let habitTargets: Record<string, Obj> = {};
   let upward = false;
   let downgraded = false;
+  let hadSymptoms = false;
+  let adjustment: string | undefined;
   if (!stable) {
     const dizzy = ((rec.raw.tests ?? []) as Obj[]).filter((t) => t?.stopReason === "头晕").length;
     let c = segmentEnd(p, segment, ctx.reviewData, ar, info.code, { dizzy });
     if (!("error" in c) && c.next === "不开" && after) c = segmentEnd(p, segment, ctx.reviewData, ar, info.code, { dizzy, afterDoctor:true });
     if ("error" in c) return empty("blocked", c.error, { segment });
     ({ result, quotes, habitTargets, upward, downgraded } = c);
+    // 原本就应原样或减量时未必发生降级。升级提示仍要核对整段，包括重练前的每一遍。
+    hadSymptoms = c.numbers.symptoms;
+    // 因不适或最低可行降级时，目标行的次数范围并非本人实际训练次数。
+    if (downgraded && ["a18","a40"].includes(info.age) && ["bw","home"].includes(info.venue)) {
+      adjustment = c.numbers.symptoms ? "本段有不适记录，按原规则不进阶。" :
+        "最低可行训练不计入进阶次数，核对后未达到进阶条件。";
+    }
     endNext = c.next;
   } else {
     let c = cycleEnd(ctx, segment);
@@ -280,7 +289,8 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
     ({ result, quotes } = c);
     endNext = c.next;
   }
-  const basis: NonNullable<NextSegmentOptions["basis"]> = { assessment: rec.name, kind, date: String(rec.raw.date), result, quotes };
+  const basis: NonNullable<NextSegmentOptions["basis"]> = { assessment: rec.name, kind, date: String(rec.raw.date), result, quotes,
+    ...(adjustment && { adjustment }) };
   const base = { segment, basis };
 
   // 开始日期：最后一周开始 + 7 天、评估日期、今天里最晚的一天，最晚明天
@@ -311,7 +321,10 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   // 候选
   const drafts: Draft[] = [];
   const goal = rec.raw.goal === "减脂" || rec.raw.goal === "增肌" ? rec.raw.goal : undefined;
-  const a40Upgrade = info.age === "a40" ? ["上一段达标的动作，新一段第 1 周起可以升级（一次只升一样），走个人进度那一步"] : [];
+  const reason = result === "添装备" ? "" : `（${result}）`;
+  const a40Upgrade = info.age === "a40" ? [hadSymptoms
+    ? "本段有过不适，新一段第 1 周先不升级。先有一周没有不适的复盘，再到「个人进度」核对升级条件。"
+    : "上一段达标的动作，新一段第 1 周起可以升级（一次只升一样），走个人进度那一步"] : [];
   if (!stable) {
     const next = result === "不评重来" ? "标准" : endNext as string;
     if (next === "标准" || next === "减量") {
@@ -321,11 +334,11 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
       const canEnter = !!stableName && next === "标准" && enter.includes(result) && upward && !downgraded && !(needHabits && Object.keys(habitTargets).length);
       const repeat: Draft = {
         id: next === "标准" ? "repeat-standard" : "repeat-reduced",
-        label: `再开一段${next}段（${result}）`,
+        label: `再开一段${next}段${reason}`,
         entry: { n: segment + 1, type: next, week: 1, start, product: last.product, ...(Object.keys(habitTargets).length ? { habitTargets } : {}) },
         productChange: null,
         tell: [
-          ...(result === "添装备" ? ["添单杠、弹力带后仍按成品核对适配条件，未开放的动作不替换原课"] : []),
+          ...(result === "添装备" ? ["如选用单杠、弹力带，仍按成品核对适配条件，未开放的动作不替换原课"] : []),
           ...a40Upgrade,
         ],
       };
@@ -337,13 +350,13 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
         const targets = Object.fromEntries(Object.entries(habitTargets).filter(([h]) => keep.has(h)));
         drafts.push({
           id: "enter-stable",
-          label: `进稳定期：${stableName}（${result}）`,
+          label: `进稳定期：${stableName}${reason}`,
           entry: { n: segment + 1, type: "标准", week: 1, start, product: stableName, phase: "稳定", ...(Object.keys(targets).length ? { habitTargets: targets } : {}), ...(goal ? { goal } : {}) },
           productChange: stableName,
           tell: [
             "难度级、次数、重量接着用，不重新建档",
             ...(info.age === "a65" ? ["稳定期加项要先问医生、一次只加一项；在家庭与档案里记录同意和加减项"] : []),
-            ...((info.age === "a18" || info.age === "a40") && !goal ? ["这次按保持进稳定期；想选减脂、增肌的，要在段末评估里问进食困扰、写目标，或者到第一个周期末再选"] : []),
+            ...((info.age === "a18" || info.age === "a40") && !goal ? ["这次按保持进稳定期，开段时按实际日期核对。"] : []),
           ],
         });
       }

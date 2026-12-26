@@ -352,6 +352,31 @@ class DayFlowDeviceTest {
         Assert.assertEquals("grant-$id",server!!.log.single { it.path.endsWith("/version") }.grant)
     }
 
+    @Test fun sameVersionAfterMidnightFetchesPreviouslyHeldCourse() = runBlocking {
+        val base = blankDay()
+        val prior = java.time.LocalDate.parse(base.date).minusDays(1).toString()
+        val cal = PlanCalendar(false, false, emptyList(), templateHash = "sample", weekStart = base.date)
+        val spec = dayFixture(id,"a18","fixture").spec
+        val row = """{"id":"ready","batchId":"released","day":"A","week":1,"snapshotHash":"released","envelope":${course.envelopeJson}}"""
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/profiles/$id/version" -> 200 to """{"version":3,"templateHash":"sample","date":"${base.date}"}"""
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":3,"week":1},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}","activeCourses":[$row],
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(base.copy(calendar=cal))}}"""
+                else -> 200 to "{}"
+            }
+        }
+        val cache = repo.requireDay(id).cache
+        repo.db.courseDao().deleteAllActiveForProfile(id)
+        repo.db.dayDao().store(cache.copy(version=3, state=dayJson.encodeToString(base.copy(date=prior, calendar=cal))))
+        Assert.assertTrue(repo.checkCalendar(id))
+        val released = checkNotNull(repo.db.courseDao().getByRecordId("ready"))
+        Assert.assertTrue(repo.requireDay(id).permitsCourse(released))
+        Assert.assertTrue(repo.checkCalendar(id))
+        Assert.assertEquals(1,server!!.log.count { it.path == "/api/mobile/today" })
+    }
+
     @Test fun receiptRefreshesMissingBatchAndSameVersionPollRepairsPartialDownload() = runBlocking {
         val base = blankDay()
         val old = Assignment("first",base.date,"formal","A","batch",start="07:00",end="08:00")
@@ -670,6 +695,7 @@ class DayFlowDeviceTest {
                         check(release.await(10, TimeUnit.SECONDS))
                     }
                     if (code == "UPGRADE_REQUIRED") 426 to """{"code":"UPGRADE_REQUIRED","message":"请升级"}"""
+                    else if (code == "COURSE_NOT_STARTED") 409 to """{"code":"COURSE_NOT_STARTED","message":"训练周明天开始"}"""
                     else 409 to """{"code":"READINESS_UNAVAILABLE","message":"规则缺失"}"""
                 }
                 else -> 200 to "{}"
@@ -692,7 +718,8 @@ class DayFlowDeviceTest {
             release.countDown()
             stale.await()
             Assert.assertFalse(repo.requireDay(id).state.cannotStart)
-            for ((code, reason) in listOf("READINESS_UNAVAILABLE" to REFRESH_TEEN, "UPGRADE_REQUIRED" to REFRESH_DAY)) {
+            for ((code, reason) in listOf("READINESS_UNAVAILABLE" to REFRESH_TEEN,
+                "COURSE_NOT_STARTED" to REFRESH_DAY, "UPGRADE_REQUIRED" to REFRESH_DAY)) {
                 rejection.set(code)
                 val error = runCatching { repo.refreshTodayForProfile(id) }.exceptionOrNull()
                 Assert.assertEquals(code, (error as? ApiHttpException)?.code)
@@ -704,7 +731,7 @@ class DayFlowDeviceTest {
                 Assert.assertEquals(reason, runCatching { repo.requireDay(id) }.exceptionOrNull()?.message)
                 Assert.assertEquals(reason, runCatching { repo.startChecked(original, answers) {} }.exceptionOrNull()?.message)
                 Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
-                if (code == "READINESS_UNAVAILABLE") {
+                if (code != "UPGRADE_REQUIRED") {
                     rejection.set(null)
                     repo.refreshTodayForProfile(id)
                     Assert.assertFalse(repo.requireDay(id).state.cannotStart)

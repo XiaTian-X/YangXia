@@ -32,7 +32,7 @@ internal fun DayView.availableParts(rows: List<CachedCourseEntity>, result: Deci
     }
 }
 
-internal const val INCOMPLETE_PARTS = "有些部分可能已作废或还没同步。请先联网点「刷新」，不要混用不同批次。仍不齐时，请有管理权限的人到网页「排课中心」核对是否需要重新发布。"
+internal const val INCOMPLETE_PARTS = "有些部分可能已作废或还没同步。请先联网点「刷新」，取齐后再继续，不要混用不同批次。仍不齐时，请有管理权限的人到手机网页「排课 → 本周 → 对应日期」或电脑「排课中心」核对发布。"
 
 internal val DayState.halfLessonHelp get() = if (calendar?.managed == true)
     "请管理人和本人在网页「排课中心」点今天的日期，核对「半量安排」。管理人发布后回手机点「刷新」。"
