@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, DECLARATION, addDays } from "@yangxia/course-core";
+import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, addDays } from "@yangxia/course-core";
 import type { ScheduleCheckResponse } from "../src/api/contracts.ts";
+import { createSession } from "../src/auth/middleware.ts";
 import {
   createTestServer, extractSessionCookie, makeA06Profile, makeA13Profile, makeA18HomeProfile,
   passTrainingWeek, TEST_SETUP_CODE, type TestServerHandle,
@@ -11,8 +12,8 @@ const login = { username: "admin", password: "AdminPassword123" };
 let server: TestServerHandle;
 afterEach(() => server?.cleanup());
 
-async function setup(age: "a06" | "a13" | "a18" | "empty" = "a18") {
-  const s = server = await createTestServer();
+async function setup(age: "a06" | "a13" | "a18" | "empty" = "a18", startDate = start) {
+  const s = server = await createTestServer({ now: new Date(startDate + "T03:00Z") });
   const db = s.ctx.getDb();
   const manifest = s.ctx.templates.current().manifest;
   const headers = { "Content-Type": "application/json" };
@@ -33,7 +34,8 @@ async function setup(age: "a06" | "a13" | "a18" | "empty" = "a18") {
     return json;
   };
   const profile = age === "a13" ? makeA13Profile(manifest) : age === "a06" ? makeA06Profile(manifest) : makeA18HomeProfile(manifest);
-  const initialAssessment = age === "a18" ? { schema: ASSESS_FORMAT, kind: "入门", date: start, base: 0,
+  profile.startDate = profile.segments[0].start = profile.screening.date = startDate;
+  const initialAssessment = age === "a18" ? { schema: ASSESS_FORMAT, kind: "入门", date: startDate, base: 0,
     tests: [{ id: "pushup-test", level: 2, value: 8 }] } : undefined;
   const { id } = await request("/api/profiles", { isManaged: age === "a06" || age === "a13", profile, initialAssessment }, 201);
   const path = "/api/profiles/" + id;
@@ -48,6 +50,175 @@ async function setup(age: "a06" | "a13" | "a18" | "empty" = "a18") {
   };
   return { s, db, id, path, check, schedule, set, move, request, cookie: () => cookie };
 }
+
+describe("手机今日详情只向独立成年本人提示原周", () => {
+  async function mobile(age: "a18" | "empty" = "a18", startDate = start) {
+    const f = await setup(age, startDate);
+    const userId = String(f.db.prepare("SELECT owner_user_id FROM profiles WHERE id=?").get(f.id)!.owner_user_id);
+    const headers = { "Content-Type": "application/json", "X-YangXia-Calendar": "1", "X-YangXia-Activities": "1" };
+    const session = (owner = userId, bound = false) => createSession(f.db, {
+      userId: owner, kind: bound ? "mobile_bound" : "mobile_account", boundProfileId: bound ? f.id : null, now: f.s.getNow(),
+    });
+    const path = "/api/mobile/today?profileId=" + f.id;
+    const today = async (token = session().token, status = 200) => {
+      const response = await f.s.req(path, { token, headers });
+      expect(response.status).toBe(status);
+      return response.json();
+    };
+    const save = (offset: number, week: number, next?: "repeat" | "advance" | "end") =>
+      f.request(f.path + "/reviews", {
+        startDate: addDays(startDate, offset), week, next, reviewMd: DECLARATION,
+        reviewJson: { trainings: 4, symptoms: false, habits: { 散步: 5, 冥想: 5 }, moves: [] },
+      }, 201);
+    return { ...f, session, userId, today, headers, save };
+  }
+
+  it("按当地第七天显示，不受已有课程影响。未做和已做评估都只提示核对原周，单存复盘才提示决定下一周", async () => {
+    const f = await mobile();
+    await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);
+    f.s.setNow(new Date("2026-11-07T15:59:59Z"));
+    expect(await f.today()).not.toHaveProperty("reviewGuide");
+    f.s.setNow(new Date("2026-11-07T16:00:00Z"));
+    const expected = { start, date: "2026-11-08", week: 1, attempt: 1, kind: "review" };
+    const due = await f.today();
+    expect(due.reviewGuide).toEqual(expected);
+    expect(due.activeCourses.length).toBeGreaterThan(0);
+    expect((await f.check()).items.map(i => i.code)).toContain("MASTERY");
+    await passTrainingWeek(f.s, f.cookie(), f.id, start);
+    expect((await f.today()).reviewGuide).toEqual(expected);
+    await f.save(0, 1);
+    await f.move("2026-11-09");
+    expect((await f.today()).reviewGuide).toEqual({ ...expected, date: "2026-11-09", kind: "decide" });
+    expect((await f.check()).items).toContainEqual(expect.objectContaining({ code: "REVIEW_SAVED", start }));
+  });
+
+  it("按原周实际起日和培训遍次定位，推进后清掉旧提示，保留培训提示的第 2 周不再带遍次", async () => {
+    const f = await mobile();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const offset = (attempt - 1) * 7;
+      const date = addDays(start, offset + 6);
+      await f.move(date);
+      expect((await f.today()).reviewGuide).toEqual({ start: addDays(start, offset), week: 1, attempt, date, kind: "review" });
+      await f.save(offset, 1, attempt < 3 ? "repeat" : "advance");
+      expect(await f.today()).not.toHaveProperty("reviewGuide");
+    }
+    await f.move(addDays(start, 27));
+    expect((await f.today()).reviewGuide).toEqual({
+      start: addDays(start, 21), week: 2, date: addDays(start, 27), kind: "review",
+    });
+  });
+
+  it("周三开始、跨年不按自然周翻页，第七天两次散步各自保留", async () => {
+    const first = "2026-12-30";
+    const f = await mobile("a18", first);
+    await f.move("2027-01-04");
+    expect(await f.today()).not.toHaveProperty("reviewGuide");
+    await f.move("2027-01-05");
+    const { date, version, templateHash } = await f.schedule();
+    await f.request(f.path + "/calendar", { action: "publish", date, expectedVersion: version, templateHash,
+      entries: [
+        { date, kind: "recovery", relaxId: "lunch", start: "12:30", end: "12:45" },
+        { date, kind: "recovery", relaxId: "walk", start: "20:00", end: "20:20" },
+      ],
+    });
+    const response = await f.today();
+    expect(response.dayState.calendar.assignments.map((a: { relaxId: string }) => a.relaxId)).toEqual(["lunch", "walk"]);
+    expect(response.reviewGuide).toEqual({ start: first, date, week: 1, attempt: 1, kind: "review" });
+  });
+
+  it("末周保存后先核对段末条件，不提示直接决定下一周", async () => {
+    const f = await mobile();
+    for (let week = 1; week <= 4; week++) {
+      const offset = 7 * (week - 1);
+      await f.move(addDays(start, offset + 6));
+      if (week === 1) await passTrainingWeek(f.s, f.cookie(), f.id, start);
+      if (week === 4) expect((await f.today()).reviewGuide?.kind).toBe("review");
+      await f.save(offset, week, week === 4 ? "end" : "advance");
+    }
+    expect((await f.today()).reviewGuide).toEqual({ start: addDays(start, 21), date: addDays(start, 27), week: 4, kind: "check" });
+  });
+
+  it("历史复盘缺失、档案冲突和触发评估未办只指向排课中心，暂停时不催办", async () => {
+    const f = await mobile();
+    await f.move("2026-12-16");
+    expect((await f.today()).reviewGuide?.kind).toBe("check");
+    await f.move("2026-11-15");
+    f.db.prepare("UPDATE profiles SET has_conflict=1 WHERE id=?").run(f.id);
+    expect((await f.today()).reviewGuide?.kind).toBe("check");
+    f.db.prepare("UPDATE profiles SET has_conflict=0 WHERE id=?").run(f.id);
+    f.set(p => { p.segments.push({ ...p.segments[0], start: "2026-11-09", training: undefined }); });
+    expect((await f.check()).items).toContainEqual(expect.objectContaining({ code: "REVIEW_MISSING", start }));
+    expect((await f.today()).reviewGuide?.kind).toBe("check");
+    f.set(p => { p.segments.pop(); });
+    const { date, version, templateHash } = await f.schedule();
+    await f.request(f.path + "/calendar", { action: "pause", date, expectedVersion: version, templateHash, confirmReplace: true });
+    const paused = await f.today();
+    expect(paused.dayState.calendar.paused).toBe(true);
+    expect(paused).not.toHaveProperty("reviewGuide");
+  });
+
+  it("只读、代管、扫码、受限及网页会话看不到办理提示，撤权后不能继续读取", async () => {
+    const f = await mobile();
+    await f.move("2026-11-08");
+    const account = f.session();
+    expect((await f.today(account.token)).reviewGuide?.kind).toBe("review");
+    expect(await f.request("/api/mobile/today?profileId=" + f.id)).not.toHaveProperty("reviewGuide");
+    expect(await f.today(f.session(f.userId, true).token)).not.toHaveProperty("reviewGuide");
+    f.db.prepare("UPDATE auth_sessions SET revoked_at='2026-11-08' WHERE id=?").run(account.sessionId);
+    expect(await f.today(account.token, 401)).not.toHaveProperty("reviewGuide");
+    f.db.prepare("UPDATE users SET role='member' WHERE id=?").run(f.userId);
+    f.db.prepare("INSERT INTO teen_accounts(user_id) VALUES(?)").run(f.userId);
+    expect(await f.today()).not.toHaveProperty("reviewGuide");
+    f.db.prepare("DELETE FROM teen_accounts WHERE user_id=?").run(f.userId);
+    f.db.exec("INSERT INTO users(id, username, role, password_hash,created_at) VALUES('reader','reader','member','x','2026')");
+    f.db.prepare("UPDATE profiles SET is_managed=1, member_user_id='reader' WHERE id=?").run(f.id);
+    expect(await f.today()).not.toHaveProperty("reviewGuide");
+    expect(await f.today(f.session("reader").token)).not.toHaveProperty("reviewGuide");
+  });
+
+  it("入门待补时沿用原入口", async () => {
+    const f = await mobile("empty");
+    await f.move("2026-11-08");
+    const response = await f.today();
+    expect(response.entryAction).toBe("history_locked");
+    expect(response).not.toHaveProperty("reviewGuide");
+  });
+
+  it("病后仍在等待恢复时，跨日不催办复盘", async () => {
+    const f = await mobile();
+    await f.request("/api/mobile/day-events", { profileId: f.id, event: {
+      schema: DAY_FORMAT, date: start, id: "ill", decision: "生病停练", recovery: "adult",
+      symptoms: { pain: false, dizzy: false, chest: false },
+    } }, 201);
+    await f.move(addDays(start, 7));
+    const response = await f.today();
+    expect(response.dayState.recoveries).toHaveLength(1);
+    expect(response).not.toHaveProperty("reviewGuide");
+  });
+
+  it("补传回执和版本查询不下发提示，当天停练与撤回优先", async () => {
+    const f = await mobile();
+    const date = "2026-11-08";
+    await f.move(date);
+    const { token } = f.session();
+    const grant = String(f.db.prepare("SELECT grant_id FROM profiles WHERE id=?").get(f.id)!.grant_id);
+    const headers = { ...f.headers, "X-YangXia-Grant": grant };
+    const version = await f.s.req("/api/mobile/profiles/" + f.id + "/version", { headers, token });
+    expect(version.status).toBe(200);
+    expect(await version.json()).not.toHaveProperty("reviewGuide");
+    const event = { schema: DAY_FORMAT, date, id: "stop", decision: "今天不练", symptoms: { pain: false, dizzy: false, chest: false } };
+    const receipt = await f.s.req("/api/mobile/day-events", {
+      method: "POST", token, headers, body: JSON.stringify({ profileId: f.id, event, offline: true }),
+    });
+    expect(receipt.status).toBe(201);
+    expect(await receipt.json()).not.toHaveProperty("reviewGuide");
+    expect(await f.today()).not.toHaveProperty("reviewGuide");
+    await f.move("2026-11-09");
+    expect((await f.today()).reviewGuide?.kind).toBe("review");
+    f.db.prepare("UPDATE profiles SET withdraw_requested_at=? WHERE id=?").run(date, f.id);
+    expect(await f.today()).not.toHaveProperty("reviewGuide");
+  });
+});
 
 describe("排课前按本次操作和选择核对", () => {
   it("只读试算，不写计划单或课程；拒绝过期版本、日期、模板和撤回后的请求", async () => {

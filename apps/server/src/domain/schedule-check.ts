@@ -1,7 +1,6 @@
 // 只在当前网页管理会话中解释训练限制。不给客户端发核准凭据，写操作仍在各自的锁内重算。
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays,
   ageAt,
   assessRules,
   blockingGaps,
@@ -25,10 +24,8 @@ import {
   preExportErrors,
   productInfo,
   profileDayState,
-  reviewDataName,
   severeObese,
   uncoveredChoiceGroups,
-  week1Decision,
   type AssessContext,
   type Issue,
   type NextSegmentOptions,
@@ -46,7 +43,7 @@ import { dayConflicts } from "./day-ops.ts";
 import { management } from "./management.ts";
 import { inspectRepair } from "./entry-repair.ts";
 import { auditProfileForMutation, isPreEntryOnboarding, type PublishCourseInput } from "./profile-ops.ts";
-import { conflictStart } from "./review-history.ts";
+import { conflictStart, currentReview } from "./review-history.ts";
 
 type Input = Partial<PublishCourseInput> & { expectedVersion: number; templateHash?: string; date?: string };
 const both: Item["affects"] = ["plan", "publish"];
@@ -115,14 +112,12 @@ function nextTask(next: NextSegmentOptions, start: string): Pick<Item, "target" 
 
 /** 只提示与当前训练周有关的后续步骤，不据此改变本周的放行。 */
 function reviewNotices(ctx: AssessContext, date: string, items: Item[], getNext: () => NextSegmentOptions) {
-  const weeks: SegmentEntry[] = ctx.profile.segments;
-  const current = weeks.at(-1)!;
+  const review = currentReview(ctx, date);
+  if (!review) return;
+  const { current, saved, due, mastery } = review;
   const { start } = current;
-  const saved = !!ctx.reviewData[reviewDataName(current)];
-  if (!saved && date < addDays(start, 6)) return;
   const notice = { level: "notice" as const, affects: [], role: manager, start };
-  const mastery = week1Decision(ctx, weeks.length - 1);
-  if (mastery?.mastery === "没做" && !mastery.symptoms && date >= addDays(start, 6)) {
+  if (mastery?.mastery === "没做" && !mastery.symptoms && due) {
     items.push({
       ...notice,
       code: "MASTERY",

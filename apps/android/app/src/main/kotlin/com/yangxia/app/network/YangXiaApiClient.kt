@@ -193,6 +193,8 @@ data class MobileTodayResponse(
     val dayState: JsonObject? = null,
     /** 服务端只给办理方向，不下发评估和具体缺项。 */
     val entryAction: String? = null,
+    /** 可缺省的网页指路。单独解析，未知提示不影响原有取课和安全限制。 */
+    val reviewGuide: JsonElement? = null,
 )
 
 @Serializable

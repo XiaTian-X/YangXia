@@ -47,13 +47,67 @@ async function fixture() {
     request(path + "/reviews", {
       startDate: day(offset), week: 1, reviewMd: DECLARATION, reviewJson: { trainings, symptoms: false, moves: [] }, next,
     }, status);
-  const train = (offset: number) => passTrainingWeek(s, cookie, id, day(offset));
+  const train = (offset: number, date = day(offset + 6)) => passTrainingWeek(s, cookie, id, day(offset), 1, { date });
   const db = s.ctx.getDb();
   const context = () => buildAssessContext(loadProfileState(db, id).bundle, s.ctx.templates.current(), { now: s.ctx.now() });
   return { id, db, at, request, schedule, change, detail, path, review, train, context, templates: s.ctx.templates.current() };
 }
 
 describe("暂停与恢复按档案当地的实际周核对", () => {
+  it.each([6, 7])("先推周再补传原周不适，按实际补评日说明能否撤回（第 %i 天偏移）", async offset => {
+    const f = await fixture();
+    await f.at(7);
+    await f.train(0, day(offset));
+    await f.review(0, 4, "advance");
+    await f.request("/api/mobile/day-events", { profileId: f.id, offline: true, event: {
+      schema: DAY_FORMAT, id: "late-before-advance", date: day(6), decision: "今天不练",
+      symptoms: { pain: true, dizzy: false, chest: false },
+    } }, 201);
+    const original = await f.request(f.path + "/reviews/form", { startDate: day(0) });
+    expect(original.form.symptomsLocked).toBe(true);
+    expect(original.weeks).toMatchObject([
+      { start: day(0), assessments: ["入门", "培训"] },
+      { start: day(7), assessments: [] },
+    ]);
+    const result = await f.request(f.path + "/reviews", {
+      startDate: day(0), week: 1, expectedVersion: original.version, preview: true, repeatInstead: true,
+      reviewJson: { trainings: 4, symptoms: true, moves: [] }, reviewMd: DECLARATION,
+    }, offset === 7 ? 422 : 200);
+    if (offset === 7) {
+      expect(original.repeatBlocked).toContain("2026-11-09 补做的掌握评估属于 2026-11-02 开始的原周");
+      expect(original.repeatBlocked).toContain("不能撤回");
+      expect(result).toMatchObject({ code: "REVIEW_REPEAT_UNAVAILABLE", message: original.repeatBlocked });
+    } else {
+      expect(original.repeatBlocked).toBeNull();
+      expect(result.preview.requiresConfirmation).toBe(true);
+    }
+    expect((await f.detail()).segments.at(-1)).toMatchObject({ week: 2, start: day(7) });
+  });
+
+  it("11 月 9 日补评后重练，掌握评估只列在 11 月 2 日起的原周，回执给出当前实际遍次", async () => {
+    const f = await fixture();
+    await f.at(7);
+    await f.train(0, day(7));
+    await f.review(0, 4, "repeat");
+    const form = (startDate: string) => f.request(f.path + "/reviews/form", { startDate });
+    const previous = await form(day(0));
+    expect(previous.currentAttempt).toBe(2);
+    expect(previous.weeks).toMatchObject([
+      { start: day(0), assessments: ["入门", "培训"] },
+      { start: day(7), assessments: [] },
+    ]);
+    const active = await form(day(7));
+    expect(active).not.toHaveProperty("currentAttempt");
+    expect(active.form.training).toMatchObject({ attempt: 2, mastery: "没做" });
+    await f.at(13);
+    await f.review(7, 1, "repeat");
+    expect(await form(day(0))).not.toHaveProperty("currentAttempt");
+    expect((await form(day(7))).currentAttempt).toBe(3);
+    await f.at(20);
+    await f.review(14, 1, "advance");
+    expect(await form(day(14))).not.toHaveProperty("currentAttempt");
+  });
+
   it("当天暂停撤下原有课程，恢复不复活旧课、不能指定下一周", async () => {
     const f = await fixture();
     await f.request(f.path + "/courses/publish", { day: "A", week: 1 }, 201);
@@ -86,6 +140,7 @@ describe("暂停与恢复按档案当地的实际周核对", () => {
     expect((await f.detail()).segments).toMatchObject([{start:day(0),week:1},{start:day(18),week:1}]);
     const { form } = await f.request(f.path + "/reviews/form", {});
     expect(form.training).toMatchObject({ attempt: 1, passes: [{start:day(18)}] });
+    expect((await f.request(f.path + "/reviews/form", { startDate: day(0) })).currentAttempt).toBe(1);
     const ctx = f.context();
     expect(trainingWeekOf(ctx, 1).attempt).toBe(1);
     // 切回原复盘或收到迟到的实际训练，均须重新核算，不能永久保留豁免。
@@ -105,6 +160,7 @@ describe("暂停与恢复按档案当地的实际周核对", () => {
     await f.review(14, 0);
     await f.change("resume");
     expect(trainingWeekOf(f.context(), 3)).toMatchObject({training:true, attempt:3});
+    expect((await f.request(f.path + "/reviews/form", { startDate: day(14) })).currentAttempt).toBe(3);
     expect((await f.detail()).segments.at(-1)).toMatchObject({start:day(22),week:1});
   });
 
