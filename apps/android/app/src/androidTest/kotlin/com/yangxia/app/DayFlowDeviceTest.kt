@@ -377,6 +377,36 @@ class DayFlowDeviceTest {
         Assert.assertEquals(1,server!!.log.count { it.path == "/api/mobile/today" })
     }
 
+    @Test fun lateReportsWithCurrentRecheckReadTodayOnceEvenWhenTheBatchIsComplete() = runBlocking {
+        val calendar = PlanCalendar(true, false, emptyList(), templateHash = "same", pilot = true)
+        val base = blankDay().copy(calendar = calendar)
+        val yesterday = java.time.LocalDate.parse(base.date).minusDays(1).toString()
+        val restricted = dayJson.encodeToString(base.copy(recheckOn = base.date))
+        val spec = dayFixture(id, "a18", "sample").spec
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/day-events" -> 201 to """{"ok":true,"status":"accepted","profileVersion":3,
+                    "activeCourseRecordIds":[],"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "dayState":$restricted}"""
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":3,"hasConflict":true},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":$restricted}"""
+                else -> 200 to "{}"
+            }
+        }
+        val dao = repo.db.dayDao()
+        dao.store(repo.requireDay(id).cache.copy(state = dayJson.encodeToString(base)))
+        for ((index, symptoms) in listOf(Symptoms(pain = true), Symptoms(chest = true)).withIndex()) {
+            val event = DayEvent(yesterday, symptoms, decision = "今天不练")
+            dao.add(PendingDay(event.id, id, owner, event.wire().toString(), index.toLong(), true))
+        }
+        Assert.assertEquals(2, repo.flushPendingSessions().syncedCount)
+        Assert.assertEquals(1, server!!.log.count { it.path == "/api/mobile/today" })
+        Assert.assertTrue(dao.list(owner).isEmpty())
+        Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+        Assert.assertTrue(repo.db.profileDao().getById(id)?.hasConflict == true)
+    }
+
     @Test fun receiptRefreshesMissingBatchAndSameVersionPollRepairsPartialDownload() = runBlocking {
         val base = blankDay()
         val old = Assignment("first",base.date,"formal","A","batch",start="07:00",end="08:00")

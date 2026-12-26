@@ -89,6 +89,16 @@ class CalendarRulesTest {
         assertTrue(sat.copy(weekStart = "2026-12-12", weekEnd = "2026-12-18").message().contains("已于"))
     }
 
+    @Test fun afterReturningToEndedWeekRefreshIsNotARepeatedNextStep() {
+        val ended = calendar.copy(weekStart = "2026-12-12", weekEnd = "2026-12-18", hintDate = today,
+            assignments = emptyList(), canManage = true, pilot = true)
+        val current = ended.emptyMessage(today, false, false)
+        assertTrue(current.contains("已于") && current.contains("评估复盘") && current.contains("下一段的条件"))
+        assertFalse(current.contains("刷新"))
+        assertTrue(ended.emptyMessage(today, true, false).contains("若还没同步"))
+        assertTrue(ended.copy(canManage = false).emptyMessage(today, false, false).contains("有管理权限的人"))
+    }
+
     @Test fun anEmptyListIsNotEvidenceOfRestOrOfAnUnpublishedDraft() {
         val online = calendar.copy(pilot = true, canManage = true, hintDate = today, todayHint = "draft", assignments = emptyList())
         assertTrue(online.emptyMessage(today, false, false).contains("草稿"))

@@ -587,7 +587,7 @@ private fun Questions(
     val signal = sent ?: unsavedSignal
     if (signal != null) {
         Panel("今天先停练", true) {
-            Text(spec.questions.find { it.id == signal }?.notice ?: "先告诉家人，问医生。照《安全须知》处理。")
+            Text(spec.questions.find { it.id == signal }?.notice?.currentEmergencyNotice() ?: "先告诉家人，问医生。照《安全须知》处理。")
             if (busy) Text("正在保存本次情况…")
         }
         return
@@ -1149,7 +1149,8 @@ private fun OtherSport(
             return@Panel
         }
         Text("$kind · 约 $n 分钟")
-        Text("出现不适请停止，按《安全须知》处理。选中第一项时立即保存并停练，还可以继续补充其他不适。")
+        Text((if (adultEmergency(v.spec.age)) "出现不适请停止。" + EMERGENCY_ACTION + "安全后再补报。"
+              else "出现不适请停止，按《安全须知》处理。") + "选中第一项时立即保存并停练，还可以继续补充其他不适。")
         fun saveActual(e: DayEvent) {
             if (e.symptoms.any) {
                 RelaxTimerService.stop(context)
@@ -1234,7 +1235,7 @@ private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean, reported: Map<
             Text("已记下刚才的情况，无需再答这一项。先按提示处理，方便时再核对其余问题。")
             questions.firstOrNull { it.id == known }?.let {
                 Text("已报 · ${it.text.removeSuffix("吗？")}", fontWeight = FontWeight.Bold)
-                Text(it.notice, color = C.WarnInk, fontWeight = FontWeight.Bold)
+                Text(it.notice.currentEmergencyNotice(), color = C.WarnInk, fontWeight = FontWeight.Bold)
             }
         } else Text("还剩 ${ids.size} 条。请本人只回想 $date 这一次（${id.takeLast(8)}）。除了已记下的情况，当时还有下面这些情况吗？想不起来请先不提交。")
         Text(if (known != null) "今天继续停练。刚才已报的情况不能取消，其他答案只在本机临时核对。"
@@ -1250,7 +1251,7 @@ private fun PriorSafety(v: DayView, a: DayActions, busy: Boolean, reported: Map<
                 FilterChip(answers[q.id] == false, { answers[q.id] = false }, label = { Text("当时没有") },
                     enabled = !busy && adding == null && answers[q.id] != true, modifier = Modifier.testTag("prior-no-${q.id}"))
             }
-            if (answers[q.id] == true || adding?.question == q.id) Text(q.notice, color = C.WarnInk)
+            if (answers[q.id] == true || adding?.question == q.id) Text(q.notice.currentEmergencyNotice(), color = C.WarnInk)
             if (adding?.question == q.id && !busy) {
                 Text("这一项还没有存好，先重试保存，再核对其余问题。")
                 Action("重试保存这一项", true, "prior-retry") { append(adding) }

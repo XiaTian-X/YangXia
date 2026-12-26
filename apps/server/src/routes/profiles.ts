@@ -141,6 +141,7 @@ const SubmitAssessmentSchema = z.object({
 });
 
 const SubmitReviewSchema = z.object({
+  undoNextSegment: z.boolean().optional(),
   repeatInstead: z.boolean().optional(),
   preview: z.boolean().optional(),
   confirmation: z.string().length(64).optional(),

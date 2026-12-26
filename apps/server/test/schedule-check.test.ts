@@ -404,6 +404,40 @@ describe("手机今日详情只向独立成年本人提示原周", () => {
     expect(await f.today(f.session("reader").token)).not.toHaveProperty("reviewGuide");
   });
 
+  it("跨段迟传只向能管理这份档案的手机指出报告原日与原周，不能推断已撤回", async () => {
+    const f = await mobile();
+    for (let week = 1; week <= 4; week++) {
+      const offset = 7 * (week - 1);
+      await f.move(addDays(start, offset + 6));
+      if (week === 1) await passTrainingWeek(f.s, f.cookie(), f.id, start);
+      await f.save(offset, week, week === 4 ? "end" : "advance");
+    }
+    await f.move("2026-11-30");
+    await f.request(f.path + "/assessments", { record: {
+      schema: ASSESS_FORMAT, kind: "段末", date: "2026-11-30", segment: 1,
+      tests: [{ id: "pushup-test", level: 2, value: 8 }, { id: "bike-test", mode: "稳态分钟", value: 20 }],
+    } }, 201);
+    const next = await f.request(f.path + "/next-segment");
+    await f.request(f.path + "/next-segment", {
+      optionId: "enter-stable", start: "2026-12-01", expectedVersion: next.version,
+    }, 201);
+    expect((await f.today()).profile.conflict).toBeNull();
+    await f.request("/api/mobile/day-events", { profileId: f.id, offline: true, event: {
+      schema: DAY_FORMAT, date: "2026-11-29", id: "original-pain", decision: "今天不练",
+      symptoms: { pain: true, dizzy: false, chest: false },
+    } }, 201);
+    const received = await f.today();
+    expect(received).not.toHaveProperty("reviewGuide");
+    expect(received.profile.conflict.message).toMatch(/2026-11-29 的不适记录已收到.*第 1 段第 4 周.*2026-11-23 起.*底栏「排课」.*去核对周复盘.*其他待办与提醒.*刷新/);
+    expect(received.profile.conflict.message).not.toMatch(/已撤回|可以撤回|更正已保存|复盘已保存/);
+    expect((await f.today(f.session(f.userId, true).token)).profile.conflict).toBeNull();
+    await f.move("2026-12-01");
+    expect((await f.today()).profile.conflict.message).toContain("第 2 段已到开始日期，不能撤回");
+    // 冲突仍在，但不能从一个失去原始凭据的记录推断曾收到不适。
+    f.db.prepare("UPDATE profiles SET conflict_json=json_set(conflict_json,'$.dayEventId','missing') WHERE id=?").run(f.id);
+    expect((await f.today()).profile.conflict?.message ?? "").not.toContain("不适记录已收到");
+  });
+
   it("入门待补时沿用原入口", async () => {
     const f = await mobile("empty");
     await f.move("2026-11-08");

@@ -4,6 +4,7 @@ import { stepDownAdmin } from "../src/domain/admin-handover.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_FORMAT, ASSESS_FORMAT, DAY_FORMAT, buildAssessmentRecord, buildReviewRecord, buildSession, DECLARATION, fieldVisible, type AssessmentForm, type Course, type ReviewForm } from "@yangxia/course-core";
 import { loadProfileState } from "../src/db/bundle.ts";
+import { putEntry } from "../src/db/calendar.ts";
 import type { AgentEvent, AgentRuntime, AgentTurnRequest } from "../src/agent/runtime/interface.ts";
 import { createTestServer, screeningAllNo, passTrainingWeek, makeA06Profile, makeA13Profile, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
@@ -175,6 +176,191 @@ async function endReviewCase(product = starterProducts[0], trainings?: number[],
   };
   return { env, db, id, base, post, originals, next, ends, week, draft, preview, correct, pain };
 }
+
+async function openFuture(product = starterProducts[0], trainings?: number[], managed = false) {
+  const x = await endReviewCase(product, trainings, managed);
+  await x.post("/next-segment", { optionId:"enter-stable", start:day(29), expectedVersion:(await x.next()).version });
+  return x;
+}
+
+describe.each(starterProducts)("开段后更正原周 · %s", { timeout: 20_000 }, product => {
+  it.each(["补传","补记","只存后续办"])("%s后联办保留原件，只撤回未来一段，断网可查同一笔", async mode => {
+    const { db, id, next, post, originals, ends, week, draft, pain } = await openFuture(product, undefined, mode === "只存后续办");
+    const before = originals();
+    if (mode !== "补记") await pain(day(27));
+    if (mode === "只存后续办") {
+      const data = await draft({symptoms:true});
+      const p = await post("/reviews", {...data,preview:true}, 200);
+      await post("/reviews", {...data,confirmation:p.preview.confirmation});
+    }
+    const origin = await week();
+    expect(origin.crossSegment).toMatchObject({ segment:2, start:day(29), blocked:false, corrected:mode === "只存后续办" });
+    if (mode==="补传") expect(origin.crossSegment.reportDate).toBe(day(27));
+    const data = {...await draft({symptoms:true}), undoNextSegment:true};
+    const {preview:p}=await post("/reviews", {...data,preview:true},200);
+    expect(p.withdrawal).toEqual({segment:2,start:day(29)});
+    expect(p.endRevision.changes).toMatchObject([{from:"添装备",to:"原样"}]);
+    expect(p.requiresConfirmation).toBe(true);
+    expect((await week()).weeks).toHaveLength(5);
+    expect(await week()).toEqual(origin);
+    await post("/reviews",data,409);
+    expect(await week()).toEqual(origin);
+    const submission = {...data,confirmation:p.confirmation};
+    await post("/reviews",submission);
+    await post("/reviews",submission,409);
+    const result = await post("/reviews/form",{startDate:day(21),receiptOperationId:p.endRevision.operationId},200);
+    expect(result.endReceipt).toMatchObject({operationId:p.endRevision.operationId,state:"update",message:expect.stringContaining(day(29))});
+    expect(result.weeks).toHaveLength(4);
+    expect(result.saved.record.symptoms).toBe(true);
+    expect(result.history).toHaveLength(1);
+    expect(originals()).toEqual(before);
+    expect((await ends())[0].revisions).toHaveLength(1);
+    expect((await next()).current.last.n).toBe(1);
+    expect((await next()).options.some((o:{id:string})=>o.id==="enter-stable")).toBe(false);
+    expect(db.prepare("SELECT count(*) n FROM courses WHERE profile_id=? AND status='active'").get(id)?.n).toBe(0);
+    expect(db.prepare("SELECT count(*) n FROM audit_logs WHERE profile_id=? AND action='segment.undo_with_review'").get(id)?.n).toBe(1);
+  });
+});
+
+describe("跨段联办边界", {timeout:20_000},()=>{
+  it("原周补填动作表现时预览列出动作和实际值，预览不会修改复盘", async () => {
+    const { post, week, draft } = await openFuture();
+    const before = await week();
+    const entry = { move: "pushup", allAtTop: false, spare: 0, allDone: true };
+    const request = await draft({ moves: [entry] });
+    const { preview } = await post("/reviews", { ...request, preview: true }, 200);
+    expect(preview.changes).toContain("新增俯卧撑的动作表现（余力次数 0、每组达到上限 否、每组做满 是）");
+    expect(await week()).toEqual(before);
+  });
+
+  it("原选标准段仍适用，单独更正保留新段，不能反复要求撤回或自动续办",async()=>{
+    const {post,draft,week,next,originals}=await endReviewCase();
+    await post("/next-segment",{optionId:"repeat-standard",trainingChoice:false,start:day(29),expectedVersion:(await next()).version});
+    const before = originals(), input = await draft({symptoms:true});
+    expect((await post("/reviews",{...input,undoNextSegment:true,preview:true},422)).code).toBe("CROSS_SEGMENT_UNCHANGED");
+    const {preview:p}=await post("/reviews",{...input,preview:true},200);
+    await post("/reviews",{...input,confirmation:p.confirmation});
+    const after = await week();
+    expect(after.crossSegment).toMatchObject({blocked:true,corrected:true,message:expect.stringContaining("目前只能查看")});
+    expect(after.saved.record.symptoms).toBe(true);
+    expect(after.weeks).toHaveLength(5);
+    expect(originals()).toEqual(before);
+  });
+
+  it("换模板后重读不出现无效续办，旧预览不能确认，原周和测量仍在",async()=>{
+    const {post,draft,week,env,originals,preview}=await openFuture();
+    const prior=originals(), request={...await draft({symptoms:true}),undoNextSegment:true};
+    const p=await preview(request,"update");
+    const current=env.s.ctx.templates.current();
+    const old=current.templateHash;
+    try {
+      Object.assign(current,{templateHash:"b".repeat(64)});
+      expect((await week()).crossSegment).toMatchObject({blocked:true,message:expect.stringContaining("模板")});
+      await post("/reviews",{...request,confirmation:p.confirmation},422);
+      expect((await week()).history).toEqual([]);
+      expect(originals()).toEqual(prior);
+    } finally { Object.assign(current,{templateHash:old}); }
+  });
+
+  it("同日两份评估联办后按办理号回读，旧版本提交、其他周均不能冒领",async()=>{
+    const {post,draft,week,next,ends,preview}=await endReviewCase();
+    await post("/assessments",{record:(await ends())[0].record});
+    await post("/next-segment",{optionId:"enter-stable",start:day(29),expectedVersion:(await next()).version});
+    const request={...await draft({symptoms:true}),undoNextSegment:true};
+    const p=await preview(request,"update");
+    expect(p.endRevision.changes).toHaveLength(2);
+    await post("/reviews",{...request,confirmation:p.confirmation});
+    expect((await ends()).map((x:{revisions:unknown[]})=>x.revisions.length)).toEqual([1,1]);
+    expect((await week()).endReceipt.operationId).toBe(p.endRevision.operationId);
+    expect((await post("/reviews/form",{startDate:day(14),receiptOperationId:p.endRevision.operationId},200)).endReceipt).toBeUndefined();
+  });
+
+  it("次数变化仍可保持原开段时不撤回，跨过进阶线才可预览；不接受重复、混合或陈旧确认",async()=>{
+    const {next,week,post,draft,preview}=await openFuture(starterProducts[0],[4,4,4,3]);
+    const keep={...await draft({trainings:2}),undoNextSegment:true};
+    expect((await post("/reviews",{...keep,preview:true},422)).code).toBe("CROSS_SEGMENT_UNCHANGED");
+    const request={...await draft({trainings:1}),undoNextSegment:true};
+    const p=await preview(request,"update");
+    for (const mix of [{repeatInstead:true},{next:"repeat"},{profilePatch:{}}])
+      await post("/reviews",{...request,...mix,confirmation:p.confirmation},422);
+    await post("/reviews",{...request,reviewMd:request.reviewMd+"。",confirmation:p.confirmation},409);
+    await post("/reviews",{...request,undoNextSegment:false,confirmation:p.confirmation},409);
+    expect((await next()).current.last.n).toBe(2);
+    expect((await week()).history).toHaveLength(0);
+    await post("/reviews",{...request,confirmation:p.confirmation});
+    expect((await next()).current.last.n).toBe(1);
+  });
+
+  it("联办各步写入失败都完整回滚，保留原报告、复盘和评估，原编号仍可重试",async()=>{
+    const {db,id,originals,post,week,draft,preview,pain,ends}=await openFuture();
+    await pain(day(27));
+    const before=await week(), raw=originals(), history=await ends();
+    const request={...await draft({symptoms:true}),undoNextSegment:true};
+    const p=await preview(request,"update");
+    const body={...request,confirmation:p.confirmation};
+    for (const step of [
+      "INSERT ON review_versions", "UPDATE ON reviews", "UPDATE OF profile_json ON profiles",
+      "INSERT ON assessment_revisions", "INSERT ON end_review_receipts",
+      "INSERT ON audit_logs WHEN NEW.action='segment.undo_with_review'",
+    ]) {
+      db.exec(`CREATE TEMP TRIGGER fail_step BEFORE ${step} BEGIN SELECT RAISE(ABORT,'test_fail_step'); END`);
+      try {
+        await post("/reviews",body,500);
+      } finally {
+        db.exec("DROP TRIGGER fail_step");
+      }
+      expect(await week(),step).toEqual(before);
+      expect(await ends(),step).toEqual(history);
+      expect(originals(),step).toEqual(raw);
+      expect(db.prepare("SELECT count(*) n FROM day_events WHERE profile_id=?").get(id)?.n,step).toBe(1);
+      expect(db.prepare("SELECT count(*) n FROM end_review_receipts WHERE profile_id=?").get(id)?.n,step).toBe(0);
+    }
+    await post("/reviews",body);
+    expect((await week()).weeks).toHaveLength(4);
+    expect((await week()).endReceipt.operationId).toBe(p.endRevision.operationId);
+  });
+
+  it("跨到新段起日，撤回不能继续；只存原周更正也不撤回新段",async()=>{
+    const {env,week,post,draft,preview}=await openFuture();
+    const request={...await draft({symptoms:true}),undoNextSegment:true};
+    const p=await preview(request,"update");
+    env.s.setNow(new Date(day(28)+"T16:00:00.000Z"));
+    await env.relogin();
+    expect((await week()).crossSegment).toMatchObject({blocked:true,message:expect.stringContaining("开始日期")});
+    await post("/reviews",{...request,confirmation:p.confirmation},422);
+    const only={...request,undoNextSegment:false};
+    const first=await post("/reviews",{...only,preview:true},200);
+    await post("/reviews",{...only,confirmation:first.preview.confirmation});
+    expect((await week()).weeks).toHaveLength(5);
+    expect((await week()).saved.record.symptoms).toBe(true);
+  });
+
+  it.each(["published","retired","empty","draft"])("新段仅有日历 %s，不能借没有 courses 记录或已经撤下放行，保留纯草稿",async kind=>{
+    const {db,id,env,post,draft,week}=await openFuture();
+    const current=loadProfileState(db,id).bundle.profile;
+    const row=putEntry(db,id,kind==="empty"?{date:day(29),kind:"empty"}:
+      {date:day(29),kind:"recovery",relaxId:"lunch",start:"12:00",end:"12:30"},
+      current.product,env.s.ctx.templates.current().templateHash,kind==="draft"?undefined:day(29));
+    if(kind==="retired")db.prepare("UPDATE calendar_entries SET status='retired' WHERE id=?").run(row);
+    const prior=db.prepare("SELECT * FROM calendar_entries WHERE id=?").get(row);
+    const request={...await draft({symptoms:true}),undoNextSegment:true};
+    expect((await week()).crossSegment.blocked).toBe(kind!=="draft");
+    const response=await post("/reviews",{...request,preview:true},kind==="draft"?200:422);
+    if(kind==="draft")await post("/reviews",{...request,confirmation:response.preview.confirmation});
+    expect(db.prepare("SELECT * FROM calendar_entries WHERE id=?").get(row)).toEqual(prior);
+    expect((await week()).weeks).toHaveLength(kind==="draft"?4:5);
+  });
+
+  it("本周真实迟传之外还有来源不明的独立冲突，不凭同一种冲突名称清掉它",async()=>{
+    const {db,id,draft,post,week,pain}=await openFuture();
+    await pain(day(27));
+    db.prepare(`UPDATE profiles SET conflict_json=json_insert(conflict_json,'$.issues[#]',json(?)) WHERE id=?`)
+      .run(JSON.stringify({path:"其他周",message:"原始记录待核"}),id);
+    expect((await week()).crossSegment.blocked).toBe(true);
+    await post("/reviews",{...await draft({symptoms:true}),undoNextSegment:true,preview:true},422);
+    expect(db.prepare("SELECT has_conflict FROM profiles WHERE id=?").get(id)?.has_conflict).toBe(1);
+  });
+});
 
 describe.each(starterProducts)("段末后更正复盘 · %s", { timeout: 20_000 }, product => {
   it.each([false, true])("本人补记不适，手机已有迟传为 %s，确认一次、保留原件并停用旧选项", async late => {

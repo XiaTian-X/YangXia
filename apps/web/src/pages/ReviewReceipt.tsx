@@ -3,6 +3,7 @@ import { addDays } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { apiRequest } from "../lib/api.ts";
 import type { ProfileSummary, ReviewFormResponse, ScheduleCheckResponse, ScheduleResponse } from "../types.ts";
+import type { Withdrawal } from "./end-revision.ts";
 import { reviewDestination, type ReviewHandoff } from "./review-handoff.ts";
 import { focusWeekTarget } from "./week-planning.ts";
 
@@ -17,6 +18,8 @@ export interface SavedWeek {
   keepTraining?: boolean;
   checkEnd?: boolean;
   endRevision?: ReviewFormResponse["endReceipt"];
+  withdrawal?: Withdrawal;
+  current?: { n: number; week: number; start: string };
   repaired?: boolean;
   changedAfterSave?: boolean;
   goalReverted?: string | null;
@@ -67,6 +70,7 @@ export function ReviewReceipt({ profile, saved, inspect, schedule, onCheckNextSe
     if (saved.changedAfterSave || profile.version > saved.version) return <div class="section stack review-receipt" ref={result} tabIndex={-1} role="status">
       <div class="muted">{profile.code} · 第 {saved.segment} 段第 {saved.week} 周 · {saved.start} 至 {addDays(saved.start, 6)}</div>
       <h2>本次已保存，此后档案已有变化</h2>
+      {saved.withdrawal && <p>本次办理时已撤回 {saved.withdrawal.start} 开始的第 {saved.withdrawal.segment} 段。后续又有变更，请重新核对当前安排。</p>}
       <p>请按原周核对最新记录和限制。不能沿用这次更正时的结论开段。</p>
       <div><button type="button" class="btn primary" onClick={() => inspect(saved.start)}>查看原周记录</button></div>
     </div>;
@@ -77,11 +81,18 @@ export function ReviewReceipt({ profile, saved, inspect, schedule, onCheckNextSe
       <div class="muted">{profile.code} · 第 {saved.segment} 段第 {saved.week} 周 · {saved.start} 至 {addDays(saved.start, 6)}</div>
       <h2>{saved.repaired ? "已核对原周复盘" : "复盘已更正"}，{held ? "段末结论待核对" :
         revision.state === "unchanged" ? "段末结论不变" : "段末结论已更新"}</h2>
-      <span>{revision.message}</span>
+      {!saved.withdrawal && <span>{revision.message}</span>}
+      {saved.withdrawal && saved.current && <>
+        <strong>{saved.withdrawal.start} 开始的第 {saved.withdrawal.segment} 段已撤回。</strong>
+        <span>已回到第 {saved.current.n} 段第 {saved.current.week} 周，{saved.current.start} 开始。原记录和测量日期保留。</span>
+        <span>请回原手机「今天 → 刷新」。已经作废的课程不会恢复。</span>
+      </>}
       <span>本次未开下一段，也未发布课程。</span>
       {saved.restricted && <div class="notice warn">请先按成品要求处理不适或核对待办。保存不会解除限制。</div>}
       {saved.paused && <div class="notice warn">训练计划仍暂停。请先核对恢复条件。</div>}
-      {!held && current && saved.paused && !nextStatus ?
+      {saved.withdrawal && (saved.restricted || saved.paused) ?
+        <div><button type="button" class="btn primary" onClick={() => schedule()}>查看仍需处理的事项</button></div> :
+        !held && current && saved.paused && !nextStatus ?
           <div><button class="btn primary" onClick={() => schedule()}>到排课中心核对恢复条件</button></div> :
         !held && current && onCheckNextSegment && <div>
           <button type="button" class="btn primary" onClick={onCheckNextSegment}>

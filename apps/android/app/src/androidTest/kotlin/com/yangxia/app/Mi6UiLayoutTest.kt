@@ -215,7 +215,7 @@ class Mi6UiLayoutTest {
     private fun assertSafetyNote(screen: String) {
         val layout = textLayout("workout-safety")
         val text = layout.layoutInput.text.text
-        assertEquals("$screen：常驻声明全文", "未经专业审核，不是医学建议，不能替代医生的判断。疼、头晕、胸闷马上停下。", text)
+        assertEquals("$screen：常驻声明全文", "未经专业审核，不是医学建议，不能替代医生的判断。疼、头晕、胸闷马上停下。突发胸痛、胸闷等急症，在中国大陆立即拨打 120。", text)
         assertFalse("$screen：常驻声明被截断", layout.hasVisualOverflow)
         assertFalse("$screen：常驻声明有省略号", (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
         assertTrue("$screen：常驻声明字号 ${layout.layoutInput.style.fontSize}", layout.layoutInput.style.fontSize.value >= 16f)
@@ -288,6 +288,9 @@ class Mi6UiLayoutTest {
         }
         assertLayout("大字横屏跟练", workoutTags, "wide-area")
         assertSafetyNote("大字横屏跟练")
+        for (tag in listOf("workout-stage-上一段", "workout-stage-下一段", "workout-pause")) {
+            assertTrue("$tag 大字横屏按钮高度不足", dp(bounds(tag).height) >= 48f)
+        }
         for (tag in listOf("workout-count", "workout-phase-label", "workout-phase-seconds")) {
             textLayout(tag).assertFullText()
         }
@@ -295,6 +298,9 @@ class Mi6UiLayoutTest {
             t = f.plan.timeline.motion.first { it.kind == "preview" && it.note == "next-item" && it.itemIndex == 1 }.start + 0.3
         }
         rule.onNodeWithTag("workout-motion-lottie").assertIsDisplayed()
+        assertTrue("换项标题和急救提示不能挤掉大字横屏动图", dp(bounds("workout-motion-lottie").height) >= 48f)
+        assertSafetyNote("大字横屏换项")
+        textLayout("workout-preview-caption").assertFullText()
         val title = textLayout("workout-next-name")
         assertEquals("平板支撑", title.layoutInput.text.text)
         title.assertFullText()
