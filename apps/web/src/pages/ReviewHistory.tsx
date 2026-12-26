@@ -23,7 +23,14 @@ function Original({ item }: { item: Saved }) {
   </>;
 }
 
-export function ReviewHistory({ data, select, busy, task }: {
+export function masteryMismatch(x: { path: string; message: string }) {
+  // 复盘表中的位置是可读标题，更正预览仍可能带有原评估文件名。
+  return /(?:培训评估|-培训(?:-[a-zA-Z0-9]+)?\.json) conclusion$/.test(x.path) &&
+    x.message.includes("结论和按规则重算的不一致");
+}
+
+export function ReviewHistory({ data, select, busy, task, canReassess }: {
+  canReassess?: boolean;
   task?: ScheduleTask;
   data: ReviewFormResponse; select: (start: string) => void; busy: boolean;
 }) {
@@ -33,7 +40,11 @@ export function ReviewHistory({ data, select, busy, task }: {
     evidence.dizzy && `头晕至少 ${evidence.dizzy} 次`, evidence.minimumTrainings && `最低可行至少 ${evidence.minimumTrainings} 次`].filter(Boolean);
   return <section class="section">
     <label {...taskFocus(task, "field2")}>核对哪一周
-      <select disabled={busy} value={form.start} onChange={e => select(e.currentTarget.value)}>
+      <select disabled={busy} value={form.start} onChange={e => {
+        const start = e.currentTarget.value;
+        e.currentTarget.value = form.start;
+        if (start !== form.start) select(start);
+      }}>
         {[...weeks].reverse().map(s => <option key={s.start} value={s.start}>
           {s.start} · 第 {s.n} 段第 {s.week} 周 · {s.saved ? "已保存" : "未保存"}{s.start === data.focus ? " · 待核对" : ""}
         </option>)}
@@ -57,7 +68,9 @@ export function ReviewHistory({ data, select, busy, task }: {
     </details>)}
     {issues.length > 0 && <div class="notice danger">
       <strong>暂停发课。按开始日期逐周核对补传、复盘、后续练习和进度。</strong>
-      <ul>{issues.map(x => <li>{x.path} · {x.message}</li>)}</ul>
+      <ul>{issues.map(x => <li>{masteryMismatch(x)
+        ? x.path.replace(/ conclusion$/, "") + "与最新练习记录不一致。请先核对原周的变化和限制。" + (canReassess ? "核对后点「重新做掌握评估」。" : "")
+        : x.path + " · " + x.message}</li>)}</ul>
     </div>}
     {data.historical && <>
       <strong>后续安排</strong>

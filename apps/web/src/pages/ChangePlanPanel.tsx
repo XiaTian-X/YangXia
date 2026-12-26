@@ -89,7 +89,7 @@ export function ChangePlanPanel({ id, onSaved, onReady, task }: { id: string; on
     if (r.saved) onSaved(!!q?.preliminary);
     else { setPreview(r); setTraining(undefined); setExam(false); }
   });
-  return <section class="section stack">
+  return <section class={open || task ? "section stack" : "change-plan-shortcut"}>
     <button class="btn" aria-expanded={open} disabled={busy} onClick={() => {
       if (!open) load(); else reset();
       setOpen(!open);

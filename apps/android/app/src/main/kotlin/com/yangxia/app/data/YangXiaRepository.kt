@@ -215,6 +215,14 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     private val days get() = db.dayDao()
 
     private val entryHints = MutableStateFlow<Map<String, EntryGuidance>>(emptyMap())
+    // 原周提示只属于当前档案的最后一次「今天」。新请求即使失败，先前的迟到响应也不能恢复旧提示。
+    private val _review = MutableStateFlow<ReviewGuidance?>(null)
+    internal val review = _review.asStateFlow()
+    private var reviewRequest: ProfileResponseOrder.Request? = null
+    private fun clearReview() {
+        reviewRequest = null
+        _review.value = null
+    }
     private val _consents = MutableStateFlow<Map<String, ProfileConsent>>(emptyMap())
     val consents: StateFlow<Map<String, ProfileConsent>> = _consents.asStateFlow()
 
@@ -288,6 +296,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     /** 只清可读副本。不同授权的预约、未传事实和恢复限制分别保留。调用方持有 stateLock。 */
     private suspend fun forgetExcept(keep: List<String>, all: Boolean = false) {
+        clearReview()
         voices.forgetExcept(if (keep.isEmpty()) null else tokenStore.loadCredentials(), keep)
         val removed = db.profileDao().listAll().map { it.profileId }.filterNot { it in keep }.toSet()
         orders.keys.filter { it !in keep }.forEach { orders.remove(it)?.forget() }
@@ -379,6 +388,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             val login = storedLogin()?.takeIf { it.token == expected.token && it.serverUrl == expected.serverUrl }
                 ?: error(VERIFY_IDENTITY)
             // 断网可能连身份查询都无法完成，冷启动先恢复已知撤回。
+            if (refreshList) clearReview()
             if (refreshList) for (id in login.grants.keys) restoreLock(id)
             login to loginGeneration
         }
@@ -389,6 +399,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             stateLock.withLock {
                 if (attempt == loginGeneration && tokenStore.loadCredentials() == current) {
                     entryHints.value = emptyMap()
+                    clearReview()
                     for (p in db.profileDao().listAll()) {
                         if (e.unreachable()) offline(p.profileId, true)
                         else days.block(p.profileId, VERIFY_IDENTITY)
@@ -427,6 +438,10 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             check(original == before && attempt == loginGeneration) { VERIFY_IDENTITY }
             withContext(NonCancellable) {
                 val existing = db.profileDao().listAll().associateBy { it.profileId }
+                _review.value?.let { guide ->
+                    if (next != before || profiles.none { it.id == guide.id && it.version == guide.version && !it.hasConflict })
+                        clearReview()
+                }
                 if (!refreshList && !tokenStore.needsVerification() && next == before && existing.keys == next.grants.keys) return@withContext next to false
                 val keep = existing.keys.filter { id ->
                     !newLogin && next.ownerOrNull(id) != null && next.owner(id) == before?.ownerOrNull(id)
@@ -596,13 +611,17 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     suspend fun selectProfile(id: String, expected: AuthCredentials) = stateLock.withLock {
         if (currentAccess(expected, id) == null) return@withLock false
+        clearReview()
         prefsStore.setActiveProfileId(id)
         true
     }
 
     private fun setConsent(profileId: String, transform: (ProfileConsent) -> ProfileConsent) {
         _consents.update { it + (profileId to transform(it[profileId] ?: ProfileConsent())) }
-        if (_consents.value[profileId]?.required != null) entryHints.update { it - profileId }
+        if (_consents.value[profileId]?.required != null) {
+            entryHints.update { it - profileId }
+            if (_review.value?.id == profileId) clearReview()
+        }
     }
 
     /** 在 stateLock 内调用。先持久锁课，再清这一份的可练课。其他设备撤回不丢本机待传。 */
@@ -631,7 +650,12 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     private suspend fun begin(id: String, today: Boolean = false) = stateLock.withLock {
         restoreLock(id)
         if (today) entryHints.update { it - id }
-        order(id).begin(today)
+        order(id).begin(today).also {
+            if (today && prefsStore.prefsFlow.first().activeProfileId == id) {
+                clearReview()
+                reviewRequest = it
+            }
+        }
     }
 
     /** 只在收到本轮训练确认状态时解除撤回锁。是否能练还要另查训练确认和本机阅读。 */
@@ -1110,6 +1134,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         } catch (e: Exception) {
             if (currentAccess(creds, id) == null) return false
             if (!changed && e.unreachable()) {
+                stateLock.withLock { if (_review.value?.id == id && days.cache(id) == cache) clearReview() }
                 offline(id, true)
                 return true
             }
@@ -1347,6 +1372,12 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             }
             db.motionDao().touchUsed(neededHashes.keys.toList(), nowMs)
             db.motionDao().pruneLru(80)
+        }
+        if (today.reviewGuide != null) stateLock.withLock {
+            if (reviewRequest === request && request.current() && currentAccess(creds, profileId) != null &&
+                _consents.value[profileId]?.required == null && prefsStore.prefsFlow.first().activeProfileId == profileId) {
+                _review.value = ReviewGuidance.from(today, creds, profileId, startedAt)
+            }
         }
     }
 
@@ -1604,6 +1635,11 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     if (!acceptResponse(creds, id, request)) return SyncReport(synced, clockSkew, "登录已变化", current = current)
                     check(request.current()) { REFRESH_DAY }
                     offline(id, false)
+                    // 一批补传只在最后重读一次。不在实时开练时为网页提示额外取课。
+                    if (_review.value?.id == id) {
+                        clearReview()
+                        if (starting == null && currentKey == null) refresh += id
+                    }
                     db.withTransaction {
                         val ids = result.activeCourseRecordIds
                         if (ids != null) {
@@ -1723,6 +1759,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val id = value.id
         stateLock.withLock {
             check(currentAccess(creds, id)?.grants?.get(id) == value.grantId) { VERIFY_IDENTITY }
+            if (_review.value?.let { it.id == id && it.version != value.version } == true) clearReview()
             val profile = checkNotNull(db.profileDao().getById(id)) { VERIFY_IDENTITY }
             val playback = value.values.wire.toString()
             if (base == null && samePlayback(profile.playbackJson, playback)) return

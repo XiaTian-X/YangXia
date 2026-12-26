@@ -1,10 +1,14 @@
 // 评估（设计稿"网页 · 评估"）：四种评估要问、要测什么由核心 assessmentForm 给，网页照着渲染；
 // 记录由核心 buildAssessmentRecord 组装，结论由服务端重算、照 conclusionLines 翻成人话。
 import { dateInZone, buildAssessmentRecord, conclusionLines, missingFields, type AssessmentForm } from "@yangxia/course-core";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
-import { apiRequest, formatApiError } from "../lib/api.ts";
+import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
+import { savedDocument } from "../lib/document-draft.ts";
+import { findMastery, masteryLockChanged, matchesMastery, noNewMastery, type MasterySubmission } from "./mastery-receipt.ts";
+import { reviewStatus, type ReviewTransfer } from "./review-draft.ts";
+import { focusWeekTarget } from "./week-planning.ts";
 import type { AssessmentFormResponse, AssessmentListItem, ProfileSummary, ScheduleCheckItem } from "../types.ts";
 import { isAdult } from "../lib/preparation.ts";
 import { useEntryRepair } from "./PreparationList.tsx";
@@ -15,7 +19,9 @@ type Kind = "入门" | "段末" | "周期末" | "触发" | "培训";
 /** 阶段 9："培训"是掌握评估（培训期那一周的周末做）。 */
 const KINDS: Kind[] = ["入门", "段末", "周期末", "触发", "培训"];
 
-export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview, onGoProfiles, onEntryTask, task }: {
+export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoReview, onGoProfiles, onEntryTask, task, transfer, hold }: {
+  transfer?: ReviewTransfer;
+  hold?: (value: boolean) => void;
   profile: ProfileSummary;
   task?: ScheduleTask;
   isAdmin: boolean;
@@ -26,7 +32,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   onEntryTask?:(item:ScheduleCheckItem)=>void;
   onGoReview?: () => void;
 }) {
-  const [kind, setKind] = useState<Kind>(initialKind ?? "入门");
+  const [kind, setKind] = useState<Kind>(transfer?.pending ? "培训" : initialKind ?? "入门");
   const adultEntry = kind === "入门" && isAdult(profile.age);
   const inspectEntry=isAdult(profile.age) && !profile.adultPending && !profile.withdrawRequestedAt && (kind==="入门" || kind==="触发");
   const entry=useEntryRepair(profile,inspectEntry);
@@ -43,6 +49,21 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   const [result, setResult] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(transfer?.pending);
+  const [noAddition, setNoAddition] = useState(false);
+  const [changedLock, setChangedLock] = useState(false);
+  const [templateHash, setTemplateHash] = useState<string>();
+  const access = () => ({ grantId: profile.grantId, signal: AbortSignal.timeout(20000) });
+  const writing = useRef(false);
+  const waiting = busy || !!uncertain;
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!busy && notice.current) focusWeekTarget(notice.current);
+  }, [uncertain, busy, error, formError]);
+  useLayoutEffect(() => {
+    hold?.(busy);
+    return () => hold?.(false);
+  }, [busy]);
   const [advanced, setAdvanced] = useState(false);
   const pending = useRef(0);
   const [reports, setReports] = useState<NonNullable<AssessmentFormResponse["reports"]>>([]);
@@ -50,7 +71,7 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   const [existing, setExisting] = useState("");
   const [rawJson, setRawJson] = useState("");
 
-  useEffect(() => { if (initialKind) setKind(initialKind); }, [initialKind]);
+  useEffect(() => { if (initialKind && !transfer?.pending) setKind(initialKind); }, [initialKind]);
 
   const load = async () => {
     const request = ++pending.current;
@@ -61,13 +82,25 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     try {
       const q = `kind=${encodeURIComponent(kind)}`;
       const [f, l, d] = await Promise.all([
-        adultEntry ? null : apiRequest<AssessmentFormResponse>(`/api/profiles/${profile.id}/assessments/form?${q}`).catch((e) => { if (request === pending.current) setFormError(formatApiError(e)); return null; }),
-        apiRequest<{ assessments: AssessmentListItem[] }>(`/api/profiles/${profile.id}/assessments`),
+        adultEntry ? null : apiRequest<AssessmentFormResponse>(`/api/profiles/${profile.id}/assessments/form?${q}`, access()).catch((e) => { if (request === pending.current) setFormError(formatApiError(e)); return null; }),
+        apiRequest<{ assessments: AssessmentListItem[]; version?: number }>(`/api/profiles/${profile.id}/assessments`, access()),
         apiRequest<{ version: number }>(`/api/profiles/${profile.id}`),
       ]);
       if (pending.current !== request) return;
       setReports(f?.reports ?? []);
       if (f) {
+        if (kind === "培训") {
+          const original = transfer?.draft?.data.form;
+          if (!original && task?.kind === "培训" && task.start && task.start !== f.form.start ||
+              original && (!original.training || "afterMax" in original.training ||
+               f.form.start !== original.start || f.form.segment !== original.segment ||
+               f.form.product !== original.product || f.form.mastery?.attempt !== original.training.attempt))
+            throw Error("这份复盘和当前培训周不一致。请回「周复盘与个人进度」选择本次培训的起日，再做评估。");
+          if (!f.form.mastery || f.version !== d.version || l.version !== undefined && f.version !== l.version)
+            throw Error("评估记录有更新，请重新读取后核对。");
+          if (f.today) setDate(f.today);
+          setTemplateHash(f.templateHash);
+        }
         setForm(f.form);
       }
       setList(l.assessments ?? []);
@@ -81,9 +114,13 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
   useEffect(() => {
     setValues({});
     setResult(null);
+    setChangedLock(false);
+    setError(null);
   }, [profile.id, kind]);
   useEffect(() => {
-    void load();
+    // 从只读复盘回来时只走核对请求，避免旧表单覆盖已核实的日期和答案。
+    if (!transfer?.pending) void load();
+    return () => { ++pending.current; };
   }, [profile.id, kind]);
 
   const missing = form ? missingFields({ ...form, lines: [] }, values) : [];
@@ -92,9 +129,65 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
     f.key === "reasons" && f.input.type === "multi" && f.input.options.some(o => o.value === target.reason))) ? target : undefined;
   const switching = kind === "触发" && Array.isArray(values.reasons) && (values.reasons as string[]).some((r) => r === "跨段" || r === "换场地");
 
-  const submit = async () => {
+  const masterySaved = (sent: MasterySubmission, lines: string[], verifiedVersion = sent.version + 1) => {
+    setUncertain(undefined);
+    // 只展示掌握结论和动作锁定，暂停及尚未保存的不适由复盘再核对。
+    setResult([...lines.slice(0, -1), "掌握评估已保存。请回原周核对实际记录和允许的下一步。"]);
+    if (transfer) {
+      delete transfer.pending;
+      delete transfer.returnStart;
+      delete transfer.assessmentEdited;
+      transfer.assessed = { version: verifiedVersion, start: String(sent.record.start) };
+    }
+    onChanged();
+  };
+  const recheck = async () => {
+    if (!uncertain || writing.current) return;
+    setNoAddition(false);
+    const ticket = pending.current;
+    writing.current = true;
     setBusy(true);
     setError(null);
+    try {
+      const path = `/api/profiles/${profile.id}/assessments`;
+      const [f, l] = await Promise.all([
+        apiRequest<AssessmentFormResponse>(path + "/form?kind=" + encodeURIComponent("培训"), access()),
+        apiRequest<{ assessments: AssessmentListItem[]; version?: number }>(path, access()),
+      ]);
+      if (ticket !== pending.current) return;
+      const found = findMastery(uncertain, f, l);
+      if (found) {
+        setForm(f.form);
+        setDate(String(found.date));
+        setChangedLock(masteryLockChanged(found.record.conclusion.blocked, f.form.mastery?.locked?.id));
+        setList(l.assessments);
+        const answers: FormValues = {};
+        for (const item of f.form.mastery!.items) {
+          const raw = found.record.tests.find((test: { id: string }) => test.id === item.id);
+          if (raw?.value === 0 || raw?.value === 1) answers[item.key] = raw.value === 1;
+        }
+        if (f.form.mastery!.companion) answers.companion = found.record.companion;
+        setValues(answers);
+        setFormError(null);
+        masterySaved(uncertain, conclusionLines(found.record.conclusion), f.version);
+      } else if (noNewMastery(uncertain, f, l)) {
+        setNoAddition(true);
+        setError("未能唯一核实这次提交。原周还没有新增评估。可以稍后再查，也可以保留复盘填写，按最新记录继续。");
+      } else setError("未能唯一核实这次提交。可先回原周核对记录，稍后联网再查。离开此页会丢失未存的填写，重新进入后请先核对原周已存的评估，暂勿重复提交。");
+    } catch (e) {
+      if (ticket === pending.current) setError(formatApiError(e));
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+  const submit = async () => {
+    if (writing.current || uncertain || kind === "培训" && (result || !form?.mastery || !version)) return;
+    const ticket = pending.current;
+    writing.current = true;
+    setBusy(true);
+    setError(null);
+    let sent: MasterySubmission | undefined;
     try {
       if (kind === "触发" && existing) {
         const linked = await apiRequest("/api/profiles/" + profile.id + "/assessments/link", {
@@ -103,18 +196,43 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
         setResult([linked.reviewRequired ? "已关联原评估。请在周复盘按实际发生日期更正次数。核对后续安排前暂停发课。" : "已关联原评估。请核对其他恢复要求。"]);
         onChanged(); await load(); return;
       }
-      const record = advanced ? JSON.parse(rawJson) : buildAssessmentRecord({ ...form!, lines: [] }, values, date, { switched: false });
+      const record = advanced && kind !== "培训" ? JSON.parse(rawJson) : buildAssessmentRecord({ ...form!, lines: [] }, values, date, { switched: false });
+      if (kind === "培训" && form?.mastery && version) sent = {
+        version, ids: list.map(a => a.id), product: form.product, attempt: form.mastery.attempt, record, templateHash,
+      };
       const res = await apiRequest<{ assessment: { conclusion: Record<string, any> }; reviewRequired?: boolean }>(`/api/profiles/${profile.id}/assessments`, {
+        ...(sent ? access() : {}),
         method: "POST",
         body: { expectedVersion: version, record: { ...record, dayEventIds: kind === "触发" && selected.length ? selected : undefined } },
       });
+      if (ticket !== pending.current) return;
+      if (sent) {
+        if (!savedDocument(res, sent.version) || !matchesMastery(sent, res.assessment)) throw Error("缺少有效的评估回执");
+        masterySaved(sent, conclusionLines(res.assessment.conclusion));
+        return;
+      }
       setResult([...conclusionLines(res.assessment?.conclusion), ...(res.reviewRequired ? ["请按摔倒实际日期更正周复盘。核对后续安排前暂停发课。"] : [])]);
       setValues({});
       onChanged();
       await load();
     } catch (e) {
-      setError(e instanceof SyntaxError ? "高级填写里的内容不是合法的记录" : formatApiError(e));
+      if (ticket !== pending.current) return;
+      if (sent && (!(e instanceof ApiError) || e.status === 408 || e.status >= 500)) {
+        if (transfer) transfer.pending = sent;
+        setUncertain(sent);
+      }
+      else if (sent && e instanceof ApiError && e.status === 409 && e.code === "VERSION_CONFLICT") {
+        if (transfer) {
+          transfer.returnStart = String(sent.record.start);
+          transfer.assessmentEdited = true;
+        }
+        setVersion(undefined);
+        setForm(null);
+        setValues({});
+        setError("档案已有更新，本次评估未保存。请先回原周核对变化，再按最新记录重新评估。");
+      } else setError(e instanceof SyntaxError ? "高级填写里的内容不是合法的记录" : formatApiError(e));
     } finally {
+      writing.current = false;
       setBusy(false);
     }
   };
@@ -128,25 +246,52 @@ export function AssessPanel({ profile, isAdmin, initialKind, onChanged, onGoRevi
         </div>
         <div class="pills" role="tablist" aria-label="评估种类" style={{ background: "var(--surface-2)", padding: "4px", borderRadius: "14px" }}>
           {KINDS.map((k) => (
-            <button key={k} type="button" role="tab" aria-selected={k === kind} class="pill" aria-pressed={k === kind}
+            <button key={k} type="button" role="tab" disabled={waiting} aria-selected={k === kind} class="pill" aria-pressed={k === kind}
               style={{ minHeight: "40px", border: 0 }} onClick={() => { setKind(k); }}>{k}</button>
           ))}
         </div>
       </div>
 
-      {error && <div {...taskFocus(!form ? target : undefined, "banner danger")} role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
+      {transfer?.draft && <div class="notice plain" role="status">
+        {transfer.draft.data.form.start} 起的原周 · {reviewStatus(transfer.draft)}
+        {transfer.draft.dirty && "填写暂留在当前页，关闭或刷新页面会丢失。"}
+      </div>}
+      {uncertain && <div class="notice warn stack" role="alert" ref={notice} tabIndex={-1}>
+        <strong>还不能确认掌握评估是否保存</strong>
+        <span>请联网核对 {String(uncertain.record.start)} 起的第 {uncertain.attempt} 遍。核对只读取记录，不重新提交。</span>
+        <div class="row"><button type="button" class="btn primary" disabled={busy} onClick={() => void recheck()}>重新核对评估</button>
+          {onGoReview && <button type="button" class="btn" disabled={busy} onClick={onGoReview}>先回原周核对</button>}
+        </div>
+        {noAddition && transfer && onGoReview && <div>
+          <p>按最新记录继续会结束本次核对，不会重交这次评估。请先查看原周是否已有评估，再决定是否重新填写。</p>
+          <button type="button" class="btn" disabled={busy} onClick={() => {
+            transfer.unconfirmedStart = String(uncertain.record.start);
+            delete transfer.pending;
+            delete transfer.assessmentEdited;
+            onGoReview();
+          }}>保留复盘，按最新记录继续</button>
+        </div>}
+      </div>}
+      {error && <div {...taskFocus(!form ? target : undefined, "banner danger")} role="alert" style={{ whiteSpace: "pre-wrap" }}
+        {...(!uncertain && kind === "培训" ? {ref: notice, tabIndex: -1} : {})}>{error}</div>}
       {formError && !joint && <div {...taskFocus(target, "notice plain")}>{formError}</div>}
 
       {(joint || (adultEntry && inspectEntry)) && <EntryAssessment profile={profile} task={target} state={entry}
         list={list} listReady={version!==undefined} onOpen={onEntryTask && (item=>onEntryTask({...item,code:"ENTRY_FROM_ASSESS",kind}))}
         onRetry={()=>{setError(null); entry.reload(); void load();}} />}
-      {error && !form && <div><button type="button" class="btn small" onClick={()=>{setError(null);entry.reload();void load();}}>重新读取评估记录</button></div>}
+      {!uncertain && !form && (error || kind === "培训" && formError) && <div class="row">
+        {kind === "培训" && onGoReview && <button type="button" class="btn" onClick={onGoReview}>回原周核对变化</button>}
+        <button type="button" class="btn small" onClick={()=>{setError(null);entry.reload();void load();}}>重新读取评估记录</button>
+      </div>}
       {adultEntry && !inspectEntry && onGoProfiles &&
         <button type="button" class="btn" onClick={onGoProfiles}>去家庭与档案核对身份</button>}
-      {form && kind === "培训" && form.mastery && (
+      {form && kind === "培训" && form.mastery && !uncertain && (
         <MasteryPanel task={target} m={form.mastery} segment={form.segment} age={form.age} values={values}
-          onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} date={date} onDate={setDate}
-          busy={busy} onSubmit={() => void submit()} result={result} onGoReview={onGoReview} />
+          onChange={(k, v) => {
+            if (transfer && !result && k !== form.mastery?.locked?.key) transfer.assessmentEdited = true;
+            setValues((cur) => ({ ...cur, [k]: v }));
+          }} date={date} onDate={setDate} review={transfer?.draft}
+          busy={busy} onSubmit={() => void submit()} result={result} changedLock={changedLock} onGoReview={onGoReview} />
       )}
       {!adultEntry && !joint && form && !(kind === "培训" && form.mastery) && (
         <div class="two-col">

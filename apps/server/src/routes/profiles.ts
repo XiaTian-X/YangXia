@@ -695,19 +695,23 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const state = loadProfileState(db, id);
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
+    const now = ctx.now();
     assertNonEntryRoute(state.meta.age,{kind:c.req.query("kind")});
     const requested = c.req.query("product");
     if (requested && ctx.templates.current().manifest.products.find(p=>p.name===requested)?.age !== state.meta.age)
       throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请从换场地或年龄段入口核对新角色告知");
     const form = assessmentForm(state.bundle, ctx.templates.current(), c.req.query("kind") ?? "", {
       product: c.req.query("product") || undefined,
-      entryPrereqsOnly: true, now: ctx.now(),
+      entryPrereqsOnly: true, now,
     });
     if ("error" in form) throw new AppError(422, "ASSESSMENT_FORM_UNAVAILABLE", form.error);
     // 汇总、说明换成界面说法（测试编号、年龄段代号、英文字段名、原始 JSON）；命令行打印的 lines 不给网页
     const { lines: _lines, ...rest } = presentAssessmentForm(form);
     return c.json({
       declaration: DECLARATION, form: rest, version: state.meta.version,
+      today: dateInZone(now, state.meta.timezone), templateHash: ctx.templates.current().templateHash,
       reports: c.req.query("kind") === "触发" ? outstandingReports(state.bundle, ctx.templates.current(), ctx.now()) : [],
     } satisfies AssessmentFormResponse);
   });
@@ -728,6 +732,8 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "read_detail", true));
     const state = loadProfileState(db, id);
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
     const snap = ctx.templates.current();
     const rows = db
       .prepare("SELECT id, kind, assess_date, logical_path, archived_segment, assessment_json, created_at FROM assessments WHERE profile_id = ? ORDER BY assess_date DESC, created_at DESC")
@@ -740,6 +746,7 @@ export function registerProfileRoutes(
         : null;
 
     return c.json({
+      version: state.meta.version,
       assessments: rows.map((r) => ({
         id: r.id,
         kind: r.kind,
@@ -760,7 +767,10 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = SubmitAssessmentSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
+    const meta = assertProfileAccess(db, actor, id, "manage", true);
+    assertHandoverReview(db,ctx.templates.current(),meta);
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     const res = submitAssessmentOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, ...res }, 201);
   });
@@ -815,8 +825,12 @@ export function registerProfileRoutes(
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const body = ReviewFormSchema.parse(await c.req.json().catch(() => ({})));
     const state = loadProfileState(db, id);
-    const result = reviewWorkspace(db, state, ctx.templates.current(), ctx.now(), body);
-    return c.json({ declaration: DECLARATION, ...result } satisfies ReviewFormResponse);
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
+    const now = ctx.now(), t = ctx.templates.current();
+    const result = reviewWorkspace(db, state, t, now, body);
+    return c.json({ declaration: DECLARATION, ...result,
+      today: dateInZone(now, state.meta.timezone), templateHash: t.templateHash } satisfies ReviewFormResponse);
   });
 
   // 个人进度：能改哪些动作、哪条规则、依据可选哪几份记录
@@ -857,7 +871,10 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     const body = SubmitReviewSchema.parse(await c.req.json());
     const db = ctx.getDb();
-    assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
+    const meta = assertProfileAccess(db, actor, id, "manage", true);
+    assertHandoverReview(db,ctx.templates.current(),meta);
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     const res = submitReviewOp(db, ctx.templates.current(), actor, id, body, ctx.now(), body.preview);
     if (body.preview) return c.json({ ok: true, preview: res.preview });
     return c.json({ ok: true, ...res }, 201);

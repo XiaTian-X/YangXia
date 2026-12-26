@@ -11,9 +11,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.data.GuideStop
 import com.yangxia.app.day.*
+import com.yangxia.app.network.serverBase
 import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
+import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.WorkoutCheckpointStore
 import com.yangxia.app.ui.theme.YangXiaColors as C
 import java.util.concurrent.atomic.AtomicLong
@@ -63,14 +65,14 @@ private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, tit
 
 /** 只有对应日期、已完整回读且有管理权的账号才有草稿等依据。 */
 internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting: Boolean): String {
-    val path = "网页「排课中心 → 本周 → $date」"
+    val path = "手机网页「排课 → 本周 → $date」"
     // awaitingWeek 表示手机还未完整取回课表，不能据此判断上周是否已复盘。
-    val review = "若网页提示本周尚未放行，先到「评估与复盘」完成上周复盘。"
+    val review = "若提示先复盘，到「评估复盘 → 周复盘与个人进度」核对网页标明的训练周。"
     return when {
         pendingChange -> "正在核对改课结果。取回安排前不能开原课。"
-        awaitingWeek -> "还没有取回本周安排。请联网刷新，若上周待复盘，请到网页「评估与复盘」办理。"
+        awaitingWeek -> "还没有取回本周安排。请联网点上方「刷新」，仍未取到请管理人在$path 核对。"
         offline || awaiting || !pilot || hintDate != date -> "暂时无法核对今天的安排。请联网刷新，仍未取到时请管理人在$path 核对。"
-        !canManage -> "今天暂未取到可用安排。请有管理权限的人在$path 核对发布结果，再回手机刷新。"
+        !canManage -> "今天暂未取到可用安排。请先联网刷新，仍没有请有管理权限的人在$path 核对发布结果。"
         todayHint == "rest" -> "今天计划休息"
         todayHint == "draft" -> "今天的草稿尚未发布。请在$path 核对后发布，回手机刷新。$review"
         todayHint == "expired" -> "今天的安排已失效。请在$path 核对后重新发布，回手机刷新。$review"
@@ -79,16 +81,45 @@ internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting:
     }
 }
 
+/** 旧网页遇到新地址可能自动打开上次的档案。这里只给路径，不启动补办、改期或写入。 */
+@Composable
+internal fun ReviewPath(week: ReviewWeek, profile: CachedProfileEntity, actions: DayActions, primary: Boolean) {
+    var show by remember(week, profile.profileId, actions.webAddress, actions.webAccount) { mutableStateOf(false) }
+    if (primary) {
+        Text(week.title, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("calendar-empty"))
+        Text(week.period, color = C.Ink2)
+    }
+    TextButton({ show = !show }, modifier = Modifier.testTag("week-directions")) {
+        Text(if (show) "收起网页办理步骤" else if (primary) "查看网页办理步骤" else "${week.title} · 查看步骤")
+    }
+    if (show) {
+        if (!primary) Text(week.period, color = C.Ink2)
+        val site = serverBase(actions.webAddress)?.takeIf { it.startsWith("https://") }
+        Text(if (site == null) "先同步用过的设备，再打开平常使用的可信养夏网页。"
+            else "先同步用过的设备，再用浏览器打开原站点\n$site")
+        val account = actions.webAccount.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
+        Text("在手机网页「更多」核对账号$account。账号不对先退出重登。回到右上角选档案「${profile.code}」· ${profile.product}。")
+        Text(when (week.kind) {
+            "check" -> "点底栏「排课」，先处理列出的事项。"
+            else -> "点底栏「评估复盘 → 周复盘与个人进度」，选 ${week.start} 开始的训练周。" +
+                if (week.kind == "decide") "已存内容不用重填。在「下一周怎么走」选方向，点下方确认按钮。"
+                else "按实际记录填写，在「下一周怎么走」选好后保存。也可只保存本周。"
+        })
+        Text("允许排课后，在底栏「排课」发布。回到客户端「今天」点「刷新」。", color = C.Ink2)
+        Text("电脑网页对应「评估与复盘」和「排课中心」。", color = C.Ink2)
+    }
+}
+
 @Composable
 internal fun SchedulePreview(
     v: DayView, plan: PlanCalendar, actions: DayActions, busy: Boolean,
     onRecordSport: (String, (String) -> Unit) -> Unit,
     focus: DayFocus, slots: List<Assignment>, target: Assignment?,
-    lessons: Map<String, String>,
+    lessons: Map<String, String>, profile: CachedProfileEntity, week: ReviewWeek?,
 ) {
     if (plan.paused) {
         Text("训练计划已暂停" + (plan.pauseDate?.let { " · $it 起" } ?: ""), fontWeight = FontWeight.Bold, color = C.WarnInk, modifier = Modifier.testTag("calendar-paused"))
-        Text("进度和记录已保留。请先同步所有设备，再到网页「排课中心」核对恢复条件。确认恢复后需重新发布安排。")
+        Text("进度和记录已保留。请先同步所有设备，再请管理人到网页「排课中心 → 恢复计划」核对恢复条件。确认恢复后需重新发布安排。")
         PersonalAgenda(v, busy, onRecordSport)
         return
     }
@@ -114,8 +145,18 @@ internal fun SchedulePreview(
     }
     ReadbackResult(v, plan, actions.offline, ::title)
     val today = v.state.appointments
-    if (today.isEmpty()) Text(plan.emptyMessage(v.date, actions.offline, v.state.needsSync),
-        modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
+    // 第七天仍可能办今天的安排。过了原周或需先核对条件时以原周待办为先。
+    val sameDayPlan = week != null && week.kind != "check" && plan.todayHint in setOf("draft", "expired") &&
+        java.time.LocalDate.parse(week.start).plusDays(6).toString() == v.date
+    val primary = today.isEmpty() && plan.todayHint != "rest" && !sameDayPlan
+    if (today.isEmpty()) {
+        if (week != null && primary) ReviewPath(week, profile, actions, true)
+        else if (!profile.hasConflict && !v.reviewRestricted && (!busy || plan.pendingChange || plan.awaitingWeek))
+            Text(plan.emptyMessage(v.date, actions.offline, v.state.needsSync),
+                modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
+    } else if (today.all { it.kind == "recovery" } && today.any { !it.completed && it.activityState != "skipped" }) {
+        Text("今天只有独立活动，按时段分别记录。", color = C.Ink2)
+    }
     if (slots.size > 1) Text("点要做的那一项，按当时的状态核对。", color = C.Ink2)
     var now by remember(v.identity) { mutableStateOf("") }
     LaunchedEffect(v.cache.syncedAt, v.cache.elapsedAtSync, v.identity, slots.size > 1) {
@@ -152,6 +193,7 @@ internal fun SchedulePreview(
     }
     if (today.isNotEmpty()) Text(if (today.any { it.kind == "formal" }) "预留时段 · 热身 → 正式训练 → 练后整理"
         else "时间为预留时段，不会自动开练。", color = C.Ink2, fontSize = 14.sp)
+    if (week != null && !primary) ReviewPath(week, profile, actions, false)
     val future = plan.assignments.filter { it.date > v.date }.sortedWith(compareBy({ it.date }, { it.start }))
     if (future.isNotEmpty()) {
         var show by remember(v.identity) { mutableStateOf(false) }

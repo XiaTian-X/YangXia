@@ -1,5 +1,6 @@
 // 评估与复盘：两块——评估（AssessPanel）、周复盘与个人进度（ReviewPanel），都照核心库算好的表单渲染。
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
+import type { ReviewTransfer } from "./review-draft.ts";
 import { ConsentHint } from "../components/ConsentHint.tsx";
 import { ScheduleReturn, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -21,6 +22,8 @@ export function AssessReviewPage({
   onNavigate,
   goal,
   onReturnSchedule,
+  markReviewDirty,
+  reviewDirty,
 }: {
   profile: ProfileSummary | null;
   isAdmin: boolean;
@@ -34,6 +37,8 @@ export function AssessReviewPage({
   onNavigate?: (tab: TabId) => void;
   goal?: ScheduleTask;
   onReturnSchedule?: () => void;
+  markReviewDirty?: (dirty: boolean) => void;
+  reviewDirty?: boolean;
 }) {
   const task = (profile?.canManage && !profile.withdrawRequestedAt && profile.identityState === "active" &&
     (goal?.target !== "changePlan" || canChangePlan) ? goal : undefined);
@@ -42,6 +47,15 @@ export function AssessReviewPage({
   const changePlan = task?.target === "changePlan" ? task : undefined;
   const [handoverReady,setHandoverReady] = useState(false);
   const [part, setPart] = useState<"review" | "assess">(assess ? "assess" : "review");
+  // 从排课待办直入时还没有复盘草稿。即使首读失败或取消，也回到办理时选的那一遍。
+  const transfer = useRef<ReviewTransfer>({ returnStart: assess?.kind === "培训" ? assess.start : undefined });
+  const [held, setHeld] = useState(false);
+  function switchPart(to: typeof part) {
+    if (to === part || held) return;
+    if (to === "assess") transfer.current.capture?.();
+    else if (transfer.current.draft || transfer.current.pending) setShowDoneReview(true);
+    setPart(to);
+  }
   const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | "培训" | undefined>(
     assess?.kind === "健康信息" || assess?.kind === "风险告知" ? undefined : assess?.kind,
   );
@@ -62,6 +76,9 @@ export function AssessReviewPage({
   const [showDoneReview, setShowDoneReview] = useState(!!review);
   const segmentDone = !!nsStatus && ["ready", "doctor", "unsupported", "wait"].includes(nsStatus);
   const opened = () => {
+    transfer.current = {};
+    markReviewDirty?.(false);
+    setHeld(false);
     task?.saved();
     setOpenKey((k) => k + 1);
     onRefreshProfiles();
@@ -109,11 +126,11 @@ export function AssessReviewPage({
 
   return (
     <div class="stack" style={{ gap: "16px" }} {...task?.capture}>
-      <ScheduleReturn task={task} onReturn={onReturnSchedule} />
+      <ScheduleReturn task={task} onReturn={onReturnSchedule} checkedByParent={reviewDirty} />
       <div class="row-between">
         <div class="pills" role="tablist" aria-label="评估与复盘" style={{ background: "var(--surface-2)", padding: "4px", borderRadius: "14px" }}>
-          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "review"} aria-pressed={part === "review"} onClick={() => setPart("review")}>周复盘与个人进度</button>
-          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "assess"} aria-pressed={part === "assess"} onClick={() => setPart("assess")}>评估</button>
+          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "review"} aria-pressed={part === "review"} disabled={held} onClick={() => switchPart("review")}>周复盘与个人进度</button>
+          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "assess"} aria-pressed={part === "assess"} disabled={held} onClick={() => switchPart("assess")}>评估</button>
         </div>
         {prevN >= 1 && (
           <button class="btn small" onClick={() => void archivePrev()} disabled={busy}>归档第 {prevN} 段</button>
@@ -126,17 +143,24 @@ export function AssessReviewPage({
         setNotice(preliminary ? "已补跨段评估。这一轮结束时再换版。" : "已换成新的起始期成品。请重新排课并同步手机。"); setNsKey(k=>k+1); opened();
       }} />}
       <NextSegmentCard key={profile.id} profile={profile} task={task?.target === "nextSegment" ? task : undefined}
-        refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); if (!review || nsKey) setShowDoneReview(false); }}
-        onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} />
-      {part === "review" && !profile.hasConflict && segmentDone && !showDoneReview ? (
+        refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); if ((!review || nsKey) && !transfer.current.draft) setShowDoneReview(false); }}
+        onGoAssess={(k) => { if (!held) { setAssessKind(k); switchPart("assess"); } }} />
+      {part === "review" && !profile.hasConflict && segmentDone && !showDoneReview && !transfer.current.pending ? (
         <div class="notice plain row-between">
           <span>这一段最后一周的复盘已经写了。手机后来又传了练习记录、要改复盘的，展开再改。</span>
           <button type="button" class="btn small" onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>
         </div>
       ) : part === "review" ? (
-        <ReviewPanel onSchedule={onReviewSchedule} key={profile.id + ":" + openKey} task={review} profile={profile} onChanged={changed} onGoAssess={(k) => { setAssessKind(k); setPart("assess"); }} onOpenPlan={onOpenPlan} />
+        <ReviewPanel onSchedule={onReviewSchedule} key={profile.id + ":" + openKey} task={review} profile={profile} onChanged={changed}
+          transfer={transfer.current} hold={setHeld} markDirty={markReviewDirty}
+          onGoAssess={(k) => {
+            if (k === "培训") transfer.current.capture?.();
+            else { delete transfer.current.draft; markReviewDirty?.(false); }
+            setAssessKind(k); setPart("assess");
+          }} onOpenPlan={onOpenPlan} />
       ) : (
-        <AssessPanel task={assess} onEntryTask={onEntryTask} onGoProfiles={()=>onNavigate?.("profiles")} key={profile.id + ":" + openKey} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => setPart("review")} />
+        <AssessPanel task={assess} onEntryTask={onEntryTask} onGoProfiles={()=>onNavigate?.("profiles")} key={profile.id + ":" + openKey}
+          transfer={transfer.current} hold={setHeld} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => switchPart("review")} />
       )}
     </div>
   );

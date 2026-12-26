@@ -42,10 +42,12 @@ export function ScheduleReturn({
   task,
   onReturn,
   fromAssessment,
+  checkedByParent,
 }: {
   task: ScheduleTask;
   onReturn?: () => void;
   fromAssessment?: boolean;
+  checkedByParent?: boolean;
 }) {
   if (!task || !onReturn) return null;
   return (
@@ -55,7 +57,7 @@ export function ScheduleReturn({
         type="button"
         class="btn"
         onClick={() => {
-          if (task.canLeave()) onReturn();
+          if (checkedByParent || task.canLeave()) onReturn();
         }}
       >
         {fromAssessment ? "返回评估重新检查" : "返回排课重新检查"}

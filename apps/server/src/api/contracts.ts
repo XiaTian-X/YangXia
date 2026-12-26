@@ -133,6 +133,8 @@ export interface EntryReviewResponse {
 }
 
 export interface AssessmentFormResponse {
+  today?: string;
+  templateHash?: string;
   version?: number;
   reports?: { id: string; reason: string }[];
   declaration: string;
@@ -141,6 +143,8 @@ export interface AssessmentFormResponse {
 }
 
 export type ReviewFormResponse = ReturnType<typeof import("../domain/review-history.ts").reviewWorkspace> & {
+  today?: string;
+  templateHash?: string;
   calendar?: {managed:boolean; paused:boolean; formal:number; recovery:number; completed:number; recoveryCompleted:number};
   declaration: string;
 };

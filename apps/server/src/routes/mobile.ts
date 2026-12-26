@@ -11,8 +11,9 @@ import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import { ActivityAction, recordActivityAction } from "../domain/activity-window.ts";
 import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
-import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
+import { loadProfileState, type CourseDbRow, type LoadedProfileState } from "../db/bundle.ts";
 import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
+import { mobileReviewGuide } from "../domain/mobile-review.ts";
 import { AppError, type ProfileRowMeta } from "../db/lock.ts";
 import { ChangeTarget, changeNotice, confirmChange } from "../domain/change-plan.ts";
 import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
@@ -84,10 +85,11 @@ function checkUploadGrant(c: Context, ctx: ServerContext, actor: AuthActor, meta
   throw new AppError(409, "GRANT_CHANGED", "档案授权已变化，请保留本机待传记录并核对身份。");
 }
 
-function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, id: string, purpose: "read" | "receipt" = "read") {
+function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: string | LoadedProfileState, purpose: "read" | "receipt" = "read") {
   const db = ctx.getDb();
   const t = ctx.templates.current();
-  const { meta, bundle, activeCourseRows } = loadProfileState(db, id);
+  const { meta, bundle, activeCourseRows } = typeof source === "string" ? loadProfileState(db, source) : source;
+  const id = meta.id;
   const now = ctx.now();
   const screeningRequired = missingScreening(t.manifest, bundle.profile).length > 0;
   const consent = !screeningRequired && meta.age !== "a06" ? mobileConsent(db, t, actor, meta) : null;
@@ -317,9 +319,13 @@ export function registerMobileRoutes(
         entryAction = "history_locked";
       }
     }
-    const daily = daySnapshot(c, ctx, actor, profileId);
+    const state = loadProfileState(db, profileId);
+    const daily = daySnapshot(c, ctx, actor, state);
     requireCalendar(c,daily.dayState?.calendar.managed);
     requireActivitySupport(c,daily);
+    const reviewGuide = !entryAction && !consent.blocked && daily.dayState?.calendar.canManage
+      ? mobileReviewGuide(db, actor, state, ctx.templates.current(), new Date(daily.serverNow), daily.dayState)
+      : undefined;
     const activeRows = consent.blocked || !daily.readiness
       ? []
       : (db
@@ -355,6 +361,7 @@ export function registerMobileRoutes(
       },
       supported: true,
       entryAction,
+      reviewGuide,
       declaration: DECLARATION,
       consentRequired: consent.blocked ? consent.status : null,
       consentSuggested: !consent.blocked && consent.status.items.some((i) => i.status !== "齐") ? consent.status : null,

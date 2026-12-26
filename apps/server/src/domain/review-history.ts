@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   addDays, buildAssessContext, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
-  week1Decision, weekDaySummary, type ProfileBundle, type SegmentEntry,
+  week1Decision, weekDaySummary, type AssessContext, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
 import { calendarTotals } from "../db/calendar.ts";
 import { isStart } from "../db/day-data.ts";
@@ -10,6 +10,17 @@ import { AppError } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 
 type Obj = Record<string, any>;
+
+/** 排课中心和手机共用原周与遍次。第七天按档案当地日计算，不根据自然周翻页催办。 */
+export function currentReview(ctx: AssessContext, date: string) {
+  const weeks: SegmentEntry[] = ctx.profile.segments;
+  const current = weeks.at(-1);
+  if (!current) return;
+  const saved = !!ctx.reviewData[reviewDataName(current)];
+  const due = date >= addDays(current.start, 6);
+  if (!saved && !due) return;
+  return { current, saved, due, mastery: week1Decision(ctx, weeks.length - 1) };
+}
 
 export function savedReview(db: DatabaseSync, id: string, s: SegmentEntry) {
   return db.prepare("SELECT * FROM reviews WHERE profile_id=? AND segment=? AND week=? AND start_date=?")
@@ -40,7 +51,13 @@ export function repeatBlocked(bundle: ProfileBundle, i: number): string | null {
   if (bundle.sessions.some(s => !Number.isFinite(Date.parse(s.raw.startedAt)) ||
       dateInZone(new Date(s.raw.startedAt), bundle.timeZone) >= to.start) ||
       bundle.dayEvents?.some(e => isStart(e) && e.date >= to.start)) return "后续已有开练或练习记录，保留实际经过";
-  if (bundle.reviewData[reviewDataName(to)] || bundle.assessments.some(a => a.raw.date >= to.start))
+  // 归属按被评周，撤回仍保护实际办理日。指出补评来源，避免去新周找一份不存在的评估。
+  const later = bundle.assessments.filter(a => a.raw.date >= to.start);
+  if (!bundle.reviewData[reviewDataName(to)] && later.length && later.every(({ raw }) =>
+      raw.kind === "培训" && raw.segment === from.n && raw.start === from.start)) {
+    return `${later[0].raw.date} 补做的掌握评估属于 ${from.start} 开始的原周。补评时新周已开始，不能撤回新周安排。请在原周核对并更正实际记录。`;
+  }
+  if (bundle.reviewData[reviewDataName(to)] || later.length)
     return "后续已有复盘或评估，保留原记录";
   if (to.priorGoal || (bundle.profile.progressLog ?? []).some((e: Obj) => e.date >= to.start) ||
       (bundle.profile.addOnLog ?? []).some((e: Obj) => e.date >= to.start))
@@ -56,7 +73,11 @@ export function historicalRepeat(bundle: ProfileBundle, i: number, t: TemplatesS
   const retainedAttempt = !!decision && pausedWithoutTraining(ctx, bundle.profile.segments[i]);
   const afterMax = gap?.trained && !gap.restricted && !symptoms && !retainedAttempt && decision?.next === "afterMax";
   const reason = repeatBlocked(bundle, i) ?? (afterMax ? "已用完培训次数，进入第 2 周并保留培训提示" : null);
-  return { gap, retainedAttempt, reason };
+  // 只回读紧接原周的同段重练。暂停保遍或后补实练时，不能用原遍次加一来推断。
+  const ss: SegmentEntry[] = bundle.profile.segments;
+  const currentAttempt = decision && i + 2 === ss.length && ss[i + 1].n === ss[i].n
+    ? week1Decision(ctx, i + 1)?.attempt : undefined;
+  return { gap, retainedAttempt, reason, currentAttempt };
 }
 
 const labels: Record<string, string> = {
@@ -113,8 +134,10 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   if ("error" in form) throw new AppError(422, "REVIEW_FORM_UNAVAILABLE", form.error);
   const historical = i !== ss.length - 1;
   let repeatIssue: string | null;
+  let currentAttempt: number | undefined;
   if (historical) {
     const check = historicalRepeat(bundle, i, t, now, form.symptomsLocked || opts.symptoms === true);
+    currentAttempt = check.currentAttempt;
     form.pauseGap = check.gap;
     if (check.retainedAttempt) form.retainedAttempt = true;
     repeatIssue = check.reason;
@@ -131,7 +154,10 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const weeks = ss.map(e => ({
     n: e.n, week: e.week, start: e.start, saved: !!bundle.reviewData[reviewDataName(e)],
     sessions: sessionDays.filter(d => d >= e.start && d <= addDays(e.start, 6)).length,
-    assessments: bundle.assessments.filter(a => a.raw.date >= e.start && a.raw.date <= addDays(e.start, 6)).map(a => String(a.raw.kind)),
+    // 掌握评估允许跨日补做，按被评的那一遍归属。其他评估仍按实际日期列出。
+    assessments: bundle.assessments.filter(({ raw }) => raw.kind === "培训"
+      ? raw.segment === e.n && raw.start === e.start
+      : raw.date >= e.start && raw.date <= addDays(e.start, 6)).map(a => String(a.raw.kind)),
     progress: (bundle.profile.progressLog ?? []).filter((p: Obj) => p.date >= e.start && p.date <= addDays(e.start, 6))
       .map((p: Obj) => `${p.date} ${p.move} · ${p.rule}`) as string[],
     active: Number(courses.find(c => c.segment === e.n && c.week === e.week && c.status === "active")?.n ?? 0),
@@ -141,5 +167,5 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
   return { form, calendar:calendarTotals(db,meta.id,bundle,s.start), version: meta.version, saved, history, weeks, historical, focus, issues,
     evidence: { symptoms: evidence.symptoms, falls: evidence.falls, nearFalls: evidence.nearFalls, dizzy: evidence.dizzy, minimumTrainings: evidence.minimumTrainings },
-    repeatBlocked: repeatIssue };
+    repeatBlocked: repeatIssue, ...(currentAttempt !== undefined ? { currentAttempt } : {}) };
 }

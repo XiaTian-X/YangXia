@@ -1,17 +1,21 @@
+import type { ReviewDraft } from "./review-draft.ts";
 // 掌握评估（阶段 9，设计稿"养夏 · 培训期与开下一段设计"的"掌握评估"）：四项逐项答是或否、65 岁以上家人在场；
 // 练习记录里有动作最后一次是"做不到下限或后面几下变形"的，"要领"那一项锁成否并写原因；下面实时写照规则会算成什么，
 // 保存时照旧由服务端重算。右边对照这一周讲过的要领卡（成品原文）。
 import type { MasteryView } from "@yangxia/course-core";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
+import { focusWeekTarget } from "./week-planning.ts";
 import type { FormValues } from "../components/FormRenderer.tsx";
 import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 
 /** 四项的短名（界面用，不是模板原文；原文在每项的正文）。 */
 function itemTitle(id: string, senior: boolean): string {
-  return id === "covered" ? (senior ? "练够了" : "练过、听过") : id === "breath" ? "呼吸" : id === "form" ? "要领" : id === "force" ? (senior ? "用力" : "发力") : id;
+  return id === "covered" ? (senior ? "练够了" : "练习与讲解") : id === "breath" ? "呼吸" : id === "form" ? "要领" : id === "force" ? (senior ? "用力" : "发力") : id;
 }
 
-export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, busy, onSubmit, result, onGoReview, task }: {
+export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, busy, review, onSubmit, result, changedLock, onGoReview, task }: {
+  review?: ReviewDraft;
+  changedLock?: boolean;
   m: MasteryView;
   task?: ScheduleTask;
   segment: number | null;
@@ -27,10 +31,15 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
   onGoReview?: () => void;
 }) {
   const senior = age === "a65";
+  const frozen = busy || !!result;
+  const summary = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (result && summary.current) focusWeekTarget(summary.current);
+  }, [result]);
   // 锁成否的那一项：一进来就记成否（是那个按钮灰掉）
   useEffect(() => {
-    if (m.locked && values[m.locked.key] !== false) onChange(m.locked.key, false);
-  }, [m.locked?.key, values[m.locked?.key ?? ""]]);
+    if (!result && m.locked && values[m.locked.key] !== false) onChange(m.locked.key, false);
+  }, [result, m.locked?.key, values[m.locked?.key ?? ""]]);
 
   const answered = m.items.every((x) => values[x.key] === true || values[x.key] === false);
   const needCompanion = m.companion && values.companion !== true && values.companion !== false;
@@ -38,14 +47,17 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
   const allYes = m.items.every((x) => values[x.key] === true);
   const noCompanion = m.companion && values.companion === false;
   const last = m.attempt >= 1 + m.maxRepeats;
-  const hold = "这一周有不适，先按成品处理。下周重练第 1 周。";
-  const repeatText = m.symptoms ? hold : last ? "第 1 周已经练满遍数：照规则进第 2 周，这一段保留培训期提示" : `第 1 周再练一遍（第 ${m.attempt + 1} 遍${m.attempt + 1 === 1 + m.maxRepeats ? "，最后一遍" : ""}）`;
+  const hold = "这一周有不适，先按成品处理。回原周核对记录，不推进。";
+  const stopped = m.symptoms || review?.symptoms === "有" ||
+    ["falls", "nearFalls", "dizzy"].some(k => Number(review?.values[k]) > 0);
+  const repeatText = stopped ? hold : last || !review || review.data.calendar?.paused || review.data.form.pauseGap
+    ? "回原周核对记录后再确定下一步。" : `第 1 周再练一遍（第 ${m.attempt + 1} 遍）`;
   const verdict = notReady
     ? { tone: "wait", head: "还差几项没答", t: `答完四项${m.companion ? "、家人在场" : ""}才能保存`, s: "" }
     : noCompanion
       ? { tone: "no", head: "照规则会算成", t: "按没做评估算", s: repeatText }
       : allYes
-        ? { tone: m.symptoms ? "no" : "ok", head: "照规则会算成", t: "掌握", s: m.symptoms ? hold : "由周复盘核对能否推到第 2 周" }
+        ? { tone: stopped ? "no" : "ok", head: "照规则会算成", t: "掌握", s: stopped ? hold : "由周复盘核对能否推到第 2 周" }
         : { tone: "no", head: "照规则会算成", t: "没掌握", s: repeatText };
 
   return (
@@ -62,7 +74,7 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
             </div>
             <label class="field2" for="ms-date" style={{ width: "200px" }}>
               哪天做的
-              <input id="ms-date" type="date" value={date} onInput={(e) => onDate((e.target as HTMLInputElement).value)} />
+              <input id="ms-date" type="date" disabled={frozen} value={date} onInput={(e) => onDate((e.target as HTMLInputElement).value)} />
             </label>
           </div>
           <div class="muted">按这一周的开始日期认是哪一遍，复盘晚一天做也认得对</div>
@@ -71,19 +83,19 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
             <div class="ms-companion">
               <span><strong>家人在场</strong>：65 岁以上的评估要家人在旁边一起看；没有家人在场的按没做评估算</span>
               <div class="pills" role="group" aria-label="评估时有家人在旁边">
-                <button type="button" class="pill" aria-pressed={values.companion === true} onClick={() => onChange("companion", true)}>有家人在</button>
-                <button type="button" class="pill" aria-pressed={values.companion === false} onClick={() => onChange("companion", false)}>没有</button>
+                <button type="button" class="pill" disabled={frozen} aria-pressed={values.companion === true} onClick={() => onChange("companion", true)}>有家人在</button>
+                <button type="button" class="pill" disabled={frozen} aria-pressed={values.companion === false} onClick={() => onChange("companion", false)}>没有</button>
               </div>
             </div>
           )}
 
           <div class="stack" style={{ gap: "4px" }}>
-            <h2 style={{ margin: 0, fontSize: "19px" }}>四项逐项答是或否</h2>
-            <div class="muted" style={{ fontSize: "14px" }}>四项都是"是"才算掌握；拿不准的答否</div>
+            <h2 style={{ margin: 0, fontSize: "19px" }}>{result ? "本次评估保存时的回答" : "四项逐项答是或否"}</h2>
+            {!result && <div class="muted" style={{ fontSize: "14px" }}>四项都是"是"才算掌握；拿不准的答否</div>}
           </div>
           <ol class="ms-items">
             {m.items.map((x, i) => {
-              const locked = m.locked?.key === x.key;
+              const locked = !changedLock && m.locked?.key === x.key;
               const v = values[x.key];
               return (
                 <li key={x.key} class={`ms-item${locked ? " locked" : ""}`}>
@@ -96,20 +108,22 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
                     </div>
                   </div>
                   <div class="ms-yn" role="group" aria-label={x.text}>
-                    <button type="button" class="yes" aria-pressed={v === true} disabled={locked} onClick={() => onChange(x.key, true)}>是</button>
-                    <button type="button" class="no" aria-pressed={v === false} onClick={() => onChange(x.key, false)}>否</button>
+                    <button type="button" class="yes" aria-pressed={v === true} disabled={frozen || locked} onClick={() => onChange(x.key, true)}>是</button>
+                    <button type="button" class="no" aria-pressed={v === false} disabled={frozen} onClick={() => onChange(x.key, false)}>否</button>
                   </div>
                 </li>
               );
             })}
           </ol>
 
-          <div class={`ms-verdict ${result ? "ok" : verdict.tone}`} aria-live="polite">
+          <div class={`ms-verdict ${changedLock ? "wait" : result ? "ok" : verdict.tone}`} aria-live="polite" ref={summary} tabIndex={-1}>
             {result ? (
               <>
-                <span class="h">服务端重算的结论</span>
+                <span class="h">保存时服务端重算的结论</span>
                 {result.map((l, i) => <span key={i} class={i === 0 ? "t" : "s"}>{l}</span>)}
-                {onGoReview && <div><button type="button" class="btn small primary" onClick={onGoReview}>回到复盘定下一周</button></div>}
+                {changedLock && <strong>补传的新记录改变了动作要领的判定。原回答已保留。{stopped ?
+                  "请先按成品要求处理不适，再回原周核对。" : "请回原周重新做掌握评估，暂不推进。"}</strong>}
+                {onGoReview && <div><button type="button" class="btn small primary" onClick={onGoReview}>{changedLock ? "回原周核对" : "回到复盘定下一周"}</button></div>}
               </>
             ) : (
               <>
@@ -120,10 +134,11 @@ export function MasteryPanel({ m, segment, age, values, onChange, date, onDate, 
             )}
           </div>
 
-          <div class="row ns-submit">
+          {!result && <div class="row ns-submit">
             <button type="button" class="btn primary big" disabled={busy || notReady} onClick={onSubmit}>{busy ? "正在保存…" : "保存掌握评估"}</button>
+            {onGoReview && <button type="button" class="btn" disabled={busy} onClick={onGoReview}>不保存评估，回原周复盘</button>}
             <span class="muted" style={{ flex: "1 1 280px" }}>只记每项是 / 否和日期，不录像、不拍照。保存时服务端照规则重算结论，再回复盘页定下一周</span>
-          </div>
+          </div>}
         </section>
       </div>
 
