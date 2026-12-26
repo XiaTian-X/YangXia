@@ -55,7 +55,9 @@ describe("下一周的目标照规则退回保持（不让复盘存不了）", (
 
 describe("评估表单交给网页的说法", () => {
   it("测试编号、年龄段代号、原始 JSON、英文字段名都换成人话", () => {
-    expect(presentFormText(`结论：照原样；下一段：标准；习惯目标 {"散步":{"minutes":15},"放松":{"minutes":3}}`)).toBe("结论：照原样；下一段：标准；习惯目标 散步 15 分钟、放松 3 分钟");
+    expect(presentFormText(`结论：照原样；下一段：标准；习惯目标 {"散步":{"minutes":15},"放松":{"minutes":3}}`)).toBe("结论：照原样；下一段：标准；习惯目标 散步 每次 15 分钟、放松 每次 3 分钟");
+    expect(presentFormText('习惯目标 {"动够60分钟":{"line":16}}')).toContain("四周基准 16 天，按病日折算");
+    expect(presentFormText("结论：添装备；下一段：标准")).toContain("开段无需购买器材");
     expect(presentFormText("pushup-test：前后比·同一级（原文是做到\"再也做不出一个标准动作\"的一组，照原文记录）")).toBe("俯卧撑测试：和上次比，要用同一级（原文是做到\"再也做不出一个标准动作\"的一组，照原文记录）");
     expect(presentFormText("chair-stand-30s：前后比·同一种用手的方式（没做完时 value 是已经做了几次；停下的原因是头晕的，算进段末\"头晕\"）")).not.toMatch(/chair-stand|value/);
     expect(presentFormText("现在推算是65 岁以上：跨段要换到 a65 的成品")).toBe("现在推算是65 岁以上：跨段要换到 65 岁以上 的成品");

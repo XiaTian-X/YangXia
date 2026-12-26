@@ -1,13 +1,13 @@
 // 评估要问、要测什么（入门、段末、周期末、触发）：命令行 course assess 列项和网页评估表单用同一份。
 // 每一项都从模板规则层（rules.assess、fallRisk、goals）推出来，不另写一套；结论照旧由 evaluateAssessment 重算。
 // lines 是命令行逐行打印的文字（和下沉之前逐字一致），sections 是给网页渲染的结构化字段。
-import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
-import { addDays, dateInZone } from "./date.ts";
+import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, endBodyRule, firstHeightDate, lineFor, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
+import { addDays, dateInZone, isCalendarDate } from "./date.ts";
 import { dayContext } from "./day-context.ts";
 import { entryMethod, type EntryMethod } from "./entry-method.ts";
 import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./engine.ts";
 import { fallRiskRules, FRAIL, SEVERITY, SKIPPED, UNTESTED } from "./fallrisk.ts";
-import { cycleGoals } from "./goals.ts";
+import { cycleGoals, dietByProOn } from "./goals.ts";
 import { currentSegment, exportCourse, planDays, stableParam } from "./plan.ts";
 import { masteryItems, masteryLocked, masteryRules, trainingWeekOf, week1Decision } from "./training.ts";
 
@@ -63,6 +63,8 @@ export interface AssessmentForm {
   age: string;
   /** 段末、周期末、掌握评估：算的是第几段（记录的 segment）。 */
   segment: number | null;
+  /** 成人段末、周期末的日期分界。仅传本段末周起的问项变化，不传测量值。 */
+  bodyDates?: { from: string; rule: ReturnType<typeof endBodyRule> }[];
   /** 掌握评估：被评的那一周从哪天开始（记录的 start）。 */
   start?: string;
   /** 触发评估跨段、换场地时可以换成的成品（换了以后再取一次表单，列新成品的入门项）。 */
@@ -131,6 +133,8 @@ function testField(test: string, f: string, ctx: { ladder?: { level: number; nam
 // 段末先记本人意向。是否允许由开段日的 goalGate 和整档核对决定。
 function goalSection(options: readonly string[], first: boolean, note: string): FormSection {
   const title = first ? "进入稳定期时的目标" : "下一周期的目标";
+  if (options.length === 1 && options[0] === "保持")
+    return { id: "goal", title, notes: [note], fields: [] };
   return { id: "goal", title, notes: [
     note, "开段时按实际日期、评估和医生同意重新核对。选减脂、增肌前照稳定期《目标》原文问进食困扰，只记问过或只能保持。选“只能保持”时，保存为保持。",
   ], fields: [
@@ -210,6 +214,16 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       const done = stableNs.filter((n) => segs.some((x) => x.n === n && x.week === (t.rules?.stable?.cycleWeeks ?? 12)));
       form.segment = done.length ? done[done.length - 1] : stableNs[stableNs.length - 1] ?? null;
     }
+    const start = segs.filter(s => s.n === form.segment).at(-1)?.start;
+    if (["a18","a40"].includes(info.age) && isCalendarDate(start)) {
+      const first = firstHeightDate(ctx.assessments);
+      const dates = new Set([start, first, profile.bodyStopDate, ...(Array.isArray(profile.bodyLog) ? profile.bodyLog.map(e => e?.date) : [])]);
+      form.bodyDates = [];
+      for (const from of [...dates].filter(d => isCalendarDate(d) && d >= start && d <= today).sort()) {
+        const rule = endBodyRule(profile, from, first);
+        if (form.bodyDates.at(-1)?.rule !== rule) form.bodyDates.push({ from, rule });
+      }
+    }
   }
 
   const timing = kind === "段末" || kind === "周期末" ? "段末" : "入门";
@@ -247,7 +261,8 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
         { key: "body.weight", label: "体重（公斤）", required: true, input: { type: "decimal", min: 25, max: 300, step: 0.1 } },
         { key: "body.waist", label: "腰围（厘米）", required: true, input: { type: "decimal", min: 40, max: 200, step: 0.5 } },
       );
-      body.notes.push(x.note);
+      body.notes.push(timing === "段末" ? x.note.replace("身高只在入门记", hadHeight ?
+        "已有身高，不用重复填写" : "之前没有记录身高，这次首次记录时填写") : x.note);
       continue;
     }
     if (x.id === "gym-weights") {
@@ -385,9 +400,13 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       if (end.next.phase === "稳定") {
         const cg = cycleGoals(ctx, n);
         if (cg) {
-          summary.push(`下一周期能选的目标（还没算周期末量的体重腰围；写好记录再跑一次，结论的 goals 照重算的写）：${cg.goals.join("、")}——${cg.why}。选减脂、增肌的，照第八章开头原话问一次进食困扰（eatingCheck），记 goal`);
+          const only = profile.body !== "记" ? "现在不记录体重腰围，只能保持。" :
+            dietByProOn(profile, today) ? "正在按专业方案执行饮食，只能保持。" :
+            cg.goals.length === 1 && cg.goals[0] === "保持" ? cg.why : "";
+          summary.push(only ? `下一周期目标：保持。${only}` :
+            `下一周期能选的目标（还没算周期末量的体重腰围；写好记录再跑一次，结论的 goals 照重算的写）：${cg.goals.join("、")}——${cg.why}。选减脂、增肌的，照第八章开头原话问一次进食困扰（eatingCheck），记 goal`);
           if (!nowSenior && ["a18", "a40"].includes(info.age)) {
-            sections.push(goalSection(cg.goals, false, cg.why));
+            sections.push(goalSection(only ? ["保持"] : cg.goals, false, only || cg.why));
           }
         }
       }
@@ -400,7 +419,16 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
     if ("error" in end) summary.push(`段末结论：${end.error}`);
     else {
       const capW = param(ar.assess, seg.type === "减量" ? "减量段每周排的训练" : "每周排的训练", info.code)?.value;
-      const hab = Object.entries(end.numbers.habits).map(([h, xs]) => `${h} ${xs.map((x) => x.days).join("/")}`).join("；");
+      const first = (profile.segments as Obj[]).find(s => s.n === n);
+      const hab = Object.entries(end.numbers.habits).map(([h, xs]) => {
+        const counts = `${h} ${xs.map(x => x.days).join("/")}`;
+        if (info.age !== "a06") return counts;
+        const rule = ar.habits.find(x => x.habit === h && x.products.includes(info.code) && x.segments.includes(first?.type) && x.per === "segment");
+        const base = first?.habitTargets?.[h]?.line ?? rule?.days;
+        if (base === undefined) return counts;
+        const line = end.result === "不评重来" ? "本轮不评" : `按病日折算后 ${lineFor(base, end.numbers.sickInWeeks)} 天`;
+        return `${counts} 天（四周基准 ${base} 天，${line}）`;
+      }).join("；");
       summary.push([capW ? `四周训练 ${end.numbers.trainings}（每周最多算 ${capW} 次）` : "", hab ? `打卡：${hab}` : "",
         end.numbers.sick ? `生病 ${end.numbers.sick} 天` : "", end.numbers.falls ? `摔倒、差点摔倒、头晕 ${end.numbers.falls} 次` : "",
         end.numbers.symptoms ? "这一段有过不适" : ""].filter(Boolean).join("；"));
@@ -409,10 +437,11 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
       for (const q of end.quotes) summary.push(`  原文：${q}`);
       const entry = stableParam(t.rules, info.code, "进稳定期的结论")?.value?.split("、") ?? [];
       if (!nowSenior && ["a18", "a40"].includes(info.age) && end.upward && !end.downgraded && end.next === "标准" && entry.includes(end.result)) {
-        const options = profile.body === "记" ? ["保持", "减脂", "增肌"] : ["保持"];
-        const note = options.length === 1 ? "未选择记录体重腰围，只能保持。" : "不选就按保持。若需登记减重同意或已有自己的方案，请到家庭与档案。";
-        sections.push(goalSection(options, true, note));
-        summary.push(`若进入稳定期，可以先记目标意向。每次开段仍需核对。${note}`);
+        const only = profile.body !== "记" ? "现在不记录体重腰围，只能保持。" :
+          dietByProOn(profile, today) ? "正在按专业方案执行饮食，只能保持。" : "";
+        const note = only || "不选就按保持。若需登记减重同意或已有自己的方案，请到家庭与档案。";
+        sections.push(goalSection(only ? ["保持"] : ["保持", "减脂", "增肌"], true, note));
+        summary.push(only ? `若进入稳定期，目标为保持。${only}` : `若进入稳定期，可以先记目标意向。每次开段仍需核对。${note}`);
       }
       if (end.next === "不开") {
         const after = segmentEnd(profile, n, ctx.reviewData, ar, info.code, { afterDoctor: true });

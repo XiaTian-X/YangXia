@@ -1,7 +1,8 @@
 import { addDays, isCalendarDate, type NextChoice } from "@yangxia/course-core";
 import type { ReviewFormResponse, ScheduleResponse } from "../types.ts";
-import { inPrescription, savedDraft } from "./week-planning.ts";
+import { hasPublishedCourse, inPrescription, savedDraft, skipMainToday } from "./week-planning.ts";
 import { weekSuggestion } from "./WeekComposer.tsx";
+import { matchesEndRevision, type EndRevision } from "./end-revision.ts";
 
 /** 保留提交时的原周与去向。网络中断后，不能用当前表单或仅凭“已有复盘”当回执。 */
 export interface ReviewSubmission {
@@ -19,14 +20,24 @@ function canonical(value: unknown) {
     ? Object.fromEntries(Object.keys(obj).sort().map(k => [k, obj[k]])) : obj);
 }
 
-export function reviewMatch(before: ReviewFormResponse, sent: ReviewSubmission, read: ReviewFormResponse) {
+export function reviewMatch(before: ReviewFormResponse, sent: ReviewSubmission, read: ReviewFormResponse, revision?: EndRevision) {
   const old = before.form;
   const row = read.weeks.find(w => w.start === old.start);
-  if (read.form.start !== old.start || read.form.product !== old.product || read.form.week !== old.week ||
+  if (sent.expectedVersion !== before.version || sent.startDate !== old.start || sent.week !== old.week ||
+      !Number.isSafeInteger(read.version) || read.form.start !== old.start || read.form.product !== old.product || read.form.week !== old.week ||
       read.form.segment !== old.segment || row?.n !== old.segment || row.week !== old.week) return "different";
+  const targetVersion = sent.expectedVersion + 1;
+  const receiptMatches = matchesEndRevision(revision, read.endReceipt, targetVersion);
+  // 后来又有写入时，原周内容可能已被再次更正。只核对这次保存的事实，不能沿用当时的结论。
+  // 也可能本次请求未送达，只有另一台设备写了这一个版本。没有对应回执时只读对照。
+  const laterWrite = read.version > targetVersion || read.version === targetVersion && !read.endReceipt;
+  if (revision && laterWrite && row.saved && read.saved?.record.start === old.start &&
+      read.saved.record.week === old.week && !sent.next && !sent.repeatInstead)
+    return receiptMatches ? "savedEarlier" : "compareLatest";
   if (read.version === sent.expectedVersion && canonical(read.saved) === canonical(before.saved) &&
       read.historical === before.historical) return "unchanged";
-  if (read.version !== sent.expectedVersion + 1 || !row.saved || read.saved?.md !== sent.reviewMd ||
+  if (read.version !== targetVersion || !receiptMatches ||
+      !row.saved || read.saved?.md !== sent.reviewMd ||
       canonical(read.saved.record) !== canonical(sent.reviewJson)) return "different";
   // 更正原周时不允许悄悄推周，改为重练也只能替换最后那一周。
   const expected = before.weeks.map(({ n, start, week }) => ({ n, start, week }));
@@ -51,7 +62,10 @@ export interface ReviewHandoff {
   start: string;
   templateHash: string;
   today: string;
+  product: string;
   draft?: string;
+  published?: string;
+  manual?: string;
   suggestion?: string;
 }
 
@@ -65,14 +79,23 @@ export function reviewDestination(data: ScheduleResponse, profileId: string, cod
   const days: string[] = [];
   for (let d = date; d <= cal.through && days.length < 14; d = addDays(d, 1)) days.push(d);
   const eligible = days.filter(d => inPrescription(cal, d) && !cal.locked.includes(d));
-  const draft = eligible.find(d => savedDraft(cal, d).length && !cal.staleDates?.includes(d));
-  const suggestion = !draft && weekSuggestion(cal, eligible, cal.drafts.filter(e => eligible.includes(e.date)), date)
-    .formal.find(e => e.day && data.days.includes(e.day) && !cal.published.some(p => p.date === e.date));
+  // 保留旧成品的意向供核对，不能把旧课号或失效日期当成本周第一练。
+  const usable = eligible.filter(d => !cal.staleDates?.includes(d) && !cal.unknownFormalDates?.includes(d));
+  const draft = usable.find(d => {
+    const rows = savedDraft(cal, d);
+    return rows.length > 0 && rows.every(e => e.kind !== "formal" || !!e.day && data.days.includes(e.day));
+  });
+  const published = usable.find(d => cal.published.some(e => e.date === d && e.kind === "formal" && hasPublishedCourse(data, e)));
+  const free = usable.filter(d => !cal.clearedDates?.includes(d) && !cal.drafts.some(e => e.date === d) &&
+    !cal.published.some(e => e.date === d) && (d !== date || !skipMainToday(cal)));
+  const suggestion = weekSuggestion(cal, usable, cal.drafts.filter(e => eligible.includes(e.date)), date)
+    .formal.find(e => e.day && data.days.includes(e.day) && free.includes(e.date));
   return { segment: active.n, week: active.week, start: cal.weekStart, today: date, templateHash, version,
-    draft, suggestion: suggestion ? suggestion.date : undefined };
+    product: active.product, draft, published, suggestion: suggestion?.date, manual: free[0] };
 }
 
 export function matchesDestination(a: ReviewHandoff, b?: ReviewHandoff) {
   return !!b && a.today === b.today && a.templateHash === b.templateHash && a.version === b.version &&
-    a.start === b.start && a.segment === b.segment && a.week === b.week && a.draft === b.draft && a.suggestion === b.suggestion;
+    a.product === b.product && a.start === b.start && a.segment === b.segment && a.week === b.week &&
+    a.draft === b.draft && a.published === b.published && a.suggestion === b.suggestion && a.manual === b.manual;
 }

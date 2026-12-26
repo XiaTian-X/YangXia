@@ -5,8 +5,8 @@
 import { lessonLabel } from "./lesson-label.ts";
 import { type AssessContext, assessRules, fallRiskList, productInfo } from "./assess.ts";
 import { bedtimeNote } from "./intake.ts";
-import { addDays } from "./date.ts";
-import { bodySheetLines, goalSheetLines } from "./goals.ts";
+import { addDays, dateInZone, resolveTimeZone } from "./date.ts";
+import { bodySheetLines, goalSheetLines, previousSheetNotes } from "./goals.ts";
 import { dayContext, weeklyCardio } from "./day-context.ts";
 import { addOnSheetLines } from "./senior.ts";
 import { currentSegment, exportCourse, maxWeek, planDays, planType, ROUND_WEEKS, roundWeek } from "./plan.ts";
@@ -43,7 +43,7 @@ export function buildSheet(ctx: AssessContext) {
 }
 
 // 旧单只允许整份按旧排版原样重建，不替换送检文本或放松逐字校验。
-function renderSheet(ctx: AssessContext, legacy: boolean): { text: string | null; issues: Issue[] } {
+function renderSheet(ctx: AssessContext, legacy: boolean, previous = false): { text: string | null; issues: Issue[] } {
   const issues: Issue[] = [];
   const { profile, manifest, plans, rules } = ctx;
   const seg = currentSegment(profile);
@@ -151,8 +151,8 @@ function renderSheet(ctx: AssessContext, legacy: boolean): { text: string | null
     lines.push("热身、拉伸不在这张单子里，照成品做。练的时候疼、头晕、胸闷，马上停下。", "");
   }
   // 目标（阶段 4）：减脂、增肌这一周的有氧和吃（保持的不写）
-  lines.push(...goalSheetLines(ctx, entries.length - 1));
-  lines.push(...bodySheetLines(ctx, entries.length - 1));
+  if (previous) lines.push(...previousSheetNotes(ctx, entries.length - 1));
+  else lines.push(...goalSheetLines(ctx, entries.length - 1), ...bodySheetLines(ctx, entries.length - 1));
   lines.push(...addOnSheetLines(ctx, entries.length - 1));
   // 习惯：打卡表里要数的项和这一段的习惯目标
   const ar = assessRules(rules);
@@ -169,7 +169,9 @@ function renderSheet(ctx: AssessContext, legacy: boolean): { text: string | null
   // 下次评估
   const last = maxWeek(seg.phase, rules);
   lines.push("## 下次评估", "");
-  lines.push(`- ${stable ? "周期末评估" : "段末评估"}：第 ${last} 周的周复盘之后（最早 ${addDays(cur.start, 7 * (last - w + 1))}）。`);
+  const earliest = addDays(cur.start, 7 * (last - w + 1));
+  const assessment = `- ${stable ? "周期末评估" : "段末评估"}：第 ${last} 周的周复盘之后`;
+  lines.push(previous ? `${assessment}（最早 ${earliest}）。` : `${assessment}办理。按当前进度，下一段最早从 ${earliest} 开始，实际日期按评估和开段时的条件核对。`);
   const days = ar?.assess.params.find((x) => x.name === "筛查有效天数" && x.products.includes(info.code))?.number;
   if (typeof profile.screening?.date === "string" && days) lines.push(`- 安全筛查：${addDays(profile.screening.date, days)} 之前重做一次。`);
   // 65 岁以上的跌倒风险自查：这一周开始以前最近的一份；6 个月和每年的，先到的那个
@@ -182,6 +184,20 @@ function renderSheet(ctx: AssessContext, legacy: boolean): { text: string | null
   }
   lines.push("");
   return { text: lines.join("\n"), issues };
+}
+
+// 周中追加或终止专业方案后，原单仍须能整份重建。只回放本周实际发生的登记前缀，
+// 不按文本替换提示。找到同一饮食状态只需重建一次，重复登记不会导致反复编课。
+function matchesBeforeDietChange(ctx: AssessContext, start: string, text: string): boolean {
+  const log = ctx.profile.dietByPro;
+  if (!Array.isArray(log) || !log.length) return false;
+  const today = dateInZone(ctx.now ?? new Date(), resolveTimeZone(ctx.timeZone, ctx.profile));
+  const applied = /^- 吃：从 (\d{4}-\d{2}-\d{2}) 起照医生、营养师给你的方案/m.exec(text)?.[1];
+  const count = log.findIndex((e, i) => e?.date >= start && e.date <= today &&
+    (log[i - 1]?.pro === true ? log[i - 1].date : undefined) === applied);
+  if (count < 0) return false;
+  const profile = { ...ctx.profile, dietByPro: count ? log.slice(0, count) : undefined };
+  return renderSheet({ ...ctx, profile }, false).text === text;
 }
 
 /**
@@ -219,22 +235,37 @@ export function checkSheet(ctx: AssessContext, name: string, text: string): Issu
   // 截到这一项的档案；进度用生成时的那几条进度日志
   const log: Obj[] = Array.isArray(ctx.profile.progressLog) ? ctx.profile.progressLog : [];
   const count = Number(mark.progress.split("/")[1]);
-  const at = (p: Obj) => ({ ...p, segments: entries.slice(0, k + 1), product: entries[k].product });
-  const snapLog = log.slice(0, count);
-  const snap = { ...ctx.profile, progressLog: snapLog };
-  const okSnap = count <= log.length && progressDate(snap) === mark.progress;
-  const thenProgress = okSnap ? progressOn(snap, ctx.plans, ctx.rules, mark.progress.split("/")[0], ctx.now, ctx.timeZone) : null;
-  const legacy = /^### [A-D](?:\+C)? 日$/m.test(text);
-  const madeThen = thenProgress ? renderSheet({ ...ctx, profile: at({ ...snap, progress: thenProgress }) }, legacy).text : null;
-  if (!isNow) return madeThen === text ? [] : err(`以前几周的计划单和按当时的档案重新生成的不一样（手改过，或者条件、复盘、筛查后来变了）：${drop}`);
-  const madeNow = renderSheet(ctx, legacy).text;
-  if (madeNow === text) return [];
-  if (mark.progress !== progressDate(ctx.profile) && madeThen === text) {
+  const previous = /^- (?:段末|周期末)评估：第 \d+ 周的周复盘之后（最早 /m.test(text);
+  const legacy = previous && /^### [A-D](?:\+C)? 日$/m.test(text);
+  const revised = mark.progress !== progressDate(ctx.profile);
+  const mismatch = () => isNow ? err(`计划单和按档案重新生成的不一样（手改过，或者条件、复盘变了）：${regen}`)
+    : err(`以前几周的计划单和按当时的档案重新生成的不一样（手改过，或者条件、复盘、筛查后来变了）：${drop}`);
+  let then = ctx;
+  if (!isNow || revised) {
+    const snap: Obj = { ...ctx.profile, progressLog: log.slice(0, count) };
+    if (count > log.length || progressDate(snap) !== mark.progress) return mismatch();
+    const progress = progressOn(snap, ctx.plans, ctx.rules, mark.progress.split("/")[0], ctx.now, ctx.timeZone);
+    // 新周的方案不能追溯成原周的饮食要求。
+    if (!isNow && Array.isArray(snap.dietByPro)) {
+      snap.dietByPro = snap.dietByPro.filter(e => e?.date < entries[k + 1].start);
+      if (!snap.dietByPro.length) delete snap.dietByPro;
+    }
+    then = { ...ctx, profile: { ...snap, segments: entries.slice(0, k + 1), product: entries[k].product, progress } };
+  }
+  const matched = renderSheet(then, legacy, previous).text === text;
+  if (!matched && (previous || !matchesBeforeDietChange(then, mark.start, text))) return mismatch();
+  if (!isNow) return [];
+  if (revised) {
     // 之后往下调过（减量、退回、重来、找级降级）：旧单子比现在重，不能只提醒
     const lowered = log.slice(count).some((e) => typeof e?.to === "number"
-      && (["减量", "退回", "重来"].includes(e.rule) || e.to < (thenProgress?.[e.move]?.[e.field] ?? -Infinity)));
+      && (["减量", "退回", "重来"].includes(e.rule) || e.to < (then.profile.progress?.[e.move]?.[e.field] ?? -Infinity)));
     if (lowered) return err(`个人进度在这张计划单生成之后往下调过（生成时进度截到 ${mark.progress}）：旧单子比现在重，${regen}`);
     return [{ level: "warning", path: name, message: `个人进度在这张计划单生成之后改过（生成时 ${mark.progress}，现在 ${progressDate(ctx.profile)}）：重新生成（npm run course -- plan）`, code: "SHEET_REGENERATE" }];
   }
-  return err(`计划单和按档案重新生成的不一样（手改过，或者条件、复盘变了）：${regen}`);
+  if (matched && !previous) return [];
+  if (previous) {
+    const current = [...goalSheetLines(ctx, k), ...bodySheetLines(ctx, k)];
+    if (previousSheetNotes(ctx, k).join("\n") === current.join("\n")) return [];
+  }
+  return [{ level: "warning", path: name, message: "原计划单的饮食提示已过期。请按当前饮食要求执行，如需本周新单可重新生成（npm run course -- plan），不手改。", code: "SHEET_REGENERATE" }];
 }

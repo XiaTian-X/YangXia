@@ -786,38 +786,213 @@ test("只读核对时另一设备重练，重新读取仍指定原周，不能�
     await expect(page.getByLabel("核对哪一周")).toHaveValue(start);
     await expect(page.locator("#rv-md")).toBeDisabled();
     await expect(page.locator("#rv-md")).toHaveValue(DECLARATION+"\n\n其他设备保存的原周");
+    await expect(page.getByRole("alert",{name:"原周未保存的填写"})).toContainText(note);
+    await expect(button(page, "继续核对评估")).toBeEnabled();
   } finally {await srv.close()}
 });
 
-test("保留培训提示的后续周可以只保存，回来后按钮明确确认进入哪一周",async({page})=>{
+test("评估期间另一设备已推进，旧填写只读对照，放弃后核对的是原周", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, writes } = await open(page, srv, { ordinary: true, nextDay: true });
+    await page.locator("summary").filter({ hasText: "看记录或补充实际次数" }).click();
+    await page.locator("summary").filter({ hasText: "动作表现和复盘正文" }).click();
+    await fill(page, 3);
+    await later(page).click();
+    await page.getByRole("tab", { name: "评估", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "入门评估", exact: true })).toBeVisible();
+    const { form, version } = await api(page, path + "/reviews/form", { startDate: start, symptoms: false });
+    const stored = DECLARATION + "\n\n另一台设备已存复盘";
+    await api(page, path + "/reviews", {
+      expectedVersion: version, startDate: start, week: 1, next: "advance", reviewMd: stored,
+      reviewJson: buildReviewRecord(form, { "habits.散步": 2, "habits.冥想": 5, trainings: 4, symptoms: false }),
+    });
+    writes.length = 0;
+    await back(page).click();
+    const compare = page.getByRole("alert", { name: "原周未保存的填写" });
+    await expect(compare).toContainText(start);
+    await expect(compare).toContainText(note);
+    await expect(compare).toContainText(/散步.*· 6/);
+    await expect(page.getByLabel("核对哪一周")).toBeDisabled();
+    await expect(walk(page)).toBeDisabled();
+    await expect(walk(page)).toHaveValue("2");
+    await expect(page.locator("#rv-md")).toHaveValue(stored);
+    await expect(button(page, "预览更正")).toBeDisabled();
+    page.once("dialog", d => d.dismiss());
+    await button(page, "放弃原周草稿").click();
+    await expect(compare).toContainText(note);
+    page.once("dialog", d => d.accept());
+    await button(page, "放弃原周草稿").click();
+    await expect(compare).toHaveCount(0);
+    await expect(page.getByLabel("核对哪一周")).toHaveValue(start);
+    await expect(page.locator("#rv-md")).toHaveValue(stored);
+    await page.getByLabel("核对哪一周").selectOption("2026-11-09");
+    await expect(walk(page)).toHaveValue("");
+    await expect(page.locator("#rv-md")).toHaveValue("");
+    expect(writes).toEqual([]);
+  } finally { await srv.close(); }
+});
+
+async function retainedWeek(page: Page, srv: Server, path: string) {
+  for (const date of ["2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"]) {
+    srv.setNow(new Date(date + "T10:00:00Z"));
+    await api(page, "/api/auth/login", { username: "admin", password, kind: "web" });
+    if (date === "2026-11-30") break;
+    const { form, version } = await api(page, path + "/reviews/form", { symptoms: false });
+    await api(page, path + "/reviews", { expectedVersion: version, startDate: form.start, week: 1,
+      next: date === "2026-11-23" ? "advance" : "repeat",
+      reviewJson: buildReviewRecord(form, { "habits.散步": 5, "habits.冥想": 5, trainings: 4, symptoms: false }),
+      reviewMd: DECLARATION + "\n\n第 1 周" });
+  }
+  await page.reload();
+  await button(page, "评估与复盘").click();
+  await expect(page.getByText("保留培训期提示", { exact: true })).toBeVisible();
+  await expect(button(page, "去做掌握评估")).toHaveCount(0);
+  await page.locator("summary").filter({ hasText: "看记录或补充实际次数" }).click();
+  await page.locator("summary").filter({ hasText: "动作表现和复盘正文" }).click();
+  await fill(page, 4);
+}
+
+test("保留培训提示的后续周可以只保存，回来后明确确认进入第 3 周，回读后安排下一练",async({page})=>{
   const srv = await startLiveTestServer();
   try {
     const {path} = await open(page,srv,{nextDay:true});
-    for(const date of ["2026-11-09","2026-11-16","2026-11-23","2026-11-30"]){
-      srv.setNow(new Date(date + "T10:00:00Z"));
-      await api(page, "/api/auth/login", {username:"admin",password,kind:"web"});
-      if(date==="2026-11-30") break;
-      const {form,version} = await api(page,path+"/reviews/form",{symptoms:false});
-      await api(page,path+"/reviews",{expectedVersion:version,startDate:form.start,week:1,
-        next:date==="2026-11-23"?"advance":"repeat",
-        reviewJson:buildReviewRecord(form,{"habits.散步":5,"habits.冥想":5,trainings:4,symptoms:false}),
-        reviewMd:DECLARATION+"\n\n第 1 周"});
-    }
-    await page.reload();
-    await button(page,"评估与复盘").click();
-    await expect(page.getByText("保留培训期提示",{exact:true})).toBeVisible();
-    await fill(page,4);
+    await retainedWeek(page, srv, path);
     await later(page).click();
     await expect(button(page,"只保存本周复盘")).toBeDisabled();
     await page.getByRole("group",{name:/这一周的稳态有氧/}).getByRole("button",{name:"否"}).click();
-    await button(page,"只保存本周复盘").click();
-    await expect(page.locator(".review-page .banner.ok")).toContainText("稍后回到原周选择下一步");
-    await expect(page.getByText(/已回填第 1 版/)).toBeVisible();
-    await page.getByRole("button",{name:/推到第 3 周/}).click();
-    await expect(button(page,"确认进入第 3 周")).toBeEnabled();
-    await page.getByRole("button",{name:/第 2 周重来一次/}).click();
+    await saveOnly(page);
+    await expect(page.getByLabel("核对哪一周")).toHaveValue("2026-11-23");
+    await expect(page.getByRole("group",{name:/这一周的稳态有氧/}).getByRole("button",{name:"否"})).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button",{name:/重练第 2 周/}).click();
     await expect(button(page,"确认重练第 2 周")).toBeEnabled();
+    await page.getByRole("button",{name:/进入第 3 周/}).click();
+    await button(page,"确认进入第 3 周").click();
+    const receipt = page.locator(".review-receipt");
+    await expect(receipt).toContainText("进入第 3 周 · 2026-11-30 至 2026-12-06");
+    await expect(receipt).toContainText("保留开头呼吸练习、全程领呼吸和动作讲解");
+    await button(page, "安排下一练").click();
+    await expect(page.getByRole("region", { name: "安排下一练" })).toContainText("2026-11-30");
+    expect((await api(page, path+"/schedule")).calendar.published).toEqual([]);
   } finally {await srv.close()}
+});
+
+test("保留教学原周复盘重练丢回执，按起日核对，不重发或重做掌握评估", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, writes } = await open(page,srv,{nextDay:true});
+    await retainedWeek(page, srv, path);
+    writes.length = 0;
+    await page.getByRole("group",{name:/这一周的稳态有氧/}).getByRole("button",{name:"否"}).click();
+    await page.getByRole("button",{name:/重练第 2 周/}).click();
+    await page.route("**" + path + "/reviews", async route => {
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await button(page, "保存并重练第 2 周").click();
+    await button(page, "重新核对原周").click();
+    const receipt = page.locator(".review-receipt");
+    await expect(receipt).toContainText("重练第 2 周 · 2026-11-30 至 2026-12-06");
+    await expect(receipt).toContainText("不再做掌握评估");
+    await expect(button(page,"安排下一练")).toBeVisible();
+    expect(writes).toEqual(["/reviews"]);
+  } finally { await srv.close(); }
+});
+
+test("后续周填写时另一端已存原周，保留本页输入逐项核对，不套用旧方向", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, writes } = await open(page, srv, { nextDay: true });
+    await retainedWeek(page, srv, path);
+    await page.getByRole("group", { name: /这一周的稳态有氧/ }).getByRole("button", { name: "否" }).click();
+    await page.getByRole("button", { name: /进入第 3 周/ }).click();
+    const { form, version } = await api(page, path + "/reviews/form", { symptoms: false });
+    await api(page, path + "/reviews", {
+      expectedVersion: version, startDate: form.start, week: 2,
+      reviewMd: DECLARATION + "\n\n另一端录入",
+      reviewJson: buildReviewRecord(form, { "habits.散步": 3, "habits.冥想": 5, trainings: 4, steadyCheck: false, symptoms: false }),
+    });
+    writes.length = 0;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await button(page, "核对原周并保留填写").click();
+    await expect(page.getByLabel("核对哪一周")).toHaveValue("2026-11-23");
+    const compare = page.getByRole("alert").filter({ hasText: "本页填写" });
+    await expect(compare).toContainText("另一端录入");
+    await expect(compare).toContainText(note);
+    await expect(page.locator(".next-opt[aria-pressed=true]")).toHaveCount(0);
+    await compare.getByRole("button", {name:/散步.*用最新记录/}).click();
+    await compare.getByRole("button", {name:/使用本页填写/}).click();
+    await expect(walk(page)).toHaveValue("3");
+    await expect(page.locator("#rv-md")).toHaveValue(note);
+    expect(writes).toEqual([]);
+  } finally { await srv.close(); }
+});
+
+for (const [day, trainings, needsEnd] of [[29, 4, true], [29, 0, false], [30, 0, true]] as const)
+test(`暂停的末周 · 11 月 ${day} 日暂停，原周 ${trainings} 练，保存后只指向${needsEnd ? "段末" : "恢复"}`, async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const {path, writes} = await open(page, srv, {ordinary:true, nextDay:true});
+    for (const [i, date] of ["2026-11-09","2026-11-16","2026-11-23"].entries()) {
+      srv.setNow(new Date(date + "T10:00:00Z"));
+      await api(page, "/api/auth/login", { username:"admin",password,kind:"web" });
+      const {form,version} = await api(page, path+"/reviews/form", {symptoms:false});
+      await api(page,path+"/reviews", {expectedVersion:version,startDate:form.start,week:i+1,next:"advance",
+        reviewJson:buildReviewRecord(form,{"habits.散步":5,"habits.冥想":5,trainings:4,symptoms:false,steadyCheck:false}),
+        reviewMd:DECLARATION+"\n\n原周已核实"});
+    }
+    const date = "2026-11-" + day;
+    srv.setNow(new Date(date + "T10:00:00Z"));
+    await api(page, "/api/auth/login", { username:"admin",password,kind:"web" });
+    const cal = await api(page, path+"/schedule");
+    await api(page, path + "/calendar", {action:"pause", date, confirmReplace:true,
+      expectedVersion:cal.version,templateHash:cal.templateHash});
+    srv.setNow(new Date("2026-11-30T10:00:00Z"));
+    await api(page, "/api/auth/login", { username:"admin",password,kind:"web" });
+    writes.length = 0;
+    await page.reload();
+    await button(page,"评估与复盘").click();
+    await expect(page.getByLabel("核对哪一周")).toHaveValue("2026-11-23");
+    await fill(page,trainings);
+    await expect(button(page,"到排课中心核对恢复条件")).toHaveCount(0);
+    await button(page,"只保存本周复盘").click();
+    await expect(page.locator(".review-receipt")).toContainText("计划仍暂停");
+    expect((await api(page,path+"/reviews/form", {})).pauseNeedsEnd).toBe(needsEnd);
+    expect((await api(page,path+"/next-segment")).current.pauseNeedsEnd).toBe(needsEnd);
+    if (needsEnd) {
+      await expect(button(page,"到排课中心核对恢复条件")).toHaveCount(0);
+      await button(page,"核对段末和下一段").click();
+      await expect(button(page,"去做段末评估")).toBeInViewport();
+    } else {
+      await expect(button(page,"到排课中心核对恢复条件")).toBeVisible();
+      await expect(button(page,"核对段末和下一段")).toHaveCount(0);
+      await expect(button(page,"去做段末评估")).toHaveCount(0);
+      await button(page,"查看原周记录").click();
+      await expect(button(page,"到排课中心核对恢复条件")).toBeVisible();
+      await expect(button(page,"去做段末评估")).toHaveCount(0);
+      await page.getByRole("tab",{name:"评估",exact:true}).click();
+      await page.getByRole("tab",{name:"段末",exact:true}).click();
+      await expect(page.locator(".end-assessment")).toContainText("回原周核对恢复条件");
+      await expect(button(page,"查看下一段安排")).toHaveCount(0);
+      await expect(button(page,"保存段末评估")).toHaveCount(0);
+      await button(page,"回原周核对").click();
+      await expect(button(page,"到排课中心核对恢复条件")).toBeVisible();
+    }
+    expect(writes).toEqual(["/reviews"]);
+    const { calendar } = await api(page,path+"/schedule");
+    expect(calendar.paused).toBe(true);
+    if (!needsEnd) expect(calendar.resumeIssues).toEqual([]);
+    else expect(calendar.resumeIssues.join()).toContain("请先办理段末");
+    if (day === 30) {
+      // 原周证据未变，第八天另有停练记录时先处理新限制，不能照搬先做段末的旧提示。
+      await api(page, "/api/mobile/day-events", {profileId:path.split("/").at(-1), offline:true, event:{
+        schema:DAY_FORMAT, id:"after-pause", date, decision:"今天不练", symptoms:{pain:true,dizzy:false,chest:false},
+      }});
+      expect((await api(page,path+"/reviews/form", {})).pauseNeedsEnd).toBe(false);
+      expect((await api(page,path+"/next-segment")).current.pauseNeedsEnd).toBe(false);
+      expect((await api(page,path+"/schedule")).calendar.resumeIssues.join()).not.toContain("请先办理段末");
+    }
+  } finally { await srv.close(); }
 });
 
 for (const mode of ["提交被拒","取消","顶栏","打开前更新"] as const) test("排课待办直入后另一设备安排重练，仍返回原遍 · " + mode,async({page})=>{
@@ -885,6 +1060,7 @@ for (const changed of [false,true]) test("已存原周补传不适后可单独�
     await later(page).click();
     await button(page,"只保存本周复盘").click();
     await expect(button(page,"确认更正并保存")).toBeEnabled();
+    await expect(page.getByText(/本次将作废 [0-9]+ 条课程记录/)).toBeVisible();
     await expect(page.locator(".review-page")).not.toContainText('"blocked"');
     await button(page,"确认更正并保存").click();
     await expect(page.getByText(/已回填第 2 版/)).toBeVisible();

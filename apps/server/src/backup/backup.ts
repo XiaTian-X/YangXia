@@ -26,7 +26,10 @@ import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { DEFAULT_SCRYPT, type ScryptOptions } from "../crypto/password.ts";
 import { discardVoiceIndex, revokeRestoredSessions } from "../domain/identity.ts";
+import type { AssessmentDbRow } from "../db/bundle.ts";
 import { runMigrations } from "../db/database.ts";
+import { completeOperations, endHistories } from "../db/end-history.ts";
+import { REVISION_TRIGGERS } from "../db/schema.ts";
 import { AppError, withTransaction } from "../db/lock.ts";
 
 import { backupLimits, checkSize, tooLarge } from "./limits.ts";
@@ -58,6 +61,8 @@ const REQUIRED_TABLES = [
   "instance_identity",
   "teen_accounts",
   "review_versions",
+  "assessment_revisions",
+  "end_review_receipts",
   "entry_start_changes",
   "entry_repair_progress",
   "intake_preparations",
@@ -72,6 +77,37 @@ function checkTables(db: DatabaseSync) {
   for (const req of REQUIRED_TABLES) {
     if (!tables.has(req)) throw new AppError(400, "BACKUP_MISSING_TABLES", "备份数据库缺少核心表：" + req);
   }
+  if (!validAssessmentHistory(db)) {
+    throw new AppError(400, "BACKUP_CORRUPTED", "备份数据库的段末修订记录或保护机制不完整。");
+  }
+}
+
+// integrity_check 不检查外键，也不能发现跨原件串链或摘要失配。仅核对有修订的原件，
+// 不给旧评估补依据，不把有待办的完整档案当作损坏。
+function validAssessmentHistory(db: DatabaseSync) {
+  const triggers = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='trigger'").all().map(row => row.name));
+  if (REVISION_TRIGGERS.some(name => !triggers.has(name)) ||
+      db.prepare("PRAGMA foreign_key_check(assessment_revisions)").get() ||
+      db.prepare("PRAGMA foreign_key_check(end_review_receipts)").get()) return false;
+  const originals = db.prepare(`SELECT * FROM assessments WHERE profile_id=?
+    AND EXISTS (SELECT 1 FROM assessment_revisions WHERE assessment_id=assessments.id)`);
+  // 两侧取并集。只剩回执、同一办理编号少了一份修订也必须拒绝。
+  const profiles = db.prepare(`SELECT profile_id FROM assessment_revisions
+    UNION SELECT profile_id FROM end_review_receipts`).all();
+  for (const row of profiles) {
+    const id = String(row.profile_id);
+    const records = originals.all(id) as unknown as AssessmentDbRow[];
+    if (records.some(r => r.kind !== "段末")) return false;
+    try {
+      // 有原件时 endHistories 已连同每次操作核验。没有原件时也不能漏查孤立回执。
+      if (!records.length && !completeOperations(db, id)) return false;
+      for (const h of endHistories(db, id, records).values()) if (h.broken) return false;
+    } catch {
+      // 原件无法解析，不向备份调用方暴露原文。
+      return false;
+    }
+  }
+  return true;
 }
 
 export const RESTORE_NOTICE_KEY = "system.restore_notice";

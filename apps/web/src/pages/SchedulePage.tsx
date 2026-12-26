@@ -54,12 +54,21 @@ function PhonePickup({ data, receipt, hasEdits, pair }: {
   const rows = receipt.entries.filter(e => e.kind !== "empty")
     .sort((a,b) => a.date.localeCompare(b.date) || (a.start ?? "").localeCompare(b.start ?? ""));
   const [first] = rows;
-  if (!first) return <span>本次仅发布留空。请让手机联网刷新，核对原安排已撤回。</span>;
+  if (!first) {
+    const removed = receipt.calendar.published.some(p => p.kind !== "empty" && receipt.entries.some(e => e.date === p.date));
+    return <span>本次仅发布留空。{removed && "这些日期原有的安排已撤回。"}请回手机“今天 → 刷新”，核对留空日期。</span>;
+  }
+  const formal = rows.find(e => e.kind === "formal");
+  const batch = formal && cal.published.find(e => e.date === formal.date && e.kind === "formal")?.batchId;
+  const count = batch && data.activeCourses.find(c => c.batchId === batch && !c.variant)?.parts;
   const name = first.kind === "formal" ? plannedLesson(data, first).text :
     [...cal.trainingOptions, ...cal.recoveryOptions].find(o => o.id === first.relaxId)?.label ?? "独立活动";
   return <>
     <span>核对代号「{data.code}」和{rows.length > 1 ? "首项" : "时段"} · {first.date} {first.start}–{first.end} {name}</span>
-    <span>手机已连接？打开养夏“今天 → 刷新”。{first.date !== data.date && "未来的安排可点「查看后续安排」，到当天再刷新。"}开练前按当时状态核对。</span>
+    {formal && formal !== first && <strong>第一节正式课 · {formal.date} {formal.start}–{formal.end} {plannedLesson(data, formal).text}</strong>}
+    {count && count > 1 && <span>这节正式课共 {count} 部分，取齐后按顺序核对，合计一练。</span>}
+    {!formal && <span>本次只发布了独立活动。</span>}
+    <span>手机已连接？打开养夏“今天 → 刷新”。{rows.some(e => e.date !== data.date) && "未来的安排可点「查看后续安排」，到当天再刷新。"}开练前按当时状态核对。</span>
     <small>网页只能核对发布结果，手机是否已取到课程请在手机上查看。</small>
     <details>
       <summary>手机还没连接</summary>
@@ -94,7 +103,10 @@ export function SchedulePage({
   onRefreshProfiles: () => void;
 }) {
   const [data, setData] = useState<ScheduleResponse | null>(null);
-  const [planDoc, setPlanDoc] = useState<string | null>(null);
+  const [documents, setDocuments] = useState<{ version: number; plan?: string; dietNote?: string }>();
+  const mixedVersions = !!documents && !!data && (documents.version !== data.version || documents.version < (profile?.version ?? 0));
+  const planDoc = !mixedVersions && documents?.plan;
+  const dietNote = !mixedVersions && documents?.dietNote;
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -136,12 +148,11 @@ export function SchedulePage({
   const load = async (background=false) => {
     const start=performance.now();
     const request = ++generation.current;
+    setDocuments(undefined);
     if (!profile) {
       setData(null);
-      setPlanDoc(null);
       return;
     }
-    setPlanDoc(null);
     if(!background) setData(null);
     setLoading(true);
     setReadError("");
@@ -149,9 +160,13 @@ export function SchedulePage({
     setDocLoading(true);
     const path="/api/profiles/"+profile.id;
     // 资料读取失败不清空课程。两次请求分别显示加载、失败和空结果。
-    void apiRequest<{documents:{docType:string; contentMd:string; currentPlan:boolean}[]}>(path+"/documents",
+    void apiRequest<{version:number; dietNote?:string; documents:{docType:string; contentMd:string; currentPlan:boolean}[]}>(path+"/documents",
       {signal:AbortSignal.timeout(15000)}).then(docs=>{
-      if(request===generation.current) setPlanDoc(docs.documents.find(d=>d.docType==="plan" && d.currentPlan)?.contentMd??null);
+      if(request===generation.current) {
+        if (!Number.isSafeInteger(docs.version) || docs.version < profile.version) throw Error("资料有更新，请刷新后重新核对。");
+        setDocuments({ version:docs.version, plan:docs.documents.find(d=>d.docType==="plan" && d.currentPlan)?.contentMd,
+          dietNote:profile.canManage ? docs.dietNote : undefined });
+      }
     }).catch(e=>{if(request===generation.current) setDocsError(formatApiError(e));})
       .finally(()=>{if(request===generation.current)setDocLoading(false);});
     try {
@@ -464,7 +479,7 @@ export function SchedulePage({
           ![res.id, res.file, res.contentMd].every(value => typeof value === "string" && value.trim())) {
         throw Error("未能核实本周个人计划单的生成结果。");
       }
-      setPlanDoc(res.contentMd);
+      setDocuments({version:res.version,plan:res.contentMd});
       setNotice(data.supportedForWorkout
         ? "本周个人计划单已生成。课程需另行发布，发布后请在手机上同步查看。"
         : "本周个人计划单已生成。");
@@ -477,6 +492,8 @@ export function SchedulePage({
     }
   };
 
+  const pickupFrom = data?.date && data.calendar?.weekStart && data.date < data.calendar.weekStart
+    ? data.calendar.weekStart : undefined;
   const handlePublish = async () => {
     if (!canPublish || busy || !data?.currentSegment || !day || pending) return;
     setPublished(undefined);
@@ -501,7 +518,9 @@ export function SchedulePage({
         },
       );
       const n = res.parts?.length ?? 1;
-      setNotice(n > 1
+      setNotice(pickupFrom
+        ? `已提前发布第 ${data.currentSegment.week} 周「${recordedTitle(res.envelope.course)}」。${pickupFrom} 起回手机「今天 → 刷新」取课，开练前核对当天状态。${n > 1 ? `共 ${n} 部分，请取齐后在同一天按顺序练完。` : ""}`
+        : n > 1
         ? `已发布第 ${data.currentSegment.week} 周「${courseTitle(res.envelope.course)}」${half ? "（半量）" : ""}，拆成 ${n} 部分：手机上按顺序练，练完第 1 部分才开第 2 部分，要当天练完`
         : `已发布跟练课程「${recordedTitle(res.envelope.course)}」，请在手机上刷新并核对当天状态。`);
       onRefreshProfiles();
@@ -627,7 +646,8 @@ export function SchedulePage({
       </div>}
       {canManage && canPublish && !pending && day && data?.supportedForWorkout && !data.calendar && (
         <div class="row-between schedule-ready">
-          <span>已核对所选训练日。{data.activeCourses.length ? "请先核对下方已发布的课程。" : "发布后，手机同步即可查看。"}</span>
+          <span>已核对所选训练日。{data.activeCourses.length ? "请先核对下方已发布的课程。" :
+            pickupFrom ? `可提前发布，${pickupFrom} 起回手机刷新取课。` : "发布后，手机同步即可查看。"}</span>
           <button type="button" class="btn small" onClick={()=>reach("schedule-days")}>去选训练日</button>
         </div>
       )}
@@ -786,6 +806,7 @@ export function SchedulePage({
             </div>
           )}
 
+          {pickupFrom && <p class="notice plain">本训练周从 {pickupFrom} 开始。可提前发布，到开始日再回手机「今天 → 刷新」取课。</p>}
           {previewProblem && <p class="notice warn">暂不能发布，请先重新读取上方的训练日预览。</p>}
           {check && check.publish!=="checked" && <ScheduleStatus code={profile.code} check={check} open={openTask}
             action="publish" hasOverview workout={data?.supportedForWorkout}/>}
@@ -934,12 +955,17 @@ export function SchedulePage({
           {canManage && check && check.plan!=="checked" && <ScheduleStatus code={profile.code} check={check} open={openTask}
             action="plan" hasOverview workout={data?.supportedForWorkout}/>}
           {verification?.error && <p class="notice warn">还未核实生成条件。<button class="btn small" onClick={reload}>重试检查计划单</button></p>}
-          {docLoading ? <p role="status">正在读取本周计划单…</p> : docsError ? <p class="notice warn" role="alert">
+          {docLoading ? <p role="status">正在读取本周计划单…</p> : mixedVersions ?
+            <p class="notice warn" role="alert">资料与课表版本不一致。<button class="btn small" disabled={busy || loading} onClick={reload}>刷新后核对</button></p>
+          : docsError ? <p class="notice warn" role="alert">
             计划单读取失败。{docsError} <button class="btn small" onClick={reload}>重新读取计划单</button>
           </p> : planDoc ? (
             <MarkdownView content={planDoc} />
           ) : (
-            <p class="muted">暂无适用的本周计划单。旧单可在历史资料中查看。{canManage && "请核对排课条件后重新生成本周安排。"}</p>
+            <>
+              {dietNote && <p class="notice warn">当前饮食安排　{dietNote} 请勿继续使用旧单中的个人份量调整。</p>}
+              <p class="muted">暂无适用的本周计划单。旧单可在历史资料中查看。{canManage && "如需新单，请核对排课条件后点「生成 / 更新本周计划单」。"}</p>
+            </>
           )}
         </div>
       </div>

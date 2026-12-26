@@ -3,9 +3,10 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, type AssessContext, checkAssessments, validateAssessment } from "../src/assess.ts";
-import { bmrTwo, bodySheetLines, bodyStateOn, clearValid, cutCardio, cycleGoals, goalCardioHint, goalGate, goalIssues, goalSheetLines, latestBmi, severeObese, validateGoalFields } from "../src/goals.ts";
+import { ASSESS_FORMAT, type AssessContext, checkAssessments, productInfo, validateAssessment } from "../src/assess.ts";
+import { bmrTwo, bodySheetLines, bodyStateOn, clearValid, cutCardio, cycleGoals, goalCardioHint, goalGate, goalIssues, goalSheetLines, latestBmi, mealGuidance, severeObese, validateGoalFields } from "../src/goals.ts";
 import { checkNotes } from "../src/profile.ts";
+import { buildSheet, checkSheet } from "../src/sheet.ts";
 import { REVIEW_FORMAT, validateReview } from "../src/progress.ts";
 import { CONTRACTS, FIX, fitAge, fixtureManifest, fixturePlans, fixtureRules, readJson } from "./helpers.ts";
 
@@ -246,7 +247,9 @@ describe("计划单和导出提示", () => {
     expect(text).toContain(`男约 ${b.male} kcal、女约 ${b.female} kcal`);
     expect(goalCardioHint(c, firstStable)).toMatch(/100 分钟/);
     p.screening.answers = p.screening.answers.map((a: Obj) => (/糖尿病/.test(a.item) ? { ...a, answer: "是" } : a));
-    expect(goalSheetLines(ctx(p, recs({ weight: 75, waist: 80 })), firstStable).join("\n")).toMatch(/吃：照医生的意见/);
+    const combined = buildSheet(ctx(p, recs({ weight: 75, waist: 80 }))).text!;
+    expect(combined.match(/吃：照医生的意见/g)).toHaveLength(1);
+    expect(combined).not.toMatch(/基础代谢|每天比保持/);
     expect(goalSheetLines(ctx(profile(1, "保持"), recs()), firstStable)).toEqual([]);
   });
   it("这一轮有过不适或练完没力气：吃回到保持", () => {
@@ -533,6 +536,11 @@ describe("阶段 5a：肥胖的减脂、重度肥胖、附册", () => {
     const ill = plus(p.segments[firstStable + 1].start, 1);
     const a = [...recs({ weight: 87, waist: 100 }), rec(ill, "触发", { reasons: ["生病住院"], eventDate: ill })];
     expect(cutCardio(ctx(p, a), firstStable + 2)?.doctor).toMatch(/weightClear 里加一项日期（同时算有氧加量的同意）/);
+    p.conditions.高血压 = true;
+    const renewed = ctx(p, a);
+    expect(goalCardioHint(renewed, firstStable + 2)).toMatch(/向医生核对.*不作为今天的饮食安排.*能不能按这份计划减重.*同时算有氧加量的同意/);
+    expect(goalCardioHint(renewed, firstStable + 2)).toContain("家庭与档案 → 减重同意和专业饮食方案 → 医生同意按本计划减重");
+    expect(buildSheet(renewed).text).toMatch(/向医生核对.*不作为今天的饮食安排.*能不能按这份计划减重/);
   });
   it("开周期时超重，周期里称到 BMI 28 以上、没有减重的医生同意：下一周起退回保持", () => {
     const p = profile(3, "减脂");
@@ -607,14 +615,94 @@ describe("阶段 5a：肥胖的减脂、重度肥胖、附册", () => {
 });
 
 describe("阶段 5b：官方食养指南的指路", () => {
-  it("筛查第 3 项\"是\"、高血压\"是\"、骨质疏松\"是\"各写一句，饮食照常的照常；没确认的不写", () => {
+  it("多项并存只给一条适用做法，各自指向附录。未确认不当成确诊", () => {
     const p = profile(1, "保持", { body: "不记", bodyLog: [{ date: START, body: "不记" }] });
     expect(bodySheetLines(ctx(p, []), firstStable)).toEqual([]);
     p.conditions = { 高血压: true, 骨质疏松: true };
     p.screening.answers = p.screening.answers.map((a: Obj) => (/糖尿病/.test(a.item) ? { ...a, answer: "是" } : a));
     const t = bodySheetLines(ctx(p, []), firstStable).join("\n");
-    expect(t).toMatch(/吃照医生的意见；官方的食养指南见成品末尾《附：官方食养指南》/);
-    expect(t).toMatch(/官方有《成人高血压食养指南》.*这份计划的饮食照常/);
-    expect(t).toMatch(/官方有《成人骨质疏松症食养指南》/);
+    expect(t).toContain("吃：照医生的意见");
+    expect(t).toMatch(/附：官方食养指南.*安全筛查第 3 项.*成人高血压食养指南/);
+    expect(t).toMatch(/如有骨质疏松.*《成人骨质疏松症食养指南》.*先问医生/);
+    expect(t).not.toContain("饮食照常");
+    p.dietByPro = [{ date: START, pro: true }];
+    const pro = bodySheetLines(ctx(p, []), firstStable).join("\n");
+    expect(pro.match(/- 吃：/g)).toHaveLength(1);
+    expect(pro).toContain("照医生、营养师给你的方案");
+    expect(pro).not.toContain("照医生的意见");
+  });
+
+  const adults = manifest.products.filter(item => ["a18", "a40"].includes(item.age) && item.venue !== "book");
+  it.each(adults)("$name 只按本人的明确饮食限制去掉通用增减，训练、有氧和目标仍独立核对", product => {
+    const stable = productInfo(manifest, product.name)?.phase === "稳定";
+    for (const goal of stable ? ["保持", "增肌", "减脂"] : ["保持"]) {
+      const p = profile(stable ? 1 : 0, goal, { product: product.name, age: product.age, venue: product.venue });
+      p.screening.answers = manifest.intake.screening.find(s => s.age === product.age)!.items.map(item => ({ item, answer: "否" }));
+      fitAge(p, product.age);
+      p.segments.at(-1).product = product.name;
+      const c = ctx(p, recs());
+      const i = p.segments.length - 1;
+      const notes = () => [...goalSheetLines(c, i), ...bodySheetLines(c, i)].join("\n");
+      const generic = /每天比保持|基础代谢|先把主食加回来|饮食照常|吃都照保持/;
+      p.conditions = { 骨质疏松: true };
+      expect(notes()).not.toMatch(/高血压食养指南|饮食照常|饮食按医生/);
+      if (goal !== "保持") expect(notes()).toMatch(/每天比保持/);
+      p.conditions = { 高血压: true };
+      expect(notes()).toContain("饮食按医生或注册营养师的方案执行");
+      expect(notes()).not.toContain("筛查第 3 项");
+      expect(notes()).not.toMatch(generic);
+      const cardio = goalCardioHint(c, i);
+      p.dietByPro = [{ date: p.segments[i].start, pro: true }];
+      expect(goalCardioHint(c, i)).toEqual(cardio);
+      expect(notes().match(/- 吃：/g)).toHaveLength(1);
+      expect(notes()).not.toMatch(generic);
+      p.conditions = { 高血压: false };
+      expect(notes()).not.toMatch(generic);
+      delete p.dietByPro;
+      p.screening.answers[2].answer = "是";
+      expect(notes()).toContain("吃：照医生的意见");
+      expect(notes()).not.toMatch(generic);
+    }
+  });
+
+  it("直接进入首轮及轮内没力气时，受限者仍保留相应有氧和周复盘要求", () => {
+    const p = profile(2, "减脂", { conditions: { 高血压: true } });
+    const c = ctx(p, recs(), [review(p, firstStable, { tired: true })]);
+    const notes = goalSheetLines(c, firstStable + 1).join("\n");
+    expect(notes).not.toMatch(/吃回到保持|主食加回来/);
+    expect(notes).toMatch(/有氧.*\n.*这一周称一次体重/);
+    p.segments = [{ ...p.segments.at(-2), n: 1 }];
+    expect(goalSheetLines(c, 0).join("\n")).toMatch(/第 2 轮起才做；这一周有氧照保持/);
+  });
+
+  it("档案当地周三起用专业方案，旧单整份核对保留，同日终止按最后一条，未解除其他限制", () => {
+    const p = profile(1);
+    const c = { ...ctx(p, recs()), now: new Date("2026-02-03T15:59:59Z"), timeZone: "Asia/Shanghai" };
+    const filename = "计划/第2段-第1周.md";
+    const before = buildSheet(c).text!;
+    expect(before).toContain("每天比保持少");
+    p.dietByPro = [{ date: "2026-02-04", pro: true }];
+    expect(buildSheet(c).text).toBe(before);
+    c.now = new Date("2026-02-03T16:00:00Z");
+    const during = buildSheet(c).text!;
+    expect(during).toMatch(/从 2026-02-04 起照医生、营养师给你的方案/);
+    expect(during).not.toMatch(/每天比保持少|不低于基础代谢/);
+    expect(during).toContain("这一周称一次体重");
+    const levels = (text: string) => checkSheet(c, filename, text).map(i => i.level);
+    expect(levels(before)).toEqual(["warning"]);
+    expect(levels(before.replace("每天比保持少", "每天比保持多"))).toEqual(["error"]);
+    expect(levels(during)).toEqual([]);
+    p.dietByPro.push({ date: "2026-02-04", pro: false });
+    expect(buildSheet(c).text).toBe(before);
+    expect(levels(during)).toEqual(["warning"]);
+    expect(levels(during.replace("从 2026-02-04", "从 2026-02-03"))).toEqual(["error"]);
+    p.conditions = { 高血压: true };
+    expect(mealGuidance(p, "2026-02-04").sharedOnly).toBe(true);
+    expect(buildSheet(c).text).not.toContain("每天比保持少");
+    p.conditions = {};
+    expect(mealGuidance(p, "2026-02-04")).toEqual({ sharedOnly: false, personalNote: null });
+    expect(mealGuidance({ ...p, dietByPro: [{ date: "2026-02-30", pro: true }] }, "2026-02-04").sharedOnly).toBe(true);
+    p.screening.answers.splice(2, 1);
+    expect(mealGuidance(p, "2026-02-04").sharedOnly).toBe(true);
   });
 });

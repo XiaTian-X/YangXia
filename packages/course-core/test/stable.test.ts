@@ -643,6 +643,38 @@ describe("有氧：每一轮先稳态、再间歇", () => {
     expect(detectInvalidatedCourses(b, t, [{ ...active[0], notes: next.notes }], { now: c.now })).toEqual([]);
   });
 
+  it.each([false, true])("减脂有氧续问改词只兼容原版完整信封（曾登记减重同意 %s）", (weight) => {
+    // 直接进稳定期第 5 周减脂生效。超重，未取得有氧加量同意，筛查前的旧同意已失效。
+    const p = profile(weeks(1, "稳定", 1, 5), {
+      body: "记", bodyLog: [{ date: START, body: "记" }], focus: { areas: ["训练", "饮食"] },
+      conditions: { 高血压: true }, ...(weight ? { weightClear: [{ date: plus(START, -1) }] } : {}),
+    });
+    for (const s of p.segments) s.goal = "减脂";
+    const c = ctx(p, reviews(p), [entry(p, {
+      base: 2, tests: [bwT[0], { id: "wallsit-test", value: 30 }], body: { height: 170, weight: 75, waist: 80 },
+      goal: "减脂", eatingCheck: "问过", conclusion: { bmi: 26, bmiClass: "超重" },
+    })]);
+    const t = { manifest, plans, rules, readProduct: fixtureReadProduct };
+    const b = { ...c, reviews: Object.keys(c.reviewData).map(k => k.replace(".json", ".md")), docs: [], courses: [] };
+    const exp = exportProfileCourse(b, t, { week: 5, day: "A", now: c.now });
+    expect(exp.issues.filter(i => i.level === "error")).toEqual([]);
+    const { course, notes, checks, follow } = exp.envelope!;
+    expect(notes.at(-1)).toContain("到「家庭与档案");
+    const old = weight
+      ? '减脂：有氧照保持的量（先问医生"能不能按这份计划减重——每天比平时少吃约 300 kcal，有氧逐步加到每周 250 分钟中等强度"，同意了在档案 weightClear 里加一项日期（同时算有氧加量的同意）（要在 2026-01-05 之后）；没问之前有氧照保持的量）'
+      : '减脂：有氧照保持的量（先问医生"能不能把有氧逐步加到每周 250 分钟中等强度"，同意了在档案 cardioClear 里加一项日期（要在 2026-01-05 之后）；没问之前有氧照保持的量）';
+    const prior = [...notes.slice(0, -1), old];
+    const invalid = (received: string[], questions = checks) => detectInvalidatedCourses(b, t,
+      [{ name: "A", raw: course, notes: received, checks: questions, follow }], { now: c.now });
+    expect(invalid(notes)).toEqual([]);
+    expect(invalid(prior)).toEqual([]);
+    expect(invalid([...prior.slice(0, -1), old.replace("250", "350")])).toHaveLength(1);
+    expect(invalid(prior.slice(1))).toHaveLength(1);
+    expect(invalid(prior, [])).toHaveLength(1);
+    p.cardioClear = [{ date: plus(START, 27) }];
+    expect(invalid(prior)).toHaveLength(1);
+  });
+
   it("长时间中断已做触发评估，仍只保留半量课。原来的普通提醒不影响复核", () => {
     const p = profile(weeks(1, "起始", 1, 1));
     const c = ctx(p, [], [entry(p, { base: 0 })]);
@@ -700,7 +732,8 @@ describe("个人计划单", () => {
     expect(text).toMatch(/全身循环 · 综合\n\n\*\*循环前另做[^\n]*\n- 照成品做：徒手有氧[^\n]*\n\n循环 \d+ 轮/);
     expect(text).toContain("半量课跳过，不补做。精简课按本次清单核对。");
     expect(text!.match(/照成品做：徒手有氧/g)).toHaveLength(1);
-    const old = text!.replace(/\*\*循环前另做[^\n]*\n(- 照成品做：徒手有氧[^\n]*)\n\n(循环 \d+ 轮[^\n]*)/, "$2\n$1")
+    const old = text!.replace(/之后办理。按当前进度，下一段最早从 ([\d-]+) 开始，实际日期按评估和开段时的条件核对。/, "之后（最早 $1）。")
+      .replace(/\*\*循环前另做[^\n]*\n(- 照成品做：徒手有氧[^\n]*)\n\n(循环 \d+ 轮[^\n]*)/, "$2\n$1")
       .replace("腿臀训练 · 力量", "A 日").replace("胸肩与核心 · 力量", "B 日")
       .replace("背部与手臂 · 力量", "C 日").replace("全身循环 · 综合", "D 日");
     expect(levels(c, NAME, old)).toEqual([]);
@@ -709,7 +742,33 @@ describe("个人计划单", () => {
     expect(text).toMatch(/照成品做：徒手有氧（有氧：这一周做间歇/);
     expect(text).toMatch(/散步：每周 ≥ 5 天/);
     expect(text).toMatch(/周期末评估：第 12 周的周复盘之后/);
+    expect(text).toContain("下一段最早从 " + plus(START, 12 * 7) + " 开始");
     expect(text).not.toMatch(/[：（、] ?[a-z]+(-[a-z]+)+/);   // 不留动作编号（sl-rdl 这类）
+  });
+  it("旧版中英文课名与原饮食说明只能整份重现。历史不误判，改字、删声明、降量仍拦截", () => {
+    const h = clone(p);
+    h.conditions = { 高血压: true };
+    const hc = { ...c, profile: h };
+    const current = buildSheet(hc).text!;
+    const old = current.replace(/- 吃：饮食按医生.*\n- 见成品末尾.*/, "- 官方有《成人高血压食养指南》，见成品末尾《附：官方食养指南》；这份计划的饮食照常，拿不准问医生。")
+      .replace(/之后办理。按当前进度，下一段最早从 ([\d-]+) 开始，实际日期按评估和开段时的条件核对。/, "之后（最早 $1）。");
+    const original = old.replace(/\*\*循环前另做[^\n]*\n(- 照成品做：徒手有氧[^\n]*)\n\n(循环 \d+ 轮[^\n]*)/, "$2\n$1")
+      .replace("腿臀训练 · 力量", "A 日").replace("胸肩与核心 · 力量", "B 日")
+      .replace("背部与手臂 · 力量", "C 日").replace("全身循环 · 综合", "D 日");
+    const next = clone(h);
+    next.segments.push({ ...next.segments.at(-1), week: 8, start: plus(START, 49) });
+    const lowered = clone(h);
+    lowered.progressLog.push({ date: h.segments[6].start, move: "pushup", field: "level", to: 1, rule: "减量" });
+    lowered.progress = { pushup: { level: 1 } };
+    for (const copy of [old, original]) {
+      expect(levels(hc, NAME, copy)).toEqual(["warning"]);
+      expect(levels({ ...hc, profile: next, now: new Date("2026-02-24T04:00:00Z") }, NAME, copy)).toEqual([]);
+      expect(levels({ ...hc, profile: lowered }, NAME, copy)).toEqual(["error"]);
+      expect(levels(hc, NAME, copy.replace("饮食照常", "饮食正常"))).toEqual(["error"]);
+      expect(levels(hc, NAME, copy.replace(/^[^\n]+\n/, ""))).toEqual(["error"]);
+      expect(levels(hc, NAME, copy.replace("稳态，不做间歇", "间歇"))).toEqual(["error"]);
+    }
+    expect(levels(hc, NAME, original.replace("B 日", "胸肩与核心 · 力量"))).toEqual(["error"]);
   });
   it("有高血压、没问过医生的人：计划单写稳态、不做间歇；手改成间歇会被拦下", () => {
     const h = clone(p);

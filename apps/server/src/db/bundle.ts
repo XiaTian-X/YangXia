@@ -15,6 +15,7 @@ import { sha256Hex } from "../crypto/tokens.ts";
 import type { ProfileRowMeta } from "./lock.ts";
 import { intents, planState } from "./calendar.ts";
 import { dayData } from "./day-data.ts";
+import { endHistories } from "./end-history.ts";
 
 export interface CourseDbRow {
   id: string;
@@ -86,6 +87,8 @@ export interface ReviewDbRow {
 }
 
 export interface AssessmentDbRow {
+  prior_body: number;
+  prior_wall: number;
   id: string;
   profile_id: string;
   kind: string;
@@ -240,6 +243,9 @@ export function loadProfileState(
   const assessRows = db
     .prepare("SELECT * FROM assessments WHERE profile_id = ? ORDER BY assess_date ASC, created_at ASC")
     .all(profileId) as unknown as AssessmentDbRow[];
+  const histories = endHistories(db, profileId, assessRows);
+  const damaged = [...histories.values()].some(h => h.broken);
+  if (damaged) meta.has_conflict = 1;
   // 只认服务端保存时刻，不能用客户端回填的评估日期延长培训截止日。
   // 未开始的旧档补办后，原来的空暂停仍有效。只在读入时按已确认的首次开始日计算，
   // 原暂停日期、原周起日、补办凭据都保留。已经恢复的历史暂停不挪动。
@@ -256,7 +262,7 @@ export function loadProfileState(
     ...(r.kind==="培训" && inPause.get(profileId,JSON.parse(r.assessment_json).start??null,r.created_at,r.created_at)
       ? {pausedBeforeResume:true} : {}),
     name: r.logical_path,
-    raw: JSON.parse(r.assessment_json) as Record<string, any>,
+    raw: histories.get(r.id)?.record ?? JSON.parse(r.assessment_json) as Record<string, any>,
     archived: r.archived_segment != null,
     archivedSegment: r.archived_segment ?? undefined,
   }));
@@ -341,6 +347,7 @@ export function loadProfileState(
       reviewData,
       courses,
       assessments,
+      ...(damaged && { extraIssues: [{ level: "error" as const, path: "段末评估", message: "无法核实原件和修订记录。请查看评估历史，暂不能开段或发课。" }] }),
       docs,
     },
     activeCourseRows,

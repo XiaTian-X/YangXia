@@ -1,6 +1,8 @@
 // 评估与复盘：两块——评估（AssessPanel）、周复盘与个人进度（ReviewPanel），都照核心库算好的表单渲染。
-import { useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ReviewTransfer } from "./review-draft.ts";
+import type { EndDraft } from "./EndAssessment.tsx";
+import { focusWeekTarget } from "./week-planning.ts";
 import { ConsentHint } from "../components/ConsentHint.tsx";
 import { ScheduleReturn, type ScheduleTask } from "../components/ScheduleTask.tsx";
 import { apiRequest, formatApiError } from "../lib/api.ts";
@@ -50,10 +52,20 @@ export function AssessReviewPage({
   // 从排课待办直入时还没有复盘草稿。即使首读失败或取消，也回到办理时选的那一遍。
   const transfer = useRef<ReviewTransfer>({ returnStart: assess?.kind === "培训" ? assess.start : undefined });
   const [held, setHeld] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [reviewInput, setReviewInput] = useState(false);
+  const [endDraft, setEndDraft] = useState<EndDraft>();
+  const nextArea = useRef<HTMLDivElement>(null);
+  const preventOpen = held || reviewInput || !!endDraft || !!transfer.current.pending;
+  useLayoutEffect(() => {
+    markReviewDirty?.(reviewInput || !!endDraft || opening);
+  }, [reviewInput, endDraft, opening]);
   function switchPart(to: typeof part) {
-    if (to === part || held) return;
-    if (to === "assess") transfer.current.capture?.();
-    else if (transfer.current.draft || transfer.current.pending) setShowDoneReview(true);
+    if (to === part || held || opening) return;
+    if (to === "assess") {
+      transfer.current.capture?.();
+      if (endDraft) setAssessKind("段末");
+    } else setShowDoneReview(true);
     setPart(to);
   }
   const [assessKind, setAssessKind] = useState<"入门" | "段末" | "周期末" | "触发" | "培训" | undefined>(
@@ -71,12 +83,27 @@ export function AssessReviewPage({
   };
   // 开了下一段：复盘、评估两块按新的一段重来（卡自己留着"开好了"那一屏）
   const [openKey, setOpenKey] = useState(0);
-  // 一段练完、卡上就是下一步（能开、先看医生、请用助手、等几天）：这一段最后一周的复盘已经写了，收起来，要改再展开
+  // 就医限制随时可能出现，不能从限制推断末周已复盘。自动折叠也不能丢失正在填写的内容。
   const [nsStatus, setNsStatus] = useState<string | null>(null);
   const [showDoneReview, setShowDoneReview] = useState(!!review);
-  const segmentDone = !!nsStatus && ["ready", "doctor", "unsupported", "wait"].includes(nsStatus);
+  const [keepReceipt, setKeepReceipt] = useState(false);
+  const [archiveWait, setArchiveWait] = useState<string>();
+  const segmentDone = !!nsStatus && ["ready", "unsupported", "wait"].includes(nsStatus);
+  const checkNext = () => {
+    if (opening || held) return;
+    setKeepReceipt(false);
+    setNsKey(k=>k+1);
+    onRefreshProfiles();
+    requestAnimationFrame(() => { if (nextArea.current) focusWeekTarget(nextArea.current); });
+  };
   const opened = () => {
+    setKeepReceipt(false);
     transfer.current = {};
+    setEndDraft(undefined);
+    setOpening(false);
+    setReviewInput(false);
+    setPart("review");
+    setAssessKind(undefined);
     markReviewDirty?.(false);
     setHeld(false);
     task?.saved();
@@ -109,13 +136,15 @@ export function AssessReviewPage({
   </div>;
   const prevN = (profile.currentSegment?.n ?? 1) - 1;
   const archivePrev = async () => {
-    if (prevN < 1 || !window.confirm(`把第 ${prevN} 段的记录归档？归档以后这一段的课程、复盘只读。`)) return;
+    if (prevN < 1 || archiveWait || !window.confirm(`把第 ${prevN} 段的记录归档？原记录不会删除，旧课不能再开练。复盘有误仍可按原周核对，更正会保留原版。`)) return;
     setBusy(true);
     setError(null);
     try {
-      const d = await apiRequest<{ version: number }>(`/api/profiles/${profile.id}`);
-      await apiRequest(`/api/profiles/${profile.id}/archive-segment`, { method: "POST", body: { expectedVersion: d.version, segment: prevN } });
+      await apiRequest(`/api/profiles/${profile.id}/archive-segment`, { method: "POST", grantId: profile.grantId,
+        body: { expectedVersion: profile.version, segment: prevN } });
       setNotice(`已把第 ${prevN} 段的记录归档`);
+      setArchiveWait("archived");
+      setNsKey(k=>k+1);
       onRefreshProfiles();
     } catch (e) {
       setError(formatApiError(e));
@@ -129,38 +158,53 @@ export function AssessReviewPage({
       <ScheduleReturn task={task} onReturn={onReturnSchedule} checkedByParent={reviewDirty} />
       <div class="row-between">
         <div class="pills" role="tablist" aria-label="评估与复盘" style={{ background: "var(--surface-2)", padding: "4px", borderRadius: "14px" }}>
-          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "review"} aria-pressed={part === "review"} disabled={held} onClick={() => switchPart("review")}>周复盘与个人进度</button>
-          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "assess"} aria-pressed={part === "assess"} disabled={held} onClick={() => switchPart("assess")}>评估</button>
+          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "review"} aria-pressed={part === "review"} disabled={held || opening} onClick={() => switchPart("review")}>周复盘与个人进度</button>
+          <button type="button" role="tab" class="pill" style={{ border: 0, minHeight: "40px" }} aria-selected={part === "assess"} aria-pressed={part === "assess"} disabled={held || opening} onClick={() => switchPart("assess")}>评估</button>
         </div>
-        {prevN >= 1 && (
-          <button class="btn small" onClick={() => void archivePrev()} disabled={busy}>归档第 {prevN} 段</button>
+        {prevN >= 1 && archiveWait !== "archived" && (archiveWait ? <small>第 {prevN} 段先保留，{archiveWait} 新段开始后可归档。</small> :
+          <button class="btn small" onClick={() => void archivePrev()} disabled={busy || preventOpen || opening}>归档第 {prevN} 段</button>
         )}
       </div>
       {onNavigate && <ConsentHint profile={profile} onNavigate={onNavigate} />}
       {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
       {notice && <div class="banner ok">{notice}</div>}
-      {canChangePlan && !profile.withdrawRequestedAt && <ChangePlanPanel key={profile.id + ":" + nsKey + ":" + openKey} task={changePlan} id={profile.id} onSaved={(preliminary) => {
+      {canChangePlan && !profile.withdrawRequestedAt && <fieldset style={{padding:0,margin:0,border:0,minWidth:0}} disabled={preventOpen || opening}>
+      <ChangePlanPanel key={profile.id + ":" + nsKey + ":" + openKey} task={changePlan} id={profile.id} onSaved={(preliminary) => {
         setNotice(preliminary ? "已补跨段评估。这一轮结束时再换版。" : "已换成新的起始期成品。请重新排课并同步手机。"); setNsKey(k=>k+1); opened();
-      }} />}
-      <NextSegmentCard key={profile.id} profile={profile} task={task?.target === "nextSegment" ? task : undefined}
-        refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate} onStatus={(st) => { setNsStatus(st); if ((!review || nsKey) && !transfer.current.draft) setShowDoneReview(false); }}
-        onGoAssess={(k) => { if (!held) { setAssessKind(k); switchPart("assess"); } }} />
-      {part === "review" && !profile.hasConflict && segmentDone && !showDoneReview && !transfer.current.pending ? (
+      }} /></fieldset>}
+      <div ref={nextArea} tabIndex={-1} hidden={keepReceipt}>
+        <NextSegmentCard key={profile.id} profile={profile} task={task?.target === "nextSegment" ? task : undefined}
+          onSchedule={onReviewSchedule} preventOpen={preventOpen} onOpening={setOpening} onArchiveWait={setArchiveWait}
+          refreshKey={nsKey} onOpened={opened} onNavigate={onNavigate}
+          onStatus={(st) => { setNsStatus(st); if (!keepReceipt && (!review || nsKey) && !transfer.current.draft && !preventOpen) setShowDoneReview(false); }}
+          onGoAssess={(k) => { if (!held && !opening) { switchPart("assess"); setAssessKind(k); } }} />
+      </div>
+      {opening && <div class="notice warn" role="status">正在核对开段结果。若离开此页，回来后请先核对当前段，勿重复开段。</div>}
+      {part === "review" && endDraft && <div class="notice warn row-between">
+        <span>{endDraft.start} 起的第 4 周 · {endDraft.sent ? "段末评估保存结果待核对。" : "段末评估还没保存。"}填写仅保留在本页。</span>
+        <button class="btn" disabled={held || opening} onClick={()=>switchPart("assess")}>{endDraft.sent ? "继续核对保存结果" : "继续填写段末评估"}</button>
+      </div>}
+      {part === "review" && !profile.hasConflict && segmentDone && !showDoneReview && !keepReceipt && !preventOpen ? (
         <div class="notice plain row-between">
-          <span>这一段最后一周的复盘已经写了。手机后来又传了练习记录、要改复盘的，展开再改。</span>
-          <button type="button" class="btn small" onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>
+          <span>要核对补传记录或更正原周，请展开复盘。</span>
+          <button type="button" class="btn small" disabled={opening} onClick={() => setShowDoneReview(true)}>展开这一周的复盘</button>
         </div>
       ) : part === "review" ? (
-        <ReviewPanel onSchedule={onReviewSchedule} key={profile.id + ":" + openKey} task={review} profile={profile} onChanged={changed}
-          transfer={transfer.current} hold={setHeld} markDirty={markReviewDirty}
+        <fieldset disabled={opening || !!endDraft?.sent} style={{padding:0,margin:0,border:0,minWidth:0}}>
+        <ReviewPanel onKeepReceipt={value => { setKeepReceipt(value); if (value) setShowDoneReview(true); }}
+          onSchedule={onReviewSchedule} onCheckNextSegment={checkNext} nextStatus={nsStatus}
+          key={profile.id + ":" + openKey} task={review} profile={profile} onChanged={changed}
+          transfer={transfer.current} hold={setHeld} markDirty={setReviewInput}
           onGoAssess={(k) => {
             if (k === "培训") transfer.current.capture?.();
-            else { delete transfer.current.draft; markReviewDirty?.(false); }
+            else { delete transfer.current.draft; setReviewInput(false); }
             setAssessKind(k); setPart("assess");
-          }} onOpenPlan={onOpenPlan} />
+          }} onOpenPlan={onOpenPlan} /></fieldset>
       ) : (
+        <fieldset disabled={opening} style={{padding:0,margin:0,border:0,minWidth:0}}>
         <AssessPanel task={assess} onEntryTask={onEntryTask} onGoProfiles={()=>onNavigate?.("profiles")} key={profile.id + ":" + openKey}
-          transfer={transfer.current} hold={setHeld} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => switchPart("review")} />
+          onKind={setAssessKind} end={{draft:endDraft, edit:setEndDraft, reviewDirty:reviewInput, checkNext}}
+          transfer={transfer.current} hold={setHeld} profile={profile} isAdmin={isAdmin} initialKind={assessKind} onChanged={changed} onGoReview={() => switchPart("review")} /></fieldset>
       )}
     </div>
   );

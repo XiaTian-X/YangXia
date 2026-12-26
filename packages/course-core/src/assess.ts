@@ -343,7 +343,7 @@ export function segmentNumbers(profile: Obj, n: number, reviewData: Record<strin
   return out;
 }
 
-const lineFor = (base: number, sick: number) => Math.ceil((base * (28 - sick)) / 28);
+export const lineFor = (base: number, sick: number) => Math.ceil((base * (28 - sick)) / 28);
 
 export interface EndConclusion {
   result: string;
@@ -743,6 +743,19 @@ export function checkRecord(ctx: AssessContext, f: AssessFile, product: string, 
     err("conclusion", `写的结论和按规则重算的不一致：应该是 ${JSON.stringify(want)}（用 npm run course -- assess 算）`, "CONCLUSION_MISMATCH");
   } else if (r.conclusion === undefined && want && Object.keys(want).length) err("conclusion", `缺结论：应该是 ${JSON.stringify(want)}`);
   return out;
+}
+
+/** 新填段末、周期末只按实际日和现在都允许的范围收集。既有记录仍按原日核对。 */
+export function endBodyRule(profile: Obj, date: string, firstHeight?: string) {
+  if (bodyStateOn(profile, date) !== "记") return "omit";
+  if (profile.body !== "记") return "stopped";
+  if (firstHeight && date < firstHeight) return "beforeHeight";
+  return "record";
+}
+
+export function firstHeightDate(files: AssessFile[]): string | undefined {
+  return files.filter(a => typeof a.raw?.body?.height === "number" && typeof a.raw.date === "string")
+    .map(a => a.raw.date as string).sort()[0];
 }
 
 /** 算 BMI 用的身高：最早一份记了身高的评估（入门；建档时没记的，改成记以后的第一份）。 */

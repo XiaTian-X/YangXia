@@ -11,22 +11,26 @@ import {
   auditProfileBundle,
   bedtimeFor, bedtimeNote, queryExternalMoves,
   currentSegment,
+  dateInZone,
   DECLARATION,
   evaluateAssessment,
   inspectEndSummary,
   isValidTimeZone,
+  mealGuidance,
   PROFILE_FORMAT,
   screeningFor, weekDaySummary,
   type Issue,
 } from "@yangxia/course-core";
 import { lessonDay, recordedTitle } from "@yangxia/course-core";
 import { assertProfileAccess, canPerformOnProfile } from "../../auth/permissions.ts";
+import { assertConsent } from "../../domain/consent-ops.ts";
 import { reviewWorkspace } from "../../domain/review-history.ts";
 import { loadProfileState } from "../../db/bundle.ts";
 import { AppError } from "../../db/lock.ts";
 import {
   appendProgressLogOp, assertNonEntryRoute,
   archiveSegmentOp,
+  checkArchiveWindow,
   auditProfileForMutation,
   retainConditionHistory,
   forMutation,
@@ -41,6 +45,7 @@ import {
   updateProfileOp,
 } from "../../domain/profile-ops.ts";
 import type { BusinessToolDef, ToolContext, ToolExecutionResult } from "./types.ts";
+import { isSharedMenu } from "./shared-menu.ts";
 
 type Obj = Record<string, any>;
 
@@ -217,6 +222,7 @@ const getProfileStateTool: BusinessToolDef<{ reviewStart?: string }> = {
           choices: profile.choices ?? [],
           household: profile.household ?? null,
           householdNeedsReview: !!profile.householdNeedsReview,
+          mealSharedOnly: mealGuidance(profile, dateInZone(tctx.ctx.now(), meta.timezone)).sharedOnly,
           playback: profile.playback ?? {},
           progress: profile.progress ?? {},
           screeningSummary: summarizeScreening(profile.screening),
@@ -960,9 +966,11 @@ const submitWeeklyReviewTool: BusinessToolDef<{
             : "";
           return {
             expectedVersion: meta.version,
-            summary: `确认提交第 ${args.week} 周复盘（${args.startDate}，训练 ${String(rj.trainings ?? "-")} 次，${symLabel}）${nextLabel}`,
+            summary: `确认提交第 ${args.week} 周复盘（${args.startDate}，训练 ${String(rj.trainings ?? "-")} 次，${symLabel}）${nextLabel}` +
+              (result.preview.endRevision ? "。" + result.preview.endRevision.message : ""),
             preview: {
               action: "submit_weekly_review",
+              endRevision: result.preview.endRevision,
               startDate: args.startDate,
               week: args.week,
               trainings: rj.trainings ?? null,
@@ -1127,7 +1135,7 @@ const publishCourseTool: BusinessToolDef<{
 
 const saveMealPlanTool: BusinessToolDef<{ title: string; contentMd: string }> = {
   name: "save_meal_plan",
-  description: "保存全家一周菜单与采购清单：强校验档案已填 household、开头含免责声明、通过全家与各成员年龄段（含满 65 岁当月）安全红线。",
+  description: "保存全家菜单。先看 get_profile_state 的 mealSharedOnly，为真时仅存共用菜名。核对 household、声明和各年龄段红线。",
   parameters: z.object({
     title: z.string().min(1).max(80).describe("菜单标题，如 第1周"),
     contentMd: z.string().min(1).describe("以养夏免责声明开头的完整 Markdown 菜单"),
@@ -1136,14 +1144,21 @@ const saveMealPlanTool: BusinessToolDef<{ title: string; contentMd: string }> = 
     try {
       const pid = requireBoundProfileId(tctx);
       const db = tctx.ctx.getDb();
-      assertProfileAccess(db, tctx.actor, pid, "manage");
+      const meta = assertProfileAccess(db, tctx.actor, pid, "manage");
+      const now = tctx.ctx.now();
+      const templates = tctx.ctx.templates.current();
+      // 先告知缺少的确认，避免提示改用同样无法保存的手写入口。真正落库时仍在锁内重核。
+      assertConsent(db, templates, meta, "出课", "菜单");
+      // 以写入时的本地条件为准。版本不一致不保存，不能沿用旧会话中可调整份量的结论。
+      if (mealGuidance(JSON.parse(meta.profile_json), dateInZone(now, meta.timezone)).sharedOnly &&
+          !isSharedMenu(args.title, args.contentMd, templates.readDoc("全家餐饮模板"))) {
+        return { ok: false, code: "SHARED_MENU_ONLY",
+          message: "个人份量暂不适用或依据不全，未保存。助手只能保存第四章示例中的共用菜名。要写其他内容，请在网页「饮食与模板 → 写菜单」核对后手动保存。" };
+      }
       const res = saveDocumentOp(
-        db,
-        tctx.ctx.templates.current(),
-        tctx.actor,
-        pid,
-        { docType: "menu", title: args.title, contentMd: args.contentMd },
-        tctx.ctx.now(),
+        db, templates, tctx.actor, pid,
+        { docType: "menu", title: args.title, contentMd: args.contentMd, expectedVersion: meta.version },
+        now,
       );
       return { ok: true, data: res };
     } catch (err) {
@@ -1176,6 +1191,7 @@ const archiveSegmentTool: BusinessToolDef<{ segment: number }> = {
           if (args.segment < 1 || args.segment >= curSeg) {
             throw new AppError(422, "INVALID_ARCHIVE_SEGMENT", `只能归档小于当前第 ${curSeg} 段的历史段`);
           }
+          checkArchiveWindow(db, meta, args.segment, tctx.ctx.now());
           return {
             expectedVersion: meta.version,
             summary: `确认将第 ${args.segment} 段（当前已进入第 ${curSeg} 段）的所有课程、记录、复盘与评估归档至历史`,

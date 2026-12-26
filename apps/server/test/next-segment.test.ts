@@ -2,7 +2,8 @@ import { stepDownAdmin } from "../src/domain/admin-handover.ts";
 // v4 阶段 9-0a：开下一段的接口和助手工具（docs/v4 阶段 9-0 子方案（开下一段）.md r2 第五、六节）。
 // 照网页的走法：建档 → 四周复盘（表单）→ 段末评估（表单）→ 列选项 → 开第 2 段；409、重复提交、审计、旧课作废、撤回；助手不经确认不写、不代答培训期。
 import { afterEach, describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, DAY_FORMAT, buildAssessmentRecord, buildReviewRecord, DECLARATION, fieldVisible, type AssessmentForm, type ReviewForm } from "@yangxia/course-core";
+import { ACTIVITY_FORMAT, ASSESS_FORMAT, DAY_FORMAT, buildAssessmentRecord, buildReviewRecord, buildSession, DECLARATION, fieldVisible, type AssessmentForm, type Course, type ReviewForm } from "@yangxia/course-core";
+import { loadProfileState } from "../src/db/bundle.ts";
 import type { AgentEvent, AgentRuntime, AgentTurnRequest } from "../src/agent/runtime/interface.ts";
 import { createTestServer, screeningAllNo, passTrainingWeek, makeA06Profile, makeA13Profile, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 
@@ -66,43 +67,395 @@ async function adultTestForm(call: Awaited<ReturnType<typeof setup>>["call"], ur
 }
 
 /** 建档（入门 base 2：再开一段时培训期是本人选）→ 四周复盘 → 第 4 周发过一节课 → 段末评估。 */
-async function toSegmentEnd(env: Awaited<ReturnType<typeof setup>>, patch: Record<string, unknown> = {}, offset = 0) {
+async function toSegmentEnd(env: Awaited<ReturnType<typeof setup>>, patch: Record<string, unknown> = {}, offset = 0,
+  opts: { trainings?: number[]; managed?: boolean } = {}) {
   const { s, call, relogin } = env;
   const at = (n: number) => day(offset + n);
   s.setNow(new Date(at(0) + "T03:00Z")); await relogin();
   const manifest = s.ctx.templates.current().manifest;
   const profile = makeA18HomeProfile(manifest, "开段甲", patch);
   profile.startDate = profile.segments[0].start = profile.screening.date = at(0);
+  const tests = [{ id: "pushup-test", level: 2, value: 8 },
+    ...(profile.venue === "bw" ? [{ id: "wallsit-test", value: 20 }] : [])];
   const created = await call("/api/profiles", "POST", {
-    profile,
-    initialAssessment: { schema: ASSESS_FORMAT, date: at(0), kind: "入门", base: 2, tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {} },
+    profile, isManaged: opts.managed,
+    initialAssessment: { schema: ASSESS_FORMAT, date: at(0), kind: "入门", base: 2, conclusion: {},
+      ...(profile.age === "a40" ? { prereqs: { checkup: true, bpOk: true } } : {}),
+      ...(profile.venue === "gym" ? {} : { tests }) },
   });
-  expect(created.status).toBe(201);
+  expect(created.status, await created.clone().text()).toBe(201);
   const pid = (await created.json()).id as string;
-  for (let w = 1; w <= 4; w++) {
-    s.setNow(new Date(`${at(7 * w)}T02:00:00.000Z`));
+  await finishStarter(env, pid, offset, opts.trainings);
+  return pid;
+}
+
+/** 五份复盘时，第 3 周重练一遍。两遍的记录按各自起日保存。 */
+async function finishStarter(env: Awaited<ReturnType<typeof setup>>, pid: string, offset: number, trainings = [4, 4, 4, 4]) {
+  const { s, call, relogin } = env;
+  const at = (n: number) => day(offset + n);
+  const weeks = trainings.length === 5 ? [1, 2, 3, 3, 4] : [1, 2, 3, 4];
+  for (const [i, w] of weeks.entries()) {
+    s.setNow(new Date(`${at(7 * (i + 1))}T02:00:00.000Z`));
     await relogin();
     if (w === 4) {
       // 第 4 周的课：开下一段以后照旧作废
-      s.setNow(new Date(`${at(7 * 3 + 1)}T02:00:00.000Z`));
+      s.setNow(new Date(`${at(7 * i + 1)}T02:00:00.000Z`));
       await relogin();
       expect((await call(`/api/profiles/${pid}/courses/publish`, "POST", { week: 4, day: "A" })).status).toBe(201);
-      s.setNow(new Date(`${at(28)}T02:00:00.000Z`));
+      s.setNow(new Date(`${at(7 * (i + 1))}T02:00:00.000Z`));
       await relogin();
     }
     const rf = (await (await call(`/api/profiles/${pid}/reviews/form`, "POST", { symptoms: false })).json()).form as ReviewForm;
-    const reviewJson = buildReviewRecord(rf, fill(rf, { trainings: 4, symptoms: false }));
+    const reviewJson = buildReviewRecord(rf, fill(rf, { trainings: trainings[i], symptoms: false }));
     const r = await call(`/api/profiles/${pid}/reviews`, "POST", {
-      startDate: at(7 * (w - 1)), week: w, reviewJson, reviewMd: `${DECLARATION}\n\n第 ${w} 周`, ...(w < 4 ? { next: "advance" } : {}),
+      startDate: at(7 * i), week: w, reviewJson, reviewMd: `${DECLARATION}\n\n第 ${w} 周`,
+      ...(w < 4 ? { next: weeks[i + 1] === w ? "repeat" : "advance" } : {}),
     });
-    expect(r.status).toBe(201);
+    expect(r.status, await r.clone().text()).toBe(201);
   }
   const ef = (await (await call(`/api/profiles/${pid}/assessments/form?kind=段末`)).json()).form as AssessmentForm;
-  const record = buildAssessmentRecord(ef, fill(ef, { "tests.pushup-test.level": 3, "tests.pushup-test.value": 10 }), at(28));
+  const record = buildAssessmentRecord(ef, fill(ef, { "tests.pushup-test.level": 3, "tests.pushup-test.value": 10 }), at(7 * weeks.length));
   const ar = await call(`/api/profiles/${pid}/assessments`, "POST", { record });
-  expect(ar.status).toBe(201);
-  return pid;
+  expect(ar.status, await ar.clone().text()).toBe(201);
 }
+
+const starterProducts = ["18-39岁-居家版", "18-39岁-纯徒手版", "40-64岁-居家版", "40-64岁-纯徒手版"];
+
+async function endReviewCase(product = starterProducts[0], trainings?: number[], managed = false) {
+  const env = await setup();
+  const { s, call } = env;
+  srv = s;
+  const older = product.startsWith("40");
+  const venue = product.includes("居家") ? "home" : product.includes("徒手") ? "bw" : "gym";
+  // 不管有没有重练，都让末周落在 11 月 23–29 日。
+  const id = await toSegmentEnd(env, {
+    product, venue, choices: venue === "bw" ? ["no-row-support"] : venue === "home" ? ["table-row"] : [],
+    ...(older ? { age: "a40", stage: "40–64 岁", birth: "1978-01",
+      screening: screeningAllNo(s.ctx.templates.current().manifest, "a40") } : {}),
+  }, trainings?.length === 5 ? -7 : 0, { trainings, managed });
+  const base = "/api/profiles/" + id;
+  const db = s.ctx.getDb();
+  const originals = () => db.prepare("SELECT * FROM assessments WHERE profile_id=? ORDER BY id").all(id);
+  const post = async (path: string, data: object, status = 201) => {
+    const r = await call(base + path, "POST", data);
+    const body = await r.json();
+    expect(r.status, path + " " + JSON.stringify(body).slice(0, 600)).toBe(status);
+    return body;
+  };
+  const next = async () => (await call(base + "/next-segment")).json();
+  const ends = async () => (await (await call(base + "/assessments")).json()).assessments
+    .filter((a: { kind: string }) => a.kind === "段末");
+  const week = (start = 21) => post("/reviews/form", { startDate: day(start) }, 200);
+  const draft = async (patch: object, start = 21) => {
+    const { version, form, saved } = await week(start);
+    return { expectedVersion: version, startDate: day(start), week: form.week, reviewMd: saved.md,
+      reviewJson: { ...saved.record, ...patch } };
+  };
+  const preview = async (data: object, state: "update" | "unchanged" | "hold") => {
+    const { preview } = await post("/reviews", { ...data, preview: true }, 200);
+    expect(preview.requiresConfirmation).toBe(true);
+    expect(preview.endRevision).toMatchObject({ state, operationId: expect.any(String), message: expect.any(String) });
+    return preview;
+  };
+  const correct = async (patch: object, state: "update" | "unchanged" | "hold", start = 21) => {
+    const data = await draft(patch, start);
+    const p = await preview(data, state);
+    await post("/reviews", { ...data, confirmation: p.confirmation });
+    const receipt = await week(start);
+    expect(receipt.version).toBe(data.expectedVersion + 1);
+    expect(receipt.endReceipt).toMatchObject({ state, operationId: p.endRevision.operationId });
+    expect(receipt.saved.record).toEqual(data.reviewJson);
+    return receipt;
+  };
+  const pain = async (date: string) => {
+    const event = { schema: DAY_FORMAT, id: "pain-" + date, date, decision: "今天不练",
+      symptoms: { pain: true, dizzy: false, chest: false } };
+    const response = await call("/api/mobile/day-events", "POST", { profileId: id, event, offline: true });
+    expect(response.status, await response.clone().text()).toBe(201);
+  };
+  return { env, db, id, base, post, originals, next, ends, week, draft, preview, correct, pain };
+}
+
+describe.each(starterProducts)("段末后更正复盘 · %s", { timeout: 20_000 }, product => {
+  it.each([false, true])("本人补记不适，手机已有迟传为 %s，确认一次、保留原件并停用旧选项", async late => {
+    const { db, id, next, post, originals, ends, week, draft, preview, pain } = await endReviewCase(product);
+    const raw = originals(), before = (await ends())[0], originalWeek = await week();
+    const old = await next();
+    expect(old.options).toContainEqual(expect.objectContaining({ id: "enter-stable" }));
+    if (late) {
+      await pain(day(27));
+      expect((await next()).options).toEqual([]);
+      expect((await week()).form.symptomsLocked).toBe(true);
+      await post("/reviews", await draft({ symptoms: false }), 422);
+    }
+    const data = await draft({ symptoms: true });
+    const p = await preview(data, "update");
+    expect(p.endRevision.changes).toMatchObject([{ date: day(28), from: "添装备", to: "原样" }]);
+    expect((await week()).saved).toEqual(originalWeek.saved);
+    expect((await week()).history).toEqual([]);
+    expect(await ends()).toEqual([before]);
+    const confirmed = { ...data, confirmation: p.confirmation };
+    await post("/reviews", confirmed);
+    // 模拟没收到保存回执。按原周重读，再核对当前依据和原件。
+    const read = await week();
+    expect(read.endReceipt).toMatchObject({ operationId: p.endRevision.operationId, state: "update" });
+    expect(read.saved.record.symptoms).toBe(true);
+    expect(read.history).toMatchObject([{ record: originalWeek.saved.record, md: originalWeek.saved.md }]);
+    expect((await week(14)).endReceipt).toBeUndefined();
+    expect(originals()).toEqual(raw);
+    const [item] = await ends();
+    expect(item).toMatchObject({ id: before.id, date: day(28), originalConclusionText: before.conclusionText,
+      record: { ...before.record, conclusion: { result: "原样", downgraded: true } },
+      revisions: [{ from: "添装备", to: "原样", at: expect.any(String) }] });
+    expect(item.conclusionText.join("")).toContain("原样");
+    expect(loadProfileState(db, id).bundle.assessments.find(a => a.raw.kind === "段末")?.raw).toEqual(item.record);
+    const current = await next();
+    expect(current.basis).toMatchObject({ result: "原样", date: day(28), assessment: before.logicalPath });
+    expect(current.options.map((o: { id: string }) => o.id)).toEqual(["repeat-standard"]);
+    if (product.startsWith("40")) {
+      expect(current.options[0].tell.join()).toContain("一周没有不适的复盘");
+      expect(current.options[0].tell.join()).not.toContain("第 1 周起可以升级");
+    }
+    expect(current.current.last.n).toBe(1);
+    await post("/reviews", confirmed, 409);
+    await post("/next-segment", { optionId: "enter-stable", start: day(28), expectedVersion: old.version }, 409);
+    await post("/next-segment", { optionId: "enter-stable", start: day(28), expectedVersion: current.version }, 422);
+    expect((await ends())[0].revisions).toHaveLength(1);
+  });
+
+  it("更正 15→14 不改结论，14→13 不再进阶，恢复 14 后扣最低可行仍不能进阶", async () => {
+    const { correct, ends, next, originals } = await endReviewCase(product, [4, 4, 4, 3]);
+    const raw = originals();
+    await correct({ trainings: 2 }, "unchanged");
+    expect((await next()).basis.result).toBe("添装备");
+    expect((await ends())[0].revisions ?? []).toHaveLength(0);
+    await correct({ trainings: 1 }, "update");
+    expect((await next()).basis.result).toBe("原样");
+    await correct({ trainings: 2 }, "update");
+    expect((await next()).basis.result).toBe("添装备");
+    const read = await correct({ minimumTrainings: 1 }, "update");
+    expect(read.history.map((h: { record: { trainings: number } }) => h.record.trainings)).toEqual([2, 1, 2, 3]);
+    expect((await ends())[0]).toMatchObject({ record: { conclusion: { result: "原样", downgraded: true } },
+      revisions: [{ from: "添装备", to: "原样" }, { from: "原样", to: "添装备" }, { from: "添装备", to: "原样" }] });
+    expect(originals()).toEqual(raw);
+    expect((await next()).basis.adjustment).toContain("最低可行");
+  });
+
+  it("第八天另记，重练按最后一遍计次数，前一遍迟传不适仍影响整段", async () => {
+    const { week, next, pain, correct, ends } = await endReviewCase(product, [4, 4, 1, 4, 2]);
+    await pain(day(28));
+    expect((await week()).form.symptomsLocked).toBe(false);
+    expect((await ends())[0].record.conclusion.result).toBe("添装备");
+    await pain(day(13));
+    expect((await week(7)).form).toMatchObject({ week: 3, symptomsLocked: true });
+    expect((await week(14)).form).toMatchObject({ week: 3, symptomsLocked: false });
+    await correct({ symptoms: true }, "update", 7);
+    expect((await week(14)).saved.record).toMatchObject({ trainings: 4, symptoms: false });
+    expect((await week()).saved.record.symptoms).toBe(false);
+    if (product.startsWith("40")) expect((await next()).options[0].tell.join()).toContain("一周没有不适的复盘");
+    expect((await ends())[0].record.conclusion).toMatchObject({ result: "原样", downgraded: true });
+    expect((await next()).options).not.toContainEqual(expect.objectContaining({ id: "enter-stable" }));
+  });
+
+  it("减量段从 9 练改为 8 练，保留上一段原件且不再回标准段", async () => {
+    const { env, id, next, post, correct, ends } = await endReviewCase(product, [3, 3, 3, 2]);
+    const first = (await ends())[0];
+    const prev = await next();
+    expect(prev.basis.result).toBe("减量");
+    await post("/next-segment", { optionId: "repeat-reduced", start: day(28), trainingChoice: false, expectedVersion: prev.version });
+    await finishStarter(env, id, 28, [3, 2, 2, 2]);
+    expect((await next()).basis.result).toBe("回标准段");
+    await correct({ trainings: 1 }, "update", 49);
+    const second = await next();
+    expect(second.basis).toMatchObject({ result: "减量", date: day(56) });
+    expect(second.options.map((o: { id: string }) => o.id)).toEqual(["repeat-reduced"]);
+    if (product.startsWith("40")) {
+      expect(second.options[0].tell.join()).toContain("第 1 周起可以升级");
+      await correct({ symptoms:true }, "unchanged", 49);
+      const repeated = (await next()).options[0];
+      expect(repeated.id).toBe("repeat-reduced");
+      expect(repeated.tell.join()).toContain("一周没有不适的复盘");
+      expect(repeated.tell.join()).not.toContain("第 1 周起可以升级");
+    }
+    expect(await ends()).toContainEqual(first);
+  });
+});
+
+// 升级前没有第 0 版凭据。把另一份同日合成原件按旧格式放进测试库，已认证的记录不动。
+function legacyEnd(c: Awaited<ReturnType<typeof endReviewCase>>, audited: boolean) {
+  const path = `评估/${day(28)}-段末-2.json`;
+  c.db.prepare(`INSERT INTO assessments(id,profile_id,kind,assess_date,logical_path,assessment_json,created_at)
+    SELECT 'old-end',profile_id,kind,assess_date,?,assessment_json,coalesce(?,created_at) FROM assessments
+    WHERE profile_id=? AND kind='段末'`).run(path, audited ? null : day(28) + "T02:01:00.000Z", c.id);
+  if (audited) c.db.prepare(`INSERT INTO audit_logs(id,profile_id,action,rule_or_reason,created_at)
+    SELECT 'legacy-assessment',profile_id,'assessment.submit','assess:段末',created_at FROM assessments WHERE id='old-end'`).run();
+  return path;
+}
+
+describe("段末后更正复盘 · 原件和确认", { timeout: 20_000 }, () => {
+  it("同一条旧审计不能证明额外的同日原件", async () => {
+    const c = await endReviewCase();
+    legacyEnd(c, true);
+    c.db.prepare("DELETE FROM audit_logs WHERE id='legacy-assessment'").run();
+    const held = await c.correct({symptoms:true},"hold");
+    expect(held.endRepair).toMatchObject({canRepair:false});
+    expect(held.endRepair.message).toContain("逐份核实");
+  });
+
+  it("首次核实旧件不倒回段末前的更正，第二次更新仍有可重放的依据", async () => {
+    const c = await endReviewCase();
+    const { db, id } = c;
+    legacyEnd(c,true);
+    db.prepare(`INSERT INTO review_versions(review_id,profile_version,review_json,review_md,changed_at)
+      SELECT id, 3, json_set(review_json,'$.trainings',2),review_md,? FROM reviews WHERE profile_id=? AND start_date=?`)
+      .run(day(20)+"T03:00:00.000Z",id,day(0));
+    await c.correct({trainings:1},"update");
+    await c.correct({trainings:4},"update");
+    for (const record of await c.ends()) expect(record.revisions).toHaveLength(2);
+  });
+  it("同一份复盘换序提交不影响以后核对，迟传未写回原周时不能用别周结论解除限制", async () => {
+    const { draft, next, ends, correct, pain, post, preview } = await endReviewCase();
+    const original = await draft({});
+    const reordered = { ...original, reviewJson: Object.fromEntries(Object.entries(original.reviewJson).reverse()) };
+    const confirmation = (await preview(reordered,"unchanged")).confirmation;
+    await post("/reviews",{ ...reordered, confirmation });
+    await pain(day(27));
+    const unrelated = await draft({trainings:3},0);
+    const hold = await preview(unrelated,"hold");
+    await post("/reviews",{...unrelated, confirmation:hold.confirmation});
+    expect((await ends())[0].revisions ?? []).toHaveLength(0);
+    expect((await next()).options).toHaveLength(0);
+    await correct({symptoms:true},"update");
+    expect((await ends())[0].revisions).toHaveLength(1);
+    expect((await next()).basis.result).toBe("原样");
+  });
+  it.each(starterProducts)("%s 补核已存的历史更正，同日新旧两份一并核实，不重复记复盘", async product => {
+    const c = await endReviewCase(product);
+    const { env, db, id, next, week, correct, ends, originals } = c;
+    const last = legacyEnd(c, true);
+    const raw = originals();
+    const old = await week();
+    // 模拟旧服务已经保存不适，并留下了当时的复盘、版本和冲突定位。
+    const at = day(28) + "T03:00:00.000Z";
+    env.s.setNow(new Date(at));
+    db.prepare(`INSERT INTO review_versions(review_id,profile_version,review_json,review_md,changed_at)
+      SELECT id,?,review_json,review_md,? FROM reviews WHERE profile_id=? AND start_date=?`)
+      .run(old.version, at, id, day(21));
+    db.prepare("UPDATE reviews SET review_json=?, updated_at=? WHERE profile_id=? AND start_date=?")
+      .run(JSON.stringify({ ...old.saved.record, symptoms: true }), at, id, day(21));
+    const conflict = { kind: "late_session_conflict", reviewStart: day(21), detectedAt: at,
+      issues: [{ path: day(28) + " 的段末评估 conclusion", message: "结论与当前不一致" }] };
+    db.prepare("UPDATE profiles SET version=version+1, has_conflict=1, conflict_json=?, updated_at=? WHERE id=?")
+      .run(JSON.stringify(conflict), at, id);
+    const held = await week();
+    expect(held.endRepair).toMatchObject({ canRepair: true, start: day(21), message: expect.any(String) });
+    expect((await next()).options).toEqual([]);
+    const fixed = await correct({}, "update");
+    expect(fixed.endRepair).toBeUndefined();
+    expect(fixed.history).toEqual(held.history);
+    expect(fixed.saved).toEqual(held.saved);
+    expect(originals()).toEqual(raw);
+    const all = await ends();
+    expect(all).toHaveLength(2);
+    for (const end of all) {
+      expect(end.record.conclusion.result).toBe("原样");
+      expect(end.revisions).toMatchObject([{ from: "添装备", to: "原样" }]);
+    }
+    expect((await next()).basis).toMatchObject({ date: day(28), assessment: last, result: "原样" });
+  });
+
+  it("同日有一份旧件查不到原审计，只保存更正，不修订任一份，也不让新评估掩盖失配", async () => {
+    const c = await endReviewCase();
+    const { db, id, next, week, correct, post, originals } = c;
+    legacyEnd(c, false);
+    const raw = originals();
+    const held = await correct({ symptoms: true }, "hold");
+    expect(held.endRepair).toMatchObject({ canRepair: false, start: day(21) });
+    expect(held.endRepair.message).toMatch(/核实|缺少/);
+    expect((await next()).options).toEqual([]);
+    expect(db.prepare("SELECT ordinal FROM assessment_revisions WHERE profile_id=? AND ordinal>0").all(id)).toEqual([]);
+    const record = JSON.parse(String(raw.find(a => a.kind === "段末")!.assessment_json));
+    await post("/assessments", { record, expectedVersion: held.version }, 422);
+    expect(originals()).toEqual(raw);
+    expect((await week()).saved.record.symptoms).toBe(true);
+  });
+
+  it("代管只能确认当前原周和本次更正，跨日、夹带改档、过时请求均不写入", async () => {
+    const { env, base, week, draft, next, preview, post, ends, originals } = await endReviewCase(starterProducts[3], undefined, true);
+    const raw = originals();
+    const data = await draft({ symptoms: true });
+    const p = await preview(data, "update");
+    const submit = { ...data, confirmation: p.confirmation };
+    // 扫码设备就算拿到预览结果也不能代办或查看个人评估。
+    const { code } = await post("/pairing-code", {});
+    const headers = { "Content-Type": "application/json" };
+    const pair = await env.s.req("/api/auth/pair", { method: "POST", headers, body: JSON.stringify({ code }) });
+    expect(pair.status).toBe(201);
+    const { token } = await pair.json();
+    expect((await env.s.req(base + "/assessments", { token })).status).toBe(403);
+    expect((await env.s.req(base + "/reviews", { method: "POST", token, headers, body: JSON.stringify(submit) })).status).toBe(403);
+    await post("/reviews", data, 409);
+    await post("/reviews", { ...submit, reviewMd: data.reviewMd + "改动" }, 409);
+    await post("/reviews", { ...submit, reviewJson: { ...data.reviewJson, trainings: 3 } }, 409);
+    await post("/reviews", { ...submit, profilePatch: { body: "不记" } }, 422);
+    env.s.setNow(new Date(day(29) + "T02:00Z"));
+    await post("/reviews", submit, 409);
+    expect((await week()).history).toEqual([]);
+    expect(originals()).toEqual(raw);
+    const fresh = await preview(data, "update");
+    expect(fresh.endRevision.operationId).not.toBe(p.endRevision.operationId);
+    await post("/reviews", { ...data, confirmation: fresh.confirmation });
+    expect((await ends())[0].date).toBe(day(28));
+    const opts = await next();
+    await post("/next-segment", { optionId: "repeat-standard", trainingChoice: false, start: day(29), expectedVersion: opts.version });
+    expect((await week()).endReceipt).toBeUndefined();
+    expect((await next()).current.last.n).toBe(2);
+  });
+
+  it("另一端补录更早的测量，旧预览作废，逐份核对后仍按实际评估日及同日序号选依据", async () => {
+    const { db, id, post, next, draft, preview, ends, originals } = await endReviewCase();
+    const [first] = await ends();
+    const sameDay = await post("/assessments", { record: first.record });
+    const old = await draft({ trainings: 1 });
+    const p = await preview(old, "update");
+    expect(p.endRevision.changes).toHaveLength(2);
+    const earlier = await post("/assessments", { record: { ...first.record, date: day(27) } });
+    const raw = originals();
+    await post("/reviews", { ...old, confirmation: p.confirmation }, 409);
+    const changed = { ...old, expectedVersion: earlier.version };
+    await post("/reviews", { ...changed, confirmation: p.confirmation }, 409);
+    expect(db.prepare("SELECT ordinal FROM assessment_revisions WHERE profile_id=? ORDER BY ordinal")
+      .all(id).map(r => r.ordinal)).toEqual([0, 0, 0]);
+    const fresh = await preview(changed, "update");
+    expect(fresh.endRevision.changes.map((c: { date: string }) => c.date).sort()).toEqual([day(27), day(28), day(28)]);
+    await post("/reviews", { ...changed, confirmation: fresh.confirmation });
+    expect(originals()).toEqual(raw);
+    expect((await next()).basis).toMatchObject({ result: "原样", assessment: sameDay.logicalPath, date: day(28) });
+  });
+
+  it("旧档其他周缺声明，保留拦截，更正、修订和回执都不能写入", async () => {
+    const { db, id, draft, post, originals, week } = await endReviewCase();
+    const data = await draft({ symptoms: true });
+    const raw = originals();
+    db.prepare("UPDATE reviews SET review_md='缺少声明' WHERE profile_id=? AND week=1").run(id);
+    const refused = await post("/reviews", { ...data, preview: true }, 422);
+    expect(refused.details.issues).toContainEqual(expect.objectContaining({ level: "error", message: expect.stringContaining("声明") }));
+    const read = await week();
+    expect(read.version).toBe(data.expectedVersion);
+    expect(read.history).toEqual([]);
+    expect(read.endReceipt).toBeUndefined();
+    expect(originals()).toEqual(raw);
+    expect(db.prepare("SELECT ordinal FROM assessment_revisions WHERE profile_id=? AND ordinal>0").all(id)).toEqual([]);
+  });
+
+  it("成人健身房未开放段末自助修订，不能借试点更新", async () => {
+    const { post, draft, week, originals } = await endReviewCase("18-39岁-健身房版");
+    const raw = originals();
+    await post("/reviews", { ...await draft({ symptoms: true }), preview: true }, 422);
+    expect((await week()).saved.record.symptoms).toBe(false);
+    expect(originals()).toEqual(raw);
+  });
+});
 
 describe("开下一段：接口", () => {
   it("稳定期末周中断，触发评估办完后按缺项指向末周复盘、周期末评估和下一段", async () => {
@@ -168,6 +521,19 @@ describe("开下一段：接口", () => {
     expect(opts.status).toBe("ready");
     expect(opts.basis).toMatchObject({ kind: "段末", result: "添装备" });
     expect(opts.start).toEqual({ earliest: day(28), latest: day(29), suggested: day(28) });
+    expect(opts.current).toMatchObject({ profileId: pid, count: 4, today: day(28), last: { week:4, start:day(21) } });
+    const outdated = await call(`/api/profiles/${pid}/assessments`, "POST", {
+      expectedVersion: opts.version, templateHash: "old", record: { kind:"段末", segment:1, date:day(28) },
+    });
+    expect(outdated.status).toBe(409);
+    expect((await outdated.json()).code).toBe("ASSESSMENT_TEMPLATE_CHANGED");
+    for (const changed of [{expectedDate: day(27)}, {templateHash: "outdated"}]) {
+      const refused = await call(`/api/profiles/${pid}/next-segment`, "POST", {
+        optionId: "enter-stable", start: day(28), expectedVersion: opts.version, ...changed,
+      });
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).code).toBe("SEGMENT_CONTEXT_CHANGED");
+    }
     expect(opts.options.map((o: { id: string }) => o.id)).toEqual(["repeat-standard", "enter-stable"]);
     expect(opts.options[0].training).toBe("choose");
     expect(JSON.stringify(opts)).not.toMatch(CLI);
@@ -185,6 +551,10 @@ describe("开下一段：接口", () => {
     const body = await ok.json();
     expect(body.segments.at(-1)).toMatchObject({ n: 2, week: 1, phase: "稳定", product: "18-39岁-居家版（稳定期）", start: day(28), training: false });
     expect(body.invalidatedCourses.length).toBeGreaterThan(0);
+    const read = await (await call(`/api/profiles/${pid}/next-segment`)).json();
+    expect(read.undoable).toBeNull();
+    expect(read.current).toMatchObject({ profileId:pid, count:5, previousStart: day(21), templateHash:opts.current.templateHash,
+      last:{ n:2, week:1, phase:"稳定", start:day(28), training:false, goal:"保持" } });
     const detail = await (await call(`/api/profiles/${pid}`)).json();
     expect(detail.profile.product).toBe("18-39岁-居家版（稳定期）");
     const audit = await (await call(`/api/profiles/${pid}/audit`)).json();
@@ -198,6 +568,193 @@ describe("开下一段：接口", () => {
     const again = await call(`/api/profiles/${pid}/next-segment`, "POST", { optionId: "enter-stable", start: day(28), expectedVersion: body.version });
     expect(again.status).toBe(422);
     expect((await (await call(`/api/profiles/${pid}/next-segment`)).json()).status).toBe("notFinished");
+  });
+
+  it.each([
+    { optionId: "repeat-standard", trainingChoice: false },
+    { optionId: "repeat-standard", trainingChoice: true },
+    { optionId: "enter-stable", trainingChoice: undefined },
+  ])("明天开段的无日期课可预发，起日前取课、热身、开练和回执均不放行 $optionId $trainingChoice", async choice => {
+    const env = await setup();
+    const { s, call } = env;
+    srv = s;
+    const profileId = await toSegmentEnd(env, {}, 26);
+    const path = "/api/profiles/" + profileId;
+    const date = "2026-12-26", start = "2026-12-27";
+    const headers = { "Content-Type": "application/json", "X-YangXia-Calendar": "1" };
+    const { token } = await (await s.req("/api/auth/login", { method: "POST", headers,
+      body: JSON.stringify({ username: "admin", password: "AdminPassword123", kind: "mobile_account" }) })).json();
+    expect(token).toBeTruthy();
+    const get = async (suffix: string, expected = 200) => {
+      const r = await s.req("/api/mobile/" + suffix, { token, headers });
+      expect(r.status).toBe(expected);
+      return r.json();
+    };
+    const today = () => get("today?profileId=" + profileId);
+    const next = await (await call(path + "/next-segment")).json();
+    const opened = await call(path + "/next-segment", "POST", { ...choice, start, expectedVersion: next.version });
+    expect(opened.status).toBe(201);
+    const before = await today();
+    expect(before.dayState.calendar).toMatchObject({ weekStart: start, weekEnd: "2027-01-02", hintDate: date, through: start });
+    expect(before.dayState.calendar).not.toHaveProperty("awaitingStart");
+    const response = await call(path + "/courses/publish", "POST", { week: 1, day: "A" });
+    expect(response.status).toBe(201);
+    const course = await response.json();
+    const withheld = await today();
+    expect(withheld.activeCourses).toEqual([]);
+    expect(withheld.activeCourseRecordIds).toEqual([]);
+    expect(withheld.dayState.calendar).toMatchObject({ managed: false, awaitingStart: true });
+    const previous = withheld.invalidatedCourses.find((c: { segment: number }) => c.segment === 1);
+    expect((await get("courses/" + previous.id, 409)).code).toBe("COURSE_INVALIDATED");
+    const direct = "courses/" + course.id + "?withTimeline=1";
+    expect((await get(direct, 409)).code).toBe("COURSE_NOT_STARTED");
+    const symptoms = { pain: false, dizzy: false, chest: false };
+    const post = async (event: object, expected: number, offline = false) => {
+      const r = await s.req("/api/mobile/day-events", { method: "POST", token, headers,
+        body: JSON.stringify({ profileId, event, offline }) });
+      expect(r.status).toBe(expected);
+      return r.json();
+    };
+    const base = { schema: DAY_FORMAT, date, decision: "照常", symptoms };
+    const guide = { ...base, id: "warmup", guide: "warmup", guideCourseRecordId: course.id };
+    const open = { ...base, id: "first", batchId: course.batchId, courseRecordId: course.id,
+      variant: "", half: false, part: 1, parts: course.parts.length };
+    for (const event of [guide, open]) expect((await post(event, 409)).message).toContain(start);
+    // 仍可记其他运动，补传昨日实际活动。上传回执同样不能提前启用新段。
+    const walk = { schema: ACTIVITY_FORMAT, id: "walk", date, symptoms, category: "散步", minutes: 15 };
+    expect((await post(walk, 201)).activeCourseRecordIds).toEqual([]);
+    const late = await post({ ...walk, id: "prior", date: "2026-12-25" }, 201, true);
+    expect(late.activeCourseRecordIds).toEqual([]);
+    expect(late.dayState.starts).toEqual([]);
+    const version = async () => (await s.req("/api/mobile/profiles/" + profileId + "/version",
+      { token, headers: { ...headers, "X-YangXia-Grant": before.profile.grantId } })).json();
+    s.setNow(new Date("2026-12-26T09:59:59Z"));
+    const original = await version();
+    expect(original.date).toBe(date);
+    expect(original).not.toHaveProperty("nextStart");
+    s.setNow(new Date("2026-12-26T10:00:00Z"));
+    expect(await version()).toMatchObject({ version: original.version, date, nextStart: "2026-12-28" });
+    expect((await today()).dayState.calendar).toMatchObject({ through: "2027-01-03", nextStart: "2026-12-28" });
+    s.setNow(new Date("2026-12-26T16:00:00Z"));
+    expect(await version()).toMatchObject({ version: original.version, date: start });
+    const fresh = await today();
+    expect(fresh.dayState.calendar).not.toHaveProperty("awaitingStart");
+    expect(fresh.activeCourseRecordIds).toContain(course.id);
+    expect((await get(direct)).precomputedPlan.timeline.events.length).toBeGreaterThan(0);
+    await post({ ...guide, date: start }, 201);
+    expect((await post({ ...open, date: start }, 201)).dayState.starts).toMatchObject([{ id: "first", courseRecordId: course.id }]);
+  }, 30_000);
+
+  it.each([false, true])("新段提前开练仅按原回执保留事实，不计训练或抹去不适（次日补传 %s）", async late => {
+    const env = await setup();
+    const { s, call } = env;
+    srv = s;
+    const profileId = await toSegmentEnd(env, {}, 26);
+    const db = s.ctx.getDb();
+    const path = "/api/profiles/" + profileId;
+    const date = "2026-12-26", start = "2026-12-27";
+    const next = await (await call(path + "/next-segment")).json();
+    expect((await call(path + "/next-segment", "POST", {
+      optionId: "repeat-standard", trainingChoice: false, start, expectedVersion: next.version,
+    })).status).toBe(201);
+    const row = await (await call(path + "/courses/publish", "POST", { week: 1, day: "A" })).json();
+    const course: Course = row.envelope.course;
+    const symptoms = { pain: false, dizzy: false, chest: false };
+    const event = { schema: DAY_FORMAT, id: "early", date, symptoms, decision: "照常", courseRecordId: row.id,
+      batchId: row.batchId, variant: "", half: false, part: 1, parts: row.parts.length };
+    const setsDone = Object.fromEntries(course.blocks.flatMap(b => b.items.map(i => b.kind === "circuit" ? b.rounds : i.sets ?? 1))
+      .map((sets, index) => [index, sets]));
+    const session = buildSession(course, { setsDone, feeling: "正好", symptoms: { ...symptoms, chest: late },
+      startedAt: new Date(date + "T01:00Z"), endedAt: new Date(date + "T01:40Z") });
+    const save = (extra = {}) => call("/api/mobile/sessions", "POST", { profileId, session, completed: true,
+      idempotencyKey: "early", startEventId: event.id, courseRecordId: row.id, courseSnapshotHash: row.snapshotHash, ...extra });
+    if (late) {
+      s.setNow(new Date(start + "T03:00Z"));
+      await env.relogin();
+    }
+    // 没有该批次的真实开练依据，不能凭客户端声称提前练过就绕过段起日核对。
+    expect((await save()).status).toBe(422);
+    for (const status of ["accepted", "duplicate"]) {
+      const ack = await call("/api/mobile/day-events", "POST", { profileId, event, offline: true });
+      expect(await ack.json()).toMatchObject({ status, dayState: { conflict: true, conflictIds: [event.id], completedStartIds: [] } });
+    }
+    const overview = async () => (await call(path + "/day-overview")).json();
+    expect((await overview()).conflicts).toMatchObject([{ date, availableFrom: start, options: [] }]);
+    expect((await save({ courseSnapshotHash: "x".repeat(64) })).status).toBe(422);
+    expect((await save({ session: { ...session, startedAt: "2026-12-25T01:00:00Z" } })).status).toBe(422);
+    for (const status of ["accepted", "duplicate"]) {
+      expect(await (await save()).json()).toMatchObject({ status, staleCourse: true, dayState: { completedStartIds: [] } });
+    }
+    expect(db.prepare("SELECT completed, stale_course, has_symptoms FROM workout_sessions WHERE profile_id=?").all(profileId))
+      .toEqual([{ completed: 0, stale_course: 1, has_symptoms: Number(late) }]);
+    const { conflicts, version } = await overview();
+    expect(conflicts).toMatchObject([{ date, options: [{ id: event.id, availableFrom: start }] }]);
+    const confirm = (keep: string[]) => call(path + "/day-conflicts/resolve", "POST", { key: conflicts[0].key, expectedVersion: version, keep });
+    expect((await confirm([event.id])).status).toBe(422);
+    expect((await confirm([])).status).toBe(200);
+    expect(loadProfileState(db, profileId).bundle.sessions).toHaveLength(0);
+    const today = await (await call("/api/mobile/today?profileId=" + profileId)).json();
+    expect(today.dayState.conflict).toBe(false);
+    if (late) expect(today.dayState.medicalIds).toHaveLength(1);
+  }, 30_000);
+
+  it("历史段归档后仅按原批次识别提前开练，不按新段起日处理原周记录", async () => {
+    const env = await setup();
+    const { s, call } = env;
+    srv = s;
+    const profileId = await toSegmentEnd(env);
+    const path = "/api/profiles/" + profileId;
+    const [row] = (await (await call(path + "/schedule")).json()).activeCourses;
+    expect(row).toMatchObject({ segment: 1, week: 4 });
+    const next = await (await call(path + "/next-segment")).json();
+    expect((await call(path + "/next-segment", "POST", {
+      optionId: "repeat-standard", trainingChoice: false, start: day(28), expectedVersion: next.version,
+    })).status).toBe(201);
+    expect((await call(path + "/archive-segment", "POST", { segment: 1 })).status).toBe(200);
+    for (const date of [day(20), day(23)]) {
+      const event = { schema: DAY_FORMAT, date, id: "start-" + date, decision: "照常",
+        symptoms: { pain: false, dizzy: false, chest: false }, courseRecordId: row.id,
+        batchId: row.batchId, variant: row.variant, half: row.half, part: row.part, parts: row.parts };
+      expect((await call("/api/mobile/day-events", "POST", { profileId, event, offline: true })).status).toBe(201);
+    }
+    const { conflicts } = await (await call(path + "/day-overview")).json();
+    expect(conflicts).toMatchObject([{ date: day(20), availableFrom: day(21) }, { date: day(23) }]);
+    expect(conflicts[1]).not.toHaveProperty("availableFrom");
+  }, 30_000);
+
+  it("明天的新段在撤回窗口内，今天不能归档上一段，起日到了才可归档", async () => {
+    const env = await setup();
+    srv = env.s;
+    const id = await toSegmentEnd(env);
+    const path = "/api/profiles/" + id;
+    const current = async () => (await env.call(path + "/next-segment")).json();
+    const before = await current();
+    const open = await env.call(path+"/next-segment","POST", { optionId:"repeat-standard",trainingChoice:true,
+      start:day(29),expectedVersion:before.version });
+    expect(open.status).toBe(201);
+    const after = await current();
+    const archive = () => env.call(path + "/archive-segment","POST",{segment:1,expectedVersion:after.version});
+    expect(after.current.archiveWait).toBe(day(29));
+    const early = await archive();
+    expect(early.status).toBe(422);
+    expect((await early.json()).code).toBe("ARCHIVE_UNDO_WINDOW");
+    expect((await current()).undoable?.segment).toBe(2);
+    env.s.setNow(new Date(day(29)+"T02:00Z"));
+    await env.relogin();
+    expect((await archive()).status).toBe(200);
+    const archived = await current();
+    expect(archived.current.previousArchived).toBe(true);
+    const again = await env.call(path + "/archive-segment","POST",{segment:1,expectedVersion:archived.version});
+    expect((await again.json()).version).toBe(archived.version);
+    expect((await current()).version).toBe(archived.version);
+    // 旧档案曾在开始前归档。退回测试时钟后应保持归档，不能再承诺可以撤回。
+    env.s.setNow(new Date(day(28)+"T03:00Z"));
+    await env.relogin();
+    const restored = await current();
+    expect(restored.undoable).toBeNull();
+    expect(restored.current.undoBlocked).toContain("已归档");
+    const rejected = await env.call(path+"/next-segment/undo","POST",{expectedVersion:restored.version});
+    expect((await rejected.json()).code).toBe("NEXT_SEGMENT_UNDO_ARCHIVED");
   });
 
   it("撤回：开始日期没到、没发过课可以撤，档案回到第 4 周；开始了就不能撤", async () => {
@@ -244,6 +801,26 @@ describe("开下一段：接口", () => {
 });
 
 describe("开下一段：助手工具", () => {
+  it("新段尚可撤回时助手也不能生成归档上一段的确认卡", async () => {
+    let result: unknown;
+    const env = await setup(() => ({ id:"mock-llm", async *streamTurn(req) {
+      result = await req.tools.find(tool => tool.name === "archive_segment")!.execute({segment:1});
+      yield { type:"done" as const, finishReason:"stop", text:"请保留上一段。" };
+    }}));
+    srv = env.s;
+    const {call} = env;
+    const id = await toSegmentEnd(env), path = "/api/profiles/" + id + "/next-segment";
+    const state = async () => (await call(path)).json();
+    const opened = await call(path,"POST",{ optionId:"repeat-standard",trainingChoice:false,start:day(29),expectedVersion:(await state()).version });
+    expect(opened.status).toBe(201);
+    const before = await state();
+    const t = await (await call("/api/agent/threads","POST",{ skill:"weekly-review",title:"核对归档",profileId:id })).json();
+    const response = await call(`/api/agent/threads/${t.thread.id}/messages`,"POST",{ text:"归档第一段" });
+    await response.text();
+    expect(result).toMatchObject({ok:false,code:"ARCHIVE_UNDO_WINDOW"});
+    expect(await state()).toMatchObject({ version:before.version,undoable:{segment:2} });
+  },30_000);
+
   it("不经确认不写入；本人选培训期的不答就不发确认卡；确认后写进去", async () => {
     let step: (req: AgentTurnRequest) => AsyncIterable<AgentEvent> = async function*() {
       yield { type: "done", finishReason: "stop", text: "" };

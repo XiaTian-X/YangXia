@@ -26,6 +26,7 @@ interface SavedDoc {
 }
 interface Library {
   version: number;
+  dietNote?: string;
   documents: SavedDoc[];
   household?: string[];
   householdNeedsReview?: boolean;
@@ -147,6 +148,8 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [notice,setNotice] = useState("");
+  // 同一档案的版本只会前进。即使父级摘要尚未刷新，也不能在冲突后重新用旧版本保存。
+  const minimumVersion = useRef(0);
   const draft = drafts[edit];
   const title = draft.title.trim().replace(/[/\\]+/g,"-");
   const prepared = newDocumentDraft(draft.body);
@@ -156,9 +159,11 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
   const members = library?.household ?? [];
   const needsMembers = !!library?.householdNeedsReview || !members.includes(profile.age ?? "");
   const canEdit = active && profile.canManage && !profile.withdrawRequestedAt && !profile.adultPending;
-  const canSave = canEdit && !!library?.version && !!title && prepared.hasBody && !busy && (edit !== "menu" || !needsMembers);
+  const dietNote = canEdit && library && library.version >= profile.version ? library.dietNote : null;
+  const stale = active && !!library && library.version < profile.version;
+  const canSave = canEdit && !stale && !!library?.version && !!title && prepared.hasBody && !busy && (edit !== "menu" || !needsMembers);
 
-  async function load(afterSave = false) {
+  async function load(afterSave = false, conflict = false) {
     setBusy(true);
     setError("");
     try {
@@ -166,7 +171,10 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
       // 历史只读入口可能只返回原件。只有允许写入时才要求本次档案版本。
       if (!Array.isArray(saved?.documents) || (canEdit && (!Number.isSafeInteger(saved.version) || saved.version < 1)))
         throw new Error("无法读取资料列表。");
+      if (canEdit && saved.version < Math.max(profile.version, minimumVersion.current)) throw new Error("资料仍是旧版本。");
+      if (canEdit) minimumVersion.current = saved.version;
       setLibrary(saved);
+      if (conflict) setError(`档案已更新，本次${names[edit]}未保存。草稿已保留，请核对最新资料后再保存。`);
       const recent=saved.documents[0];
       if (readHistory && recent && recent.docType in names) {
         setKind(recent.docType as Kind);
@@ -175,12 +183,17 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
     }
     catch (e) {
       setLibrary(null);
-      setError((afterSave ? "资料已保存，列表暂未更新。请点「刷新资料，保留草稿」，无需再提交。" : "") + formatApiError(e));
+      const retry = readHistory ? "请点上方「刷新资料」。" : "请点上方「刷新资料，保留草稿」。";
+      const result = conflict ? `本次${names[edit]}未保存，草稿已保留。未能读取最新资料。`
+        : afterSave ? "资料已保存，列表暂未更新，无需再提交。" : "";
+      setError(result + formatApiError(e) + " " + retry);
     }
     finally { setBusy(false); }
   }
   // 整个组件按档案重建。切换成员后，旧请求只能更新已卸载的组件。
   useEffect(() => { void load(); }, [path]);
+  // 跨端更新只重读列表，保留本人正编辑的标题和正文。保存回执后的列表可以先于父级摘要更新。
+  useEffect(() => { if (stale && !busy) void load(); }, [stale, busy]);
 
   async function save(e:Event) {
     e.preventDefault();
@@ -193,13 +206,20 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
         expectedVersion:library.version,docType:edit,title,contentMd:prepared.content,
       }});
       if (!savedDocument(saved, library.version)) throw new Error("缺少有效保存回执");
+      minimumVersion.current = saved.version;
       setNotice(`已保存${names[edit]}「${title}」。原有资料保留。`);
       setKind(edit);
       setSelected(saved.id);
       setDrafts({...drafts,[edit]:{title:"",body:""}});
       await load(true);
     } catch (err) {
-      if (err instanceof ApiError && err.status < 500 && err.status !== 408) setError(formatApiError(err));
+      if (err instanceof ApiError && err.status === 409 && err.code === "VERSION_CONFLICT") {
+        const current = (err.details as { currentVersion?: number } | undefined)?.currentVersion;
+        minimumVersion.current = Math.max(library.version + 1, Number.isSafeInteger(current) ? current! : 0);
+        setLibrary(null);
+        if (edit === "menu" && kind === "monthly_summary") setKind("menu");
+        await load(false, true);
+      } else if (err instanceof ApiError && err.status < 500 && err.status !== 408) setError(formatApiError(err));
       else {
         setLibrary(null);
         setKind(edit);
@@ -227,6 +247,9 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
           {(Object.keys(names) as Kind[]).filter(k => profile.canManage || k === "plan").map(k =>
             <button key={k} class="pill" aria-pressed={kind === k} onClick={() => {setKind(k);setSelected("");}}>{names[k]}</button>)}
         </div>
+        {dietNote && kind !== "monthly_summary" && <div class="notice warn">
+          <strong>当前饮食安排</strong>　{dietNote} 历史原文保留，不沿用其中的个人份量增减。
+        </div>}
         {current ? <>
           <label class="field">
             <span>选择{names[kind]}（共 {docs.length} 份）</span>
@@ -235,7 +258,8 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
             </select>
           </label>
           <strong>{description(current)}</strong>
-          {active && current.currentPlan ? <span class="tag">适用的本周计划单</span> :
+          {stale ? <p class="notice warn">资料已有更新，暂不沿用旧单。请刷新资料，保留草稿。</p> :
+            active && current.currentPlan ? <span class="tag">适用的本周计划单</span> :
             <p class="muted">{current.readonlyLegacy || current.archivedSegment != null ? "已归档或来自旧版。":"保存时的原文。"}
               {active ? "使用前请按当前档案、家庭人数和最新规则核对。历史计划不能直接用来开练。" : "这份档案只供查阅，请勿据此开练。"}</p>}
           <div key={current.id} style={{maxHeight:"520px",overflow:"auto"}}>
@@ -252,6 +276,7 @@ function ProfileDocs({profile,onNavigate,readHistory}: {profile:ProfileSummary; 
             aria-pressed={edit === k} onClick={() => {setEdit(k);setError("");setNotice("");}}>写{names[k]}</button>)}
         </div>
         {edit === "menu" && <>
+          {dietNote && <p class="notice plain">全家菜单只写共用菜谱，不写个人增减份量或身体情况。个人饮食按已有要求执行。</p>}
           {library && <p>{needsMembers ? "保存菜单前，请先补齐并核对一起吃饭的人数，含本人。" :
             `含本人共 ${members.length} 人（${householdLabel(members)}）。`}</p>}
           <p class="muted">首次保存前请按档案角色分别确认菜单的安全须知。标题和正文按全家年龄段检查。</p>

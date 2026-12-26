@@ -85,7 +85,7 @@ const JUDGES: Record<string, string> = {
 /** 习惯目标 {"散步":{"minutes":15}} 这样的写法换成"散步 15 分钟"。 */
 export function habitTargetsText(t: Record<string, Record<string, number>>): string {
   return Object.entries(t)
-    .map(([h, v]) => `${h} ${v.days !== undefined ? `每周 ${v.days} 天` : v.minutes !== undefined ? `${v.minutes} 分钟` : v.line !== undefined ? `达标线 ${v.line}` : ""}`.trim())
+    .map(([h, v]) => `${h} ${v.days !== undefined ? `每周 ${v.days} 天` : v.minutes !== undefined ? `每次 ${v.minutes} 分钟` : v.line !== undefined ? `四周基准 ${v.line} 天，按病日折算` : ""}`.trim())
     .join("、");
 }
 
@@ -95,6 +95,7 @@ export function habitTargetsText(t: Record<string, Record<string, number>>): str
  */
 export function presentFormText(s: string): string {
   let out = s
+    .replace(/^结论：添装备；/, "成品依据：添装备（开段无需购买器材）；")
     .replace(/习惯目标 (\{.*\})/, (m, j: string) => {
       try {
         return `习惯目标 ${habitTargetsText(JSON.parse(j))}`;
@@ -171,7 +172,8 @@ export function conclusionLines(c: Record<string, any> | null | undefined): stri
     out.push(MASTERY_NEXT[c.next]);
     return out;
   }
-  if (typeof c.result === "string") out.push(`结论：${c.result}${c.downgraded ? "（未满足进阶条件，保持原阶段）" : ""}`);
+  if (c.result === "添装备") out.push("成品依据：添装备（开段无需购买器材）");
+  else if (typeof c.result === "string") out.push(`结论：${c.result}${c.downgraded ? "（未满足进阶条件，保持原阶段）" : ""}`);
   if (typeof c.next === "string") out.push(`下一段：${c.next}`);
   else if (c.next && typeof c.next === "object") {
     const n = c.next;
@@ -188,6 +190,8 @@ export function conclusionLines(c: Record<string, any> | null | undefined): stri
 
 /** 一条检查结果换成界面说法（path 也去掉文件名）；不改 level。 */
 export function presentIssue(issue: Issue): Issue {
+  if (issue.code === "CONCLUSION_MISMATCH" && issue.path.includes("段末"))
+    return { ...issue, path: cleanText(issue.path).replace(/ conclusion$/, ""), message: "段末结论需要核对。请到「评估与复盘 → 周复盘与个人进度」查看原周记录和更正结果，先不要重新提交评估。" };
   const f = issue.code ? BY_CODE[issue.code] : undefined;
   return { ...issue, path: cleanText(issue.path), message: f ? f(issue.message) : cleanText(issue.message) };
 }

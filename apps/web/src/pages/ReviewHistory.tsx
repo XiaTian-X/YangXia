@@ -1,3 +1,4 @@
+import { addDays } from "@yangxia/course-core";
 import type { ReviewFormResponse } from "../types.ts";
 import { taskFocus, type ScheduleTask } from "../components/ScheduleTask.tsx";
 
@@ -29,16 +30,32 @@ export function masteryMismatch(x: { path: string; message: string }) {
     x.message.includes("结论和按规则重算的不一致");
 }
 
-export function ReviewHistory({ data, select, busy, task, canReassess }: {
+/** 旧版冲突可能带有命令行重算或重交提示。只替换段末失配这一条，其余限制仍逐项显示。 */
+export function reviewIssue(x: { path: string; message: string }, hasEnd?: boolean) {
+  if (hasEnd && x.path.includes("段末") && x.path.endsWith(" conclusion") && x.message.includes("结论和按规则重算的不一致")) {
+    const date = x.path.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+    return (date ? date + " 的" : "") + "段末结论与复盘不一致，核对前不能用来开段。";
+  }
+  return x.path + " · " + x.message;
+}
+
+export function ReviewHistory({ data, select, busy, task, canReassess, compare }: {
+  compare?: Saved;
   canReassess?: boolean;
   task?: ScheduleTask;
   data: ReviewFormResponse; select: (start: string) => void; busy: boolean;
 }) {
-  const { form, saved, weeks, history, issues, evidence } = data;
+  const { form, saved, weeks, history, issues, evidence, endRepair } = data;
+  const repairWeek = endRepair && weeks.find(w => w.start === endRepair.start);
   const latest = [evidence.symptoms.pain && "疼痛", evidence.symptoms.chest && "胸闷", evidence.symptoms.dizzy && "头晕",
     evidence.falls && `摔倒至少 ${evidence.falls} 次`, evidence.nearFalls && `差点摔倒至少 ${evidence.nearFalls} 次`,
     evidence.dizzy && `头晕至少 ${evidence.dizzy} 次`, evidence.minimumTrainings && `最低可行至少 ${evidence.minimumTrainings} 次`].filter(Boolean);
   return <section class="section">
+    {compare && <div class="notice warn stack" role="status">
+      <strong>原周当前记录与本次填写 · 只读</strong>
+      <span>下面是刚取回的记录。你的填写保留在本页，未套用到新记录。</span>
+      <details><summary>查看本次待核实的填写</summary><Original item={compare} /></details>
+    </div>}
     <label {...taskFocus(task, "field2")}>核对哪一周
       <select disabled={busy} value={form.start} onChange={e => {
         const start = e.currentTarget.value;
@@ -46,16 +63,23 @@ export function ReviewHistory({ data, select, busy, task, canReassess }: {
         if (start !== form.start) select(start);
       }}>
         {[...weeks].reverse().map(s => <option key={s.start} value={s.start}>
-          {s.start} · 第 {s.n} 段第 {s.week} 周 · {s.saved ? "已保存" : "未保存"}{s.start === data.focus ? " · 待核对" : ""}
+          {s.start} · 第 {s.n} 段第 {s.week} 周 · {s.saved ? "已保存" : "未保存"}{s.start === data.focus || s.start === endRepair?.start ? " · 待核对" : ""}
         </option>)}
       </select>
     </label>
     {saved && <>
-      <strong>已回填第 {history.length + 1} 版。原复盘记录训练 {saved.record.trainings} 次，{saved.record.symptoms ? "有" : "没有"}不适。</strong>
+      <strong>{compare ? "刚取回第" : "已回填第"} {history.length + 1} 版。原复盘记录训练 {saved.record.trainings} 次，{saved.record.symptoms ? "有" : "没有"}不适。</strong>
       {saved.legacy && <p>旧稿保留原文。重新保存前请核对开头的完整声明。</p>}
       <details><summary>查看本版原文和数据</summary><Original item={saved} /></details>
     </>}
     {latest.length > 0 && <div class="notice warn">最新记录包含{latest.join("、")}。请核对训练次数、正文和后续安排。</div>}
+    {endRepair && <div class="notice warn stack" role="status">
+      <strong>段末结论待核对{repairWeek && ` · 第 ${repairWeek.n} 段第 ${repairWeek.week} 周 · ${repairWeek.start} 至 ${addDays(repairWeek.start, 6)}`}</strong>
+      <span>{endRepair.message}</span>
+      {repairWeek && repairWeek.start !== form.start && <div>
+        <button type="button" class="btn" disabled={busy} onClick={() => select(repairWeek.start)}>查看待核对的原周</button>
+      </div>}
+    </div>}
     {(form.pauseGap?.restricted || form.pauseGap?.trained) && <div class="notice warn">
       <strong>暂停跨周后另有记录</strong>
       <p>第八天起另有{[form.pauseGap.trained && "练习", form.pauseGap.restricted && "安全限制"].filter(Boolean).join("和")}。
@@ -70,7 +94,7 @@ export function ReviewHistory({ data, select, busy, task, canReassess }: {
       <strong>暂停发课。按开始日期逐周核对补传、复盘、后续练习和进度。</strong>
       <ul>{issues.map(x => <li>{masteryMismatch(x)
         ? x.path.replace(/ conclusion$/, "") + "与最新练习记录不一致。请先核对原周的变化和限制。" + (canReassess ? "核对后点「重新做掌握评估」。" : "")
-        : x.path + " · " + x.message}</li>)}</ul>
+        : reviewIssue(x, data.hasEndAssessment)}</li>)}</ul>
     </div>}
     {data.historical && <>
       <strong>后续安排</strong>
@@ -80,7 +104,7 @@ export function ReviewHistory({ data, select, busy, task, canReassess }: {
         </button>
         <span> 练习记录 {s.sessions} 条。{s.assessments.length ? s.assessments.join("、") + "评估。" : ""}同段同周课程在用 {s.active}，作废 {s.retired}。{s.progress.length ? s.progress.join("、") : "未记进度调整"}</span>
       </div>)}
-      <p>{data.repeatBlocked ?? (form.retainedAttempt ? "已保存原周零练记录。请到“下一周怎么走”核对是否要撤回未练的推周安排" : data.calendar?.paused ? "当前计划已暂停" : "本周有不适或暂停跨周后另有记录时，若后续确实未练，可预览撤回错误安排并重练")}。更正不删除已发生的练习、评估或进度。规则无法确定下一步时继续停课。</p>
+      <p>{data.hasEndAssessment ? "本段已保存段末评估。更正原周时一并核对段末结论" : data.repeatBlocked ?? (form.retainedAttempt ? "已保存原周零练记录。请到“下一周怎么走”核对是否要撤回未练的推周安排" : data.calendar?.paused ? "当前计划已暂停" : "本周有不适或暂停跨周后另有记录时，若后续确实未练，可预览撤回错误安排并重练")}。更正不删除已发生的练习、评估或进度。规则无法确定下一步时继续停课。</p>
     </>}
   </section>;
 }

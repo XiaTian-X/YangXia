@@ -2,7 +2,7 @@
 // 参数来自模板 rules.json 的 goals（content/rules/目标.md）；这里管：谁能选、减脂这一周的有氧台阶、中途退回、周期末下一周期能选什么、
 // 计划单上的基础代谢两栏。目标只改有氧、吃和周期末，力量课程不变；有氧不导出，只写在计划单和导出提示里。
 import { type AssessContext, type AssessFile, ageAt, assessRules, bmiOf, cardioMode, doctorEvents, entryHeight, lastEndRecord, productInfo } from "./assess.ts";
-import { addDays, daysBetween, isCalendarDate } from "./date.ts";
+import { addDays, dateInZone, daysBetween, isCalendarDate, resolveTimeZone } from "./date.ts";
 import { type RulesData, stableParam } from "./plan.ts";
 import { reviewDataName, type SegmentEntry } from "./progress.ts";
 import type { Issue } from "./types.ts";
@@ -193,14 +193,42 @@ function tableGoals(gr: GoalRules, code: string, bmi: number, waist: number): { 
   return { allowed: ["保持", "减脂"], why: [], lowBmi: false };
 }
 
-const dietItem = (p: Obj) => (p.screening?.answers ?? []).find((a: Obj) => /糖尿病/.test(a?.item ?? "") && /痛风|高血脂/.test(a?.item ?? ""));
+const dietItem = (p: Obj) => (Array.isArray(p.screening?.answers) ? p.screening.answers : [])
+  .find((a: Obj) => /糖尿病/.test(a?.item ?? "") && /痛风|高血脂/.test(a?.item ?? ""));
 /** 筛查第 3 项（糖尿病、肾病、痛风或高尿酸、高血脂）答了"是"：吃照医生的意见。 */
 export const dietByDoctor = (p: Obj) => dietItem(p)?.answer === "是";
 /** 某一天吃是不是照医生、营养师给的减重方案（dietByPro 里那一天以前最近的一项；没记的是 false）。 */
+function dietPlanStart(p: Obj, date: string): string | null {
+  let start = null;
+  for (const e of Array.isArray(p.dietByPro) ? p.dietByPro : []) {
+    if (typeof e?.date === "string" && e.date <= date) start = e.pro === true ? e.date : null;
+  }
+  return start;
+}
 export function dietByProOn(p: Obj, date: string): boolean {
-  let on = false;
-  for (const e of Array.isArray(p.dietByPro) ? p.dietByPro : []) if (typeof e?.date === "string" && e.date <= date) on = e.pro === true;
-  return on;
+  return dietPlanStart(p, date) !== null;
+}
+
+/** 只决定饮食文字，不改变周目标、有氧或训练资格。家庭菜单只需 sharedOnly，不带出本人说明。 */
+export function mealGuidance(p: Obj, date: string): { sharedOnly: boolean; personalNote: string | null } {
+  if (p.age !== "a18" && p.age !== "a40") return { sharedOnly: false, personalNote: null };
+  const valid = isCalendarDate(date) && (p.dietByPro === undefined || Array.isArray(p.dietByPro) &&
+    p.dietByPro.length > 0 && p.dietByPro.every((e: Obj, i: number) =>
+      isCalendarDate(e?.date) && typeof e.pro === "boolean" && (!i || e.date >= p.dietByPro[i - 1].date)));
+  const pro = valid ? dietPlanStart(p, date) : null;
+  const third = dietItem(p)?.answer;
+  let personalNote = null;
+  if (pro) personalNote = `从 ${pro} 起照医生、营养师给你的方案，原计划的个人份量调整不再适用。`;
+  else if (third === "是") personalNote = "照医生的意见。";
+  else if (p.conditions?.["高血压"] === true) personalNote = "饮食按医生或注册营养师的方案执行。";
+  else if (third !== "否" || !valid) personalNote = "暂时无法核对个人饮食要求，只列家庭共用菜谱。";
+  return { sharedOnly: personalNote !== null, personalNote };
+}
+
+/** 今天的饮食可在周中变更，开段选目标和下一周退回保持仍按原周起日核对。 */
+function sheetDiet(ctx: AssessContext, start: string) {
+  const today = dateInZone(ctx.now ?? new Date(), resolveTimeZone(ctx.timeZone, ctx.profile));
+  return mealGuidance(ctx.profile, today < start ? start : today);
 }
 
 export interface GateResult { allowed: Goal[]; why: string[]; bmi?: number; waist?: number; body?: AssessFile | null }
@@ -652,6 +680,11 @@ export function goalIssues(ctx: AssessContext): Issue[] {
 
 /** 计划单上这一周目标的几行（保持的不写）。 */
 export function goalSheetLines(ctx: AssessContext, index: number): string[] {
+  return renderGoal(ctx, index, false);
+}
+
+// 旧写法只用于整份原件的逐字核对，不用于计划单或导出提示。
+function renderGoal(ctx: AssessContext, index: number, previous: boolean): string[] {
   const gr = goalRules(ctx.rules);
   const ss = (ctx.profile.segments ?? []) as SegmentEntry[];
   const e = ss[index];
@@ -661,21 +694,22 @@ export function goalSheetLines(ctx: AssessContext, index: number): string[] {
   if (chosen === "保持") return [];
   const g = effectiveGoal(ctx.profile, index, gr, info.code);
   const lines = [`## 目标：${chosen}${g === "保持" ? "（第 2 轮起）" : ""}`, ""];
+  const restricted = !previous && sheetDiet(ctx, e.start).sharedOnly;
   if (g === "保持") {
-    lines.push(`- 直接从稳定期开始的人：第 1 轮照起始期，${chosen}从第 2 轮起才做；这一周有氧、吃都照保持。`, "");
+    lines.push(`- 直接从稳定期开始的人：第 1 轮照起始期，${chosen}从第 2 轮起才做；这一周${restricted ? "有氧照保持" : "有氧、吃都照保持"}。`, "");
     return lines;
   }
-  const doctorDiet = dietByDoctor(ctx.profile);
+  const doctorDiet = previous && dietByDoctor(ctx.profile);
   const rv = (j: number) => ctx.reviewData[reviewDataName(ss[j])];
   const round = roundOf(e.week);
   const backThisRound = ss.slice(0, index).some((x, j) => x.n === e.n && roundOf(x.week) === round && (rv(j)?.symptoms === true || rv(j)?.tired === true));
   if (g === "减脂") {
     const c = cutCardio(ctx, index);
-    if (c?.doctor) lines.push(`- 有氧：照保持的量。${c.doctor}。`);
+    if (c?.doctor) lines.push(`- 有氧：照保持的量。${previous ? c.doctor : doctorQuestion(c.doctor)}。`);
     else if (c) lines.push(`- 有氧：这一周合计 **${c.minutes} 分钟**中等强度（第 ${c.step} / ${c.steps} 档；${c.why}）。训练里原有的有氧算进去，分在至少 ${goalParam(gr, "有氧每周最少天数", info.code) ?? 5} 天、每周留 1 天不做；做法照《稳定期说明》《目标》一节。断了 5 天以上，回来第一次只做一半。`);
     if (doctorDiet) lines.push("- 吃：照医生的意见（安全筛查第 3 项答了\"是\"）。");
-    else if (backThisRound) lines.push("- 吃：这一轮有过不适或者练完没力气——这一轮剩下的时间吃回到保持（先把主食加回来）。");
-    else {
+    else if (!restricted && backThisRound) lines.push("- 吃：这一轮有过不适或者练完没力气——这一轮剩下的时间吃回到保持（先把主食加回来）。");
+    else if (!restricted) {
       const b = bmrTwo(ctx, e.start);
       lines.push(`- 吃：每天比保持少约 ${goalParam(gr, "减脂每天少", info.code) ?? 300} kcal（肉少一份、油少一勺、主食少半个馒头；女性主食不减、肉再少半份），照《目标》一节。`);
       lines.push(b ? `- 不低于基础代谢：按身高 ${b.height} cm、体重 ${b.weight} kg、${b.age} 岁估，男约 ${b.male} kcal、女约 ${b.female} kcal，对自己那一栏；全天低于 ${goalParam(gr, "全天下限", info.code) ?? 1200} kcal 的先问医生或注册营养师。`
@@ -684,6 +718,7 @@ export function goalSheetLines(ctx: AssessContext, index: number): string[] {
     lines.push("- 这一周称一次体重（同一天、同一时间），记下有氧做了多少分钟、练完有没有没力气，周复盘一起记。");
   } else {
     if (doctorDiet) lines.push("- 吃：照医生的意见（安全筛查第 3 项答了\"是\"）。");
+    else if (restricted) lines.push("- 训练、有氧照保持。");
     else lines.push(`- 吃：每天比保持多约 ${goalParam(gr, "增肌每天多", info.code) ?? 200} kcal（主食多半个到一个馒头，不加鸡蛋），照《目标》一节。训练、有氧照保持。`);
   }
   lines.push("");
@@ -692,6 +727,10 @@ export function goalSheetLines(ctx: AssessContext, index: number): string[] {
 
 /** 计划单上和身体情况有关的几行（超重肥胖指向附册、跳跃、吃照专业方案）；都不沾的不写。 */
 export function bodySheetLines(ctx: AssessContext, index: number): string[] {
+  return renderBody(ctx, index, false);
+}
+
+function renderBody(ctx: AssessContext, index: number, previous: boolean): string[] {
   const ss = (ctx.profile.segments ?? []) as SegmentEntry[];
   const e = ss[index];
   const info = e ? productInfo(ctx.manifest, e.product) : null;
@@ -712,18 +751,44 @@ export function bodySheetLines(ctx: AssessContext, index: number): string[] {
   if (cm?.mode === "间歇" && bmi !== null && bmi < jumpBmi) {
     out.push("- 这一周的有氧可以选高冲击（开合跳、原地高抬腿跑）：楼下没人、膝盖没有任何不适时（照成品）；默认低冲击。");
   }
-  if (dietByProOn(ctx.profile, e.start)) out.push("- 吃：照医生、营养师给你的方案（这份计划的饮食部分不用）。");
-  // 官方食养指南（成品末尾《附：官方食养指南》）：只指路，不改饮食（设计值 FOOD_GUIDE_APPENDIX）
-  if (dietByDoctor(ctx.profile)) out.push("- 安全筛查第 3 项（糖尿病、肾病、痛风或高尿酸、高血脂）答了\"是\"：吃照医生的意见；官方的食养指南见成品末尾《附：官方食养指南》，哪一份对得上、怎么用，问医生或注册营养师。");
-  if (ctx.profile.conditions?.["高血压"] === true) out.push("- 官方有《成人高血压食养指南》，见成品末尾《附：官方食养指南》；这份计划的饮食照常，拿不准问医生。");
-  if (ctx.profile.conditions?.["骨质疏松"] === true) out.push("- 官方有《成人骨质疏松症食养指南》，见成品末尾《附：官方食养指南》；这份计划的饮食照常，拿不准问医生。");
+  if (previous) out.push(...previousDietLines(ctx.profile, e.start));
+  else {
+    const { personalNote } = sheetDiet(ctx, e.start);
+    if (personalNote) out.push(`- 吃：${personalNote}`);
+    const guides: string[] = [];
+    if (dietByDoctor(ctx.profile)) guides.push("安全筛查第 3 项答了“是”，可向医生或注册营养师核对适用的指南。");
+    if (ctx.profile.conditions?.["高血压"] === true) guides.push("可查阅《成人高血压食养指南》。");
+    if (ctx.profile.conditions?.["骨质疏松"] === true) guides.push("如有骨质疏松，想对照《成人骨质疏松症食养指南》时先问医生。");
+    if (guides.length) out.push(`- 见成品末尾《附：官方食养指南》。${guides.join("")}`);
+  }
   return out.length ? ["## 身体情况", "", ...out, ""] : [];
+}
+
+function previousDietLines(p: Obj, start: string): string[] {
+  const out: string[] = [];
+  if (dietByProOn(p, start)) out.push("- 吃：照医生、营养师给你的方案（这份计划的饮食部分不用）。");
+  // 官方食养指南（成品末尾《附：官方食养指南》）：只指路，不改饮食（设计值 FOOD_GUIDE_APPENDIX）
+  if (dietByDoctor(p)) out.push("- 安全筛查第 3 项（糖尿病、肾病、痛风或高尿酸、高血脂）答了\"是\"：吃照医生的意见；官方的食养指南见成品末尾《附：官方食养指南》，哪一份对得上、怎么用，问医生或注册营养师。");
+  if (p.conditions?.["高血压"] === true) out.push("- 官方有《成人高血压食养指南》，见成品末尾《附：官方食养指南》；这份计划的饮食照常，拿不准问医生。");
+  if (p.conditions?.["骨质疏松"] === true) out.push("- 官方有《成人骨质疏松症食养指南》，见成品末尾《附：官方食养指南》；这份计划的饮食照常，拿不准问医生。");
+  return out;
+}
+
+export function previousSheetNotes(ctx: AssessContext, index: number): string[] {
+  return [...renderGoal(ctx, index, true), ...renderBody(ctx, index, true)];
+}
+
+function doctorQuestion(question: string): string {
+  const ask = question
+    .replace("在档案 weightClear 里加一项日期", "到「家庭与档案 → 减重同意和专业饮食方案 → 医生同意按本计划减重」登记日期")
+    .replace("在档案 cardioClear 里加一项日期", "到「家庭与档案 → 减重同意和专业饮食方案 → 医生同意有氧加量」登记日期");
+  return question.includes("减重") ? `向医生核对以下条件（不作为今天的饮食安排）。${ask}` : ask;
 }
 
 /** 导出提示里减脂的有氧一句。 */
 export function goalCardioHint(ctx: AssessContext, index: number): string | null {
   const c = cutCardio(ctx, index);
   if (!c) return null;
-  return c.doctor ? `减脂：有氧照保持的量（${c.doctor}）` : `减脂：这一周有氧合计 ${c.minutes} 分钟中等强度（第 ${c.step} / ${c.steps} 档），训练里的有氧算进去`;
+  return c.doctor ? `减脂：有氧照保持的量（${doctorQuestion(c.doctor)}）` : `减脂：这一周有氧合计 ${c.minutes} 分钟中等强度（第 ${c.step} / ${c.steps} 档），训练里的有氧算进去`;
 }
 

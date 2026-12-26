@@ -2,7 +2,7 @@
 import { registerMobileVoices } from "./mobile-voices.ts";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { courseLabel, recordedTitle, type Course, type ReadinessEvent, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, revertibleItems } from "@yangxia/course-core";
+import { addDays, courseLabel, recordedTitle, type Course, type ReadinessEvent, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, revertibleItems, scheduleWindow } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } from "../auth/permissions.ts";
 import { requireClientVersion, requireIdentityClient, requireTeenSafety, supportsGymSwaps, supportsTeenSafety } from "../auth/client-version.ts";
@@ -12,8 +12,10 @@ import type { ServerContext } from "../context.ts";
 import { ActivityAction, recordActivityAction } from "../domain/activity-window.ts";
 import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow, type LoadedProfileState } from "../db/bundle.ts";
-import { currentDay, productOf, submitDayEvent } from "../domain/day-ops.ts";
+import { currentDay, mobileWeekStart, productOf, submitDayEvent } from "../domain/day-ops.ts";
 import { mobileReviewGuide } from "../domain/mobile-review.ts";
+import { conflictStart, pendingEndRepair } from "../domain/review-history.ts";
+import { pilotEnd } from "../domain/end-revision.ts";
 import { AppError, type ProfileRowMeta } from "../db/lock.ts";
 import { ChangeTarget, changeNotice, confirmChange } from "../domain/change-plan.ts";
 import { assertConsent, assertNotWithdrawn, confirmConsentOp, mobileConsent, requestWithdrawOp } from "../domain/consent-ops.ts";
@@ -85,6 +87,12 @@ function checkUploadGrant(c: Context, ctx: ServerContext, actor: AuthActor, meta
   throw new AppError(409, "GRANT_CHANGED", "档案授权已变化，请保留本机待传记录并核对身份。");
 }
 
+function mobileScheduleWindow(actor: AuthActor, meta: ProfileRowMeta, pilot: boolean, now: Date) {
+  if (!pilot || actor.sessionKind !== "mobile_account" || !manages(actor, meta) || meta.adult_pending) return;
+  const { through, nextStart } = scheduleWindow(now, meta.timezone);
+  return { through, nextStart };
+}
+
 function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: string | LoadedProfileState, purpose: "read" | "receipt" = "read") {
   const db = ctx.getDb();
   const t = ctx.templates.current();
@@ -105,7 +113,13 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
   const today=dateInZone(now,bundle.timeZone);
   const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31");
   const pilot=pilotProduct(readiness);
-  const canManage=pilot && actor.sessionKind==="mobile_account" && manages(actor,meta) && !meta.adult_pending;
+  const window=mobileScheduleWindow(actor,meta,pilot,now);
+  const canManage=!!window;
+  const weekStart=readiness && mobileWeekStart(bundle);
+  // 按日期发布可预取，只有当天对应批次可开练。无日期课没有这个约束，起日前不下发正文、声音或可用编号。
+  const held=!plan.managed && (!weekStart || today<weekStart);
+  const available=activeCourseRows.filter(r=>r.batch_id && !plan.paused && !bundle.extraIssues?.length && (!plan.managed ||
+    assignments.some(a=>a.id===r.assignment_id && a.batchId===r.batch_id)));
   // 不把草稿内容下发给跟练账号，也不根据空列表推断本人选择了休息。
   let todayHint:string|undefined;
   if (canManage && !plan.paused && !assignments.some(a=>a.date===today)) {
@@ -114,9 +128,9 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
       intents(db,id,"draft",today,today).length ? "draft" : undefined;
   }
   const calendar={...plan,templateHash:t.templateHash,assignments,stretched:readiness ? performed(db,id,bundle).stretched : [],
-    ...(pilot ? {pilot,canManage,todayHint,hintDate:today} : {})};
-  const available=activeCourseRows.filter(r=>r.batch_id && !plan.paused && (!plan.managed ||
-    assignments.some(a=>a.id===r.assignment_id && a.batchId===r.batch_id)));
+    ...(weekStart ? {weekStart,weekEnd:addDays(weekStart,6)} : {}),
+    ...(pilot ? {pilot,canManage,todayHint,hintDate:today,...window} : {}),
+    ...(canManage && weekStart && held && available.length ? {awaitingStart:true} : {})};
   return {
     serverNow: now.toISOString(),
     profileVersion: meta.version,
@@ -129,7 +143,7 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
       ...(!readiness || meta.has_conflict ? { recheckOn: today, halfReminder: false }
         : offlineTiming(buildAssessContext(bundle, t, { now }))),
     } : null,
-    activeCourseRecordIds: readiness ? available.map(r=>r.id).sort() : [],
+    activeCourseRecordIds: readiness && !held ? available.map(r=>r.id).sort() : [],
   };
 }
 
@@ -196,7 +210,12 @@ export function registerMobileRoutes(
     assertNotWithdrawn(meta);
     // 手机以此判断旧缓存能否继续使用。即使版本号没变，也要复核青少年规则和客户端。
     if (meta.age === "a13") requireCurrentRules(c, ctx, meta);
-    return c.json({version:meta.version,templateHash:ctx.templates.current().templateHash});
+    // 周六预排开放或档案所在地跨日时，档案版本本身可能不变。
+    const now=ctx.now();
+    const product=currentSegment(JSON.parse(meta.profile_json))?.product ?? meta.product ?? "";
+    const window=mobileScheduleWindow(actor,meta,pilotProduct(trainingReadiness(ctx.templates.current(),product)),now);
+    return c.json({version:meta.version,templateHash:ctx.templates.current().templateHash,
+      date:dateInZone(now,meta.timezone),nextStart:window?.nextStart});
   });
 
   app.get("/api/mobile/profiles", (c) => {
@@ -321,6 +340,13 @@ export function registerMobileRoutes(
     }
     const state = loadProfileState(db, profileId);
     const daily = daySnapshot(c, ctx, actor, state);
+    const conflict = manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null;
+    if (conflict && !consent.blocked && pilotEnd(state.bundle, ctx.templates.current())) {
+      const focus = conflictStart(db, state);
+      const repair = pendingEndRepair(db,state,ctx.templates.current(),new Date(daily.serverNow));
+      if (focus) conflict.message = (repair?.message ?? conflict.message ?? "请先同步所有设备，再核对原周。") +
+        ` 用浏览器打开原站点，在「更多」核对账号，右上角核对档案代号。到手机网页「评估复盘 → 周复盘与个人进度」选 ${focus} 开始的训练周，核对后回「今天」刷新。`;
+    }
     requireCalendar(c,daily.dayState?.calendar.managed);
     requireActivitySupport(c,daily);
     const reviewGuide = !entryAction && !consent.blocked && daily.dayState?.calendar.canManage
@@ -347,8 +373,8 @@ export function registerMobileRoutes(
         product: meta.product,
         timezone: meta.timezone,
         version: meta.version,
-        hasConflict: meta.has_conflict === 1,
-        conflict: manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
+        hasConflict: state.meta.has_conflict === 1,
+        conflict,
         week: currentSegment(profile)?.week,
         // 阶段 9：现在这一周是培训期第几遍、或者用完次数以后保留提示的周（今天页标"培训期 · 第 N 遍"）
         training: (() => {
@@ -413,10 +439,15 @@ export function registerMobileRoutes(
     const meta = assertProfileAccess(db, actor, row.profile_id, "read_basic");
     assertConsent(db, ctx.templates.current(), meta, "出课");
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
-    const daily = daySnapshot(c, ctx, actor, row.profile_id);
+    const current = loadProfileState(db, row.profile_id);
+    const daily = daySnapshot(c, ctx, actor, current);
     requireCalendar(c,daily.dayState?.calendar.managed);
     requireActivitySupport(c,daily);
     if (!row.batch_id || !daily.activeCourseRecordIds.includes(id)) {
+      const day = daily.dayState;
+      if (day && !day.calendar.managed && !day.calendar.paused && day.calendar.weekStart &&
+          day.date < day.calendar.weekStart && row.batch_id && current.activeCourseRows.some(r => r.id === id))
+        throw new AppError(409, "COURSE_NOT_STARTED", `训练周从 ${day.calendar.weekStart} 开始，请到当天在「今天」点「刷新」。`);
       throw new AppError(409, "COURSE_INVALIDATED", "这节课已作废，请刷新今天的课");
     }
     const payload = courseRowToEnvelope(row);
