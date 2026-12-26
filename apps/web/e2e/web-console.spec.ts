@@ -5,7 +5,7 @@ import { existsSync, statSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { DECLARATION } from "@yangxia/course-core";
 import { startLiveTestServer } from "./server.ts";
-import { mockRecipient } from "./api.ts";
+import { api, mockRecipient } from "./api.ts";
 import { createProfileByWizard, readNotice } from "./wizard.ts";
 import { DECLARATION_TEXT } from "../src/types.ts";
 
@@ -178,11 +178,96 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await page.getByText("预览保存内容", { exact: true }).click();
     expect(await page.locator("form details pre").textContent()).toBe(first);
     const posted = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/documents"));
+    // 模拟有管理权限的资料页重读。保存后资料版本已更新，左侧档案摘要仍可能停在上一版。
+    await page.route("**/api/profiles/*/documents", async route => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), dietNote: "示例中的当前饮食要求" } });
+    });
     await save.click();
     expect((await posted).postDataJSON().contentMd).toBe(first);
     await expect(page.getByText(/已保存菜单「第1周」/)).toBeVisible();
-    await page.getByLabel("菜单标题").fill("第1周");
+    await expect(page.getByText(/示例中的当前饮食要求/)).toBeVisible();
+    await page.getByRole("button",{name:"个人计划单",exact:true}).click();
+    await expect(page.getByText(/示例中的当前饮食要求/)).toBeVisible();
+    await page.getByRole("button",{name:"刷新资料，保留草稿"}).click();
+    await expect(page.getByRole("button",{name:"刷新资料，保留草稿"})).toBeEnabled();
+    await expect(page.getByText(/示例中的当前饮食要求/)).toBeVisible();
+    await page.unroute("**/api/profiles/*/documents");
+
+    // 另一端登记专业饮食方案，回到原页面。摘要已更新、资料还在路上时就要撤下旧单适用标记。
+    const currentPlan = page.getByText("适用的本周计划单", { exact: true });
+    await expect(currentPlan).toBeVisible();
+    const title = page.getByLabel("菜单标题");
+    await title.fill("第二份草稿");
     await menu.fill("第二份合成菜单");
+    const management = "/api/profiles/" + (await api(page, "/api/profiles")).profiles[0].id + "/management";
+    const state = await api(page, management);
+    await api(page, management, { expectedVersion: state.version,
+      change: { kind: "dietByPro", date: state.today, pro: true } });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/profiles/*/documents", async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(page.getByText(/资料已有更新，暂不沿用旧单/)).toBeVisible();
+      await expect(currentPlan).toHaveCount(0);
+      await expect(page.getByText(/示例中的当前饮食要求/)).toHaveCount(0);
+      await expect(page.getByRole("button", {name:"请稍候", exact:true})).toBeDisabled();
+    } finally { release(); }
+    const personalNote = page.getByText(/原计划的个人份量调整不再适用/);
+    await expect(personalNote).toBeVisible();
+    await expect(currentPlan).toHaveCount(0);
+    await expect(page.getByText(/历史计划不能直接用来开练/)).toBeVisible();
+    await expect(title).toHaveValue("第二份草稿");
+    await expect(menu).toHaveValue("第二份合成菜单");
+    // 一直留在前台，靠保存的 409 才知道另一端变更。只重读，不能代为重交。
+    const changePlan = async (pro: boolean) => api(page, management, {
+      expectedVersion: (await api(page, management)).version, change: { kind: "dietByPro", date: state.today, pro },
+    });
+    const docsPath = management.replace("/management", "/documents");
+    let attempts = 0;
+    page.on("request", req => { if (req.url().endsWith(docsPath) && req.method() === "POST") attempts++; });
+    await changePlan(false);
+    // 原单已归档。另一端重新生成后，才能拿新单对照下一次冲突。
+    srv.setNow(new Date("2026-11-02T03:01:00Z"));
+    await api(page, management.replace("/management", "/plan-sheet"), { expectedVersion: (await api(page, management)).version });
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("本次菜单未保存");
+    await expect(currentPlan).toBeVisible();
+    await expect(personalNote).toHaveCount(0);
+    await expect(title).toHaveValue("第二份草稿");
+    await expect(menu).toHaveValue("第二份合成菜单");
+    expect(attempts).toBe(1);
+    const oldList = await api(page, docsPath);
+    await changePlan(true);
+    let retry = 0;
+    await page.route("**" + docsPath, route => route.request().method() === "POST" ? route.continue() :
+      ++retry === 1 ? route.abort() : route.fulfill({ json: oldList }), { times: 3 });
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("刷新资料，保留草稿");
+    await expect(currentPlan).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    const refresh = page.getByRole("button",{name:"刷新资料，保留草稿"});
+    await refresh.click();
+    await expect(page.getByRole("alert")).toContainText("仍是旧版本");
+    await expect(currentPlan).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await refresh.click();
+    await expect(personalNote).toBeVisible();
+    await expect(currentPlan).toHaveCount(0);
+    await expect(title).toHaveValue("第二份草稿");
+    await expect(menu).toHaveValue("第二份合成菜单");
+    await expect(save).toBeEnabled();
+    expect(attempts).toBe(2);
+    await page.getByRole("button",{name:"月度总结",exact:true}).click();
+    await expect(personalNote).toHaveCount(0);
+    await page.getByRole("button",{name:"菜单",exact:true}).click();
+    await expect(personalNote).toBeVisible();
+    await title.fill("第1周");
     await expect(page.getByText(/同名菜单已有 1 份/)).toBeVisible();
     await page.getByRole("button",{name:"另存同名菜单"}).click();
     await expect(page.getByText("第二份合成菜单",{exact:true})).toBeVisible();
@@ -239,7 +324,8 @@ test("桌面 1440×900 与平板 820×1180：无大模型全闭环 + Agent SSE �
     await confirmCard.getByRole("button", { name: "确认并保存" }).click();
     await expect(confirmCard).toBeHidden();
     await expect(page.getByText(/用户已确认并完成写入/)).toBeVisible();
-    await page.unroute("**/api/agent/info");
+    // 确认卡保存后会重新取接收方。等进行中的模拟响应完成，再切换系统管理。
+    await page.unrouteAll({behavior:"wait"});
 
     // 7. 系统管理：加密存 API Key（永不明文回显）+ 模板热重载 + 导出加密备份
     await page.getByRole("button", { name: "系统管理" }).click();

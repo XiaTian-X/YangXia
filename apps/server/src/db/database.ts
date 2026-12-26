@@ -9,17 +9,22 @@ export function openDatabase(dbPath: string): DatabaseSync {
     mkdirSync(dirname(dbPath), { recursive: true });
   }
   const db = new DatabaseSync(dbPath);
-  if (dbPath !== ":memory:") {
-    db.exec("PRAGMA journal_mode = WAL;");
+  try {
+    if (dbPath !== ":memory:") {
+      db.exec("PRAGMA journal_mode = WAL;");
+    }
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    // 删掉的内容用 0 覆盖（S1b 撤回并删除要擦掉）；只对当前连接有效，每次打开都要设，用 ON 不用 FAST（FAST 会留在空闲页里）
+    db.exec("PRAGMA secure_delete = ON;");
+    const before = appliedVersions(db);
+    runMigrations(db);
+    if (dbPath !== ":memory:") scrubOnce(db, before.size === 0);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-  // 删掉的内容用 0 覆盖（S1b 撤回并删除要擦掉）；只对当前连接有效，每次打开都要设，用 ON 不用 FAST（FAST 会留在空闲页里）
-  db.exec("PRAGMA secure_delete = ON;");
-  const before = appliedVersions(db);
-  runMigrations(db);
-  if (dbPath !== ":memory:") scrubOnce(db, before.size === 0);
-  return db;
 }
 
 /** 擦过一次的标记：在它之前（没开 secure_delete 的版本）删的东西会留在空闲页里。 */
@@ -71,6 +76,11 @@ export function runMigrations(db: DatabaseSync): void {
   const applied = new Set(
     (db.prepare("SELECT version FROM schema_migrations").all() as { version: number }[]).map((r) => r.version),
   );
+  if ([...applied].some(version => !MIGRATIONS.some(m => m.version === version))) {
+    throw new Error("数据库来自不支持的版本。请使用配套的服务端。");
+  }
+  // 连接能力只对本次打开有效，旧程序不能在已升级的库上忽略段末修订继续写。
+  db.function("yangxia_assessment_revisions", () => 1);
   for (const m of MIGRATIONS) {
     if (applied.has(m.version)) continue;
     // 按 SQLite 官方 12-step 规范：涉及重建表的迁移须在事务外部临时关闭 foreign_keys，防止 DROP TABLE 级联删历史子表

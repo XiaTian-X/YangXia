@@ -20,6 +20,8 @@ import {
   courseTimeIssues,
   cycleEnd,
   doctorNeed,
+  endBodyRule,
+  firstHeightDate,
   gap,
   productInfo,
   recordConclusion,
@@ -29,7 +31,7 @@ import {
 import { checkCourse } from "./check.ts";
 import { addDays, dateInZone, daysBetween, hhmmInZone, isCalendarDate, resolveTimeZone } from "./date.ts";
 import { courseClips, type MotionsData } from "./figure-motion.ts";
-import { cycleGoals, goalCardioHint, goalIssues } from "./goals.ts";
+import { cutCardio, cycleGoals, goalCardioHint, goalIssues } from "./goals.ts";
 import { checkProfileWithTemplates } from "./intake.ts";
 import type { Manifest } from "./manifest.ts";
 import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
@@ -583,10 +585,9 @@ export function exportProfileCourse(
   return { envelope: envelopes[0], envelopes, course: courses[0], courses, follow: r.follow, notes: r.notes, issues: allIssues, preGateFailed: false };
 }
 
-function weeklyNotes(ctx: AssessContext, week: number, addOns?: string[]): string[] {
-  const entries = ctx.profile.segments as Obj[];
+function weeklyNotes(ctx: AssessContext, week: number, addOns?: string[],
+  goal = goalCardioHint(ctx, ctx.profile.segments.length - 1)): string[] {
   const cm = weeklyCardio(ctx, week);
-  const goal = goalCardioHint(ctx, entries.length - 1);
   return [...(addOns?.includes("step") ? [STEP_HINT] : []), ...(cm ? [cm] : []), ...(goal ? [goal] : [])];
 }
 
@@ -774,7 +775,17 @@ export function detectInvalidatedCourses(
         const expected = deliveryInstructions(templates, r, courses, a65, addOns)[partIndex];
         // 普通中断提醒会随天数变化，不因此作废。长时间中断的硬限制在上面单独检查。
         const notes = c.notes?.filter(n => !n.startsWith("最后一次训练是 ") && !n.startsWith("没有发现中断："));
-        if ((notes && !sameJson(notes, expected.notes)) ||
+        let notesChanged = notes && !sameJson(notes, expected.notes);
+        if (notesChanged && !half) {
+          // 旧课的续问写的是档案字段。仍须本周确实需要同一项续问，按旧版完整重建并逐字核对。
+          const doctor = cutCardio(ctx, ctx.profile.segments.length - 1)?.doctor;
+          if (doctor) {
+            const prior = weeklyNotes(ctx, seg.week, addOns, `减脂：有氧照保持的量（${doctor}）`);
+            const previous = deliveryInstructions(templates, { ...r, notes: [...full.notes, ...prior] }, courses, a65, addOns)[partIndex];
+            notesChanged = !sameJson(notes, previous.notes);
+          }
+        }
+        if (notesChanged ||
             (c.follow && !sameJson(c.follow, expected.follow)) || (c.checks && !sameJson(c.checks, expected.checks))) {
           return [{ level: "error", path: "delivery", message: "训练提示、照成品做的项目或练前确认已变化" }];
         }
@@ -900,17 +911,26 @@ export function evaluateAssessment(
   if (senior && info.age !== "a65" && (kind === "入门" || kind === "段末" || kind === "周期末" || file.raw.tests?.length))
     return { conclusion: null, issues: [], error: "满 65 岁后不要补做旧版测试，请办理跨龄核对" };
   const baseCtx = buildAssessContext(bundle, templates, { now: opts?.now });
+  const prior = bundle.assessments.filter(a => a.name !== file.name);
+  if ((kind === "段末" || kind === "周期末") && ["a18","a40"].includes(info.age) && isCalendarDate(file.raw.date)) {
+    const rule = endBodyRule(bundle.profile, file.raw.date, firstHeightDate(prior));
+    if (rule === "stopped") return { conclusion: null, issues: [], error: "评估当日需要记录身体数据，现在已不再记录。不能补填这次评估，请核对已存记录。" };
+    if (rule === "beforeHeight") return { conclusion: null, issues: [], error: "评估日早于首次记录身高，不能重复登记或用后来的身高补算。请核对已存记录。" };
+  }
+  // checkRecord 按对象身份排除这次评估。结论只补在同一份副本上，不改传入的原件。
+  const candidate = { ...file, raw: { ...file.raw } };
   const ctx: AssessContext = {
     ...baseCtx,
-    assessments: [...bundle.assessments.filter((a) => a.name !== file.name), file],
+    assessments: [...prior, candidate],
   };
   const asEntry = kind === "入门" || (kind === "触发" && (file.raw.reasons ?? []).some((x: string) => x === "跨段" || x === "换场地"));
-  const want = recordConclusion(ctx, file, product, asEntry) ?? {};
+  const want = recordConclusion(ctx, candidate, product, asEntry) ?? {};
+  candidate.raw.conclusion ??= want;
   const issues = [
     ...validateAssessment(file.raw),
     ...(file.raw.bodyBeforeStop === undefined ? [] : [{ level: "error" as const, path: "bodyBeforeStop", message: "新评估不能自行标记为停止记录前的测量" }]),
     ...(file.raw.wallSitWithoutHypertension === undefined ? [] : [{ level: "error" as const, path: "wallSitWithoutHypertension", message: "新评估按当前条件核对，不能自行标记为历史测量" }]),
-    ...checkRecord(ctx, { ...file, raw: { ...file.raw, conclusion: file.raw.conclusion ?? want } }, product, asEntry),
+    ...checkRecord(ctx, candidate, product, asEntry),
   ];
   return { conclusion: want, issues };
 }
@@ -941,6 +961,8 @@ export function inspectEndSummary(bundle: ProfileBundle, templates: TemplateBund
 export interface PrepareSessionImportOptions {
   /** 自托管入口另按发布记录和设备配对校验。 */
   hosted?: true;
+  /** 仅用于已经与服务器开练回执和原课核对的提前练习。调用方必须隔离，禁止计入训练。 */
+  heldStart?: { date: string; courseId: string };
   receipt?: OfflineReceipt;
   legacyOwner?: string;
   replace?: boolean;
@@ -1009,7 +1031,8 @@ export function prepareSessionImport(
     return reject("开始时间在将来（电脑或手机的时间不对？）", [], "clock_skew_future");
   }
   const startedDay = dateInZone(started, tz);
-  if (segStart && startedDay < segStart) {
+  if (segStart && startedDay < segStart &&
+    !(opts?.hosted && opts.heldStart?.date === startedDay && opts.heldStart.courseId === obj.course.id)) {
     return reject(`开始时间 ${startedDay} 早于这一段开始那天 ${segStart}`);
   }
 

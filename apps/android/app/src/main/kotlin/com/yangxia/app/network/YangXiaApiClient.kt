@@ -470,7 +470,7 @@ class YangXiaApiClient internal constructor(
     }
 
     @Serializable
-    data class CalendarVersion(val version: Int, val templateHash: String)
+    data class CalendarVersion(val version: Int, val templateHash: String, val date: String? = null, val nextStart: String? = null)
 
     suspend fun calendarVersion(serverUrl: String, token: String, profileId: String, grant: String): CalendarVersion {
         val raw = executeJson(serverUrl, listOf("api", "mobile", "profiles", profileId, "version"), token = token, grant = grant)

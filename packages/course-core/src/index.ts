@@ -28,7 +28,7 @@ export { playbackText, offlineReceipt, type OfflineReceipt } from "./offline.ts"
 export { buildSession, PlayedSets, setsDoneFromPlayed, type Feeling, type ItemNote, type SessionInput, type Symptoms } from "./session.ts";
 export { ASSESS_FORMAT, annualFrom, ageAt, assessRules, balanceHold, bmiOf, cardioDecision, cardioMode, checkAssessments, checkRecord, cycleEnd, doctorEvents, doctorNeed, entryHeight, fallRiskList, gap, KINDS, lastEndRecord, latestFallRisk, param, productInfo, REASONS, recordConclusion, segmentEnd, validateAssessFields, validateAssessment, type AssessContext, type AssessFile, type AssessRules, type DoctorEvent, type FallRiskEntry, type HabitRule, type NextRule } from "./assess.ts";
 export { fallRiskConclusion, fallRiskIssues, fallRiskRules, FRAIL, GENERAL, officialLevel, SELF_ONLY, SEVERITY, SKIPPED, UNTESTED, validateFallRisk, validateOfficial, type FallRiskRules, type Level } from "./fallrisk.ts";
-export { bodySheetLines, bodyStateOn, clearValid, cardioDoctor, cutCardio, cycleGoals, goalGate, goalCardioHint, goalIssues, goalParam, goalRules, GOALS, goalSheetLines, lastWeighed, severeObese, validateGoalFields, validateGoalRecord, validateGoalReview, weekGoal, type Goal, type GoalRules } from "./goals.ts";
+export { bodySheetLines, bodyStateOn, clearValid, cardioDoctor, cutCardio, cycleGoals, goalGate, goalCardioHint, goalIssues, goalParam, goalRules, GOALS, goalSheetLines, lastWeighed, mealGuidance, severeObese, validateGoalFields, validateGoalRecord, validateGoalReview, weekGoal, type Goal, type GoalRules } from "./goals.ts";
 export { dayContext } from "./day-context.ts";
 export { courseTimeIssues, offlineTiming } from "./assess.ts";
 export { activeAddOns, addOnIssues, addOnSheetLines, validateAddFields } from "./senior.ts";

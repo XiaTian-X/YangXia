@@ -35,6 +35,14 @@ export function resumeCheck(db: DatabaseSync, t: TemplatesSnapshot, state: Loade
   return evaluateResume(db, t, state, now).check;
 }
 
+/** 复盘和开段都按实际恢复结果指路。不能仅据填报次数区分周内暂停、过周才暂停和补传。 */
+export function pauseEndStatus(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedProfileState, now: Date): { pauseNeedsEnd?: boolean } {
+  const current = state.bundle.profile.segments?.at(-1);
+  if (!state.bundle.calendar?.paused || !current || current.week !== 4 ||
+      !/^(18-39|40-64)岁-(居家|纯徒手)版$/.test(current.product)) return {};
+  return { pauseNeedsEnd: evaluateResume(db, t, state, now).pauseNeedsEnd };
+}
+
 // 预览与提交共用同一个核对函数。候选档案留在服务端，不能从请求体带入下一周。
 function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedProfileState, now: Date) {
   const { meta, bundle } = state;
@@ -44,7 +52,7 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
   const issues = new Set<string>();
   const resumeNotes: string[] = [];
   const resumeChoices: ResumeCheck["resumeChoices"] = [];
-  const result = () => ({ check: { resumeIssues: [...issues], resumeNotes, resumeChoices }, candidates });
+  const result = (pauseNeedsEnd = false) => ({ check: { resumeIssues: [...issues], resumeNotes, resumeChoices }, candidates, pauseNeedsEnd });
   if (!pause.paused || !pause.pauseDate || pause.pauseDate > today) {
     issues.add("未找到有效的计划暂停记录，请刷新后核对。");
     return result();
@@ -107,7 +115,7 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
   }
   if (!options.length) {
     issues.add("请先办理段末或周期末评估、换版或开下一段，再恢复计划。");
-    return result();
+    return result(form.next.some(o => o.value === "end" && o.allowed));
   }
   const blocked = new Set<string>();
   for (const option of options) {

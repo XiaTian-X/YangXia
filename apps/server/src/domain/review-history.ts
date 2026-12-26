@@ -1,12 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, buildAssessContext, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
+  addDays, buildAssessContext, cleanText, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
   week1Decision, weekDaySummary, type AssessContext, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
 import { calendarTotals } from "../db/calendar.ts";
 import { isStart } from "../db/day-data.ts";
 import type { LoadedProfileState } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
+import { pauseEndStatus } from "./resume.ts";
+import { endReceipt, pilotEnd, planEndCorrection } from "./end-revision.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 
 type Obj = Record<string, any>;
@@ -120,8 +122,24 @@ export function conflictStart(db: DatabaseSync, state: LoadedProfileState): stri
     (bundle.pausedWeekStarts?.includes(s.start) && ss[i + 1] && day < ss[i + 1].start)))?.start;
 }
 
+/** 先定位到需更正的实际周。旧版已保存事实的档案直接续办，避免再填写同一周。 */
+export function pendingEndRepair(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, now: Date) {
+  const { meta, bundle } = state;
+  if (!meta.has_conflict || !pilotEnd(bundle, t)) return;
+  const conflict = JSON.parse(meta.conflict_json ?? "{}");
+  const focus = conflictStart(db, state);
+  if (!focus || conflict.reviewStart !== focus || !conflict.issues?.length ||
+      !conflict.issues.every((i: Obj) => i.path?.endsWith(" conclusion"))) return;
+  const repair = planEndCorrection(db,meta,bundle,bundle,t,now,focus);
+  // 历史冲突既有原始路径也有当时给网页的日期标题。此处只定位，提交时仍按每份原件和实际错误逐项核对。
+  if (!repair || repair.state === "unchanged" || !conflict.issues.every((i: Obj) =>
+    repair.mismatchPaths.some(path => path === i.path || cleanText(path) === i.path))) return;
+  return { canRepair:repair.state === "update", start:focus,
+    message:repair.state === "update" ? "原周更正已保存。请核对更新后的段末结论，不用重填复盘。" : repair.message };
+}
+
 export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, now: Date,
-  opts: { symptoms?: boolean; startDate?: string; focusConflict?: boolean }) {
+  opts: { symptoms?: boolean; startDate?: string; focusConflict?: boolean; actorId?:string; receiptOperationId?:string }) {
   const { bundle, meta } = state;
   const ss: SegmentEntry[] = bundle.profile.segments ?? [];
   const focus = conflictStart(db, state);
@@ -165,7 +183,12 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   }));
   const evidence = weekDaySummary(bundle, s.start);
   const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
+  const end = pilotEnd(bundle, t);
+  const endRepair = pendingEndRepair(db,state,t,now);
   return { form, calendar:calendarTotals(db,meta.id,bundle,s.start), version: meta.version, saved, history, weeks, historical, focus, issues,
+    hasEndAssessment: !!end && s.n === end.n, endRepair,
+    endReceipt:bundle.extraIssues?.length ? undefined : endReceipt(db, meta, s.start, opts.actorId, opts.receiptOperationId),
+    ...(!historical && pauseEndStatus(db, t, state, now)),
     evidence: { symptoms: evidence.symptoms, falls: evidence.falls, nearFalls: evidence.nearFalls, dizzy: evidence.dizzy, minimumTrainings: evidence.minimumTrainings },
     repeatBlocked: repeatIssue, ...(currentAttempt !== undefined ? { currentAttempt } : {}) };
 }

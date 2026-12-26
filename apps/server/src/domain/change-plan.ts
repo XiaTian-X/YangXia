@@ -17,6 +17,7 @@ import { writeAuditLog } from "../db/audit.ts";
 import { newId } from "../crypto/tokens.ts";
 import { assertConsent, assertNotWithdrawn, insertConsentInTx, mobileConsent, type ConfirmInput } from "./consent-ops.ts";
 import { checkEquipmentChoices, auditProfileForMutation, checkBeforeAdvance, invalidateAffectedCoursesInTx, retainConditionHistory, uniqueAssessmentPath } from "./profile-ops.ts";
+import { retainAssessmentFlags } from "../db/end-history.ts";
 
 type Obj = Record<string, any>;
 function invalid(message: string): never { throw new AppError(422, "CHANGE_PLAN", message); }
@@ -245,7 +246,7 @@ export function changePlan(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthAc
     if (ev.error || ev.issues.some(i => i.level === "error")) return invalid(ev.error ?? ev.issues.find(i => i.level === "error")!.message);
     raw.conclusion = ev.conclusion ?? {};
     retainConditionHistory(bundle, before, t, now, d.commit ? (path, old) => {
-      db.prepare("UPDATE assessments SET assessment_json=? WHERE profile_id=? AND logical_path=?").run(JSON.stringify(old), id, path);
+      retainAssessmentFlags(db, id, path, old);
     } : undefined);
     bundle.assessments.push({ name, raw });
     const audit = (b: ProfileBundle) => auditProfileForMutation(b, t, now);

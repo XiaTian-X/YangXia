@@ -838,7 +838,7 @@ export function OnboardWizard({ seniorSource, username, isAdmin, members, sendsT
                     <div class="what">{form.training.text}</div>
                     <div class="choice2" role="group" aria-label="这一段第 1 周要不要做培训期">
                       <button type="button" class="choice" aria-pressed={trainingChoice === "要"} onClick={() => setTrainingChoice("要")}>
-                        <span class="t">要培训期</span><span class="s">开头呼吸练习、动作前讲解，周末做掌握评估</span>
+                        <span class="t">要培训期</span><span class="s">开头呼吸练习、全程领呼、动作前讲解，第 1 个训练周结束时做掌握评估</span>
                       </button>
                       <button type="button" class="choice" aria-pressed={trainingChoice === "不要"} onClick={() => setTrainingChoice("不要")}>
                         <span class="t">不要</span><span class="s">照第 1 周的处方直接练</span>

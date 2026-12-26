@@ -8,6 +8,23 @@ export interface Migration {
   disableForeignKeys?: boolean;
 }
 
+// 018 及更早的服务不会主动拒绝较新的数据库。升级须停服，以下触发器另拦旧连接的关键写入。
+const revisionWrites = [
+  ["profiles", "UPDATE OF profile_json"],
+  ["reviews", "INSERT"], ["reviews", "UPDATE"],
+  ["assessments", "INSERT"], ["assessments", "UPDATE OF assessment_json"],
+  ["courses", "INSERT"],
+  ["calendar_entries", "INSERT"], ["calendar_entries", "UPDATE"],
+].map(([table, op]) => ({ name: `require_revisions_${table}_${op.split(" ")[0]}`, table, op }));
+
+const histories = ["assessment_revisions", "end_review_receipts"];
+
+export const REVISION_TRIGGERS = [
+  "append_assessment_revision", "append_end_review_receipt", "keep_assessment_original",
+  ...histories.flatMap(table => [`keep_${table}`, `delete_${table}_with_profile`]),
+  ...revisionWrites.map(write => write.name),
+];
+
 export const MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -728,6 +745,83 @@ BEGIN
     (SELECT id FROM voice_releases WHERE author_id=NEW.id);
   UPDATE voice_releases SET status='revoked',edit=lower(hex(randomblob(16))) WHERE author_id=NEW.id;
 END;
+`,
+  },
+  {
+    version: 19,
+    name: "019_assessment_revisions",
+    sql: `
+-- 历史测量的两个补充依据另记。原有正文保持原样，旧评估不猜测原依据、不预填修订。
+ALTER TABLE assessments ADD COLUMN prior_body INTEGER NOT NULL DEFAULT 0 CHECK(prior_body IN (0,1));
+ALTER TABLE assessments ADD COLUMN prior_wall INTEGER NOT NULL DEFAULT 0 CHECK(prior_wall IN (0,1));
+CREATE UNIQUE INDEX assessment_owner ON assessments(profile_id,id);
+
+CREATE TABLE assessment_revisions (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL,
+  assessment_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL CHECK(typeof(ordinal)='integer' AND ordinal>=0),
+  previous_id TEXT REFERENCES assessment_revisions(id),
+  original_hash TEXT NOT NULL,
+  source_json TEXT NOT NULL CHECK(json_valid(source_json)),
+  conclusion_json TEXT NOT NULL CHECK(json_valid(conclusion_json)),
+  revision_hash TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  profile_version INTEGER NOT NULL,
+  template_hash TEXT NOT NULL,
+  UNIQUE(assessment_id,ordinal),
+  FOREIGN KEY(profile_id,assessment_id) REFERENCES assessments(profile_id,id) ON DELETE CASCADE,
+  CHECK((ordinal=0)=(previous_id IS NULL))
+) WITHOUT ROWID;
+CREATE INDEX revisions_by_operation ON assessment_revisions(profile_id,operation_id);
+CREATE INDEX revisions_by_previous ON assessment_revisions(previous_id);
+
+CREATE TABLE end_review_receipts (
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  profile_version INTEGER NOT NULL,
+  week_start TEXT NOT NULL,
+  operation_id TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK(state IN ('update','unchanged','hold')),
+  message TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  grant_id TEXT NOT NULL,
+  -- 每次更新逐份登记原件编号、序号和修订摘要。其他回执没有修订。
+  members_json TEXT NOT NULL CHECK(json_valid(members_json) AND json_type(members_json)='array'
+    AND (state='update')=(json_array_length(members_json)>0)),
+  PRIMARY KEY(profile_id,profile_version)
+) WITHOUT ROWID;
+
+-- 唯一索引不阻止 INSERT OR REPLACE。写入前拒绝覆盖，只准同一原件接着前一版往后追加。
+CREATE TRIGGER append_assessment_revision BEFORE INSERT ON assessment_revisions
+WHEN EXISTS (SELECT 1 FROM assessment_revisions WHERE id=NEW.id
+  OR (assessment_id=NEW.assessment_id AND ordinal=NEW.ordinal))
+  OR (NEW.ordinal>0 AND NOT EXISTS (
+    SELECT 1 FROM assessment_revisions WHERE id=NEW.previous_id AND assessment_id=NEW.assessment_id
+      AND ordinal=NEW.ordinal-1 AND original_hash=NEW.original_hash))
+BEGIN SELECT RAISE(ABORT,'invalid_assessment_revision'); END;
+CREATE TRIGGER append_end_review_receipt BEFORE INSERT ON end_review_receipts
+WHEN EXISTS (SELECT 1 FROM end_review_receipts WHERE operation_id=NEW.operation_id
+  OR (profile_id=NEW.profile_id AND profile_version=NEW.profile_version))
+BEGIN SELECT RAISE(ABORT,'duplicate_end_review_receipt'); END;
+-- 可归档、补充两项历史依据，不能改写有修订链的原件。
+CREATE TRIGGER keep_assessment_original
+BEFORE UPDATE OF id,profile_id,kind,assess_date,assessment_json,created_at ON assessments
+WHEN EXISTS (SELECT 1 FROM assessment_revisions WHERE assessment_id=OLD.id)
+BEGIN SELECT RAISE(ABORT,'assessment_original_readonly'); END;
+
+-- 只有整档级联删除时，父档案才已不存在。
+${histories.map(table => `
+CREATE TRIGGER keep_${table} BEFORE UPDATE ON ${table}
+BEGIN SELECT RAISE(ABORT,'assessment_history_readonly'); END;
+CREATE TRIGGER delete_${table}_with_profile BEFORE DELETE ON ${table}
+WHEN EXISTS (SELECT 1 FROM profiles WHERE id=OLD.profile_id)
+BEGIN SELECT RAISE(ABORT,'assessment_history_readonly'); END;`).join("\n")}
+
+${revisionWrites.map(({ name, table, op }) => `
+CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
+BEGIN SELECT yangxia_assessment_revisions(); END;`).join("\n")}
 `,
   },
 ];

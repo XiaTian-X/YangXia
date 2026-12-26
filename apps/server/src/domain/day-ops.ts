@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  variantDecision, timelineProblem, buildAssessContext, collectProgressIssues, offlineTiming, priorProblem, currentSegment, dateInZone, missingScreening, dayEventBlock, profileDayState, safetyOnly, validateDayEvent,
+  variantDecision, timelineProblem, buildAssessContext, collectProgressIssues, offlineTiming, priorProblem, currentSegment, dateInZone, isCalendarDate, missingScreening, dayEventBlock, profileDayState, safetyOnly, validateDayEvent,
   type DayEvent, type ProfileBundle,
 } from "@yangxia/course-core";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
@@ -11,7 +11,7 @@ import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { activityOwner, sameActivityDevice } from "./activity-device.ts";
 import { actualAssignments, finishedActivities, planState } from "../db/calendar.ts";
 import { loadProfileState, storedLessonTitle, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
-import { isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
+import { earlyCourseStart, isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { sha256Hex } from "../crypto/tokens.ts";
@@ -20,6 +20,12 @@ import { invalidateAffectedCoursesInTx, invalidateCourseDayInTx } from "./profil
 
 export function productOf(bundle: ProfileBundle) {
   return String(currentSegment(bundle.profile)?.product ?? bundle.profile.product ?? "");
+}
+
+/** 同一段同一周也可能重练。无日期课按最后一遍的起日生效，不能按发课日或自然周判断。 */
+export function mobileWeekStart(bundle: ProfileBundle): string | undefined {
+  const start = bundle.profile.segments?.at(-1)?.start;
+  return isCalendarDate(start) ? start : undefined;
 }
 
 // 只向有管理权限的人返回数量和核对摘要，不返回逐日原因或所答题目。
@@ -70,6 +76,17 @@ export function currentDay(db: DatabaseSync, profileId: string, bundle: ProfileB
     (e.symptoms.chest || (e.schema === "yangxia.day/1" &&
       (e.pending || e.medical || e.fall === "fall" || e.recovery || (isStart(e) && resolvedDays.has(e.date))))))
     .map(e => e.id);
+  // 无开练编号的旧端总结也能单独产生待核。只给与网页相同的内部记录编号，不带课程、原因和时刻。
+  if (conflicts.length) {
+    const legacy = db.prepare(`SELECT id,started_at FROM workout_sessions WHERE profile_id=?
+      AND start_event_id IS NULL ORDER BY id`).all(profileId);
+    for (const row of legacy) {
+      const marked = dateInZone(new Date(String(row.started_at)), bundle.timeZone);
+      const key = sessionKey({ id: String(row.id), start_event_id: null });
+      if (pendingDays.has(marked)) conflictIds.push(key);
+      else if (marked <= date && resolvedDays.has(marked)) proofIds.push(key);
+    }
+  }
   return { ...state, proofIds, conflictIds };
 }
 
@@ -135,7 +152,7 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
         const events=(bundle.dayEvents??[]).filter(x=>x.schema==="yangxia.day/1" && x.date===e.date);
         if(assignments.some(a=>a.activityState==="started" && a.id!==e.recoveryAssignmentId))
           reason="请先结束正在进行的活动。";
-        if(plan.paused || meta.has_conflict) reason="计划暂停或有冲突，请先同步并核对";
+        if(plan.paused || meta.has_conflict || bundle.extraIssues?.length) reason="计划暂停或有冲突，请先同步并核对";
         if(e.guide || e.recoveryAssignmentId) {
           if(!offline) assertConsent(db,t,meta,"出课");
           if(!spec || missingScreening(t.manifest,bundle.profile).length || (!offline && offlineTiming(buildAssessContext(bundle,t,{now})).recheckOn<=today))
@@ -156,6 +173,12 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
           const row=activeCourseRows.find(r=>r.id===(e.courseRecordId??e.guideCourseRecordId));
           if(plan.managed && (!row || !assignments.some(a=>a.id===row.assignment_id && a.batchId===row.batch_id)))
             reason="这节课不属于今天的有效安排，请重新同步";
+          // 已发生的离线事实及原练习的整理仍按原规则核对，不能把新周起日套到历史记录上。
+          if (!offline && !plan.managed && row && (e.courseRecordId || e.guide === "warmup")) {
+            const start = mobileWeekStart(bundle);
+            if (!start) reason = "无法核对训练周的开始日期，请先到网页排课中心核对。";
+            else if (today < start) reason = `训练周从 ${start} 开始。请到当天在「今天」点「刷新」，重新核对当天状态。`;
+          }
           if(e.guide) {
             const start=state.starts.find(s=>s.courseRecordId===row?.id);
             if(!row || e.decision!==variantDecision(row.variant) || (state.allowedVariants && !state.allowedVariants.includes(row.variant)) ||
@@ -201,8 +224,10 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       if (!offline && meta.age !== "a65" && e.supervision) invalid("这份课没有长者陪护核对");
       if (!offline) assertConsent(db, t, meta, "出课");
       if (!offline && offlineTiming(buildAssessContext(bundle, t, {now})).recheckOn <= today) reason = "请先联网复核档案和课程";
+      // 离线开练按原日和原批次判断。保留已发生的事实，明确提前的只进入核对，不能作进阶依据。
+      if (offline && earlyCourseStart(db, bundle.profile, row, e.date)) reason = "开练早于这节课的训练周起日";
       if (missingScreening(t.manifest, bundle.profile).length) reason = "先到网页补齐筛查";
-      if (row.status !== "active" || !spec || meta.has_conflict || !JSON.parse(row.checks_json).some((c: { kind: string }) => c.kind === "readiness"))
+      if (row.status !== "active" || !spec || meta.has_conflict || bundle.extraIssues?.length || !JSON.parse(row.checks_json).some((c: { kind: string }) => c.kind === "readiness"))
         reason = "课程或规则已经变化，请同步后核对";
     }
     // 实时拒绝不会创建占位。断网时已经发生的事要保留，不能把迟到的不适当作无效输入丢掉。
@@ -245,21 +270,37 @@ export function dayConflicts(db: DatabaseSync, profileId: string, version: numbe
   if (!pending.length) return [];
   const starts = readEvents(db, profileId).filter(isStart);
   const rows = db.prepare("SELECT * FROM workout_sessions WHERE profile_id=? ORDER BY created_at,id").all(profileId) as unknown as SessionDbRow[];
+  const profile = JSON.parse(String(db.prepare("SELECT profile_json FROM profiles WHERE id=?").get(profileId)!.profile_json));
+  const lookup = db.prepare("SELECT * FROM courses WHERE profile_id=? AND id=?");
+  function early(id: string | null, date: string, batchId?: string) {
+    if (!id) return;
+    const course = lookup.get(profileId, id) as CourseDbRow | undefined;
+    if (!course || batchId && course.batch_id !== batchId) return;
+    return earlyCourseStart(db, profile, course, date);
+  }
   return pending.map(c => {
+    const date = String(c.local_day);
     const options = rows.flatMap(row => {
       const start = starts.find(s => s.id === row.start_event_id);
-      if ((start?.date ?? dateInZone(new Date(row.started_at), zone)) !== c.local_day) return [];
+      const actual = dateInZone(new Date(row.started_at), zone);
+      if ((start?.date ?? actual) !== date) return [];
       const record = JSON.parse(row.session_json);
+      const availableFrom = early(start?.courseRecordId ?? row.course_record_id, actual < date ? actual : date, start?.batchId);
       return [{
         id: sessionKey(row), name: String(record.course.name), part: start?.part ?? 1,
         group: start ? start.batchId + "." + start.variant : sessionKey(row),
+        ...(availableFrom ? { availableFrom } : {}),
         title: storedLessonTitle(db, profileId, row.id, record)
       }];
     });
+    // 没有总结时也不能要求实际练过的人确认“当天未练”。混合或证据不足时仍须逐项核对。
+    const waiting = options.length ? [] : starts.filter(s => s.date === date).map(s => early(s.courseRecordId, date, s.batchId));
+    const availableFrom = waiting[0] && waiting.every(d => d === waiting[0]) ? waiting[0] : undefined;
     // 继续用原名核对升级前已经打开的确认卡。显示用的标题不能参与选项身份。
     const originals = options.map(({ title: _, ...original }) => original);
-    const key = sha256Hex(JSON.stringify([profileId, version, c.local_day, originals]));
-    return { date: String(c.local_day), key, options: options.map(({ title, ...o }) => ({ ...o, name: title })) };
+    const key = sha256Hex(JSON.stringify([profileId, version, date, originals, ...(availableFrom ? [availableFrom] : [])]));
+    return { date, key, ...(availableFrom ? { availableFrom } : {}),
+      options: options.map(({ title, ...o }) => ({ ...o, name: title })) };
   });
 }
 
@@ -271,6 +312,7 @@ export function resolveDayConflict(db: DatabaseSync, t: TemplatesSnapshot, actor
     const issue = dayConflicts(db, profileId, meta.version, meta.timezone).find(c => c.key === key);
     if (!issue) throw new AppError(409, "DAY_CONFLICT_CHANGED", "待核对的记录变了，请刷新");
     const selected = issue.options.filter(o => keep.includes(o.id));
+    if (selected.some(o => o.availableFrom)) invalid("提前开练的记录会保留，不计入训练。请取消勾选后再核对。");
     if (selected.length !== keep.length || new Set(selected.map(o => o.group)).size > 1 ||
       new Set(selected.map(o => o.part)).size !== keep.length) invalid("只能保留同一次训练，每部分最多保留一条");
     db.prepare("UPDATE day_conflicts SET keep_ids=? WHERE profile_id=? AND local_day=?")

@@ -66,11 +66,29 @@ private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, tit
 /** 只有对应日期、已完整回读且有管理权的账号才有草稿等依据。 */
 internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting: Boolean): String {
     val path = "手机网页「排课 → 本周 → $date」"
+    val start = weekStart
+    val futureWeek = start != null && start > date
+    val later = assignments.any { it.date > date }
+    val preview = "点「查看后续安排」核对，到了当天再点「刷新」。"
+    val held = if (futureWeek) "这个训练周从 $start 开始。" else ""
     // awaitingWeek 表示手机还未完整取回课表，不能据此判断上周是否已复盘。
     val review = "若提示先复盘，到「评估复盘 → 周复盘与个人进度」核对网页标明的训练周。"
     return when {
         pendingChange -> "正在核对改课结果。取回安排前不能开原课。"
-        awaitingWeek -> "还没有取回本周安排。请联网点上方「刷新」，仍未取到请管理人在$path 核对。"
+        awaitingWeek -> "还没有取回本周安排。请联网点上方「刷新」，仍未取到请管理人在网页「排课」核对。"
+        unverifiedStart -> "这节课还缺训练周起日。请联网点「刷新」，仍未取到请管理人核对服务端版本。"
+        futureWeek && later -> held + preview
+        futureWeek && (offline || awaiting || !pilot || !canManage || hintDate != date) ->
+            held + "到开始日请联网点「刷新」，再核对可用安排。"
+        futureWeek && awaitingStart -> held + "课程已提前发布。到开始日请联网点「刷新」取课。"
+        futureWeek && through != null && start <= through -> {
+            val tab = if (nextStart != null && start >= nextStart) "下周预排" else "本周"
+            held + "可在手机网页「排课 → $tab → $start」提前安排。到当天再点「刷新」。"
+        }
+        futureWeek -> held + "开始日还不在可排日期内。请到网页「排课」查看预排开放时间。"
+        awaitingStart -> "已到训练周开始日，请联网点「刷新」取回课程。"
+        weekEnd != null && date > weekEnd -> "这个训练周已于 $weekEnd 结束。请联网刷新，按网页「排课」提示核对原周后再安排。"
+        later && todayHint == null && !offline && !awaiting && hintDate == date -> "今天没有已发布的安排。" + preview
         offline || awaiting || !pilot || hintDate != date -> "暂时无法核对今天的安排。请联网刷新，仍未取到时请管理人在$path 核对。"
         !canManage -> "今天暂未取到可用安排。请先联网刷新，仍没有请有管理权限的人在$path 核对发布结果。"
         todayHint == "rest" -> "今天计划休息"
@@ -95,17 +113,24 @@ internal fun ReviewPath(week: ReviewWeek, profile: CachedProfileEntity, actions:
     if (show) {
         if (!primary) Text(week.period, color = C.Ink2)
         val site = serverBase(actions.webAddress)?.takeIf { it.startsWith("https://") }
-        Text(if (site == null) "先同步用过的设备，再打开平常使用的可信养夏网页。"
-            else "先同步用过的设备，再用浏览器打开原站点\n$site")
+        Text("1　先同步用过的设备", fontWeight = FontWeight.Bold)
+        Text(if (site == null) "用浏览器打开平常使用的可信养夏网页。"
+            else "用浏览器打开原站点\n$site")
         val account = actions.webAccount.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
-        Text("在手机网页「更多」核对账号$account。账号不对先退出重登。回到右上角选档案「${profile.code}」· ${profile.product}。")
+        Text("2　在手机网页「更多」核对账号$account。账号不对先退出重登。回到右上角选档案「${profile.code}」· ${profile.product}。")
+        Text("3　核对 ${week.start} 开始的第 ${week.week} 周", fontWeight = FontWeight.Bold)
         Text(when (week.kind) {
             "check" -> "点底栏「排课」，先处理列出的事项。"
             else -> "点底栏「评估复盘 → 周复盘与个人进度」，选 ${week.start} 开始的训练周。" +
-                if (week.kind == "decide") "已存内容不用重填。在「下一周怎么走」选方向，点下方确认按钮。"
-                else "按实际记录填写，在「下一周怎么走」选好后保存。也可只保存本周。"
+                when {
+                    week.week == 4 -> "保存本周复盘后，按网页提示核对段末评估。也可只保存本周。"
+                    week.kind == "decide" -> "已存内容不用重填。在「下一周怎么走」选方向，点下方确认按钮。"
+                    else -> "按实际记录填写，在「下一周怎么走」选好后保存。也可只保存本周。"
+                }
         })
-        Text("允许排课后，在底栏「排课」发布。回到客户端「今天」点「刷新」。", color = C.Ink2)
+        if (week.week == 4) Text("复盘、评估和开下一段都不会自动发课。若已办理，先核对原来的结果。")
+        Text("4　允许排课后，在底栏「排课」发布。回到客户端「今天」点「刷新」。", color = C.Ink2)
+        Text("未来的课点「查看后续安排」，到当天再刷新。", color = C.Ink2)
         Text("电脑网页对应「评估与复盘」和「排课中心」。", color = C.Ink2)
     }
 }
@@ -200,7 +225,10 @@ internal fun SchedulePreview(
         TextButton({ show = !show }, Modifier.testTag("calendar-preview")) {
             Text(if (show) "收起后续安排" else "查看后续安排")
         }
-        if (show) future.forEach { Text("${it.date}  ${title(it)}") }
+        if (show) {
+            Text("已看到后续安排。到当天再在「今天」点「刷新」，核对课程和时段。", color = C.Ink2)
+            future.forEach { Text("${it.date}  ${title(it)}") }
+        }
     }
 }
 

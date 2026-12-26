@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { addDays, courseIdFor } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../src/types.ts";
 import { weekSuggestion } from "../src/pages/WeekComposer.tsx";
+import { matchesDestination, reviewDestination } from "../src/pages/review-handoff.ts";
 import {
   activityChange, addWalkPair, canPairWalks, cardioNotice, editableDrafts, formalConflict, lockedReason, moveOptions, normalize, on, plannedLesson, preserveActivities, reuseActivities, savedDraft,
   skipMainToday, timeIssues, verifiedDates,
@@ -44,6 +45,32 @@ function schedule(rows: CalendarEntry[]): Schedule {
 }
 
 describe("成人周预览", () => {
+  it("提前开段不把起日前的空白或独立活动日自动补成正式课，也不填入独立恢复", () => {
+    const cal = schedule([]).calendar;
+    cal.weekStart = day(5);
+    cal.weekEnd = day(11);
+    // 即使配套旧服务仍下发本周四的建议，网页也只从周五起填。
+    cal.suggestions = [formal(4,"C"), formal(6,"D")];
+    for (const existing of [[], [lunch]]) {
+      const result = weekSuggestion(cal, dates, existing, day(4));
+      expect(result.formal.map(e=>e.date)).toEqual([day(6)]);
+      expect(result.other).not.toContain(day(4));
+      expect(result.alongside.has(day(4))).toBe(false);
+      expect(result.skipped.get(day(4))).toContain(day(5));
+    }
+  });
+
+  it("开新段不套用旧成品和已失效草稿，不覆盖本人留空，回程重新核对成品", () => {
+    const read = { ...schedule([]), version:9, templateHash:"v", profileId:"p", code:"青禾" };
+    read.currentSegment = { n:2, week:1, product:"18-39岁-居家版（稳定期）", phase:"稳定", type:"标准" };
+    Object.assign(read.calendar, { drafts:[formal(4,"C"),formal(5,"D")], unknownFormalDates:[day(4)],
+      savedDraftDates:[day(4),day(5)], staleDates:[day(5)], clearedDates:[day(6)], suggestions:[formal(6,"D")] });
+    const next = reviewDestination(read,"p","青禾",9,{segment:2,week:1,start:day(1)})!;
+    expect(next.draft).toBeUndefined();
+    expect(next.suggestion).toBeUndefined();
+    expect(next.manual).toBe(day(7));
+    expect(matchesDestination(next,{...next,product:"18-39岁-居家版"})).toBe(false);
+  });
   it("两天改排须整批回读新版、同范围和原活动编号，任一不符不清除", () => {
     const old = schedule([lunch, source]);
     old.calendar.published[0].completed = true;
