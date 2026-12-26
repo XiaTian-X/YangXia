@@ -9,6 +9,7 @@ import type { LoadedProfileState } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
 import { pauseEndStatus } from "./resume.ts";
 import { endReceipt, pilotEnd, planEndCorrection } from "./end-revision.ts";
+import { crossSegmentReview } from "./cross-review.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 
 type Obj = Record<string, any>;
@@ -87,18 +88,27 @@ const labels: Record<string, string> = {
   weightDrop: "体重明显下降", sickDays: "生病天数", half: "半量", tired: "没力气", sickOrMeds: "生病或换药", steadyCheck: "稳态自查",
 };
 const show = (v: unknown) => v === true ? "有" : v === false ? "无" : v === undefined ? "未记录" : String(v);
-export function reviewChanges(before: Obj, after: Obj) {
+export function reviewChanges(before: Obj, after: Obj, templates: TemplatesSnapshot) {
   const changes = Object.keys(labels).filter(k => before[k] !== after[k])
     .map(k => `${labels[k]}从${show(before[k])}改为${show(after[k])}`);
   for (const k of new Set([...Object.keys(before.habits ?? {}), ...Object.keys(after.habits ?? {})])) {
     const a = before.habits?.[k], b = after.habits?.[k];
     if (a !== b) changes.push(`${k}达标天数从${show(a)}改为${show(b)}`);
   }
-  for (const old of before.moves ?? []) {
-    const now = after.moves?.find((m: Obj) => m.move === old.move);
-    if (!now) changes.push(`移除 ${old.move} 的原动作表现`);
-    else for (const [k, label] of [["spare", "余力次数"], ["allAtTop", "每组达到上限"], ["allDone", "每组做满"]]) {
-      if (old[k] !== now[k]) changes.push(`${old.move} ${label}从${show(old[k])}改为${show(now[k])}`);
+  const moves = (record: Obj) => new Map<string, Obj>((record.moves ?? []).map((m: Obj) => [m.move, m]));
+  const past = moves(before), current = moves(after);
+  const fields = [["spare", "余力次数"], ["allAtTop", "每组达到上限"], ["allDone", "每组做满"], ["easyTwice", "连续两次轻松"]];
+  const answer = (v: unknown) => v === true ? "是" : v === false ? "否" : show(v);
+  for (const id of new Set([...past.keys(), ...current.keys()])) {
+    const old = past.get(id), now = current.get(id);
+    const exercise = templates.manifest.exercises.find(e => e.id === id);
+    const name = exercise?.short || exercise?.name || id;
+    if (!now) changes.push(`移除${name}的原动作表现`);
+    else if (!old) {
+      const values = fields.filter(([k]) => now[k] !== undefined).map(([k, label]) => label + " " + answer(now[k]));
+      changes.push(`新增${name}的动作表现（${values.join("、")}）`);
+    } else for (const [k, label] of fields) {
+      if (old[k] !== now[k]) changes.push(`${name} · ${label}从${answer(old[k])}改为${answer(now[k])}`);
     }
   }
   return changes;
@@ -187,6 +197,7 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const endRepair = pendingEndRepair(db,state,t,now);
   return { form, calendar:calendarTotals(db,meta.id,bundle,s.start), version: meta.version, saved, history, weeks, historical, focus, issues,
     hasEndAssessment: !!end && s.n === end.n, endRepair,
+    crossSegment: historical ? crossSegmentReview(db, meta, bundle, t, now, s, focus) : undefined,
     endReceipt:bundle.extraIssues?.length ? undefined : endReceipt(db, meta, s.start, opts.actorId, opts.receiptOperationId),
     ...(!historical && pauseEndStatus(db, t, state, now)),
     evidence: { symptoms: evidence.symptoms, falls: evidence.falls, nearFalls: evidence.nearFalls, dizzy: evidence.dizzy, minimumTrainings: evidence.minimumTrainings },

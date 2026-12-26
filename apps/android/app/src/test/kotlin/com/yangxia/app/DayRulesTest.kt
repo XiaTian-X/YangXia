@@ -274,6 +274,28 @@ class DayRulesTest {
         assertFalse(other.blocked)
     }
 
+    @Test fun pendingReportDatesStayWithOriginalDayOwnerAndProfile() = exercise {
+        val tomorrow = "2026-12-04"
+        val other = pending(DayEvent(tomorrow, decision = "照常"))
+        val pain = pending(DayEvent(date, Symptoms(pain = true), decision = "今天不练"))
+        val delayed = pending(DayEvent(tomorrow, Symptoms(chest = true), decision = "今天不练",
+            priorId = pain.id, priorDate = date, checkedIds = listOf(pain.id)))
+        val workout = PendingSessionEntity("k","p","c1","a","h","2026-12-02T16:10:00Z",
+            """{"symptoms":{"pain":false,"dizzy":true,"chest":false}}""",null,null,0,0,"owner","start",false)
+        assertTrue(pain.hasEarlierReport(tomorrow))
+        assertTrue(delayed.hasEarlierReport(tomorrow))
+        assertFalse(pain.hasEarlierReport(date))
+        assertFalse(other.hasEarlierReport("2026-12-05"))
+        val local = view(cache, tomorrow, listOf(pain, delayed, other), listOf(workout))
+        assertEquals(listOf(date), local.pendingReportDates)
+        assertEquals(listOf(date), view(cache, tomorrow, emptyList(), listOf(workout)).pendingReportDates)
+        val mine = view(cache, tomorrow, listOf(other, pain.copy(owner = "old"), delayed.copy(profileId = "q")),
+            listOf(workout.copy(owner = "old"), workout.copy(profileId = "q")))
+        assertEquals(1, mine.queued)
+        assertTrue(mine.pendingReportDates.isEmpty())
+        assertFalse(mine.state.blocked)
+    }
+
     @Test fun decisionCannotBeUpgradedByChangingCourse() = exercise {
         val d = decide(spec,setOf("time"),"A")
         assertEquals(listOf("short"),d.variants)

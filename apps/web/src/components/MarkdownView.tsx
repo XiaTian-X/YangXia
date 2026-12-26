@@ -1,4 +1,5 @@
 import { sitePath } from "../lib/site.ts";
+import { legacyEmergencyWarning } from "../lib/emergency.ts";
 // 纯 JSX 安全 Markdown 渲染器（零 dangerouslySetInnerHTML，彻底防 XSS），
 // 自动将模板相对图解路径（img/xxx.svg）安全映射至 /api/templates/img/xxx.svg。
 import type { ComponentChildren } from "preact";
@@ -161,5 +162,6 @@ export function MarkdownView({ content }: { content: string }) {
     blocks.push(<p key={k++}>{renderInline(para.join(" "))}</p>);
   }
 
-  return <div class="md-view">{blocks}</div>;
+  const warning = legacyEmergencyWarning(content);
+  return <div class="md-view">{warning && <div class="banner danger">{warning}</div>}{blocks}</div>;
 }

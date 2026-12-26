@@ -67,6 +67,11 @@ private val labelRe = Regex("^([^：]{2,14}：)(.+)$")
 private fun NoticeBody(step: ConsentStep, size: TextUnit) {
     val blocks = remember(step) { ConsentLogic.blocks(step.text) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 旧服的告知仍须完整呈现对应版本，单列急救提醒，不替本人改写或确认原文。
+        if (step.kind == "风险告知" && LEGACY_ADULT_WAIT in step.text) {
+            Text("急救提示已更新，以下旧版原文中的等待说法不适用。" + EMERGENCY_NOTICE,
+                fontSize = size, lineHeight = size * 1.6f, fontWeight = FontWeight.Bold, color = YangXiaColors.Danger)
+        }
         blocks.forEach { b ->
             when (b) {
                 is ConsentLogic.Block.Heading -> Text(rich(b.text), fontSize = size * 1.1f, lineHeight = size * 1.6f, fontWeight = FontWeight.Bold, color = YangXiaColors.Ink)

@@ -5,7 +5,9 @@ import type { ComponentChildren } from "preact";
 import "./review-handoff.css";
 import { ReviewReceipt, type SavedWeek } from "./ReviewReceipt.tsx";
 import { reviewMatch, type ReviewHandoff, type ReviewSubmission } from "./review-handoff.ts";
-import { confirmationLabel, validEndRevision, type EndRevision } from "./end-revision.ts";
+import { confirmationLabel, validEndRevision, validWithdrawal, type EndRevision, type Withdrawal } from "./end-revision.ts";
+import { CrossSegmentReview } from "./CrossSegmentReview.tsx";
+import { emergencyNotice } from "../lib/emergency.ts";
 import { focusWeekTarget } from "./week-planning.ts";
 import { masteryMismatch, reviewIssue, ReviewHistory } from "./ReviewHistory.tsx";
 import { DayPanel } from "./DayPanel.tsx";
@@ -22,7 +24,7 @@ import type { ProfileSummary, ProgressFormResponse, ReviewFormResponse } from ".
 
 const FIELD_NAME: Record<string, string> = { level: "难度级", reps: "次数", weight: "重量（公斤）" };
 
-type Preview = { changes: string[]; unresolved: { path: string; message: string }[]; confirmation: string; requiresConfirmation: boolean; retired: number; endRevision?: EndRevision };
+type Preview = { changes: string[]; unresolved: { path: string; message: string }[]; confirmation: string; requiresConfirmation: boolean; retired: number; endRevision?: EndRevision; withdrawal?: Withdrawal };
 function validPreview(p: Preview | undefined): p is Preview {
   return !!p && Array.isArray(p.changes) && p.changes.every(c => typeof c === "string") &&
     Array.isArray(p.unresolved) && p.unresolved.every(i => typeof i?.path === "string" && typeof i?.message === "string") &&
@@ -144,16 +146,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const segmentEnd = simple && form.next.some(o => o.value === "end");
   const checkBeforeEnd = nextStatus === "doctor" || nextStatus === "blocked";
   const endRepair = data?.endRepair?.start === form?.start ? data?.endRepair : undefined;
-  const endOnly = !!data?.saved && (!!data.hasEndAssessment || !!endRepair);
+  const cross = data?.historical && data.saved ? data.crossSegment : undefined;
+  const endOnly = !!data?.saved && (!!data.hasEndAssessment || !!endRepair || !!cross);
   const trainingReceipt = pilotReview && !paused && !!form.training && !("afterMax" in form.training);
   const inputRef = useRef<HTMLFieldSetElement>(null);
   const hasInput = !!comparison || dirty || !!next && !(segmentEnd && data?.saved && next === "end") &&
     next !== (data && originalReview(data).next) || repeatInstead;
-  useLayoutEffect(() => {
-    if (!receipt?.endRevision) return;
-    onKeepReceipt?.(true);
-    return () => onKeepReceipt?.(false);
-  }, [receipt]);
   useLayoutEffect(() => {
     if (data) markDirty?.(!receipt && (hasInput || uncertain || !!awaitingAssessment || !!differences.length));
     hold?.(busy || uncertain || !!receipt?.changedAfterSave || !!receipt?.endRevision && profile.version > receipt.version ||
@@ -184,7 +182,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     for (const i of saved?.expanded ?? []) if (panels[i]) panels[i].open = true;
     if (restored.current) focusWeekTarget(restored.current);
   }, [returnNote, !!form]);
-  const [pending, setPending] = useState<{ key: string; preview: Preview } | null>(null);
+  const [pending, setPending] = useState<{ key: string; preview: Preview; unaffected?: boolean } | null>(null);
   const [reviewVersion,setReviewVersion] = useState<number>();
   const request=useRef(0);
   const loadForm = async (sym?: boolean, startDate = data?.form.start, reset = false, savedVersion?: number, keep?: ReviewDraft) => {
@@ -314,7 +312,14 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const correctionDue = !!data && (needsReviewCorrection(data) || countChanged);
   const originalSaved = !!data?.saved && !dirty && !correctionDue;
   // 补核只重放已保存的原件。若另有修改，先走事实更正的预览，不能把草稿当原件。
-  const repairing = endOnly && originalSaved && endRepair?.canRepair === true;
+  const repairing = endOnly && originalSaved && (cross ? cross.corrected && !cross.blocked : endRepair?.canRepair === true);
+  const crossActive = !!cross && (!originalSaved || cross.corrected || data?.focus === form?.start && !!data?.issues.length);
+  // 更正或核实回执时不要在上方再给一个互相冲突的普通撤回入口。
+  useLayoutEffect(() => {
+    if (!receipt?.endRevision && !crossActive) return;
+    onKeepReceipt?.(true);
+    return () => onKeepReceipt?.(false);
+  }, [receipt, crossActive]);
   const reassess = trainingReceipt && !!data?.issues.some(masteryMismatch);
   const awaitingReassessment = reassess && originalSaved;
   const ready = !comparison && !awaitingAssessment && !(tooEarly && next !== "save") && !uncertain && !stale && reviewVersion !== undefined && !!form && !differences.length &&
@@ -370,6 +375,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     setError(null);
     if (revision && original.endReceipt) {
       setReceipt({ start: form.start, segment: form.segment, week: form.week, version: original.endReceipt.profileVersion,
+        withdrawal: sent.undoNextSegment ? data.crossSegment : undefined,
+        current: sent.undoNextSegment ? original.weeks.at(-1) : undefined,
         changedAfterSave: match === "savedEarlier",
         product: form.product, templateHash: data.templateHash, endRevision: original.endReceipt, repaired: repairing,
         restricted: !!original.saved?.record.symptoms || !!original.issues.length, paused: !!original.calendar?.paused });
@@ -377,6 +384,13 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       return;
     }
     onChanged();
+    if (data.crossSegment) {
+      setNotice(original.issues.length || original.crossSegment?.corrected
+        ? `只保存了原周复盘更正。段末仍需核对，第 ${data.crossSegment.segment} 段未撤回。请先按成品处理不适和其他限制。`
+        : `已保存原周复盘更正。第 ${data.crossSegment.segment} 段未撤回。请按最新记录核对安排。`);
+      await loadForm(undefined, sent.startDate, true);
+      return;
+    }
     if (sent.next === "end" && (!segmentEnd || !checkBeforeEnd && !original.issues.length && !original.saved?.record.symptoms)) {
       onGoAssess(form.phase === "稳定" ? "周期末" : "段末");
       return;
@@ -414,7 +428,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     catch (e) { if (token === request.current) setError(formatApiError(e)); }
     finally { saving.current = false; setBusy(false); }
   };
-  const save = async () => {
+  const save = async (onlyReview = false) => {
     if (!form || !draft || !ready || busy || saving.current) return;
     if (!endOnly && segmentEnd && originalSaved && next === "end" && onCheckNextSegment) {
       // 原周没有更改，直接查看最新的评估或下一段，不生成重复的复盘版本。
@@ -429,31 +443,52 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     setCheckLimits(false);
     acknowledged.current = false;
     let writing = false;
+    // 联办只有与对应预览匹配的确认按钮能提交。选择「只更正」另取只读预览。
+    const submittedPreview = onlyReview ? null : preview;
+    const sent: ReviewSubmission = submittedPreview?.withdrawal ? { ...draft, undoNextSegment: true } : draft;
     try {
       const url = `/api/profiles/${profile.id}/reviews`;
-      if (data?.saved && !preview) {
-        const result = await apiRequest<{ ok: boolean; preview: Preview }>(url, { method: "POST", grantId: profile.grantId, signal: AbortSignal.timeout(20000), body: { ...draft, preview: true } });
+      if (data?.saved && !submittedPreview) {
+        const readPreview = (joint: boolean) => apiRequest<{ ok: boolean; preview: Preview }>(url, {
+          method: "POST", grantId: profile.grantId, signal: AbortSignal.timeout(20000),
+          body: { ...draft, preview: true, ...(joint && { undoNextSegment: true }) },
+        });
+        const joint = !!cross && !cross.blocked && !onlyReview;
+        let unaffected = false;
+        const result = await readPreview(joint).catch(e => {
+          if (!joint || repairing || !(e instanceof ApiError) || e.code !== "CROSS_SEGMENT_UNCHANGED") throw e;
+          unaffected = true;
+          return readPreview(false);
+        });
         if (token !== request.current) return;
-        if (result?.ok !== true || !validPreview(result.preview) || endOnly && !result.preview.endRevision) {
-          setError("无法核对更正预览，尚未保存。请重新预览。");
+        if (result?.ok !== true || !validPreview(result.preview) ||
+            (cross && !result.preview.requiresConfirmation) ||
+            (joint && !unaffected ? !validWithdrawal(data, result.preview.withdrawal, result.preview.endRevision)
+              : result.preview.withdrawal !== undefined || (endOnly && !cross && !result.preview.endRevision))) {
+          setError(repairing ? "已保存的复盘仍在。无法核对段末变更，请重新预览。" :
+            "无法核对更正预览，尚未保存。请重新预览。");
           return;
         }
         if (result.preview.requiresConfirmation) {
-          setPending({ key, preview: result.preview });
+          setPending({ key, preview: result.preview, unaffected });
           return;
         }
       }
       writing = true;
       const res = await apiRequest<{ goalReverted?: string | null; preview: Preview }>(url, {
-        method: "POST", grantId: profile.grantId, signal: AbortSignal.timeout(20000), body: { ...draft, confirmation: preview?.confirmation },
+        method: "POST", grantId: profile.grantId, signal: AbortSignal.timeout(20000), body: { ...sent, confirmation: submittedPreview?.confirmation },
       });
       if (token !== request.current) return;
-      if (!savedDocument(res, draft.expectedVersion) || !validPreview(res.preview)) throw new Error("缺少有效保存回执");
-      if (simple || trainingReceipt || preview?.endRevision) {
+      if (!savedDocument(res, draft.expectedVersion) || !validPreview(res.preview) ||
+          submittedPreview && (res.preview.confirmation !== submittedPreview.confirmation ||
+            res.preview.endRevision?.operationId !== submittedPreview.endRevision?.operationId ||
+            (sent.undoNextSegment ? !data || !validWithdrawal(data, res.preview.withdrawal, res.preview.endRevision)
+              : res.preview.withdrawal !== undefined))) throw new Error("缺少有效保存回执");
+      if (simple || trainingReceipt || cross || submittedPreview?.endRevision) {
         // 保存成功也要从原周取回事实。取回失败仅开放重读，不能重新生成一份复盘。
         acknowledged.current = true;
-        setSubmitted({ draft, revision: preview?.endRevision });
-        try { await verify(draft, token, preview?.endRevision, res.goalReverted); }
+        setSubmitted({ draft: sent, revision: submittedPreview?.endRevision });
+        try { await verify(sent, token, submittedPreview?.endRevision, res.goalReverted); }
         catch (e) {
           if (token === request.current) {
             setUncertain(true);
@@ -478,17 +513,22 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       if (token !== request.current) return;
       setPending(null);
       if (writing && (!(e instanceof ApiError) || e.status >= 500 || e.status === 408)) {
-        setSubmitted({ draft, revision: preview?.endRevision });
+        setSubmitted({ draft: sent, revision: submittedPreview?.endRevision });
         setUncertain(true);
         return;
       }
-      if (e instanceof ApiError && e.status === 409) {
-        setReviewVersion(undefined);
-        setFormError("保存条件已变化，请重新读取后核对。");
-      }
+      // 跨日不一定改变档案版本。预览和写入都要停用已失效的联办入口。
       const reason = formatApiError(e);
-      setError(e instanceof ApiError && e.status === 409 ? reason :
-        reason + "\n尚未保存。请核对填写和提示后再试。");
+      if (e instanceof ApiError && (e.status === 409 || e.code.startsWith("CROSS_SEGMENT"))) {
+        setReviewVersion(undefined);
+        setFormError(repairing && cross ?
+          `原周复盘已保存。本次未撤回第 ${cross.segment} 段，请重新读取原周记录。` :
+          "保存条件已变化，请重新读取后核对。");
+        setError(reason);
+        return;
+      }
+      setError(reason + (repairing ? "\n已保存的复盘仍在。请核对提示后再试。" :
+        "\n尚未保存。请核对填写和提示后再试。"));
     } finally {
       saving.current = false;
       setBusy(false);
@@ -555,7 +595,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const gate = !comparison && tr && tr.mastery !== "掌握" && (!noAdvance || reassess && !correctionDue) && !form.seniorSwitch && !form.pauseGap?.restricted;
 
   // 代管人也能更正原周。是否可以直接跳转排课，不应决定是否要翻完整份动作选填表。
-  const compact = (simple || endOnly && !data?.historical) && !paused;
+  const compact = !!cross || (simple || endOnly && !data?.historical) && !paused;
   const renderFields = (sections: typeof form.sections) =>
     <FormRenderer markFields task={cardio ? target : undefined} sections={sections}
       values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />;
@@ -588,7 +628,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
         setComparison(undefined);
         setReturnNote("已放弃本页草稿。");
       }}/>}
-      {data && !latestRead && <ReviewHistory task={cardio ? undefined : target} data={data}
+      {data && crossActive && !uncertain && !comparison && !awaitingAssessment && !differences.length &&
+        <CrossSegmentReview data={data} task={target} code={profile.code} preview={preview}
+          ready={ready} repairing={repairing} reviewChanged={!originalSaved} unaffected={!!pending?.unaffected}
+          symptoms={symptoms} missing={missing[0]?.label} busy={busy}
+          locate={() => locate()} submit={onlyReview => void save(onlyReview)} cancel={() => setPending(null)} />}
+      {data && !latestRead && <ReviewHistory task={cardio || crossActive ? undefined : target} data={data} compact={crossActive}
         canReassess={!!gate && tr?.mastery === "没掌握" && !tooEarly && !awaitingAssessment}
         busy={busy || uncertain || !!awaitingAssessment || !!comparison} select={start => {
         if ((hasInput || differences.length) && !window.confirm("换周会丢失本页未保存的修改。确定换周？")) return;
@@ -596,8 +641,14 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       }} />}
       {(uncertain || formError || stale || error) && <div class="stack" ref={feedback} tabIndex={-1}>
         {uncertain && <div class="notice warn" role="alert">
-          {acknowledged.current ? "已收到保存回执，原周结果尚待核对。" : "还不能确认复盘是否已保存。"}草稿已保留，请先核对 {form.start} 起这一周，不要重复提交。
-          <button class="btn" disabled={busy} onClick={() => void recheck()}>{submitted?.revision ? "核对保存结果" : "重新核对原周"}</button>
+          {submitted?.draft.undoNextSegment ? repairing
+            ? "已保存的复盘更正仍在。段末结论和第 " + cross?.segment + " 段撤回结果待核对。"
+            : "复盘更正、段末结论和撤回结果待核对。已经收到的记录保留。"
+            : acknowledged.current ? "已收到保存回执，原周结果尚待核对。" : "还不能确认复盘是否已保存。"}
+          草稿已保留，请先核对 {form.start} 起这一周，不要重复提交。
+          <button class="btn" disabled={busy} onClick={() => void recheck()}>
+            {submitted?.draft.undoNextSegment ? "核对办理结果" : submitted?.revision ? "核对保存结果" : "重新核对原周"}
+          </button>
         </div>}
         {latestRead && submitted && <ReviewHistory data={latestRead} busy select={() => {}}
           compare={{ record: submitted.draft.reviewJson, md: submitted.draft.reviewMd }} />}
@@ -615,7 +666,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
             <button class="btn" disabled={busy} onClick={() => {
               if ((uncertain || hasInput || differences.length) && !window.confirm("放弃本页未保存或未核实的填写，重新读取原周记录？")) return;
               void loadForm(undefined, form.start, true);
-            }}>重新读取并放弃本地草稿</button>
+            }}>{repairing && !hasInput ? "重新读取原周记录" : "重新读取并放弃本地草稿"}</button>
           </div>}
         </div>}
         {error && <div class="banner danger" role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
@@ -690,14 +741,14 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
           <span>这一段剩下的课保留开头的呼吸练习、全程领"呼、吸"、每个动作第一组之前讲解，不再做掌握评估。</span>
         </div>
       )}
-      {form.symptomsLocked && (
+      {form.symptomsLocked && (!crossActive || uncertain) && (
         <div class="notice danger" role="alert">
           {!hurt.length && "当天状态或其他运动写了不适"}{hurt.map((s) => `${s.date.slice(5)} 的练习记录写了${s.symptoms.join("、")}`).join("；")}：这一周按"有不适"复盘，不能推到下一周，个人进度只能往下调。
-          照成品"疼了怎么办"处理；胸痛胸闷、头晕站不稳要去看医生。
+          先按成品要求处理不适，头晕站不稳要就医。{emergencyNotice}
         </div>
       )}
 
-      {repairing && !preview && !uncertain && <div class="section stack">
+      {repairing && !cross && !preview && !uncertain && <div class="section stack">
         <strong>本周复盘已保存，不用重填。</strong>
         <span>用已保存的记录核对原段末评估。预览后再决定是否确认。</span>
         <div><button class="btn primary big" disabled={busy || !ready} onClick={() => void save()}>核对段末结论</button></div>
@@ -796,7 +847,13 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
 
           </OptionalSection>
 
-          <section class="section">
+          {crossActive ? <div class="section">
+            {countChanged && <p class="notice warn">补传后这周至少练了 {form.minTrainings} 次，请核对实际次数。</p>}
+            <button type="button" class="btn" onClick={() => {
+              const node = inputRef.current?.closest(".review-page")?.querySelector<HTMLElement>(".cross-review");
+              if (node) focusWeekTarget(node);
+            }}>回到上方核对更正</button>
+          </div> : <section class="section">
             <h2>{directionTitle} {!endOnly && !segmentEnd && <span class="muted">{tr ? "照培训期的放行规则排" : "由服务端照规则排"}</span>}</h2>
             {countChanged && <p class="notice warn">补传后这周至少练了 {form.minTrainings} 次。请核对原周实际次数，不要把第八天以后的练习加进来。</p>}
             {endOnly ? <>
@@ -869,7 +926,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
               </>}
               <p>{!preview.endRevision || preview.retired ? `本次将作废 ${preview.retired} 条课程记录，保存后请同步手机。` : "保存后请回手机「今天」刷新。"}</p>
               {preview.unresolved.length > 0 && <strong>保存后仍需停课</strong>}
-              {preview.unresolved.map(i => <p>{masteryMismatch(i) ? "更正原周后，还需重新做掌握评估。" : reviewIssue(i, !!preview.endRevision)}</p>)}
+              {preview.unresolved.map(i => <p>{masteryMismatch(i) ? "更正原周后，还需重新做掌握评估。" : reviewIssue(i, !!preview.endRevision, data?.weeks)}</p>)}
               <button type="button" class="btn small" onClick={() => setPending(null)}>返回核对</button>
             </div>}
             {reviewVersion === undefined && !formError && !busy && <span role="status">正在核对这周可选的安排…</span>}
@@ -882,7 +939,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
               {preview && direction && !data?.historical && <strong>更正后将{direction}</strong>}
               <button class="btn primary big" disabled={busy || !ready} onClick={() => void save()}>{busy ? "正在核对…" : preview ? confirmationLabel(preview.endRevision, repairing) : data?.historical || endOnly ? "预览更正" : actionText}</button>
             </div>}
-          </section>
+          </section>}
 
           {(!paused || correction) && !data?.historical && pf && pf.moves.length > 0 && (
             <OptionalSection label={compact || endOnly ? "查看或调整个人进度" : undefined}>
@@ -1019,7 +1076,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
         </aside>
       </div>
       </fieldset>
-      {(compact || trainingReceipt && !form.symptomsLocked) && <DayPanel key={profile.id + ":" + profile.version} id={profile.id} readOnly={!!awaitingAssessment || !!comparison} reloading={busy || uncertain}
+      {!data?.historical && (compact || trainingReceipt && !form.symptomsLocked) && <DayPanel key={profile.id + ":" + profile.version} id={profile.id} readOnly={!!awaitingAssessment || !!comparison} reloading={busy || uncertain}
         onChanged={() => { onChanged(); void loadForm(selfSymptoms === "有" || eventSym); void loadProgress(); }} />}
     </div>
   );

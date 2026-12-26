@@ -8,6 +8,21 @@ export interface EndRevision {
   changes: { date: string; from: string; to: string }[];
 }
 
+export type Withdrawal = { segment: number; start: string };
+
+/** 只接受与原表单中最后一段逐项相符的联办预览。不得根据文案或周次减少猜测撤回对象。 */
+export function validWithdrawal(data: ReviewFormResponse, target: Withdrawal | undefined, revision?: EndRevision) {
+  const option = data.crossSegment, last = data.weeks.at(-1), prior = data.weeks.at(-2);
+  return !!option && option.blocked === false && !!data.saved && data.historical && !!target &&
+    Number.isSafeInteger(target.segment) && target.segment === data.form.segment + 1 &&
+    typeof target.start === "string" && isCalendarDate(target.start) && !!data.today &&
+    isCalendarDate(data.today) && target.start > data.today &&
+    option.start === target.start && option.segment === target.segment &&
+    last?.n === target.segment && last.start === target.start && last.week === 1 &&
+    prior?.n === data.form.segment && prior.week === 4 &&
+    revision?.state === "update" && validEndRevision(revision);
+}
+
 const text = (value: unknown) => typeof value === "string" && !!value.trim();
 
 /** 不能把缺了段末影响的预览降为普通更正。同日多份也逐条显示，不按日期合并。 */
@@ -24,7 +39,8 @@ export function matchesEndRevision(preview: EndRevision | undefined, receipt: Re
     receipt.profileVersion === version && receipt.state === preview.state && text(receipt.message);
 }
 
-export function confirmationLabel(revision: EndRevision | undefined, repair: boolean) {
+export function confirmationLabel(revision: EndRevision | undefined, repair: boolean, withdrawal?: Withdrawal) {
+  if (withdrawal) return (repair ? "更新结论" : "保存更正") + "并撤回第 " + withdrawal.segment + " 段";
   if (revision?.state === "hold") return "只保存更正，暂不开段";
   if (repair) return revision?.state === "update" ? "确认更新段末结论" : "确认核对段末结论";
   return revision?.state === "update" ? "确认更正并更新段末结论" : "确认更正并保存";

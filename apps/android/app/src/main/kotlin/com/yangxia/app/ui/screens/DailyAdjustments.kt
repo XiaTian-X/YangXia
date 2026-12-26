@@ -107,7 +107,7 @@ internal fun DayView.recommendation(
 
 @Composable
 internal fun RecommendationText(info: DayRecommendation, result: Decision, reasons: List<Question>? = null) {
-    val notices = result.notices.distinct()
+    val notices = result.notices.map { it.currentEmergencyNotice() }.distinct()
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text((if (reasons != null) "今天的安排 · " else "按当前选择 · ") + info.title,
             fontWeight = FontWeight.Bold, color = C.AccentStrong, fontSize = 17.sp,

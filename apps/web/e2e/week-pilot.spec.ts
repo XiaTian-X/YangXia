@@ -517,3 +517,222 @@ test("跨成品同键草稿不能套用新名称，重新选择前不能发布",
     expect((await read()).calendar!.published).toEqual([]);
   } finally { await srv.close(); }
 });
+
+async function setWeekSlots(page: Page, omit: number[] = []) {
+  const setup = page.getByRole("region", { name: "按建议安排", exact: true });
+  if (omit.length) {
+    await setup.getByText("调整建议日或周末时间").click();
+    for (const date of omit) await setup.getByRole("checkbox", { name: new RegExp("11/0"+date) }).uncheck();
+  }
+  await setup.getByLabel("正式课统一开始时间").fill("16:00");
+  await setup.getByLabel("正式课统一结束时间").fill("18:00");
+  await setup.getByLabel("其余日期的独立恢复活动").selectOption("lunch");
+  await setup.getByLabel("独立恢复统一开始时间").fill("12:15");
+  await setup.getByLabel("独立恢复统一结束时间").fill("12:45");
+  await button(page, "按建议安排").click();
+}
+
+test("七天预览按天计，取消建议课可不补、单选活动、再加一项或留空", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const {read} = await fixture(page, srv);
+    await page.setViewportSize({width: 320, height: 760});
+    await page.reload();
+    const preview = page.getByRole("group", {name:"本周预览"});
+    await setWeekSlots(page, [5]);
+    await expect(preview).toContainText("6 天有安排，周四还没安排");
+    await expect(preview).toContainText("正式课 3 节");
+    await button(page, "周四选活动").click();
+    await expect(page.getByLabel("补活动开始时间")).toHaveValue("12:15");
+    await preview.getByRole("button", {name:"当天留空",exact:true}).click();
+    await expect(preview).toContainText("主动留空 1 天");
+    await expect(preview).toContainText("未安排 0 天");
+    await expect(button(page,"周四选活动")).toHaveCount(0);
+    await day(page,5).click();
+    await button(page, "撤销本次留空").click();
+    await button(page, "周四选活动").click();
+    await button(page, "加入预览").click();
+    await expect(preview).toContainText("7 天有安排");
+    await expect(preview).toContainText("独立恢复 4 项");
+    await expect(day(page,5)).toBeFocused();
+    await day(page,5).click();
+    await button(page,"再选活动").click();
+    await page.getByLabel("要加入的活动").selectOption("walk");
+    await page.getByLabel("补活动开始时间").fill("12:30");
+    await page.getByLabel("补活动结束时间").fill("13:00");
+    await expect(preview).toContainText("午餐后散步和晚餐后散步时间重叠");
+    await expect(button(page,"加入预览")).toBeDisabled();
+    await page.getByLabel("补活动开始时间").fill("19:10");
+    await page.getByLabel("补活动结束时间").fill("19:25");
+    await expect(preview).toContainText("至少预留 20 分钟");
+    await page.getByLabel("补活动结束时间").fill("19:30");
+    await button(page,"加入预览").click();
+    await expect(preview).toContainText("7 天有安排");
+    await expect(preview).toContainText("独立恢复 5 项");
+    await day(page,5).click();
+    await button(page, "恢复建议主课").click();
+    await expect(day(page,5)).toContainText("16:00–18:00");
+    await expect(preview).toContainText("正式课 4 节");
+    await page.getByLabel("晚餐后散步结束时间", {exact:true}).fill("19:25");
+    await button(page, "取消这节主课").click();
+    await expect(day(page,5)).toContainText("至少预留 20 分钟");
+    await button(page,"核对 11/05 的安排").click();
+    await expect(page.getByLabel("晚餐后散步开始时间", {exact:true})).toBeFocused();
+    await expect(preview).toContainText("独立恢复 5 项");
+    await expect(preview).toContainText("正式课 3 节");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    expect((await read()).calendar!.published).toHaveLength(0);
+  } finally { await srv.close(); }
+});
+
+test("仅填未安排的日期须逐日选择，保留主动留空且不补其他可选日", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    await fixture(page,srv);
+    await page.reload();
+    await setWeekSlots(page, [2,3,5]);
+    await day(page,2).click();
+    await button(page,"当天留空").click();
+    await page.getByText("更多操作 · 批量添加或留空").click();
+    await page.getByLabel("批量选择恢复项目").selectOption("lunch");
+    await page.getByLabel("仅填未安排的日期").check();
+    await button(page,"选择要补的日期（2 天）").click();
+    const picker = page.getByRole("group", {name:"只给选中的空日加活动"});
+    await expect(picker).toContainText("主动留空");
+    await expect(picker.getByRole("checkbox")).toHaveCount(2);
+    await expect(button(page, "加入预览")).toBeDisabled();
+    await picker.getByRole("checkbox", {name:/11\/03/}).check();
+    await button(page, "加入预览（1 天）").click();
+    await expect(day(page,2)).toContainText("留空");
+    await expect(day(page,3)).toContainText("12:15–12:45");
+    await expect(day(page,5)).toContainText("未安排");
+    await expect(page.locator("#week-preview")).toContainText("5 天有安排，周四还没安排");
+  } finally { await srv.close(); }
+});
+
+for (const clear of [false,true]) test("草稿留空与周四原发布分别核对，重读后" + (clear ? "撤回当天" : "保留原课"), async ({page})=>{
+  const srv = await startLiveTestServer();
+  try {
+    const {read,path} = await fixture(page,srv);
+    const date = "2026-11-05";
+    for (const action of ["publish", "save"]) {
+      const data = await read();
+      await api(page,path + "/calendar",{ expectedVersion:data.version, templateHash:data.templateHash, date:data.date,
+        action, pilotRevision:1, entries:[action === "publish" ?
+          {date, kind:"formal", day:"C", start:"16:00", end:"18:00"} : {date,kind:"empty"}] });
+    }
+    const before = (await read()).calendar!.published;
+    await page.reload();
+    await setWeekSlots(page);
+    await expect(day(page,5)).toContainText("手机当前发布");
+    await expect(day(page,5)).toContainText("背部与手臂");
+    await day(page,5).click();
+    await button(page, "本次撤销草稿留空，保留原发布").click();
+    const keep = button(page, "本次撤销草稿留空，保留原发布");
+    const viewDraft = button(page, "重新查看草稿");
+    await expect(viewDraft).toBeVisible();
+    await button(page, "撤销上次调整").click();
+    await expect(keep).toBeVisible();
+    await expect(day(page,5)).toContainText("已存草稿");
+    await keep.click();
+    await viewDraft.click();
+    await button(page, "撤销上次调整").click();
+    await expect(viewDraft).toBeVisible();
+    await button(page, "取消这节主课").click();
+    await button(page, clear ? "改为留空" : "保留原课，只改其他天").click();
+    await expect(day(page,5).getByText(/本次保留原发布/)).toHaveCount(clear ? 0 : 1);
+    await expect(page.getByText(/已存草稿仍在，本次不发布这一天/)).toHaveCount(clear ? 0 : 1);
+    await button(page,"发布本周安排").click();
+    const confirm = page.getByRole("region",{name:"核对调整"});
+    await expect(confirm).toContainText(clear ? "本次发布 7 个日期 · 发布后预计 6 天有安排" : "本次发布 6 个日期 · 发布后预计 7 天有安排");
+    await expect(confirm).toContainText(clear ? "撤回原安排" : "保留原发布");
+    let posts=0;
+    await page.route("**/calendar", async route => {
+      posts++;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    });
+    await button(page,"确认发布").click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await button(page,"重新读取并检查").click();
+    await expect(page.getByText("已发布日期安排")).toBeVisible();
+    await expect(page.getByText(/服务器当前发布/)).toContainText((clear ? "6" : "7")+" 天有安排");
+    expect(posts).toBe(1);
+    const result = (await read()).calendar!;
+    expect(result.published.filter(x=>x.date===date)).toEqual(clear ? [] : before);
+    expect(result.drafts.filter(x=>x.date===date)).toHaveLength(clear ? 0 : 1);
+    expect(result.clearedDates?.includes(date)).toBe(clear);
+  } finally { await srv.close(); }
+});
+
+test("另一端改了同日发布，先核对原发布、最新安排和未存选择，其他日期可单独处理",async({page})=>{
+  const srv = await startLiveTestServer();
+  try {
+    const {read,path} = await fixture(page,srv);
+    await page.reload();
+    await setWeekSlots(page);
+    await button(page,"发布本周安排").click();
+    await expect(button(page,"确认发布")).toBeEnabled();
+    const data = await read();
+    const item = {date:"2026-11-04",kind:"recovery",relaxId:"walk",start:"19:00",end:"19:30"};
+    await api(page,path + "/calendar",{expectedVersion:data.version, templateHash:data.templateHash, date:data.date,
+      action:"publish", pilotRevision:1, entries:[item]});
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await expect(button(page,"确认发布")).toHaveCount(0);
+    await expect(day(page,4)).toContainText("编辑后原安排有变化");
+    await button(page,"发布本周安排").click();
+    const check = page.getByRole("region",{name:"核对调整"});
+    await expect(check).toContainText("编辑前发布 · 未安排");
+    await expect(check).toContainText("最新发布 · 19:00–19:30");
+    await expect(check).toContainText("本次修改 · 12:15–12:45");
+    await expect(button(page,"确认发布")).toBeDisabled();
+    await check.getByRole("button",{name:"取消",exact:true}).click();
+    await day(page,6).click();
+    await button(page,"按日发布").click();
+    await button(page,"确认发布").click();
+    await expect(page.getByText("已发布日期安排")).toBeVisible();
+    expect((await read()).calendar!.published.find(e => e.date === item.date)).toMatchObject(item);
+    await expect(day(page,4)).toContainText("12:15–12:45");
+  } finally { await srv.close(); }
+});
+
+test("重开六天草稿，周四只沿用同一活动的草稿时段，修改后仍须本人加入预览", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { read } = await fixture(page, srv);
+    await page.setViewportSize({ width: 360, height: 720 });
+    await page.reload();
+    await setWeekSlots(page, [5]);
+    await button(page,"保存本周草稿").click();
+    await button(page,"确认保存草稿").click();
+    await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
+    const saved = (await read()).calendar!;
+    expect(saved.drafts).toHaveLength(6);
+    await page.reload();
+    await button(page,"周四选活动").click();
+    const start = page.getByLabel("补活动开始时间");
+    const end = page.getByLabel("补活动结束时间");
+    const option = page.getByLabel("要加入的活动");
+    await expect(option).toHaveValue("lunch");
+    await expect(start).toHaveValue("12:15");
+    await expect(end).toHaveValue("12:45");
+    await expect(page.getByText(/沿用本周草稿的时段，可调整/)).toBeVisible();
+    await option.selectOption("walk");
+    await expect(start).toHaveValue("");
+    await expect(end).toHaveValue("");
+    await expect(button(page,"加入预览")).toBeDisabled();
+    await option.selectOption("lunch");
+    await start.fill("12:25");
+    await option.selectOption("walk");
+    await option.selectOption("lunch");
+    await expect(start).toHaveValue("12:25");
+    await expect(day(page,5)).toContainText("未安排");
+    await button(page,"加入预览").click();
+    await expect(day(page,5)).toContainText("12:25–12:45");
+    await expect(page.locator("#week-preview")).toContainText("7 天有安排");
+    const after = (await read()).calendar!;
+    expect(after.drafts).toEqual(saved.drafts);
+    expect(after.published).toEqual([]);
+  } finally { await srv.close(); }
+});

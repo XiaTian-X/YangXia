@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { lessonDayText, moveDayNotice, type ExternalMove, type ReadinessSpec, type weekDaySummary } from "@yangxia/course-core";
 import { apiRequest, formatApiError } from "../lib/api.ts";
+import { emergencyNotice } from "../lib/emergency.ts";
 
 type Choice = { id: string; name: string; part: number; group: string; availableFrom?: string };
 type Overview = {
@@ -129,7 +130,7 @@ export function DayPanel({ id, onChanged, readOnly, revisionKey, reloading }: { 
     </div>
     {w && <>
       <div>{Object.entries(w.decisions).map(([k, v]) => k + " " + v + " 天").join(" · ") || "这一周还没有当天状态记录"}</div>
-      {symptoms.length > 0 && <div class="banner danger">有{symptoms.join("、")}。请先核对安全要求和复盘。</div>}
+      {symptoms.length > 0 && <div class="banner danger">本周记录有{symptoms.join("、")}。{w.symptoms.chest ? emergencyNotice : "请先核对安全要求和复盘。"}</div>}
       <div>练习记录中，精简 {w.shortTrainings} 次，最低可行 {w.minimumTrainings} 次。最低可行只算训练下限，两类都不能单独作为加量依据。</div>
       {Object.entries(w.relax).map(([k, v]) => <span key={k}>{relaxNames[k]} {v} 天</span>)}
       {w.activities.map(a => <span key={a.category}>{a.category} · {a.count} 次，共 {a.minutes} 分钟</span>)}

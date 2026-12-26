@@ -7,6 +7,9 @@ import com.yangxia.app.day.checkedReadiness
 import com.yangxia.app.day.DayUnavailable
 import com.yangxia.app.day.REFRESH_TEEN
 import com.yangxia.app.ui.screens.SafetyTopic
+import com.yangxia.app.ui.screens.WORKOUT_SAFETY_TEXT
+import com.yangxia.app.ui.screens.adultEmergency
+import com.yangxia.app.ui.screens.currentEmergencyNotice
 import com.yangxia.app.ui.screens.safetyPreview
 import com.yangxia.app.ui.screens.safetyTopics
 import java.io.File
@@ -19,6 +22,29 @@ class DailySafetyTest {
     private val products = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
         .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject
         .mapValues { dayJson.decodeFromJsonElement(Readiness.serializer(), it.value) }
+
+    @Test fun adultEmergencyIsImmediateWithOldCacheAndWithTheCurrentTwelveProducts() {
+        val old = "完全停练，去看医生。胸痛、胸闷坐下休息几分钟仍不缓解，马上打 120。恢复前还要核对病后条件。"
+        val corrected = old.currentEmergencyNotice()
+        assertFalse(corrected.contains("几分钟"))
+        assertTrue(corrected.startsWith("完全停练，去看医生。"))
+        assertTrue(corrected.endsWith("恢复前还要核对病后条件。"))
+        assertEquals(corrected, corrected.currentEmergencyNotice())
+        assertTrue(WORKOUT_SAFETY_TEXT.contains("立即拨打 120"))
+        assertTrue(WORKOUT_SAFETY_TEXT.contains("未经专业审核，不是医学建议，不能替代医生的判断"))
+        val adults = products.values.filter { adultEmergency(it.age) }
+        assertEquals(12, adults.size)
+        for (spec in adults) for (id in listOf("chest", "illChest")) {
+            val original = spec.questions.single { it.id == id }
+            val displayed = original.notice.currentEmergencyNotice()
+            assertTrue(displayed.contains("立即拨打 120"))
+            assertFalse(displayed.contains("几分钟"))
+            assertTrue(original.medical && original.symptom == "chest" && original.outcome == "今天不练")
+            if (id == "illChest") assertTrue(displayed.contains("恢复前还要核对病后条件"))
+        }
+        for (spec in products.values.filterNot { adultEmergency(it.age) })
+            for (q in spec.questions) assertEquals(q.notice, q.notice.currentEmergencyNotice())
+    }
 
     @Test fun everyStopQuestionAppearsOnceInItsOwnTopicAndAdjustmentQuestionsStayOut() {
         assertEquals(16, products.size)
