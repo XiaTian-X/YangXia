@@ -1,6 +1,7 @@
 import type { Course } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ManualStand } from "./ManualStand.tsx";
+import { SafetyNotice } from "./SafetyNotice.tsx";
 
 export const SENIOR_MEDIA = "每次开始和暂停后继续都要现场核对陪护。音频、视频和字幕无法核对，请用新版编排器跟练。";
 export const OLD_SENIOR = "这节课缺少新版陪护要求或仍在自动领做坐站起。请从最新档案重新导出，停用旧课和旧媒体。";
@@ -48,6 +49,8 @@ export function SeniorCheck(props: CheckProps) {
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
+    // 横屏时浏览器可能直接滚到首个勾选框，跳过前面的求助提示。
+    el.scrollTop = 0;
     return () => el.close();
   }, []);
   useEffect(() => {
@@ -68,6 +71,7 @@ export function SeniorCheck(props: CheckProps) {
   };
   return (
     <dialog class="card senior-check" ref={dialog} aria-label="本次跟练核对" onCancel={() => onCancel()}>
+      <SafetyNotice age={course.age} />
       {stand ? <ManualStand course={course} onContinue={proceed} onCancel={() => onCancel()} /> : <>
         <h2>{stage === "balance" ? "平衡练习前重新核对" : stage === "resume" ? "继续前重新核对" : "本次跟练核对"}</h2>
         <p>离线课程看不到后来的变化。以最新的停练、就医、陪护和降级要求为准。疼痛、头晕、胸闷时立即停练。拿不准就先不练。换地方或陪护人离开时先暂停，重新核对。</p>
@@ -92,7 +96,7 @@ export function SeniorCheck(props: CheckProps) {
             }} />{label}</label>
           ))}
         </fieldset>}
-        {stage === "start" && course.coaching?.manualStand && <p>点开始后记录本次起始时间。手动练习中有不适就立即停下，坐稳后选“结束并记录”。切到后台或设备跨日会结束本次，返回后请保存记录。</p>}
+        {stage === "start" && course.coaching?.manualStand && <p>点开始后记录本次起始时间。有不适立即停，安全后再选“结束并记录”。切到后台或设备跨日会结束本次，返回后请保存记录。</p>}
         <div class="row">
           <button class="btn" onClick={() => onCancel()}>取消</button>
           <button class="btn primary" disabled={!ready} onClick={proceed}>

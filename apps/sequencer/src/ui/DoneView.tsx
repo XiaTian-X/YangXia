@@ -9,7 +9,8 @@ import { courseDisplay, followNotice } from "../live/course-display.ts";
 import { sessionRecord, type Feeling } from "../export/exporters.ts";
 import { changedDay, hasBalance, SeniorCheck, type Supervision } from "./SeniorCheck.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
-import { Check, Share, Warn } from "./icons.tsx";
+import { Check, Share } from "./icons.tsx";
+import { SafetyNotice } from "./SafetyNotice.tsx";
 
 /** 一次跟练：练的是哪份课程（开始时的快照）、开始结束时间、有没有练完、每个动作实际完成了几组（核心库 setsDoneFromPlayed 算）。 */
 export type Session = { course: Course; edited: boolean; startedAt: Date; endedAt: Date; completed: boolean; setsDone: Record<number, number>; stopReason?: string; manualOnly?: boolean };
@@ -60,7 +61,7 @@ function Balance({ session, company, onCompany }: Pick<Props, "session" | "compa
   }, [session.startedAt]);
   if (step === "show") return <section class="card">
     <strong>平衡练习只做一次，做过的不用重复</strong>
-    <p>喝了酒的当天不做平衡练习。不适立即停下并记录。陪护人离开或情况有变化时先停下，收起后重新核对。吃力按成品退回。</p>
+    <p>喝了酒的当天不做平衡练习。不适立即停下，安全后再记录。陪护人离开或情况有变化时先停下，收起后重新核对。吃力按成品退回。</p>
     {company !== "family" && <p>没有家人在旁，本次跳过上下台阶。</p>}
     <button class="btn" onClick={close}>收起平衡练习</button>
     {session.course.coaching!.seniorGuide!.balance!.map(line => <p key={line}>{line}</p>)}
@@ -142,6 +143,7 @@ export function DoneView({ session, dayChanged, company, onCompany, form, onForm
         </div>
         <div>
           <h1 class="h1" style={{ fontSize: 30, outline: "none" }} ref={heading} tabIndex={-1}>{title}</h1>
+          {!anySymptom && session.course.age === "a65" && <SafetyNotice age={session.course.age} />}
           {session.stopReason && <p class="issue warning" role="status">{session.stopReason}</p>}
           {expired && !session.stopReason && <p class="issue warning" role="status">设备日期已变，原课不再继续。仍可下载本次记录。</p>}
           {canReviewNext && !allSets && <p>还有未计入的组或轮，请按实际练习情况核对记录。</p>}
@@ -151,8 +153,8 @@ export function DoneView({ session, dayChanged, company, onCompany, form, onForm
               : <p>各部分需当天按顺序练完，合计算一次训练。{part.n < part.of && "请先核对本部分记录和余项，再按原安排打开下一部分。"}</p>)}
           {!!follow?.length && <>
             <p>这里只统计自动跟练。另做项目已做过的不用重复。</p>
-            <details class="card" data-follow>
-              <summary>查看另做项目的顺序和用量（{follow.length} 项）</summary>
+            <details class="card" data-follow key={canReviewNext ? "next" : "history"}>
+              <summary>{canReviewNext ? "查看另做项目的顺序和用量" : "原安排，仅供核对"}（{follow.length} 项）</summary>
               <FollowItems course={session.course} edited={session.edited} />
             </details>
           </>}
@@ -188,11 +190,7 @@ export function DoneView({ session, dayChanged, company, onCompany, form, onForm
             <button key={k} type="button" data-symptom={k} aria-pressed={symptoms[k]} onClick={() => setSymptoms({ ...symptoms, [k]: !symptoms[k] })}>{t}</button>
           ))}
         </div>
-        {anySymptom && (
-          <div class="warn-panel" role="alert"><Warn size={20} color="var(--danger)" />
-            <span>有不适：下周先不加量，按计划里"疼了怎么办"处理；胸痛、胸闷、头晕站不稳要尽快就医。</span>
-          </div>
-        )}
+        {anySymptom && <SafetyNotice age={session.course.age} report />}
       </section>
 
       {!session.manualOnly && <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>

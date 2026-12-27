@@ -45,7 +45,7 @@ function Breathing({ b, onDone, onCancel }: { b: Practice; onDone: () => void; o
       setSecond(0);
     }}>跟提示练习</button>}
     {running && <button class="btn" onClick={() => setSecond(null)}>停止提示，恢复自然呼吸</button>}
-    <p>也可按原文自己做。做过的不用重复。出现不适立即停，坐稳后结束并记录。</p>
+    <p>也可按原文自己做。做过的不用重复。出现不适立即停，安全后再记录。</p>
     <div class="row">
       <button class="btn" onClick={onCancel}>结束并记录</button>
       <button class="btn primary" disabled={running} onClick={onDone}>已完成呼吸练习，查看讲解</button>
@@ -95,7 +95,7 @@ export function ManualStand({ course, onContinue, onCancel }: {
         speechSynthesis.speak(u);
       }}>本机朗读讲解</button>
       <button class="btn" onClick={stopSpeaking}>停止朗读</button>
-    </div> : <p>没有可用的本机中文语音，请坐稳看完讲解。</p>)}
+    </div> : <p>没有可用的本机中文语音，可看上方讲解。</p>)}
     <p>可只看提示，或逐组确认。计数只在此处显示，不自动打卡。</p>
     <button class="btn" onClick={() => setCount(!count)}>{count ? "切回只看提示" : "改用逐组确认"}</button>
     {count && <>

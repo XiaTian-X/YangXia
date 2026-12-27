@@ -7,6 +7,7 @@ import { fmtClock, lessonReading, restPreviewLabel, segTitle, type LiveFrame } f
 import { courseDisplay } from "../live/course-display.ts";
 import { Expand, Next, Pause, Play, Prev } from "./icons.tsx";
 import { ManualCounter } from "./ManualAlternate.tsx";
+import { SafetyNotice } from "./SafetyNotice.tsx";
 import "./lesson.css";
 import "./live-course.css";
 
@@ -107,11 +108,6 @@ export function LiveView(p: Props) {
       <button onClick={p.onNext} aria-label="下一段" title="快捷键 →"><Next size={20} />下一段</button>
     </div>
   );
-  const foot = (
-    <div class="live-foot">
-      <span class="disc">{DISCLAIMER}</span>
-    </div>
-  );
   const nowSeg = f.segs.findIndex((s) => s.now);
   const nextLabel = restPreviewLabel(f);
   const nextCard = rest && f.nextItem && (
@@ -206,9 +202,11 @@ export function LiveView(p: Props) {
       )}
 
       {controls}
-      {foot}
-
-      <div class="live-side">{controls}{foot}</div>
+      <div class="live-side">{controls}</div>
+      <div class="live-foot">
+        <SafetyNotice age={p.course.age} compact />
+        <span class="disc">{DISCLAIMER}</span>
+      </div>
 
       <aside class="live-list" aria-label="跟练段落">
         <div class="lab">跟练段落</div>

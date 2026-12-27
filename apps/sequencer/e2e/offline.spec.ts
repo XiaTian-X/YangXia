@@ -333,6 +333,63 @@ async function openManual(page: Page) {
   return modal;
 }
 
+test("断网无中文语音，长者核对、手动卡与练后保留求助和现场保护", async ({ page }) => {
+  await page.context().setOffline(true);
+  await page.addInitScript(() => Object.defineProperty(window, "SpeechSynthesisUtterance", { value: undefined }));
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(APP);
+  await loadCourse(page, { ...seated, coaching: { ...seated.coaching, explain: { charsPerSecond: 4 } } }, seated.name);
+  await expect(page.locator(".today [data-safety]")).toContainText(/120.*先扶稳/);
+  const modal = await openManual(page);
+  await expect(modal.getByText("本机朗读讲解")).toHaveCount(0);
+  await expect(modal.getByText(/没有可用的本机中文语音/)).toBeVisible();
+  await expect(modal.locator("[data-safety] strong")).toBeInViewport({ ratio: 1 });
+  await expect(modal.locator("[data-safety]")).toContainText(/稳固座位再坐.*不喂食、不喂水.*不要自行起身/);
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  const done = page.locator("[data-done]");
+  await expect(done).toContainText("手动练习时页面离开前台");
+  await expect(done.locator("[data-safety]")).toContainText("120");
+  await done.locator('[data-symptom="dizzy"]').click();
+  const alert = done.getByRole("alert");
+  await expect(alert.locator("strong")).toBeInViewport({ ratio: 1 });
+  await expect(alert).toContainText(/若现在.*120.*不能安全吞咽.*不喂食、不喂水.*跌倒后.*不要自行起身/);
+  await expect(alert).toContainText(/有人晕倒.*立即呼救.*按本段的复盘和恢复要求核对/);
+  await expect(alert).not.toContainText("下周先不加量");
+  const record = await download(page, "下载练习记录");
+  expect(record.symptoms).toEqual({ pain: false, chest: false, dizzy: true });
+});
+
+test("长者关人声时，窄屏和横屏的计时环、动作、急救短句和暂停均可见", async ({ page }) => {
+  await page.goto(APP);
+  const c = structuredClone(seated);
+  delete c.coaching!.manualStand;
+  c.blocks[0].items[0].figure = "squat";
+  c.presentation = { sequencer: { music: "none", voiceBake: false } };
+  await loadCourse(page, c, c.name);
+  await page.locator("[data-start]").click();
+  const modal = page.getByRole("dialog", { name: "本次跟练核对" });
+  await expect(modal.locator("[data-safety]")).toContainText(/120.*别等吃糖/);
+  await modal.getByRole("checkbox").check();
+  await modal.getByRole("radio").check();
+  await modal.getByRole("button", { name: "确认并开始" }).click();
+  await liveButton(page, "[data-pause]").click();
+  const live = page.locator("[data-live]");
+  for (const [width, height, font] of [[320, 480, 16], [320, 480, 24], [640, 360, 16], [780, 300, 16], [360, 800, 24], [844, 390, 24]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(n => { document.documentElement.style.fontSize = n + "px"; }, font);
+    for (const selector of [".ring", ".live-figure", "[data-safety]", ".live-foot", "[data-resume]"]) {
+      await expect(liveButton(page, selector)).toBeInViewport({ ratio: 0.99 });
+    }
+    await expect(live.locator("[data-safety]")).toContainText(/120.*站着先扶稳/);
+  }
+  await liveButton(page, "[data-resume]").click();
+  await expect(modal.getByRole("checkbox")).not.toBeChecked();
+  await expect(modal.locator("[data-safety]")).toContainText("不要自行起身");
+  await page.keyboard.press("Escape");
+  await expect(liveButton(page, "[data-resume]")).toBeVisible();
+  await endLive(page);
+});
+
 test("未开始可以取消，手动阶段结束可记录不适，自动项不计组", async ({ page }) => {
   await page.goto(APP);
   await loadCourse(page, seated, seated.name);

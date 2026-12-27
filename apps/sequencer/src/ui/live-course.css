@@ -45,7 +45,24 @@
   .live .live-head { gap: 2px; }
   .live .live-head .sub { font-size: 12px; }
   .live .live-foot .disc { line-height: 1.35; }
+  /* 教学还要同时看正文和提醒。让讲解的两块滚动区优先分到高度，求助短句最小 16px。 */
+  .live .live-foot .safety-notice { font-size: clamp(16px, 1rem, 5.5vw); line-height: 1.2; }
+  .live[data-lesson] { grid-template-rows: auto minmax(64px, 1fr) minmax(0, 1.5fr) auto auto auto; }
   .live .live-next { padding: 4px 10px; }
+  /* 矮屏将示意和计时并排，口令独占下行。口令折行时也要能看见这一拍。 */
+  .live[data-figure="1"]:not([data-lesson], [data-mode="rest"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto auto;
+    grid-template-areas: "head head" "figure center" "phase phase" "next next" "controls controls" "foot foot";
+  }
+  .live[data-figure="1"]:not([data-lesson], [data-mode="rest"]) .live-figure { height: auto; min-height: 0; }
+  .live[data-figure="1"]:not([data-lesson], [data-mode="rest"]) .live-center { display: contents; }
+  .live-center .ring { grid-area: center; place-self: center; }
+  .live[data-figure="1"]:not([data-lesson], [data-mode="rest"]) .ring { width: auto; height: min(100%, 42vw); }
+  .live-center .info { grid-area: phase; gap: 3px; }
+  .live-center .phase { padding: 3px 9px; border-radius: 14px; }
+  .live-center .phase b { font-size: 17px; line-height: 1.25; }
+  .live-center .breath-pills > span { padding: 4px 8px; }
 }
 
 /* 宽屏让课名与当前动作并排，进度和时钟仍占完整一行。 */
