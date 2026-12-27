@@ -8,6 +8,9 @@ import com.yangxia.app.storage.PendingDay
 import com.yangxia.app.ui.screens.WarmupConfirmation
 import com.yangxia.app.ui.screens.emptyMessage
 import com.yangxia.app.ui.screens.focusableSlots
+import com.yangxia.app.ui.screens.pickupMessage
+import com.yangxia.app.ui.screens.showScheduleNotice
+import com.yangxia.app.data.ScheduleNotice
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -52,6 +55,42 @@ class CalendarRulesTest {
         QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { DayRules(it).body() }
     }
     private fun pending(e: DayEvent) = PendingDay(e.id, "p", "owner", e.wire().toString(), 0, true)
+
+    @Test fun originalDayNoticeIsNotReusableOfflineAfterReschedulingOrByAnotherLogin() {
+        val notice = ScheduleNotice("p", "owner", today, true)
+        val empty = day.copy(state = state.copy(calendar = calendar.copy(assignments = emptyList())))
+        assertTrue(empty.showScheduleNotice(notice, false))
+        val locked = notice.copy(expired = false, locked = true)
+        assertTrue(empty.showScheduleNotice(locked, false))
+        assertFalse(empty.showScheduleNotice(locked, true))
+        assertFalse(empty.showScheduleNotice(locked.copy(date = tomorrow), false))
+        assertFalse(empty.showScheduleNotice(locked.copy(owner = "other"), false))
+        assertFalse(empty.showScheduleNotice(locked.copy(expired = true), false))
+        assertFalse(empty.showScheduleNotice(notice, true))
+        assertFalse(empty.showScheduleNotice(notice.copy(owner = "old"), false))
+        assertFalse(empty.showScheduleNotice(notice.copy(profileId = "other"), false))
+        assertFalse(empty.showScheduleNotice(notice.copy(date = tomorrow), false))
+        assertFalse(empty.showScheduleNotice(null, false))
+        assertFalse(day.showScheduleNotice(notice, false))
+        assertFalse(empty.copy(state = empty.state.copy(blocked = true)).showScheduleNotice(notice, false))
+        assertFalse(empty.copy(state = empty.state.copy(pendingIds = listOf("later"))).showScheduleNotice(notice, false))
+    }
+
+    @Test fun pickupRequiresVerifiedOriginalPartsForThePublishedBatchAndDate() {
+        val plan = calendar.copy(assignments = listOf(course.copy(start = "11:00", end = "12:00", batchId = row.batchId)),
+            expectedRows = listOf(row.courseRecordId))
+        val arrived = day.copy(state = state.copy(calendar = plan))
+        assertTrue(checkNotNull(arrived.pickupMessage(listOf(row))).contains("开练前还要核对"))
+        for (stale in listOf(row.copy(status = "invalidated"), row.copy(batchId = "old"), row.copy(parts = 2),
+            row.copy(profileId = "other"), row.copy(envelopeJson = "{}"), row.copy(courseRecordId = "old"))) {
+            assertNull(arrived.pickupMessage(listOf(stale)))
+        }
+        val second = row.copy(courseRecordId = "second", part = 2, parts = 2)
+        val split = arrived.copy(state = arrived.state.copy(calendar = plan.copy(expectedRows = listOf("record", "second"))))
+        assertNull(split.pickupMessage(listOf(row, second.copy(batchId = "old"))))
+        assertTrue(checkNotNull(split.pickupMessage(listOf(row.copy(parts = 2), second))).contains("已取齐 2 部分"))
+        assertNull(arrived.copy(state = arrived.state.copy(date = tomorrow)).pickupMessage(listOf(row)))
+    }
 
     @Test fun undatedBatchWaitsForTrainingWeekEvenWithOldRows() {
         val unassigned = PlanCalendar(false, false, emptyList(), expectedRows = listOf(row.courseRecordId))
@@ -111,6 +150,10 @@ class CalendarRulesTest {
         assertTrue(online.copy(todayHint = "rest").emptyMessage(today, false, false).contains("计划休息"))
         assertTrue(online.copy(todayHint = null).emptyMessage(today, false, false).contains("还没排课"))
         assertTrue(online.copy(todayHint = "expired").emptyMessage(today, false, false).contains("重新发布"))
+        val locked = online.copy(todayHint = "locked")
+        assertTrue(locked.emptyMessage(today, false, false).contains("已锁定，不能重发"))
+        assertFalse(locked.emptyMessage(today, true, false).contains("已锁定"))
+        assertFalse(locked.emptyMessage(today, false, true).contains("已锁定"))
     }
 
     @Test fun malformedTimeNeverOffersOrTruncatesAnActivity() {
@@ -366,6 +409,11 @@ class CalendarRulesTest {
         assertTrue(ack.missingRows(listOf(base)))
         assertTrue(ack.missingRows(listOf(base, alternative.copy(status = "invalidated"))))
         assertFalse(ack.missingRows(listOf(base, alternative)))
+        assertTrue(ack.missingRows(listOf(base, alternative.copy(batchId = "previous", variant = ""))))
+        assertTrue(ack.missingRows(listOf(base, alternative.copy(half = true))))
+        assertTrue(ack.missingRows(listOf(base.copy(half = true), alternative)))
+        assertFalse(ack.copy(assignments = next.assignments.map { it.copy(half = it.kind == "formal") })
+            .missingRows(listOf(base.copy(half = true), alternative.copy(half = true))))
         val fresh = next.withReceipt(ack, listOf("base"), fresh = true)
         assertFalse(fresh.awaitingWeek)
         assertFalse(fresh.missingRows(listOf(base)))

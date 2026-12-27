@@ -414,6 +414,10 @@ class VoiceCacheTest {
                 assertFalse(text, text.contains("已保存"))
             }
             assertTrue(hint(VoiceStatus.DOWNLOADING).contains("正在准备录音"))
+            for (state in listOf(VoiceStatus.RETRY, VoiceStatus.DOWNLOADING)) {
+                assertFalse(hint(state).contains("照常跟练"))
+                assertTrue(hint(state).contains("能否开练请按「今天」的提示核对"))
+            }
             for (text in listOf(hint(VoiceStatus.NO_MATCH), hint(VoiceStatus.READY, "other"))) {
                 assertTrue(text, text.contains("没有对应的自录讲解"))
                 assertFalse(text, text.contains("自动播放") || text.contains("刷新"))

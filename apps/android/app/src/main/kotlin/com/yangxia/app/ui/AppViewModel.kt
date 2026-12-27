@@ -16,13 +16,21 @@ import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.LoginRefreshException
 import com.yangxia.app.data.PendingSafetyReport
 import com.yangxia.app.data.ProfileConsent
+import com.yangxia.app.data.TodayRefresh
+import com.yangxia.app.data.hasConfirmedSelf
+import com.yangxia.app.data.UnverifiedConsent
+import com.yangxia.app.data.UploadCount
+import com.yangxia.app.data.ordinaryCount
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.VoiceSetting
 import com.yangxia.app.data.voiceScope
 import com.yangxia.app.data.samePlayback
 import com.yangxia.app.network.ApiHttpException
+import com.yangxia.app.network.HttpApprovalRequired
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.ui.screens.ConsentMode
+import com.yangxia.app.ui.screens.legacyEmergencyHelp
+import com.yangxia.app.ui.screens.forRequiredTraining
 import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.ui.screens.guideIdentity
 import com.yangxia.app.ui.screens.SummaryDraft
@@ -42,6 +50,7 @@ import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DevicePrefs
+import com.yangxia.app.storage.LocalCollection
 import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.storage.WorkoutProgressCheckpoint
 import kotlinx.coroutines.CancellationException
@@ -70,6 +79,9 @@ import java.time.Instant
 
 enum class AppScreen { CHECKING, CONNECT, TODAY, WORKOUT, SUMMARY, SETTINGS, CONSENT, UPGRADE, LOST }
 
+/** 每次读取使用独立实例，迟到的失败不能替换较新的设置。 */
+internal class SettingsConsentRead(val profileId: String, val failed: Boolean = false)
+
 /** 确认页现在看的是哪几条、看到第几条、看完回哪。 */
 data class ConsentView(
     val profileId: String,
@@ -79,6 +91,8 @@ data class ConsentView(
     val mode: ConsentMode,
     val big: Boolean,
     val backTo: AppScreen,
+    val firstRecord: Boolean = false,
+    val assistantUpdate: Boolean = false,
 )
 
 data class DeepLinkDialogState(
@@ -108,6 +122,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         _httpReview.value = null
         if (!keepSettings) {
             settingsVisit = visit
+            _settingsRead.value = null
             _playbackEditor.value = null
             stopVoiceSample()
             _withdrawLeft.value = null
@@ -142,6 +157,14 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
+    private val _uploadCount = MutableStateFlow<UploadCount?>(null)
+    internal val uploadCount = _uploadCount.asStateFlow()
+    // 后发的一批不沿用上批条数。已入队的原件照常同步，迟到的回包不能覆盖新一批提示。
+    private var uploadTurn = 0L
+    private fun beginUploadFeedback(): Long {
+        _uploadCount.value = null
+        return ++uploadTurn
+    }
     val message: StateFlow<String?> = _message.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
@@ -210,6 +233,11 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         if (owner == null) flowOf(emptyList()) else repo.db.courseDao().observeByProfile(id)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    internal val pendingDays = selected.flatMapLatest { (id, owner) ->
+        if (owner == null) flowOf(emptyList()) else repo.db.dayDao().observePending(id)
+            .map { rows -> rows.filter { it.offline && it.owner == owner } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val pendingSessions = selected.flatMapLatest { (id, owner) ->
         if (owner == null) flowOf(emptyList()) else repo.db.pendingSessionDao().observeByProfile(id)
             .map { rows -> rows.filter { it.owner == owner } }
@@ -220,6 +248,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // 不向当前登录人披露其他身份或已失权档案的数量。
+    // 撤回必须涵盖当天事件和练习；失去可练缓存时仍按原授权查两条队列。
+    internal val withdrawalCount = selected.flatMapLatest { (id, owner) ->
+        if (owner == null) flowOf(null) else combine(
+            repo.db.pendingSessionDao().observeByProfile(id), repo.db.dayDao().countMine(id, owner),
+        ) { rows, days -> Triple(id, owner, rows.count { it.owner == owner } + days) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val pendingTotal = _creds.flatMapLatest { c ->
         if (c == null || c.grants.isEmpty()) flowOf(0) else combine(c.grants.keys.map { id ->
             val owner = c.owner(id)
@@ -236,6 +271,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     private var settingsProfileId: String? = null
     private val _settingsConsent = MutableStateFlow<ConsentStatusDto?>(null)
     val settingsConsent: StateFlow<ConsentStatusDto?> = _settingsConsent.asStateFlow()
+    private val _settingsRead = MutableStateFlow<SettingsConsentRead?>(null)
+    internal val settingsRead = _settingsRead.asStateFlow()
 
     /** 撤回之前还有几条传不上去；null 是没在问。 */
     class WithdrawalDialog(val visit: Long, val pending: PendingWithdrawal)
@@ -284,9 +321,12 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     private fun record(v: DayView, key: DayWriteKey, saved: () -> Unit = {}, report: PendingSafetyReport? = null, make: suspend () -> DayEvent) {
         if (activePid != v.profileId) return
+        val expected = _creds.value ?: return
         viewModelScope.launch {
             if (!writing.add(key)) return@launch
+            val turn = beginUploadFeedback()
             val held = report?.let { dayWrites.safetyReports.getOrPut(it.id) { it } }
+            var eventId = held?.id
             _busy.value = true
             try {
                 dayWrite.withLock {
@@ -295,6 +335,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                         return@withLock
                     }
                     val event = make()
+                    eventId = event.id
                     val stop = dayWrites.guideStops[v.guideIdentity]
                     if (stop != null && event === stop.event && event.date < v.date) {
                         repo.recordHeldGuideStop(v, stop) { dayWrites.guideStops[v.guideIdentity] === stop }
@@ -306,7 +347,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     _error.compareAndSet(previous, null)
                     failedDayWrite = null
                 }
-                if (activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
+                if (turn == uploadTurn && activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
             } catch (e: Exception) {
                 if (e is com.yangxia.app.data.SportSafetySaved) {
                     dayWrites.sportStops.remove(held?.original?.identity ?: v.identity, e.report)
@@ -323,10 +364,17 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 _busy.value = writing.isNotEmpty()
             }
             runCatching { repo.flushPendingSessions() }.onSuccess { report ->
-                if (activePid != v.profileId) return@onSuccess
-                if (report.authLost) return@onSuccess
-                else if (report.lastError != null) _error.value = report.lastError
-                else _message.value = "已保存并同步"
+                if (turn != uploadTurn || activePid != v.profileId || report.authLost || !report.appliesTo(v.profileId, v.cache.owner) ||
+                    _creds.value?.sameAccess(expected, v.profileId) != true) return@onSuccess
+                if (report.lastError != null) _error.value = report.lastError
+                // 同批可能还有其他记录。只用本条回执报成功，部分收件交给「今天」的收件结果解释。
+                val ack = report.receipts.singleOrNull {
+                    it.profileId == v.profileId && it.owner == v.cache.owner &&
+                        !it.practice && eventId != null && it.eventId == eventId
+                }
+                _uploadCount.value = report.ordinaryCount(v.profileId, v.cache.owner, separateEvent = eventId)
+                if (ack != null) _message.compareAndSet("已经记在本机，联网后同步。",
+                    if (ack.restricted || ack.safetyOnly || ack.recheckRequired) null else "已保存并同步")
             }
         }
     }
@@ -433,13 +481,22 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         // 今日清单和单课预计算都可能在记录撤回后正常返回，不能只靠保存请求抛错来清稿。
         viewModelScope.launch {
             repo.consents.collect {
-                val editor = _playbackEditor.value ?: return@collect
-                val revoked = withdrawal(editor.profileId) ?: return@collect
-                if (_screen.value == AppScreen.SETTINGS && editor.profileId == activePid) {
+                if (_screen.value != AppScreen.SETTINGS) return@collect
+                val id = activePid
+                val revoked = withdrawal(id)
+                if (revoked == null) {
+                    reloadRecoveredSettings(id)
+                    return@collect
+                }
+                _playbackEditor.value?.takeIf { it.profileId == id }?.let { editor ->
                     _playbackEditor.value = null
                     editor.clearAfterWithdrawal()
-                    _settingsConsent.value = revoked
                 }
+                // 另一端可能在设置重试成功后撤回。旧的办理指引和放弃待传的弹窗不能继续显示。
+                _message.value = null
+                _withdrawLeft.value = null
+                _settingsRead.value = null
+                _settingsConsent.value = revoked
             }
         }
         viewModelScope.launch {
@@ -508,13 +565,18 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     /** 接口出错：太旧要升级、登录失效各去各的页；其余写在横幅上（网络出错的英文原文不给人看）。 */
-    private suspend fun onFailure(e: Throwable, fallback: String) {
+    private suspend fun onFailure(e: Throwable, fallback: String, refresh: TodayRefresh? = null) {
         if (storageLocked) return
         when {
             e is CredentialException -> _error.value = e.problem.message
             e is ApiHttpException && e.isUpgradeRequired -> (e.minVersionCode ?: 0).let { if (inWorkout()) pendingUpgrade = it else showUpgrade(it) }
             // 401 由带原令牌的 authLost 订阅处理。旧请求不能锁住新的登录。
             e is ApiHttpException && e.isAuthLost -> Unit
+            refresh?.courseFailure === e && e !is HttpApprovalRequired &&
+                (e.unreachable() || e is ApiHttpException && e.status in setOf(408, 500, 502, 503, 504) &&
+                    e.code !in setOf("READINESS_UNAVAILABLE", "CONSENT_WITHDRAWN", "CONSENT_REQUIRED")) ->
+                _error.value = if (_screen.value == AppScreen.TODAY) "没取到今天的课程。请联网后点右上角「刷新」。"
+                    else "没取到今天的课程。请联网后回「今天」点「刷新」。"
             else -> _error.value = readable(e) ?: fallback
         }
     }
@@ -872,22 +934,29 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     /** 刷新、登录以后：拦着、这台手机能确认的，或者第一次练之前要先看的，直接打开确认页。 */
-    private suspend fun openConsentIfNeeded() {
+    private suspend fun openConsentIfNeeded(expectedId: String? = null) {
         if (_screen.value != AppScreen.TODAY) return
+        val opened = visit
         // 刚登录时 devicePrefs 还没跟上：直接读存的
         val pid = storedPid().orEmpty()
+        if (_screen.value != AppScreen.TODAY || opened != visit || expectedId != null && expectedId != pid) return
         val c = repo.consents.value[pid] ?: return
+        // 受限补传和未核收件优先显示在今天页。本人点当前缺项继续，不用先签一遍才能看收件结果。
+        val owner = _creds.value?.ownerOrNull(pid) ?: return
+        if (repo.receipts.value.any { it.profileId == pid && it.owner == owner && (it.restricted || it.safetyOnly || it.recheckRequired) } ||
+            pendingDays.value.any { it.profileId == pid && it.owner == owner } ||
+            pendingSessions.value.any { it.profileId == pid && it.owner == owner }) return
         if (ConsentLogic.gate(c.required) == TodayGate.CONFIRM || c.firstLook != null) openConsent(pid)
     }
 
     /** 要看才能练的：拦着的 → 这台手机第一次练之前的。没有返回 false。 */
     fun openConsent(pid: String = activePid): Boolean {
         val c = repo.consents.value[pid] ?: return false
-        val steps = c.required?.let { ConsentLogic.steps(it) }.orEmpty()
+        val steps = c.required?.let { ConsentLogic.steps(it.forRequiredTraining()) }.orEmpty()
         val look = c.firstLook
         return when {
             steps.isNotEmpty() -> showConsent(pid, c.required!!.age, steps, ConsentMode.RECORD)
-            c.required == null && look != null -> showConsent(pid, look.age, listOf(look.step), if (look.record) ConsentMode.RECORD else ConsentMode.LOCAL)
+            c.required == null && look != null -> showConsent(pid, look.age, listOf(look.step), if (look.record) ConsentMode.RECORD else ConsentMode.LOCAL, firstRecord = look.record)
             else -> false
         }
     }
@@ -897,14 +966,25 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         val pid = activePid
         val s = repo.consents.value[pid]?.suggested ?: return
         val steps = ConsentLogic.steps(s)
-        if (steps.isNotEmpty()) showConsent(pid, s.age, steps, ConsentMode.RECORD)
+        val origin = _screen.value
+        if (origin == AppScreen.SETTINGS) {
+            val current = _settingsConsent.value?.takeIf { it.profileId == pid && it.withdrawRequestedAt == null } ?: return
+            if (!ConsentLogic.canOpenAssistantUpdate(current, s)) return
+        } else if (origin != AppScreen.TODAY) return
+        if (steps.isNotEmpty()) showConsent(pid, s.age, steps, ConsentMode.RECORD, origin, assistantUpdate = true)
     }
 
-    private fun showConsent(pid: String, age: String, steps: List<ConsentStep>, mode: ConsentMode, backTo: AppScreen = AppScreen.TODAY): Boolean {
-        if (storageLocked || _creds.value == null) return false
+    private var submittingConsentFor: String? = null
+    private var deferredSettingsVisit: Long? = null
+
+    private fun showConsent(pid: String, age: String, steps: List<ConsentStep>, mode: ConsentMode,
+        backTo: AppScreen = AppScreen.TODAY, firstRecord: Boolean = false, assistantUpdate: Boolean = false): Boolean {
+        // 可以随时返回。原档的提交或核对尚未结束时，先不让只读全文替换接收结果的设置页。
+        if (storageLocked || _creds.value == null || submittingConsentFor != null &&
+            (mode != ConsentMode.READ || submittingConsentFor == pid)) return false
         clearBanner()
         val code = profiles.value.firstOrNull { it.profileId == pid }?.code ?: _creds.value?.takeIf { it.boundProfileId == pid }?.boundProfileCode.orEmpty()
-        _consentView.value = ConsentView(pid, code, steps, 0, mode, age == "a65", backTo)
+        _consentView.value = ConsentView(pid, code, steps, 0, mode, age == "a65", backTo, firstRecord, assistantUpdate)
         navigate(AppScreen.CONSENT)
         return true
     }
@@ -938,64 +1018,176 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         }
         _consentView.value = null
         clearBanner()
+        // 重读须知期间也可能收到撤回，返回设置时不要恢复旧入口。
+        if (v?.backTo == AppScreen.SETTINGS && v.profileId == activePid) {
+            withdrawal(v.profileId)?.let { _settingsConsent.value = it }
+        }
         navigate(v?.backTo ?: AppScreen.TODAY)
+        if (v?.backTo == AppScreen.SETTINGS) reloadRecoveredSettings(v.profileId)
+    }
+
+    // “今天”不含完整菜单。确认恢复后只重读原档设置，不复用撤回前的内容。
+    private fun reloadRecoveredSettings(id: String) {
+        if (_screen.value != AppScreen.SETTINGS || activePid != id || _settingsRead.value != null) return
+        val old = _settingsConsent.value ?: return
+        val current = repo.consents.value[id] ?: return
+        if (old.profileId == id && old.withdrawRequestedAt != null && current.required?.withdrawRequestedAt == null) {
+            loadSettingsConsent()
+        }
+    }
+
+    /** 只有原待办仍有效时才保留本人健康页。风险须知的本机首阅另行办理。 */
+    private fun closeStaleHealth(): Boolean {
+        val form = _consentView.value ?: return false
+        if (_screen.value != AppScreen.CONSENT || form.profileId != activePid ||
+            form.mode != ConsentMode.RECORD || submittingConsentFor != null) return false
+        val step = form.steps[form.index]
+        if (step.kind != "健康信息" || step.scope != "训练") return false
+        val latest = repo.consents.value[form.profileId] ?: return false
+        val pending = latest.required
+        if (pending?.withdrawRequestedAt != null) {
+            if (ConsentLogic.steps(pending).contains(step)) return false
+            showWithdrawal()
+            _error.value = if (pending.notices.isEmpty()) "还没核实最新确认状态。请联网后点「刷新」，不用重复提交。"
+                else "确认状态已变化。请按「今天」的提示核对仍缺的项目。"
+            return true
+        }
+        if (latest.confirmedHealthVersion != step.version &&
+            latest.required?.hasConfirmedSelf(step.kind, step.version, step.scope) != true) return false
+        closeConsent()
+        if (form.backTo == AppScreen.SETTINGS) loadSettingsConsent()
+        _message.value = "这份健康信息已确认，不用重复提交。请按本页提示继续。"
+        return true
+    }
+
+    /** 已经看过的条目只用于显示进度。后面的待办或本机首阅必须取自刚核实的状态。 */
+    private fun nextConsent(v: ConsentView): ConsentView? {
+        if (v.index + 1 >= v.steps.size || v.assistantUpdate) return null
+        val current = repo.consents.value[v.profileId] ?: return null
+        val status = current.required
+        val look = current.firstLook?.takeIf { status == null }
+        val next = when {
+            status != null && status.withdrawRequestedAt == null -> ConsentLogic.steps(status.forRequiredTraining())
+            look != null -> listOf(look.step)
+            else -> emptyList()
+        }
+        if (next.isEmpty()) return null
+        val completed = v.steps.take(v.index + 1)
+        return v.copy(steps = completed + next, index = completed.size,
+            mode = if (look?.record == false) ConsentMode.LOCAL else ConsentMode.RECORD,
+            firstRecord = look?.record == true)
     }
 
     /** 看完、勾上、点确认。一条一条来；告知在看过以后变了的，重新取、重新看。 */
-    fun confirmConsentStep() {
-        val v = _consentView.value ?: return
-        if (_busy.value || v.mode == ConsentMode.READ || v.profileId != activePid) return
-        _busy.value = true
+    fun confirmConsentStep(displayed: ConsentView? = _consentView.value): kotlinx.coroutines.Job? {
+        val v = _consentView.value ?: return null
+        if (displayed !== v || _busy.value || submittingConsentFor != null || v.mode == ConsentMode.READ ||
+            v.profileId != activePid || closeStaleHealth()) return null
         val step = v.steps[v.index]
-        val expected = _creds.value ?: return
-        viewModelScope.launch {
+        if (step.legacyEmergencyHelp() != null) return null
+        val expected = _creds.value ?: return null
+        val menu = step.scope == "菜单"
+        val opened = visit
+        val login = loginVisit
+        fun sameOwner() = !storageLocked && v.profileId == activePid &&
+            login == loginVisit &&
+            _creds.value?.sameAccess(expected, v.profileId) == true && repo.access.value?.sameAccess(expected, v.profileId) == true
+        fun onForm() = _screen.value == AppScreen.CONSENT && _consentView.value === v
+        fun returned() = _screen.value == v.backTo && visit == opened + 1 && _consentView.value == null
+        fun reopenedSettings() = _screen.value == AppScreen.SETTINGS && deferredSettingsVisit == settingsVisit
+        submittingConsentFor = v.profileId
+        deferredSettingsVisit = null
+        _busy.value = true
+        return viewModelScope.launch {
             clearBanner()
             runCatching {
                 if (v.mode == ConsentMode.LOCAL) repo.markSeen(v.profileId, step.version, expected)
                 else {
-                    val res = repo.confirmConsent(v.profileId, step.kind, step.version, step.scope)
-                    if (step.scope == "菜单" && v.profileId == activePid && _consentView.value == v &&
-                        _creds.value?.sameAccess(expected, v.profileId) == true) _settingsConsent.value = res.status
+                    val res = repo.confirmConsent(v.profileId, step.kind, step.version, step.scope, expected)
+                    if (menu && sameOwner() && (onForm() || returned() || reopenedSettings()))
+                        _settingsConsent.value = withdrawal(v.profileId) ?: res.status
                 }
             }.onSuccess {
-                if (_consentView.value != v || v.profileId != activePid) return@onSuccess
-                if (v.index + 1 < v.steps.size) {
-                    _consentView.value = v.copy(index = v.index + 1)
-                } else if (step.scope == "菜单") {
+                submittingConsentFor = null
+                if (!sameOwner()) return@onSuccess
+                if (withdrawal(v.profileId) != null) {
+                    if (onForm()) showWithdrawal()
+                    return@onSuccess
+                }
+                if (!onForm()) {
+                    if (returned()) {
+                        if (!menu && v.backTo == AppScreen.SETTINGS) loadSettingsConsent()
+                        _message.value = if (menu) "已记下你对菜单安全须知的确认" else "已记下这份确认，请按当前提示继续。"
+                    }
+                    return@onSuccess
+                }
+                val next = nextConsent(v)
+                if (next != null) {
+                    _consentView.value = next
+                } else if (v.backTo == AppScreen.SETTINGS) {
                     closeConsent()
-                    _message.value = "已记下你对菜单安全须知的确认"
+                    if (!menu) loadSettingsConsent()
+                    _message.value = if (menu) "已记下你对菜单安全须知的确认" else "已记下这份健康信息确认。"
                 } else {
                     _consentView.value = null
                     navigate(AppScreen.TODAY)
-                    runCatching { repo.refreshTodayForProfile(v.profileId) }.onFailure { onFailure(it, "确认好了，但没取到课：点刷新再试") }
-                    if (_screen.value == AppScreen.TODAY && _error.value == null && v.mode == ConsentMode.RECORD) _message.value = "确认好了"
-                    openConsentIfNeeded()
+                    val todayVisit = visit
+                    val result = runCatching { repo.refreshTodayForProfile(v.profileId) }
+                    // 新档案可能还在读自己的课程或提交另一份确认，不要连它的忙状态也收掉。
+                    if (login != loginVisit || activePid != v.profileId || submittingConsentFor != null) return@launch
+                    if (!sameOwner() || visit != todayVisit || _screen.value != AppScreen.TODAY) return@onSuccess
+                    result.onFailure { onFailure(it, "确认好了，但没取到课：点刷新再试") }
+                    if (_screen.value == AppScreen.TODAY && _error.value == null && v.mode == ConsentMode.RECORD &&
+                        withdrawal(v.profileId) == null) _message.value = "已记下本人的确认"
+                    openConsentIfNeeded(v.profileId)
                 }
             }.onFailure { e ->
-                if (_creds.value?.sameAccess(expected, v.profileId) != true || _consentView.value != v) return@onFailure
-                if (e is ApiHttpException && e.code == "CONSENT_CHANGED") {
-                    val menu = step.scope == "菜单"
-                    val fresh = runCatching { repo.fetchConsents(v.profileId, includeMenu = menu)?.status }.getOrNull()
-                    if (_consentView.value != v || v.profileId != activePid) return@onFailure
-                    // 旧确认晚于撤回到达时，必须先看撤回提示，由本人决定是否重新开始。
+                val changed = e is ApiHttpException && e.code == "CONSENT_CHANGED"
+                if (v.mode == ConsentMode.RECORD && (changed || e is UnverifiedConsent ||
+                    e is kotlinx.serialization.SerializationException ||
+                    e is java.io.IOException && (e !is ApiHttpException || e.status == 408 || e.status in 500..599))) {
+                    // 返回只关闭页面，不取消原身份下的只读核对。不得把另一端已办当成本机已读。
+                    if (menu && sameOwner()) _settingsConsent.value = _settingsConsent.value?.let(ConsentLogic::trainingOnly)
+                    val fresh = runCatching { repo.recheckConsent(v.profileId, menu, expected) }.getOrNull()
+                    if (!sameOwner() || (!onForm() && !returned() && !reopenedSettings())) return@onFailure
                     if (repo.consents.value[v.profileId]?.required?.withdrawRequestedAt != null) {
-                        showWithdrawal()
+                        if (onForm()) showWithdrawal()
+                        else if (_screen.value == AppScreen.SETTINGS) _settingsConsent.value = withdrawal(v.profileId)
                         return@onFailure
                     }
-                    if (menu) _settingsConsent.value = fresh
-                    val steps = fresh?.let { s ->
-                        if (menu) listOfNotNull(ConsentLogic.menuStep(s))
-                        else ConsentLogic.steps(s).ifEmpty { listOfNotNull(ConsentLogic.firstLook(s, emptySet())?.step) }
-                    }.orEmpty()
-                    if (steps.isNotEmpty()) _consentView.value = v.copy(steps = steps, index = 0) else closeConsent()
-                    _error.value = "告知刚刚变了，请重新看一遍再确认"
-                } else if (e is ApiHttpException && e.code == "CONSENT_WITHDRAWN") {
-                    showWithdrawal()
-                } else {
-                    onFailure(e, "没记上：检查网络再试一次")
+                    if (menu && fresh != null) _settingsConsent.value = fresh
+                    if (changed && fresh != null && onForm()) {
+                        val steps = when {
+                            menu -> listOfNotNull(ConsentLogic.menuStep(fresh)?.takeUnless {
+                                fresh.items.any { item -> item.scope == "菜单" && item.by == "本人" && item.status == "齐" }
+                            })
+                            v.assistantUpdate -> if (ConsentLogic.canOpenAssistantUpdate(fresh, repo.consents.value[v.profileId]?.suggested))
+                                ConsentLogic.steps(fresh) else emptyList()
+                            else -> ConsentLogic.steps(fresh.forRequiredTraining())
+                        }
+                        if (steps.isNotEmpty()) {
+                            _consentView.value = v.copy(steps = steps, index = 0, firstRecord = false)
+                            _error.value = "告知刚刚变了，请重新看一遍再确认"
+                            return@onFailure
+                        }
+                    }
+                    if (onForm()) closeConsent()
+                    if (!menu && v.backTo == AppScreen.SETTINGS && fresh != null && !reopenedSettings()) loadSettingsConsent()
+                    if (fresh?.hasConfirmedSelf(step.kind, step.version, step.scope) == true)
+                        _message.value = if (menu) "已核实本人的菜单安全须知确认。"
+                            else "已核实本人这份确认。回「今天」刷新，按实际提示继续。"
+                    else _error.value = if (menu) "未核实菜单确认。请联网后返回「今天」，再进「设置」核对。"
+                        else "未核实本次确认。请在原档案回「今天」联网点「刷新」，只办仍缺的项。"
+                } else if (sameOwner() && onForm()) {
+                    if (e is ApiHttpException && e.code == "CONSENT_WITHDRAWN") showWithdrawal()
+                    else onFailure(e, "没记上：检查网络再试一次")
                 }
             }
-            _busy.value = false
+            submittingConsentFor = null
+            if (reopenedSettings() && sameOwner() && (!menu || _settingsConsent.value == null && _error.value == null))
+                loadSettingsConsent()
+            deferredSettingsVisit = null
+            if (login == loginVisit) _busy.value = false
         }
     }
 
@@ -1011,6 +1203,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         val pid = activePid
         val expected = _creds.value ?: return
         val known = _settingsConsent.value?.takeIf { it.profileId == pid } ?: return
+        // 弹窗关闭前已排队的点击也不能在撤回生效后发起补传。
+        if (known.withdrawRequestedAt != null || withdrawal(pid) != null || !ConsentLogic.isSelf(known)) return
         val opened = settingsVisit
         fun current() = _screen.value == AppScreen.SETTINGS && settingsVisit == opened && activePid == pid &&
             _creds.value?.sameAccess(expected, pid) == true
@@ -1029,7 +1223,14 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                         _message.value = "已经撤回同意，停课、停助手"
                     }
                 }
-                .onFailure { if (current()) onFailure(it, "没撤回成，请检查网络再试一次") }
+                .onFailure {
+                    if (current()) {
+                        if (expected.ownerOrNull(pid)?.let { key -> repo.prefsStore.withdrawalPending(pid, key) } == true && current()) {
+                            _settingsConsent.value = null
+                            navigate(AppScreen.TODAY)
+                        } else if (current()) onFailure(it, "还没核实撤回结果，请联网刷新后核对。")
+                    }
+                }
             _busy.value = false
         }
     }
@@ -1039,6 +1240,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun clearBanner() {
+        beginUploadFeedback()
         dayWrites.justSaved = null
         failedDayWrite = null
         _error.value = null
@@ -1052,22 +1254,77 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         loadSettingsConsent()
     }
 
-    private fun loadSettingsConsent() {
+    private suspend fun pendingWithdrawalOwner(id: String): String? {
+        val owner = _creds.value?.ownerOrNull(id) ?: return null
+        return owner.takeIf { repo.prefsStore.withdrawalPending(id, owner) }
+    }
+
+    /** 只有原档由待核转成明确未撤回才提示。撤回生效时由专门的停课页面说明。 */
+    private suspend fun showWithdrawalReadback(id: String, owner: String?, turn: Long): Boolean {
+        if (owner == null || storedPid() != id) return false
+        when (repo.prefsStore.collectionLimits.first().forOwner(id, owner)) {
+            LocalCollection.OPEN, LocalCollection.HEALTH -> Unit
+            else -> return false
+        }
+        if (turn != uploadTurn || activePid != id || repo.access.value?.ownerOrNull(id) != owner ||
+            _creds.value?.ownerOrNull(id) != owner || withdrawal(id) != null) return false
+        val target = when (_screen.value) {
+            AppScreen.TODAY -> "设置 → 不想用了"
+            AppScreen.SETTINGS -> "不想用了"
+            else -> return false
+        }
+        _message.value = "服务器当前未显示撤回。如仍要撤回，请到「$target」办理。"
+        return true
+    }
+
+    internal fun retrySettingsConsent() {
+        val read = _settingsRead.value ?: return
+        if (!read.failed || read.profileId != activePid || _busy.value || _settingsConsent.value != null ||
+            submittingConsentFor != null || _withdrawLeft.value != null) return
+        loadSettingsConsent(retry = true)
+    }
+
+    private fun loadSettingsConsent(retry: Boolean = false) {
         if (storageLocked || _screen.value != AppScreen.SETTINGS) return
         val pid = activePid
+        _settingsRead.value = null
         _settingsConsent.value = withdrawal(pid)
         settingsProfileId = pid
         val opened = settingsVisit
         val expected = _creds.value ?: return
         if (pid.isBlank()) return
+        // 提交后可随时离开。重进同档设置时，不能用早于确认落地的查询重新开放旧待办。
+        if (submittingConsentFor == pid) {
+            deferredSettingsVisit = opened
+            return
+        }
+        val read = SettingsConsentRead(pid)
+        _settingsRead.value = read
+        fun current() = _settingsRead.value === read && settingsVisit == opened && pid == activePid &&
+            _screen.value == AppScreen.SETTINGS && _creds.value?.sameAccess(expected, pid) == true &&
+            repo.access.value?.sameAccess(expected, pid) == true
         viewModelScope.launch {
-            runCatching { repo.fetchConsents(pid, includeMenu = true)?.status }.onSuccess {
-                if (settingsVisit == opened && pid == activePid && _screen.value == AppScreen.SETTINGS &&
-                    _creds.value?.sameAccess(expected, pid) == true) {
-                    _settingsConsent.value = withdrawal(pid) ?: it
-                    // 重新核对确认已经恢复时，必须从原授权下重新读取偏好，不能复用旧编辑器。
-                    if (it != null && _playbackEditor.value == null && withdrawal(pid) == null) beginPlaybackEdit()
-                }
+            val turn = uploadTurn
+            val checking = pendingWithdrawalOwner(pid)
+            if (!current()) return@launch
+            val fresh = try {
+                repo.fetchConsents(pid, includeMenu = true)?.status
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (!current()) return@launch
+            val status = withdrawal(pid) ?: fresh
+            _settingsConsent.value = status
+            _settingsRead.value = if (status == null) SettingsConsentRead(pid, failed = true) else null
+            if (status == null || status.withdrawRequestedAt != null) return@launch
+            // 重新核对确认已经恢复时，必须从原授权下重新读取偏好，不能复用旧编辑器。
+            if (_playbackEditor.value == null) beginPlaybackEdit()
+            if (!showWithdrawalReadback(pid, checking, turn) && retry && turn == uploadTurn &&
+                settingsVisit == opened && activePid == pid && _settingsConsent.value === status) {
+                _message.value = if (ConsentLogic.isSelf(status)) "已加载确认状态。要撤回同意，请往下找「不想用了」。"
+                    else "已加载确认状态。请往下查看「确认过的」。"
             }
         }
     }
@@ -1175,12 +1432,17 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun loginWithPassword(serverUrl: String, username: String, password: String) =
-        signIn(serverUrl, "登录失败，请检查服务器地址与账密") { repo.loginWithPassword(it, username, password) }
+        signIn(serverUrl, "登录失败，请检查服务器地址与账密") { url, refresh ->
+            repo.loginWithPassword(url, username, password, refresh)
+        }
 
     fun loginWithPairCode(serverUrl: String, pairCode: String) =
-        signIn(serverUrl, "绑定失败，请核对 5 分钟绑定码与局域网地址") { repo.loginWithPairCode(it, pairCode) }
+        signIn(serverUrl, "绑定失败，请核对 5 分钟绑定码与局域网地址") { url, refresh ->
+            repo.loginWithPairCode(url, pairCode, refresh)
+        }
 
-    private fun signIn(serverUrl: String, fallback: String, login: suspend (String) -> AuthCredentials) {
+    private fun signIn(serverUrl: String, fallback: String,
+        login: suspend (String, TodayRefresh) -> AuthCredentials) {
         if (!canConnect() || connection.scanning) return
         val base = serverBase(serverUrl)
         if (base == null) {
@@ -1193,21 +1455,34 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         _busy.value = true
         viewModelScope.launch {
             clearBanner()
-            runCatching { login(base) }.onSuccess { c ->
+            val turn = uploadTurn
+            val refresh = TodayRefresh()
+            suspend fun showVerified(): Boolean {
+                val (id, owner) = refresh.notWithdrawn ?: return false
+                if (attempt != loginVisit || storageLocked || _screen.value != AppScreen.TODAY) return false
+                return showWithdrawalReadback(id, owner, turn)
+            }
+            runCatching { login(base, refresh) }.onSuccess { c ->
                 if (attempt != loginVisit || storageLocked || repo.access.value != c) return@onSuccess
                 _creds.value = c
                 navigate(AppScreen.TODAY)
                 _lostKind.value = ""
                 _message.value = if (c.boundProfileId == null) "已登录" else "已扫码绑定档案「${c.boundProfileCode.orEmpty()}」"
-                openConsentIfNeeded()
-                resumeDeferredDeepLinkIfAny()
-            }.onFailure { e -> if (attempt == loginVisit) onLoginFailure(e, fallback, attempt) }
+                if (!showVerified() && attempt == loginVisit && turn == uploadTurn) openConsentIfNeeded()
+                if (attempt == loginVisit) resumeDeferredDeepLinkIfAny()
+            }.onFailure { e ->
+                if (attempt == loginVisit) {
+                    onLoginFailure(e, fallback, attempt, refresh)
+                    // 只有本次身份核实且凭据已落盘才会回到「今天」。
+                    if (e is LoginRefreshException) showVerified()
+                }
+            }
             if (attempt == loginVisit) _busy.value = false
         }
     }
 
     /** 只有本次登录已写盘、随后取课失败，才允许恢复这一会话。 */
-    private suspend fun onLoginFailure(e: Throwable, fallback: String, attempt: Long) {
+    private suspend fun onLoginFailure(e: Throwable, fallback: String, attempt: Long, refresh: TodayRefresh) {
         if (storageLocked) return
         val candidate = (e as? LoginRefreshException)?.credentials
         val cause = if (candidate != null) e.cause ?: e else e
@@ -1244,7 +1519,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             _lostKind.value = ""
             navigate(AppScreen.TODAY)
         }
-        onFailure(cause, fallback)
+        onFailure(cause, if (saved is CredentialState.Ready) "今天的内容还没核对完。请联网后点「刷新」。" else fallback, refresh)
     }
 
     fun logout() {
@@ -1295,6 +1570,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             if (previous != id) {
                 RelaxTimerService.stop(getApplication())
                 if (!repo.selectProfile(id, _creds.value ?: return false)) return false
+                // 外部链接切档后不会再走普通刷新。原档的撤回结果、报错和迟到回包不能带到新档。
+                clearBanner()
             }
         } finally {
             switchingProfile = false
@@ -1316,19 +1593,36 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         viewModelScope.launch {
             _busy.value = true
             clearBanner()
+            val turn = uploadTurn
+            val feedback = TodayRefresh()
             runCatching {
-                repo.refreshAllProfilesAndToday()
+                // 撤回可能已核实，取课才超时。补传也可能收到更新的撤回，按最后状态提示。
+                val sync = runCatching {
+                    repo.refreshAllProfilesAndToday(feedback)
+                    if (current()) repo.flushPendingSessions() else null
+                }
+                if (!current() || sync.getOrNull()?.authLost == true) return@runCatching
+                val failure = sync.exceptionOrNull()
+                if (failure is CredentialException || failure is ApiHttpException &&
+                    (failure.isAuthLost || failure.isUpgradeRequired)) throw failure
+                if (turn == uploadTurn && closeStaleHealth()) return@runCatching
+                val readback = feedback.notWithdrawn?.let { (id, owner) ->
+                    showWithdrawalReadback(id, owner, turn)
+                } == true
+                val report = sync.getOrThrow() ?: return@runCatching
                 if (!current()) return@runCatching
-                val report = repo.flushPendingSessions()
-                if (!current() || report.authLost) return@runCatching
+                val pid = activePid
+                val owner = _creds.value?.ownerOrNull(pid)
+                if (turn != uploadTurn || !report.appliesTo(pid, owner)) return@runCatching
                 if (report.lastError != null && !inWorkout()) _error.value = report.lastError
-                if (report.syncedCount > 0) _message.value = "已自动补传 ${report.syncedCount} 条离线记录"
+                _uploadCount.value = report.ordinaryCount(pid, owner)
                 if (_screen.value == AppScreen.UPGRADE) navigate(AppScreen.TODAY)
-                if (!inWorkout() && _screen.value == AppScreen.TODAY) openConsentIfNeeded()
+                // 这次先让本人看见结果，仍可在「今天」主动打开待办。
+                if (!readback && !inWorkout() && _screen.value == AppScreen.TODAY) openConsentIfNeeded()
             }.onFailure { e ->
-                if (current() && (!inWorkout() || e is CredentialException ||
+                if (current() && (turn == uploadTurn && !inWorkout() || e is CredentialException ||
                         (e is ApiHttpException && (e.isUpgradeRequired || e.isAuthLost)))) {
-                    onFailure(e, "刷新失败，请检查网络和服务端版本")
+                    onFailure(e, "刷新失败，请检查网络和服务端版本", feedback)
                 }
             }
             if (attempt == loginVisit) _busy.value = false
@@ -1339,24 +1633,26 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         if (storageLocked) return
         val expected = _creds.value ?: return
         val attempt = loginVisit
+        val pid = activePid
         viewModelScope.launch {
             _busy.value = true
             clearBanner()
+            val turn = uploadTurn
+            fun current() = attempt == loginVisit && !storageLocked && activePid == pid &&
+                turn == uploadTurn && _creds.value?.sameAccess(expected, pid) == true
             runCatching {
                 val report = repo.flushPendingSessions()
-                if (attempt != loginVisit || _creds.value != expected || report.authLost) return@runCatching
+                if (!current() || report.authLost || !report.appliesTo(pid, expected.ownerOrNull(pid))) return@runCatching
+                _uploadCount.value = report.ordinaryCount(pid, expected.ownerOrNull(pid))
                 if (report.clockSkewBlocked) {
                     _error.value = "检测到手机系统时间比服务端超前，请先校准手机系统时间后再重试同步"
                 } else if (report.lastError != null) {
-                    if (report.syncedCount > 0) _message.value = "已同步 ${report.syncedCount} 条，另有记录留在本机"
                     _error.value = readable(report.lastError) ?: "没传上去：检查网络再试一次"
-                } else if (report.syncedCount > 0) {
-                    _message.value = "已成功同步 ${report.syncedCount} 条记录"
-                } else {
-                    _message.value = "当前授权下没有可补传的记录。旧身份的待核记录仍会保留。"
+                } else if (report.syncedCount == 0) {
+                    _message.value = "这份档案在当前授权下没有可补传的记录。旧身份的待核记录仍会保留。"
                 }
             }.onFailure { e ->
-                if (attempt == loginVisit && !storageLocked) _error.value = readable(e) ?: "同步失败"
+                if (current()) _error.value = readable(e) ?: "同步失败"
             }
             if (attempt == loginVisit) _busy.value = false
         }

@@ -38,6 +38,9 @@ internal class ProfileResponseOrder {
 
         fun current() = !forgotten && started == generation && number >= latestRestriction && (!today || number >= latestToday)
 
+        /** 新取回的今天可能在同版本内已经完成确认。更早发出的受限回执不得覆盖它。 */
+        fun currentReceipt() = current() && number >= latestToday
+
         // 只有从发出到落地都没被另一份清单插队的 today 可以确认服务端确实回退。
         fun canRebase() = today && current() && number == serial && initialRevision == courseRevision
         fun rebase() {

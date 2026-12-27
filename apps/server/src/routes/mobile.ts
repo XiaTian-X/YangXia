@@ -63,7 +63,7 @@ const MobileConsentSchema = z.object({
   scope: z.enum(["训练", "菜单"]).default("训练"),
   seenVersion: z.string().min(1).max(80),
 }).refine((b) => b.scope !== "菜单" || b.kind === "风险告知", "菜单只单独确认风险告知");
-const MobileWithdrawSchema = z.object({ profileId: z.string().uuid().optional() });
+const MobileWithdrawSchema = z.object({ profileId: z.string().uuid().optional(), requestId: z.string().uuid().optional() });
 
 function resolveTargetProfileId(actor: AuthActor, requested?: string | null): string {
   if (actor.sessionKind === "mobile_bound") {
@@ -93,7 +93,7 @@ function mobileScheduleWindow(actor: AuthActor, meta: ProfileRowMeta, pilot: boo
   return { through, nextStart };
 }
 
-function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: string | LoadedProfileState, purpose: "read" | "receipt" = "read") {
+function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: string | LoadedProfileState, purpose: "read" | "receipt" | "verified" = "read") {
   const db = ctx.getDb();
   const t = ctx.templates.current();
   const { meta, bundle, activeCourseRows } = typeof source === "string" ? loadProfileState(db, source) : source;
@@ -103,12 +103,12 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
   const consent = !screeningRequired && meta.age !== "a06" ? mobileConsent(db, t, actor, meta) : null;
   const allowed = consent && !consent.blocked;
   const plan = planState(db, id);
-  const teenReceipt = purpose === "receipt" && meta.age === "a13";
+  const teenReceipt = purpose !== "read" && meta.age === "a13";
   const locksOnly = teenReceipt && (!supportsTeenSafety(c) || (plan.managed && c.req.header("x-yangxia-calendar") !== "1"));
   const readiness = allowed && !locksOnly ? trainingReadiness(t, productOf(bundle)) : null;
   if (purpose === "read" && allowed) requireReadable(c, readiness, meta.age);
   // 升级时风险告知可能已过期。只在补传回执中按“收记录”核对健康确认，不向取课入口放行。
-  const canCollectDayEvents = !!readiness || (teenReceipt && !!consent &&
+  const canCollectDayEvents = !!readiness || ((teenReceipt || purpose === "verified") && !!consent &&
     !meta.withdraw_requested_at && !consent.status.items.some(item => item.needsHealthUpdate));
   const today=dateInZone(now,bundle.timeZone);
   const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31");
@@ -116,21 +116,44 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
   const window=mobileScheduleWindow(actor,meta,pilot,now);
   const canManage=!!window;
   const weekStart=readiness && mobileWeekStart(bundle);
+  const weekEnd=weekStart ? addDays(weekStart,6) : undefined;
+  const inWeek=!!weekStart && !!weekEnd && today>=weekStart && today<=weekEnd;
   // 按日期发布可预取，只有当天对应批次可开练。无日期课没有这个约束，起日前不下发正文、声音或可用编号。
   const held=!plan.managed && (!weekStart || today<weekStart);
   const available=activeCourseRows.filter(r=>r.batch_id && !plan.paused && !bundle.extraIssues?.length && (!plan.managed ||
     assignments.some(a=>a.id===r.assignment_id && a.batchId===r.batch_id)));
+  const facts=readiness ? performed(db,id,bundle) : null;
+  const noToday=!plan.paused && !assignments.some(a=>a.date===today);
+  const old=noToday && (canManage || purpose==="read" && plan.managed && readiness)
+    ? intents(db,id,"published",today,today) : [];
+  // 当日已无有效时段时，网页除实练和完成外，还会锁住原来进行中或已跳过的活动（activityLocks）。
+  const locked=facts?.locked.has(today) || old.some(row=>row.activityState);
   // 不把草稿内容下发给跟练账号，也不根据空列表推断本人选择了休息。
   let todayHint:string|undefined;
-  if (canManage && !plan.paused && !assignments.some(a=>a.date===today)) {
-    const old=intents(db,id,"published",today,today);
-    todayHint=old.some(a=>a.entry.kind==="empty") ? "rest" : old.length ? "expired" :
+  if (canManage && noToday) {
+    // 跨周后原日只能查阅或撤回，不能提示重新发布旧课或发布草稿。
+    if (old.some(a=>a.entry.kind==="empty")) todayHint="rest";
+    else if (inWeek) todayHint=old.length ? (locked ? "locked" : "expired") :
       intents(db,id,"draft",today,today).length ? "draft" : undefined;
   }
-  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:readiness ? performed(db,id,bundle).stretched : [],
-    ...(weekStart ? {weekStart,weekEnd:addDays(weekStart,6)} : {}),
+  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:facts?.stretched ?? [],
+    ...(weekStart ? {weekStart,weekEnd} : {}),
     ...(pilot ? {pilot,canManage,todayHint,hintDate:today,...window} : {}),
     ...(canManage && weekStart && held && available.length ? {awaitingStart:true} : {})};
+  const dayState = canCollectDayEvents ? {
+    ...currentDay(db, id, bundle, t, today), calendar,
+    ...(!readiness || meta.has_conflict ? { recheckOn: today, halfReminder: false }
+      : offlineTiming(buildAssessContext(bundle, t, { now }))),
+  } : null;
+  // 只向完整的「今天」提供本日提示，不传出草稿、失效时段或锁定原因。旧端不能将锁定误读为请重发。
+  const scheduleNotice = purpose === "read" && dayState && readiness && !meta.adult_pending && !meta.has_conflict &&
+    !bundle.extraIssues?.length && !dayState.blocked && !dayState.conflict && !dayState.starts.length &&
+    !dayState.pendingIds.length && !dayState.medicalIds.length && !dayState.fallIds.length && !dayState.recoveries.length &&
+    (!dayState.recheckOn || dayState.recheckOn > today) && noToday && calendar.managed &&
+    inWeek &&
+    old.some(row => row.entry.kind !== "empty" && row.weekStart === calendar.weekStart &&
+      row.product === currentSegment(bundle.profile)?.product)
+      ? (locked ? { date: today, locked: true } : { date: today, expired: true }) : undefined;
   return {
     serverNow: now.toISOString(),
     profileVersion: meta.version,
@@ -138,11 +161,7 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
     screeningRequired,
     canCollectDayEvents,
     readiness: readiness ? { ...readiness, version: 1 } : null,
-    dayState: canCollectDayEvents ? {
-      ...currentDay(db, id, bundle, t, today), calendar,
-      ...(!readiness || meta.has_conflict ? { recheckOn: today, halfReminder: false }
-        : offlineTiming(buildAssessContext(bundle, t, { now }))),
-    } : null,
+    dayState, scheduleNotice,
     activeCourseRecordIds: readiness && !held ? available.map(r=>r.id).sort() : [],
   };
 }
@@ -180,8 +199,25 @@ function requireActivitySupport(c:Context,snapshot:ReturnType<typeof daySnapshot
     throw new AppError(426,"UPGRADE_REQUIRED","本次安排含单次活动状态，请更新养夏后刷新。待传记录仍可补传。");
 }
 
-function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string) {
-  const snapshot = daySnapshot(c, ctx, actor, id, "receipt");
+type Receipt = { receiptKind: "day"; receiptRequestId: string }
+  | { receiptKind: "session"; receiptRequestId: string; receiptStartEventId: string };
+
+function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string, proof?: Receipt) {
+  const verified = proof && c.req.header("x-yangxia-receipt") === "1";
+  const snapshot = daySnapshot(c, ctx, actor, id, verified ? "verified" : "receipt");
+  if (verified && snapshot.dayState) {
+    const receipt = { ...proof, receiptProfileId: id };
+    const { calendar, date } = snapshot.dayState;
+    if (snapshot.readiness && !unsupportedActivities(c, snapshot) && !needsGymUpgrade(c, snapshot.readiness) &&
+        (!calendar.managed || c.req.header("x-yangxia-calendar") === "1")) return { ...snapshot, ...receipt };
+    // 仅在原事实已收且本次请求可核实时出具。不能据此续期或沿用原来的任何可练时段。
+    return { ...snapshot, ...receipt, receiptOnly: true, readiness: null, activeCourseRecordIds: [],
+      dayState: { ...snapshot.dayState, recheckOn: date, halfReminder: false, calendar: {
+        managed: calendar.managed, paused: calendar.paused, templateHash: calendar.templateHash,
+        pauseId: calendar.pauseId, pauseDate: calendar.pauseDate, resumedPauseIds: calendar.resumedPauseIds,
+        assignments: [], stretched: [],
+      } } };
+  }
   // 旧端仍需当天限制和版本才能确认补传并出队。不给新规则，也不保留旧缓存的开练资格。
   if (unsupportedActivities(c, snapshot) && snapshot.dayState) return {
     ...snapshot, readiness: null, activeCourseRecordIds: [],
@@ -281,13 +317,22 @@ export function registerMobileRoutes(
   // 本人在手机上撤回（决定 5）：立即停课、停助手；删档案在网页上做
   app.post("/api/mobile/withdraw", async (c) => {
     const actor = c.get("actor");
-    const body = MobileWithdrawSchema.parse(await c.req.json().catch(() => ({})));
+    // 兼容旧绑定端不带正文或发 {}。损坏的非空正文不能降级成“撤回绑定档”。
+    const raw = await c.req.text();
+    let parsed: unknown;
+    try { parsed = raw === "" ? {} : JSON.parse(raw); }
+    catch { throw new AppError(400, "INVALID_JSON", "撤回请求不完整，请先核对当前状态。"); }
+    const body = MobileWithdrawSchema.parse(parsed);
     const db = ctx.getDb();
     const profileId = resolveTargetProfileId(actor, body.profileId);
     assertProfileAccess(db, actor, profileId, "read_basic");
-    const res = requestWithdrawOp(db, withdrawalsPath(ctx.config.dataDir), actor, profileId, ctx.now());
+    const now = ctx.now();
+    const res = requestWithdrawOp(db, withdrawalsPath(ctx.config.dataDir), actor, profileId, now);
     abortTurnsForProfile(db, profileId);
-    return c.json({ ok: true, ...res });
+    // 只在事务提交后回显本次请求。旧端仍读取原有两个字段。
+    return c.json({ ok: true, ...res, ...(body.requestId ? {
+      requestId: body.requestId, profileId, withdrawRequestedAt: now.toISOString(),
+    } : {}) });
   });
 
   app.get("/api/mobile/today", (c) => {
@@ -532,7 +577,8 @@ export function registerMobileRoutes(
     const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now(), {
       singleActivity: c.req.header("x-yangxia-activities") === "1", teenSafety: supportsTeenSafety(c),
     });
-    return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id) }, result.status === "accepted" ? 201 : 200);
+    const proof = body.offline && submitted?.id ? { receiptKind: "day" as const, receiptRequestId: submitted.id } : undefined;
+    return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id, proof) }, result.status === "accepted" ? 201 : 200);
   });
 
   app.post("/api/mobile/sessions", async (c) => {
@@ -574,7 +620,11 @@ export function registerMobileRoutes(
     // 补传和幂等重试都要带回此刻可保留的课程行。原记录的 staleCourse 只代表首次入库时的状态。
     // 正常写入已在事务内复核。重复请求也要按今天的规则检查一次。
     if (res.status === "duplicate") ctx.templates.recheckProfile(db, profileId, ctx.now());
-    return c.json({ ok: true, ...res, ...uploadReceipt(c, ctx, actor, profileId) }, res.status === "accepted" ? 201 : 200);
+    const proof = res.id && body.startEventId && body.idempotencyKey && !body.replace &&
+        (res.status === "accepted" || res.status === "duplicate")
+      ? { receiptKind: "session" as const, receiptRequestId: body.idempotencyKey, receiptStartEventId: body.startEventId }
+      : undefined;
+    return c.json({ ok: true, ...res, ...uploadReceipt(c, ctx, actor, profileId, proof) }, res.status === "accepted" ? 201 : 200);
   });
 
   app.patch("/api/mobile/playback", async (c) => {

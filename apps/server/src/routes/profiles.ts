@@ -578,7 +578,7 @@ export function registerProfileRoutes(
     const weeks = [...new Set<string>((bundle.profile.segments ?? []).map((s: { start: string }) => s.start))].reverse();
     const { count, key } = pendingMedical(bundle, t, dateInZone(ctx.now(), meta.timezone));
     return c.json({
-      version: meta.version, moveDay: spec?.moveDay, school: spec?.school, medical: { count, key },
+      version: meta.version, age: meta.age, moveDay: spec?.moveDay, school: spec?.school, medical: { count, key },
       weeks: weeks.map(start => ({ start, ...weekDaySummary(bundle, start) })),
       conflicts: dayConflicts(db, id, meta.version, meta.timezone)
     });
@@ -1093,6 +1093,8 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     const before = assertProfileAccess(db, actor, id, "read_basic");
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, before.grant_id);
     if (before.identity_state !== "active") throw new AppError(409, "IDENTITY_PAUSED", "档案已暂停，请先核对本人关系。");
     // 手机账号也能读未启用周课表的课程信封，按同一套能力要求取课。
     if (actor.sessionKind !== "web") requireTeenSafety(c, before.age);
@@ -1176,6 +1178,9 @@ export function registerProfileRoutes(
 
   app.post("/api/profiles/:id/calendar", async (c) => {
     const input=CalendarSchema.parse(await c.req.json());
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant,
+      assertProfileAccess(ctx.getDb(), c.get("actor"), c.req.param("id"), "read_basic").grant_id);
     return c.json(changeCalendar(ctx.getDb(),ctx.templates.current(),c.get("actor"),c.req.param("id"),input,ctx.now()));
   });
 
@@ -1200,6 +1205,8 @@ export function registerProfileRoutes(
     const body = PublishCourseSchema.parse(await c.req.json());
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, actor, id, "manage");
+    const grant = c.req.header("X-YangXia-Grant");
+    if (grant !== undefined) requireDisplayedGrant(grant, meta.grant_id);
     if (actor.sessionKind !== "web") requireTeenSafety(c, meta.age);
     const res = publishCourseOp(db, ctx.templates.current(), actor, id, body, ctx.now());
     return c.json({ ok: true, ...res }, 201);

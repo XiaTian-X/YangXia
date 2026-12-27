@@ -34,6 +34,7 @@ import com.yangxia.app.ui.screens.HttpTrustDialog
 import com.yangxia.app.service.WorkoutPlaybackBus
 import com.yangxia.app.service.WorkoutSessionState
 import com.yangxia.app.security.ownerOrNull
+import com.yangxia.app.security.sameAccess
 import com.yangxia.app.day.canPlay
 import com.yangxia.app.day.hasFollowList
 import com.yangxia.app.day.circuitNotice
@@ -49,6 +50,11 @@ import com.yangxia.app.ui.practiceTime
 import com.yangxia.app.ui.screens.ConnectScreen
 import com.yangxia.app.ui.screens.CheckingLoginScreen
 import com.yangxia.app.ui.screens.ConsentScreen
+import com.yangxia.app.ui.screens.pendingDates
+import com.yangxia.app.ui.screens.receiptText
+import com.yangxia.app.ui.screens.showScheduleNotice
+import com.yangxia.app.ui.screens.holdsCollection
+import com.yangxia.app.storage.LocalCollection
 import com.yangxia.app.ui.screens.LostScreen
 import com.yangxia.app.ui.screens.SettingsScreen
 import com.yangxia.app.ui.screens.SummaryScreen
@@ -87,6 +93,12 @@ class MainActivity : ComponentActivity() {
                 val weekGuide by vm.repo.review.collectAsState()
                 val offline by vm.repo.offline.collectAsState()
                 val pendingSessions by vm.pendingSessions.collectAsState()
+                val pendingDays by vm.pendingDays.collectAsState()
+                val receipts by vm.repo.receipts.collectAsState()
+                val uploadCount by vm.uploadCount.collectAsState()
+                val scheduleNotice by vm.repo.scheduleNotice.collectAsState()
+                val access by vm.repo.access.collectAsState()
+                val limits by vm.repo.prefsStore.collectionLimits.collectAsState(initial = null)
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
                 val voiceSetting by vm.voiceSetting.collectAsState()
@@ -115,7 +127,9 @@ class MainActivity : ComponentActivity() {
                 val activeConsent by vm.activeConsent.collectAsState()
                 val consentView by vm.consentView.collectAsState()
                 val settingsConsent by vm.settingsConsent.collectAsState()
+                val settingsRead by vm.settingsRead.collectAsState()
                 val withdrawLeft by vm.withdrawLeft.collectAsState()
+                val withdrawalCount by vm.withdrawalCount.collectAsState()
                 val upgradeMin by vm.upgradeMin.collectAsState()
                 val lostKind by vm.lostKind.collectAsState()
                 val problem by vm.repo.tokenStore.problem.collectAsState()
@@ -161,10 +175,22 @@ class MainActivity : ComponentActivity() {
                 } ?: profiles.firstOrNull()
                 // 页面、账号和队列是分别订阅的。切换期间也不展示上一档或旧授权的开练时段。
                 val activeOwner = activeProfile?.let { creds?.ownerOrNull(it.profileId) }
-                val ownSessions = pendingSessions.filter { it.profileId == activeProfile?.profileId && it.owner == activeOwner }
+                val authorizedId = activeProfile?.profileId?.takeIf { id ->
+                    creds?.let { access?.sameAccess(it, id) } == true && (activeConsent.first.required?.profileId ?: id) == id
+                }
+                val ownSessions = pendingSessions.filter { it.profileId == authorizedId && it.owner == activeOwner }
+                val collection = remember(limits, authorizedId, activeOwner) {
+                    if (authorizedId == null || activeOwner == null) LocalCollection.CHECKING
+                    else limits?.forOwner(authorizedId, activeOwner) ?: LocalCollection.CHECKING
+                }
+                val collectionHeld = collection != LocalCollection.OPEN || activeConsent.first.required.holdsCollection()
+                val uploadMessage = if (collectionHeld) null else uploadCount?.forOwner(authorizedId, activeOwner)
+                val details = authorizedId?.takeUnless { collectionHeld }?.let { receiptText(receipts, it, activeOwner) }
+                val localDay = day.view?.takeIf { it.profileId == authorizedId && it.cache.owner == activeOwner }
+                val isOffline = activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true
 
                 // 补传失败不隐藏已核实归属的队列。切档、过期、失权或待确认时不显示原档数量。
-                val entryForActive = activeProfile?.takeIf { activeConsent.first.firstLook == null }?.let {
+                val entryForActive = activeProfile?.takeIf { !collectionHeld && activeConsent.first.firstLook == null }?.let {
                     day.entry?.forProfile(creds, it.profileId, android.os.SystemClock.elapsedRealtime())
                 }
                 val prefs = vm.repo.prefsStore
@@ -172,7 +198,7 @@ class MainActivity : ComponentActivity() {
                 var openReminders by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(storageLocked) { if (storageLocked) openReminders = false }
                 val firstVisit = screen == AppScreen.CONNECT ||
-                    (screen == AppScreen.TODAY && activeConsent.first.required == null && !WorkoutPlaybackBus.isActiveWorkout())
+                    (screen == AppScreen.TODAY && !collectionHeld && activeConsent.first.required == null && !WorkoutPlaybackBus.isActiveWorkout())
                 val manualVisit = openReminders && (screen == AppScreen.CONNECT || screen == AppScreen.SETTINGS)
                 if (!storageLocked && review == null && dlDialog == null && withdrawLeft == null &&
                     (manualVisit || (firstVisit && reminder?.seen == false))) {
@@ -214,14 +240,14 @@ class MainActivity : ComponentActivity() {
                             isMobileBound = creds?.sessionKind == "mobile_bound",
                             courses = courses,
                             pendingSessions = ownSessions,
-                            clockSkewAlert = clockSkew?.takeIf { it.profileId == activeProfile?.profileId && it.owner == activeOwner },
+                            clockSkewAlert = clockSkew?.takeIf { it.profileId == authorizedId && it.owner == activeOwner },
                             busy = busy,
                             error = error,
                             message = message?.takeUnless { text ->
                                 val saved = vm.dayWrites.justSaved
                                 saved != null && saved.receipt == text &&
                                     (activeProfile?.profileId != saved.profileId || activeOwner != saved.owner)
-                            },
+                            } ?: uploadMessage?.takeIf { details == null },
                             onSelectProfile = { vm.switchProfile(it) },
                             onRefresh = { vm.refreshAll() },
                             onSyncPending = { vm.syncPendingNow() },
@@ -231,7 +257,7 @@ class MainActivity : ComponentActivity() {
                             dayActions = com.yangxia.app.ui.screens.DayActions(
                                 if (entryForActive != null) day else day.copy(pendingDayCount = 0),
                                 vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
-                                activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true,
+                                isOffline,
                                 vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar, writes = vm.dayWrites,
                                 activity = vm.repo::activityAction, webAddress = creds?.serverUrl.orEmpty(),
                                 reload = { vm.refreshAll() },
@@ -240,7 +266,14 @@ class MainActivity : ComponentActivity() {
                                     else weekGuide?.forProfile(creds, activeProfile, day.view, android.os.SystemClock.elapsedRealtime()),
                                 webAccount = creds?.username.orEmpty(),
                                 lessonVolume = devicePrefs.voiceVol, forceOfflineVoice = devicePrefs.forceOfflineVoice,
+                                scheduleNotice = scheduleNotice?.takeIf {
+                                    !busy && error == null && localDay?.showScheduleNotice(it, isOffline) == true
+                                },
                             ),
+                            localCollection = collection,
+                            pendingNotice = authorizedId?.let { pendingDates(pendingDays, it, activeOwner) },
+                            receiptNotice = details?.let { listOfNotNull(it, uploadMessage).joinToString("\n") },
+                            firstLook = activeConsent.first.firstLook.takeIf { authorizedId != null },
                             consentRequired = activeConsent.first.required,
                             suggestConsent = activeConsent.second,
                             onOpenConsent = { vm.openConsent() },
@@ -360,7 +393,8 @@ class MainActivity : ComponentActivity() {
                             profileCode = activeProfile?.code,
                             playbackEditor = playbackEditor?.takeIf { it.profileId == activeProfile?.profileId },
                             sampleError = sampleError,
-                            pendingSessionCount = ownSessions.size + (day.view?.takeIf { it.profileId == activeProfile?.profileId && it.cache.owner == activeOwner }?.queued ?: 0),
+                            pendingSessionCount = withdrawalCount?.takeIf { it.first == authorizedId && it.second == activeOwner }?.third ?: 0,
+                            withdrawalPending = collection == LocalCollection.WITHDRAWAL_PENDING,
                             allowTailscale = tailscale,
                             devicePrefs = devicePrefs,
                             busy = busy,
@@ -373,7 +407,13 @@ class MainActivity : ComponentActivity() {
                             onTestOfflineVoice = { vm.testOfflineVoiceSample() },
                             onOpenReminders = { openReminders = true },
                             onLogout = { vm.logout() },
-                            consent = settingsConsent?.takeIf { it.profileId == activeProfile?.profileId },
+                            consent = settingsConsent?.takeIf { it.profileId == authorizedId && collection != LocalCollection.WITHDRAWAL_PENDING },
+                            consentRead = settingsRead?.takeIf { it.profileId == authorizedId },
+                            onRetryConsent = vm::retrySettingsConsent,
+                            assistantUpdate = activeConsent.first.suggested?.takeIf {
+                                it.profileId == authorizedId && activeConsent.first.required == null
+                            },
+                            onOpenSuggested = vm::openSuggested,
                             changeNotice = {
                                 val account = creds
                                 val target = activeProfile
@@ -398,8 +438,9 @@ class MainActivity : ComponentActivity() {
                                 ConsentScreen(
                                     profileId = v.profileId,
                                     profileCode = v.profileCode, step = v.steps[v.index], index = v.index, total = v.steps.size,
-                                    mode = v.mode, big = v.big, busy = busy, error = error,
-                                    onConfirm = { vm.confirmConsentStep() }, onBack = { vm.closeConsent() },
+                                    mode = v.mode, big = v.big, busy = busy, error = error, firstRecord = v.firstRecord,
+                                    assistantUpdate = v.assistantUpdate, returnToSettings = v.backTo == AppScreen.SETTINGS,
+                                    onConfirm = { vm.confirmConsentStep(v) }, onBack = { vm.closeConsent() },
                                 )
                             } else {
                                 LaunchedEffect(Unit) { if (vm.screen.value == AppScreen.CONSENT && vm.consentView.value == null) vm.backToToday() }
@@ -408,7 +449,7 @@ class MainActivity : ComponentActivity() {
 
                         AppScreen.UPGRADE -> UpgradeScreen(
                             versionName = BuildConfig.VERSION_NAME, versionCode = BuildConfig.VERSION_CODE, minVersionCode = upgradeMin,
-                            pendingCount = pendingTotal, busy = busy, message = message, error = error, loggedIn = creds != null,
+                            pendingCount = pendingTotal, busy = busy, message = message ?: uploadMessage, error = error, loggedIn = creds != null,
                             onUpload = { vm.syncPendingNow() }, onRetry = { vm.retryAfterUpgrade() }, onBack = { vm.backToToday() },
                         )
 

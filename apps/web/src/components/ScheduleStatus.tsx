@@ -1,4 +1,5 @@
 import type { ScheduleCheckItem, ScheduleCheckResponse } from "../types.ts";
+import { teenRiskHint } from "./ConsentHint.tsx";
 
 type Action = (item: ScheduleCheckItem) => void;
 const labels = {
@@ -68,14 +69,16 @@ function location(item: ScheduleCheckItem, code: string, weekly?: boolean) {
       return "发布跟练课程到手机 → 65 岁以上发课前必确认";
   }
 }
-function Task({ item, open, inline, code, weekly }: { item: ScheduleCheckItem; open: Action; inline?: boolean; code: string; weekly?: boolean }) {
+function Task({ item, open, inline, code, weekly, teen }: { item: ScheduleCheckItem; open: Action; inline?: boolean; code: string; weekly?: boolean; teen?: boolean }) {
   const { target, message, role } = item;
-  const path = !inline && location(item, code, weekly);
+  const teenRisk = !inline && teen && item.code === "CONSENT_REQUIRED" && item.kind === "风险告知" && item.by;
+  const path = !inline && !teenRisk && location(item, code, weekly);
   return (
     <div class="schedule-task">
       <div>
         {item.code !== "CONSENT_REQUIRED" && <span class="task-who">{role}</span>}
-        <span>{message}</span>
+        <span>{teenRisk ? teenRiskHint(code, { by: teenRisk, canConfirm: target === "consent",
+          needInPerson: teenRisk === "本人" && target === "consent" }) : message}</span>
         {path && <div class="task-location">{path}</div>}
       </div>
       {target && target !== "phone" && (
@@ -103,6 +106,7 @@ export function ScheduleStatus({
   action,
   code,
   weekly,
+  teen,
   hasOverview,
   workout,
 }: {
@@ -111,6 +115,7 @@ export function ScheduleStatus({
   code: string;
   action?: "plan" | "publish";
   weekly?: boolean;
+  teen?: boolean;
   hasOverview?: boolean;
   workout?: boolean;
 }) {
@@ -122,11 +127,11 @@ export function ScheduleStatus({
   const others = action ? [] : items.filter((i) => !visible.includes(i));
   // 只缩短页首已有完整指引的同一项。逐日发布的复核结果可能不同，须独立说明。
   if (action && hasOverview && firstBlock === check.items.find(i => i.level !== "notice" && i.affects.length) &&
-      firstBlock.code === "CONSENT_REQUIRED" && firstBlock.kind === "风险告知" && firstBlock.target === "consent" &&
+      firstBlock.code === "CONSENT_REQUIRED" && firstBlock.kind === "风险告知" && (firstBlock.target === "consent" || teen) &&
       check.items.filter(i => i.code === "CONSENT_REQUIRED").length === 1) {
     return <div class="row notice warn">
-      <span>{action === "plan" ? "生成" : "发布"}前需{firstBlock.by}确认训练安全须知。</span>
-      <button class="btn small" type="button" onClick={() => open(firstBlock)}>核对训练须知</button>
+      <span>{action === "plan" ? "生成" : "发布"}前需{teen && firstBlock.by === "本人" ? "孩子本人" : firstBlock.by}确认训练安全须知。</span>
+      {firstBlock.target === "consent" && <button class="btn small" type="button" onClick={() => open(firstBlock)}>核对训练须知</button>}
     </div>;
   }
   const tasks = items.filter(i => i.target && !i.historyTarget && i.reason !== "查看如何核对设备" && i.affects.length);
@@ -153,13 +158,13 @@ export function ScheduleStatus({
     >
       <strong>{heading}</strong>
       {visible.map((item, i) => (
-        <Task key={i} code={code} item={item} open={open} inline={!!action} weekly={weekly} />
+        <Task key={i} code={code} item={item} open={open} inline={!!action} weekly={weekly} teen={teen} />
       ))}
       {others.length > 0 && (
         <details>
           <summary>其他待办与提醒（{others.length}）</summary>
           {others.map((item, i) => (
-            <Task key={i} code={code} item={item} open={open} weekly={weekly} />
+            <Task key={i} code={code} item={item} open={open} weekly={weekly} teen={teen} />
           ))}
         </details>
       )}

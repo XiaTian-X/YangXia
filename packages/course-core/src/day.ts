@@ -1,6 +1,7 @@
 // 当天自查原始答案只在本机内存。跨端传结论和放行所需最少字段。
 import type { Issue } from "./types.ts";
 import type { Symptoms } from "./session.ts";
+import { stoppedNotices } from "./safety-notices.ts";
 
 export const DAY_FORMAT = "yangxia.day/1" as const;
 export const ACTIVITY_FORMAT = "yangxia.activity/1" as const;
@@ -368,8 +369,11 @@ export function decideReadiness(spec: ReadinessSpec, selected: string[], day?: s
     if (decision === "按非训练日过" && selected.includes("hot")) {
       notices.splice(0, notices.length, "今天按非训练日过，没有共同适用的放松项目。先休息，不补练。");
     } else {
-      notices.splice(0, notices.length, ...relevant.map(q => q.notice));
+      notices.splice(0, notices.length, ...stoppedNotices(spec.age, relevant));
     }
+  }
+  if (spec.age === "a65" && stopped(decision)) {
+    notices.splice(0, notices.length, ...stoppedNotices(spec.age, hits));
   }
   if (stopped(decision)) variants = [];
   else if (!restricted) variants = variants.filter(v => v === "" || v === "grip" || EQUIPMENT_VARIANTS.some(id => id === v));

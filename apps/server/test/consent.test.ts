@@ -504,7 +504,7 @@ describe("大模型服务商：换了只停助手、不停课；在哪要说清�
 
 describe("本人在手机上撤回：立即停课、停助手，等网页上删", () => {
   it("撤回前打开的网页和手机确认不能恢复或补记，恢复后仍拒绝旧版。再次撤回即使同一毫秒也要重读", async () => {
-    const { admin, call, create, manifest, pair, confirm, mconfirm, rows } = await setup();
+    const { admin, call, create, manifest, pair, confirm, mconfirm, rows, srv } = await setup();
     const p = (await create(admin, { profile: makeA18HomeProfile(manifest, "小夏"), consents: [{ kind: "健康信息", by: "本人" }] })).body.id;
     const dev = await pair(p);
     const notices = async () => {
@@ -517,7 +517,24 @@ describe("本人在手机上撤回：立即停课、停助手，等网页上删"
     };
     const old = await notices();
     expect(old).toHaveLength(3);
-    const withdraw = async () => expect((await call(dev, "/api/mobile/withdraw", "POST", {})).status).toBe(200);
+    const withdraw = async () => {
+      const requestId = "00000000-0000-4000-8000-00000000a001";
+      const res = await call(dev, "/api/mobile/withdraw", "POST", { requestId });
+      expect(res.status).toBe(200);
+      const receipt = await res.json();
+      const actual = await (await call(dev, "/api/mobile/consents")).json();
+      expect(receipt).toMatchObject({ ok: true, requestId, profileId: p, invalidatedCourses: expect.any(Number),
+        withdrawRequestedAt: actual.status.withdrawRequestedAt });
+      expect(Date.parse(receipt.withdrawRequestedAt)).toBeGreaterThan(0);
+    };
+    const originals = rows(p);
+    const ledger = withdrawalsPath(srv.tempDir);
+    const beforeLedger = readLedger(ledger);
+    expect(await code(await call(dev, "/api/mobile/withdraw", "POST", {}, { body: '{"requestId":' }))).toBe("INVALID_JSON");
+    expect((await call(dev, "/api/mobile/withdraw", "POST", {requestId: "bad"})).ok).toBe(false);
+    expect(rows(p)).toEqual(originals);
+    expect(readLedger(ledger)).toEqual(beforeLedger);
+    expect((await (await call(dev, "/api/mobile/consents")).json()).status.withdrawRequestedAt).toBeNull();
     await withdraw();
     expect(await code(await confirm(admin, p, { ...old[0], by: "本人" }))).toBe("CONSENT_CHANGED");
     expect(await code(await mconfirm(dev, p, old[0]))).toBe("CONSENT_CHANGED");
@@ -1176,7 +1193,10 @@ describe("最低客户端版本（决定 8）", () => {
       ]) {
         const res = await r;
         expect(res.status, client).toBe(426);
-        expect(await res.json()).toMatchObject({ code: "UPGRADE_REQUIRED", details: { minAndroidVersionCode: 3 } });
+        expect(await res.json()).toMatchObject({
+          code: "UPGRADE_REQUIRED", details: { minAndroidVersionCode: 3 },
+          message: expect.stringMatching(/原手机.*不要卸载或清数据.*今天.*待传记录/),
+        });
       }
     }
     const oldBuild = await srv.req("/api/mobile/today", { token: dev.token, headers: { "X-YangXia-Course": "" } });

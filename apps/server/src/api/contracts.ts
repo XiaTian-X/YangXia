@@ -300,6 +300,9 @@ export interface CalendarEntry {
 export interface ScheduleCalendar {
   pilot?: boolean;
   savedDraftDates?: string[];
+  /** 仅管理网页。旧发布不能作为有效课程，也不能遮住同日另存的意向。 */
+  stalePublished?: (CalendarEntry & { id: string; product: string; batchId?: string })[];
+  outdatedDraftDates?: string[];
   protectedActivities?: string[];
   movingTodayBlocked?: boolean;
   allowInitialHalfToday?: boolean;
@@ -333,6 +336,11 @@ export interface ScheduleCalendar {
   resumeIssues: string[];
   notes: string[];
   suggestions: CalendarEntry[];
+}
+/** 仅回传这次按日发布的项目与实际保留、签发的批次，不能凭日期相同认领别人的发布。 */
+export interface CalendarPublication {
+  entries: { id: string; date: string; batchId?: string }[];
+  courses: { id: string; batchId: string; snapshotHash: string }[];
 }
 export interface ScheduleResponse {
   calendar?: ScheduleCalendar;

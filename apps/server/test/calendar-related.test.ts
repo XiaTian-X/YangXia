@@ -50,10 +50,50 @@ async function setup(start: string, teen = false) {
     const { date, templateHash, version } = await read();
     return request(path + endpoint, { date, templateHash, expectedVersion: version, ...params }, status);
   };
-  return { read, send, reload: () => request("/api/admin/templates/reload", {}) };
+  return { read, send, reload: () => request("/api/admin/templates/reload", {}),
+    oldIdentity: async (suffix: string, body?: object) => {
+      const reply = await s.req(path + suffix, { method: body ? "POST" : "GET", cookie, csrf: true,
+        headers: { ...headers, "X-YangXia-Grant": "outdated" }, origin: "http://localhost", body: JSON.stringify(body) });
+      expect(reply.status).toBe(409);
+      expect((await reply.json()).code).toBe("GRANT_CHANGED");
+    } };
 }
 
 describe("周历改期与撤回", { timeout: 30_000 }, () => {
+  it("换绑前网页不能读取日历，也不能按旧授权按日或无日期发布", async () => {
+    const { read, oldIdentity } = await setup("2026-11-02");
+    const before = await read();
+    const base = { date: before.date, expectedVersion: before.version, templateHash: before.templateHash };
+    await oldIdentity("/schedule");
+    await oldIdentity("/calendar", { ...base, action: "publish", entries: [sundayD] });
+    await oldIdentity("/courses/publish", { ...base, week: 1, day: "D" });
+    expect((await read()).version).toBe(before.version);
+  });
+
+  it("更新模板后旧发布和另存的草稿分别可查，按日重发返回实际批次和分课", async () => {
+    const { read, send, reload } = await setup("2026-11-02");
+    const review = { action: "publish", entries: [sundayD], pilotRevision: 1 };
+    const draft = { ...sundayD, start: "14:00" };
+    const original = await send(review);
+    await send({ action: "save", entries: [draft] });
+    await reload();
+    const old = (await read()).calendar!;
+    expect(old).toMatchObject({
+      published: [], drafts: [draft], savedDraftDates: [sunday], outdatedDraftDates: [sunday],
+      staleDates: [sunday], stalePublished: [{ ...sundayD, ...original.publication.entries[0] }],
+    });
+    expect(old.stalePublished![0]).not.toHaveProperty("_activityOwner");
+    const res = await send({ ...review, entries: [draft], confirmReplace: true });
+    const current = await read();
+    const [row] = current.calendar!.published;
+    expect(row.batchId).not.toBe(original.publication.entries[0].batchId);
+    expect(res.publication.entries).toEqual([{ id: row.id, date: sunday, batchId: row.batchId }]);
+    expect(res.publication.courses).toHaveLength(current.activeCourses.length);
+    for (const { id, batchId, snapshotHash } of current.activeCourses)
+      expect(res.publication.courses).toContainEqual({ id, batchId, snapshotHash });
+    expect(current.calendar).toMatchObject({ stalePublished: [], staleDates: [], drafts: [] });
+  });
+
   it.each([true, false])("同一训练周跨周一，单日发布、模型候选都要核对另一天（先排周一 %s）", async firstMonday => {
     const { read, send } = await setup("2026-11-04");
     const [first, second] = firstMonday ? [mondayA, sundayD] : [sundayD, mondayA];

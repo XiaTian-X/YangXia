@@ -1,6 +1,7 @@
 // 事务级核心业务操作（供 REST API 与阶段 3 Agent 工具共同调用，保证规则 100% 同源）：
 // 全部写入走单档案 BEGIN IMMEDIATE 锁 + 乐观锁 + engine.ts 门禁 + 脱敏审计 + 过重旧课自动作废。
-import { isLessonProduct } from "@yangxia/course-core";
+import { isDeepStrictEqual } from "node:util";
+import { isLessonProduct, normalizeSession } from "@yangxia/course-core";
 import { planState, recheckFormal, requireRunning } from "../db/calendar.ts";
 import { retireIntakeReceipts } from "./prepare-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -2154,6 +2155,24 @@ export interface SubmitMobileSessionResult {
   reason?: string;
 }
 
+// 在原事务里核对收件。completed 是服务端判定的结果，旧课或跨日可能按未完成保存。
+// 旧记录没有开练编号，不能用旧格式冒领或覆盖有编号的记录。
+function checkSessionReceipt(db: DatabaseSync, profileId: string, id: string | undefined, input: SubmitMobileSessionInput) {
+  const saved = id && db.prepare(`SELECT start_event_id, course_record_id, course_snapshot_hash,
+    idempotency_key, started_at, ended_at, session_json FROM workout_sessions WHERE profile_id=? AND id=?`)
+    .get(profileId, id);
+  if (!input.startEventId && (!saved || !saved.start_event_id)) return;
+  if (saved && input.startEventId && saved.start_event_id === input.startEventId &&
+      saved.idempotency_key === (input.idempotencyKey ?? null) &&
+      saved.course_record_id === input.courseRecordId && saved.course_snapshot_hash === input.courseSnapshotHash &&
+      saved.started_at === input.session.startedAt && saved.ended_at === (input.session.endedAt ?? null)) {
+    try {
+      if (isDeepStrictEqual(JSON.parse(String(saved.session_json)), normalizeSession(input.session).rec)) return;
+    } catch { /* 损坏或缺项的原件不能用编号证明已收。 */ }
+  }
+  throw new AppError(409, "SESSION_RECEIPT_MISMATCH", "无法核实是同一次练习。请保留本机记录，核对原档案、课程和练习时间，不要重复填写。");
+}
+
 export function submitMobileSessionOp(
   db: DatabaseSync,
   templates: TemplatesSnapshot,
@@ -2165,12 +2184,15 @@ export function submitMobileSessionOp(
   return withProfileLock(db, profileId, undefined, (meta) => {
     // 本人撤回了同意：不再收这份档案的练习记录
     if (meta.withdraw_requested_at) throw new AppError(409, "CONSENT_WITHDRAWN", "本人已经撤回同意：这份档案不再收练习记录");
+    // 原件能否收取取决于健康信息收集范围。旧手机没有开练编号，同样在查重和替换之前核对。
+    assertConsent(db, templates, meta, "收记录");
     // 1. 幂等键命中检查
     if (input.idempotencyKey) {
       const byKey = db
         .prepare("SELECT id, legacy_path, stale_course FROM workout_sessions WHERE profile_id = ? AND idempotency_key = ?")
         .get(profileId, input.idempotencyKey) as { id: string; legacy_path: string | null; stale_course: number } | undefined;
       if (byKey && !input.replace) {
+        checkSessionReceipt(db, profileId, byKey.id, input);
         return {
           status: "duplicate",
           id: byKey.id,
@@ -2229,6 +2251,7 @@ export function submitMobileSessionOp(
             .get(profileId, String(input.session?.course?.id ?? ""), String(input.session?.startedAt ?? ""))) as
         | { id: string; legacy_path: string | null; stale_course: number }
         | undefined;
+      checkSessionReceipt(db, profileId, existing?.id, input);
       return {
         status: "duplicate",
         id: existing?.id,
@@ -2299,7 +2322,6 @@ export function submitMobileSessionOp(
     if (early) staleCourse = 1;
     let complete = false;
     if (input.startEventId) {
-      assertConsent(db, templates, meta, "收记录");
       if (!start || !courseRecord || start.courseRecordId !== courseRecord.id ||
         input.courseRecordId !== courseRecord.id || courseRecord.course_id !== courseId ||
         input.courseSnapshotHash !== courseRecord.snapshot_hash) {
@@ -2393,6 +2415,7 @@ export function submitMobileSessionOp(
     // 旧端可以补传。它没有开练占位，如果同日另有新端记录，必须复核。
     db.prepare("UPDATE workout_sessions SET start_event_id=?,completed=? WHERE id=?")
       .run(start?.id ?? null, complete ? 1 : 0, sessionId);
+    if (input.startEventId) checkSessionReceipt(db, profileId, sessionId, input);
     if (early || ambiguous) noteDayConflict(db, profileId, start?.date ?? localDay);
     else if (!start && starts.some(e => e.date === localDay)) noteDayConflict(db, profileId, localDay);
     else if (start && db.prepare("SELECT 1 FROM day_conflicts WHERE profile_id=? AND local_day=?").get(profileId, start.date))

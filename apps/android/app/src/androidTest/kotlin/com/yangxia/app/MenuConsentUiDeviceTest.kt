@@ -1,6 +1,7 @@
 package com.yangxia.app
 
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasText
@@ -9,16 +10,20 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.consent.ConsentItemDto
+import com.yangxia.app.consent.ConsentHaveDto
 import com.yangxia.app.consent.ConsentLogic
 import com.yangxia.app.consent.ConsentNoticeDto
 import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.consent.MobileConsentResponse
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.security.AuthCredentials
+import com.yangxia.app.ui.AppScreen
+import com.yangxia.app.ui.AppViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -48,7 +53,8 @@ class MenuConsentUiDeviceTest {
         val notices = mutableListOf<ConsentNoticeDto>()
         for (who in listOf("监护人", "本人")) {
             fun add(kind: String, scope: String, version: String, text: String, done: Boolean) {
-                items += ConsentItemDto(kind, who, scope, if (done) "齐" else "缺", version, canConfirm = who == "本人")
+                items += ConsentItemDto(kind, who, scope, if (done) "齐" else "缺", version, canConfirm = who == "本人",
+                    have = if (done) ConsentHaveDto(version, "2026-11-02", if (who == "本人") "手机" else "网页") else null)
                 notices += ConsentNoticeDto(kind, who, scope, version, if (who == "本人") text else "监护人专用$scope$kind")
             }
             add("健康信息", "训练", "H2", "健康信息正文", true)
@@ -63,6 +69,88 @@ class MenuConsentUiDeviceTest {
         // 冷启动时 Activity 已恢复，但 Compose 的第一棵语义树可能还没挂上。
         rule.waitUntil("等待界面显示「$text」", timeoutMillis = 10_000) {
             rule.onAllNodes(hasText(text)).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+    }
+
+    @Test
+    fun settingsRetryReloadsOnlyThisProfilesConsentAndRestoresTheWithdrawalEntry() =
+        settingsWithdrawal(remoteWithdrawal = false)
+
+    @Test
+    fun settingsRefreshDismissesOpenWithdrawalPromptWithoutSendingAnotherRequest() =
+        settingsWithdrawal(remoteWithdrawal = true)
+
+    private fun settingsWithdrawal(remoteWithdrawal: Boolean) = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(ctx.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(ctx)
+        var ready = false
+        var server: ConsentFlowDeviceTest.FakeServer? = null
+        try {
+            assumeTrue(repo.isEmptyFixture())
+            ready = true
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            val withdrawn = java.util.concurrent.atomic.AtomicBoolean()
+            val original = Json.decodeFromString(MobileConsentResponse.serializer(), status(false, false, false)).status
+            val latest = original.copy(withdrawRequestedAt = "2026-12-27T02:00:00Z",
+                items = original.items.map { it.copy(status = "缺", have = null) })
+            val srv = ConsentFlowDeviceTest.FakeServer { r ->
+                when (r.path) {
+                    "/api/mobile/profiles" -> 200 to """{"profiles":[$profile]}"""
+                    "/api/mobile/today" -> {
+                        val required = if (withdrawn.get()) Json.encodeToString(ConsentStatusDto.serializer(), latest) else "null"
+                        200 to """{"profile":$profile,"supported":true,"activeCourses":[],"invalidatedCourses":[],"consentRequired":$required}"""
+                    }
+                    "/api/mobile/consents" -> {
+                        val settings = "includeMenu=1" in r.query.split('&')
+                        if (withdrawn.get()) 200 to Json.encodeToString(MobileConsentResponse.serializer(), MobileConsentResponse(true, latest))
+                        else if (settings && reads.incrementAndGet() == 1) 503 to """{"code":"BUSY"}"""
+                        else 200 to status(settings, changed = false, saved = false)
+                    }
+                    else -> 200 to """{"ok":true}"""
+                }
+            }
+            server = srv
+            repo.tokenStore.saveCredentials(AuthCredentials(srv.url, "test", "mobile_account", null, null, "test").verified(id))
+            repo.prefsStore.setActiveProfileId(id)
+            repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(id, "训练旧版"))
+            repo.prefsStore.finishReminderSetup()
+            ActivityScenario.launch(MainActivity::class.java).use { host ->
+                await("夏青")
+                await("刷新")
+                rule.onNodeWithText("设置").performClick()
+                await("重新加载确认状态")
+                rule.onNodeWithText("没能加载确认与撤回设置").assertIsDisplayed()
+                rule.onNodeWithText("撤回同意…").assertDoesNotExist()
+                rule.onNodeWithText("重新加载确认状态").assertIsDisplayed().performClick()
+                await("不想用了")
+                rule.onNodeWithText("重新加载确认状态").assertDoesNotExist()
+                rule.onNodeWithText("已加载确认状态。要撤回同意，请往下找「不想用了」。").assertIsDisplayed()
+                rule.onNodeWithText("撤回同意…").performScrollTo().performClick()
+                await("确定不想用了？")
+                if (remoteWithdrawal) {
+                    withdrawn.set(true)
+                    lateinit var vm: AppViewModel
+                    host.onActivity {
+                        vm = ViewModelProvider(it)[AppViewModel::class.java]
+                        vm.reconnect()
+                    }
+                    rule.waitUntil("设置收到另一端的撤回", 10_000) {
+                        vm.settingsConsent.value?.withdrawRequestedAt == latest.withdrawRequestedAt && !vm.busy.value
+                    }
+                    rule.onNodeWithText("确定不想用了？").assertDoesNotExist()
+                    rule.onNodeWithText("还要用").assertDoesNotExist()
+                    rule.onNodeWithText("撤回同意…").assertDoesNotExist()
+                    rule.onNodeWithText("已经撤回").performScrollTo().assertIsDisplayed()
+                    rule.onNodeWithText("点错了：重新看完、确认").assertIsEnabled()
+                    assertEquals(AppScreen.SETTINGS, vm.screen.value)
+                } else rule.onNodeWithText("还要用").performClick()
+                assertEquals(2, reads.get())
+                assertFalse(srv.log.any { r -> r.path == "/api/mobile/withdraw" ||
+                    r.path == "/api/mobile/consents" && r.method != "GET" })
+            }
+        } finally {
+            try { if (ready) repo.clearFixture() } finally { server?.close(); repo.quickJsProvider.close() }
         }
     }
 

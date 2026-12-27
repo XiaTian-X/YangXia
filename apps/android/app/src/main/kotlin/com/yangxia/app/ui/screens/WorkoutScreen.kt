@@ -80,13 +80,13 @@ internal const val BASIC_SAFETY_TEXT = WORKOUT_DISCLAIMER + WORKOUT_STOP
 const val WORKOUT_SAFETY_TEXT = BASIC_SAFETY_TEXT + EMERGENCY_ACTION
 
 @Composable
-fun WorkoutSafetyNote(modifier: Modifier = Modifier, adult: Boolean = false) {
+fun WorkoutSafetyNote(modifier: Modifier = Modifier, age: String? = null) {
     Text(
         text = buildAnnotatedString {
             append(WORKOUT_DISCLAIMER)
             withStyle(SpanStyle(color = YangXiaColors.WorkoutStop, fontWeight = FontWeight.Bold)) {
                 append(WORKOUT_STOP)
-                if (adult) append(EMERGENCY_ACTION)
+                append(emergencyAction(age))
             }
         },
         color = Color(0xFFC9D4CD),
@@ -181,13 +181,13 @@ private fun WorkoutContent(
     onGripStop: () -> Unit,
     manualSets: androidx.compose.runtime.MutableIntState?,
 ) {
-    val adult = adultEmergency(state.course?.age)
+    val age = state.course?.age
     val pending = state.specificPending
     if (pending != null && state.status == WorkoutPhaseStatus.PAUSED) {
         Column(Modifier.fillMaxSize().background(YangXiaColors.Ground).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("专项热身 · ${state.course?.allItems()?.getOrNull(pending)?.name.orEmpty()}", fontWeight = FontWeight.Bold, fontSize = 21.sp)
-            if (adult) Text(EMERGENCY_NOTICE, color = YangXiaColors.Danger)
+            Text(emergencyNotice(age), color = YangXiaColors.Danger)
             Text(originalGuide(state.course?.source?.product, state.specific[pending].orEmpty()), fontSize = 18.sp, lineHeight = 26.sp)
             Text("正式组已暂停。按成品核对本项，已做过的无需重复。有不适请停止，保存记录并如实补报。")
             Button(onClick = onTogglePause, modifier = Modifier.fillMaxWidth()) { Text("已按原文核对，继续正式训练") }
@@ -213,7 +213,7 @@ private fun WorkoutContent(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { dismissed = true },
             title = { Text("握力累了，需要停止播放吗？") },
-            text = { Text("有不适就结束并如实记录。仅握力累时，可停播后核对剩余整组的替换。停播后不能继续原课，只保存已练部分，按调整过处理，不作为加量依据。") },
+            text = { Text(emergencyAction(age) + "有不适就停下，安全后再如实记录。仅握力累时，可停播后核对剩余整组的替换。停播后不能继续原课，只保存已练部分，按调整过处理，不作为加量依据。") },
             confirmButton = { androidx.compose.material3.TextButton(onClick = onGripStop) { Text("停播，保留已练部分") } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("保持暂停") } },
         )
@@ -233,7 +233,7 @@ private fun WorkoutContent(
         timeline?.let { tl -> tl.events.getOrNull(LiveViewMath.eventIndexAt(tl.events, state.elapsedSec)) }
     }
     if (frame != null && course != null && evNow != null) {
-        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating, manual = manual, adult = adult)
+        val chrome = TrainingChrome(fills, leftText, isPaused, canNextStage, state.narrationOn, onTogglePause, onPrevStage, onNextStage, onFinish, narrating = state.narrating, manual = manual, age = age)
         val practice = evNow.view.practice
         val explain = evNow.view.explain
         if (frame.mode == "breathing" && practice != null) {
@@ -272,7 +272,7 @@ private fun WorkoutContent(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             paused = isPaused,
                         )
-                        if (!largeText) WorkoutSafetyNote(adult = adult)
+                        if (!largeText) WorkoutSafetyNote(age = age)
                     }
                     Column(
                         modifier = Modifier.weight(1.16f).fillMaxHeight(),
@@ -301,7 +301,7 @@ private fun WorkoutContent(
                         }
                     }
                 }
-                if (largeText) WorkoutSafetyNote(adult = adult)
+                if (largeText) WorkoutSafetyNote(age = age)
             }
         } else {
             Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp)) {
@@ -330,7 +330,7 @@ private fun WorkoutContent(
                     StageButton("下一段", canNextStage, onNextStage, Modifier.weight(1f), height = if (compact) 52.dp else 60.dp)
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(YangXiaColors.WorkoutTrack))
-                WorkoutSafetyNote(adult = adult)
+                WorkoutSafetyNote(age = age)
             }
         }
     }

@@ -94,7 +94,13 @@ data class SyncReport(
     val authLost: Boolean = false,
     /** 只在刚练完时填写，跟整批成功数无关。 */
     val current: SaveResult = SaveResult.PENDING,
-)
+    val receipts: List<SyncReceipt> = emptyList(),
+    /** lastError 与 clockSkewBlocked 的归属。整批计数仍用于核对队列，不直接用于显示。 */
+    internal val feedbackTarget: Pair<String, String>? = null,
+) {
+    internal fun appliesTo(id: String, owner: String?): Boolean =
+        feedbackTarget == null || (feedbackTarget.first == id && feedbackTarget.second == owner)
+}
 
 /** 二次确认只对当时核过的会话、档案、授权和具体记录有效。 */
 class PendingWithdrawal internal constructor(
@@ -125,10 +131,18 @@ data class ProfileConsent(
     val required: ConsentStatusDto? = null,
     val suggested: ConsentStatusDto? = null,
     val firstLook: ConsentLogic.FirstLook? = null,
+    // 只在内存中核对仍打开的本人健康确认页，不代替风险须知的本机首阅。
+    val confirmedHealthVersion: String? = null,
 )
 
 /** 已发布的本次登录在取课时出错，不能将任意旧凭据当作这次的登录结果。 */
 internal class LoginRefreshException(val credentials: AuthCredentials, cause: Exception) : Exception(cause)
+
+/** 只随本次登录或刷新使用。取课失败时仍能区分已核实的撤回状态，不把名单、补传等错误当成取课失败。 */
+class TodayRefresh internal constructor() {
+    internal var notWithdrawn: Pair<String, String>? = null
+    internal var courseFailure: Throwable? = null
+}
 
 /** 只重试本地预检。等待期间不占用会话锁，兑换与登录请求永远不在这里重试。 */
 internal suspend fun preflightCredentials(checkLocal: suspend () -> Unit) {
@@ -154,6 +168,11 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val playbackWrites = mutableMapOf<String, Any>()
         var loginGeneration = 0L
         val orders = mutableMapOf<String, ProfileResponseOrder>()
+        // 同一原授权的提交中不以并行的旧读数重开课或解除待核。仅在 stateLock 内访问。
+        val withdrawing = mutableSetOf<Pair<String, String>>()
+        const val VERIFY_WITHDRAWAL = "撤回结果还没核实。待传记录保留在本机，请回「今天」联网点「刷新」核对。"
+        // 跟练服务和界面可以各自补传，仅在本次登录共享已提交的收件结果。
+        val recentReceipts = MutableStateFlow<List<SyncReceipt>>(emptyList())
         fun order(id: String) = orders.getOrPut(id) { ProfileResponseOrder() }
     }
 
@@ -183,7 +202,13 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     val access = _access.asStateFlow()
     private val _offline = MutableStateFlow<Set<String>>(emptySet())
     val offline = _offline.asStateFlow()
-    private fun offline(id: String, value: Boolean) = _offline.update { if (value) it + id else it - id }
+    private fun offline(id: String, value: Boolean) {
+        _offline.update { if (value) it + id else it - id }
+        if (value) _scheduleNotice.update { it?.takeUnless { old -> old.profileId == id } }
+    }
+    val receipts = recentReceipts.asStateFlow()
+    private val _scheduleNotice = MutableStateFlow<ScheduleNotice?>(null)
+    val scheduleNotice = _scheduleNotice.asStateFlow()
 
     private val _authLost = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -222,20 +247,23 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     private fun clearReview() {
         reviewRequest = null
         _review.value = null
+        _scheduleNotice.value = null
     }
     private val _consents = MutableStateFlow<Map<String, ProfileConsent>>(emptyMap())
     val consents: StateFlow<Map<String, ProfileConsent>> = _consents.asStateFlow()
 
     fun deviceDisplayName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
-    suspend fun loginWithPassword(serverUrl: String, username: String, password: String): AuthCredentials =
-        signIn(serverUrl) { url, approval ->
+    suspend fun loginWithPassword(serverUrl: String, username: String, password: String,
+        refresh: TodayRefresh? = null): AuthCredentials =
+        signIn(serverUrl, refresh) { url, approval ->
             val r = api.login(url, username, password, deviceDisplayName(), approval)
             AuthCredentials(url, r.token, "mobile_account", null, null, username.trim(), r.mobileIdentity, sessionId = r.sessionId.takeIf(::validId))
         }
 
-    suspend fun loginWithPairCode(serverUrl: String, pairCode: String): AuthCredentials =
-        signIn(serverUrl) { url, approval ->
+    suspend fun loginWithPairCode(serverUrl: String, pairCode: String,
+        refresh: TodayRefresh? = null): AuthCredentials =
+        signIn(serverUrl, refresh) { url, approval ->
             val r = api.redeemPairCode(url, pairCode.trim(), deviceDisplayName(), approval)
             AuthCredentials(url, r.token, "mobile_bound", r.profileId, r.profileCode, null, r.mobileIdentity, sessionId = r.sessionId.takeIf(::validId))
         }
@@ -260,7 +288,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         CredentialState.Empty -> null
     }
 
-    private suspend fun signIn(serverUrl: String, login: suspend (String, HttpTrustState) -> AuthCredentials): AuthCredentials {
+    private suspend fun signIn(serverUrl: String, feedback: TodayRefresh?,
+        login: suspend (String, HttpTrustState) -> AuthCredentials): AuthCredentials {
         val base = requireNotNull(serverBase(serverUrl)) { "服务端地址无效，请核对地址" }
         val approval = httpTrust.state.value
         httpTrust.check(base, approval)
@@ -282,7 +311,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 throw e
             }
             try {
-                val refresh = runCatching { refreshSelected(current) }
+                val refresh = runCatching { refreshSelected(current, feedback) }
                 if (tokenStore.loadCredentials() == current) runCatching { flushPendingSessions() }
                 refresh.getOrThrow()
                 checkNotNull(storedLogin()?.takeIf { it.token == current.token && it.serverUrl == current.serverUrl }) { VERIFY_IDENTITY }
@@ -297,6 +326,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     /** 只清可读副本。不同授权的预约、未传事实和恢复限制分别保留。调用方持有 stateLock。 */
     private suspend fun forgetExcept(keep: List<String>, all: Boolean = false) {
         clearReview()
+        recentReceipts.update { list -> list.filter { it.profileId in keep } }
         voices.forgetExcept(if (keep.isEmpty()) null else tokenStore.loadCredentials(), keep)
         val removed = db.profileDao().listAll().map { it.profileId }.filterNot { it in keep }.toSet()
         orders.keys.filter { it !in keep }.forEach { orders.remove(it)?.forget() }
@@ -347,6 +377,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     voices.forgetExcept(null, emptyList())
                     tokenStore.beginAccessChange()
                     _access.value = null
+                    recentReceipts.value = emptyList()
+                    clearReview()
                 }
             }
             true
@@ -529,7 +561,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         if (withdrawn && request.acceptWithdrawal()) {
             request.withdraw()
             days.block(id, REFRESH_DAY)
-            prefsStore.setWithdrawn(id, true)
+            prefsStore.setWithdrawn(id, true, owner, owner in days.pendingOwners(id))
         } else if (request.current()) {
             request.invalidateOthers()
             days.block(id, REFRESH_DAY)
@@ -597,16 +629,16 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
     }
 
-    private suspend fun refreshSelected(c: AuthCredentials) {
+    private suspend fun refreshSelected(c: AuthCredentials, feedback: TodayRefresh?) {
         val id = prefsStore.prefsFlow.first().activeProfileId
-        if (id in c.grants) refreshTodayForProfile(id, c)
+        if (id in c.grants) refreshTodayForProfile(id, c, feedback)
     }
 
-    suspend fun refreshAllProfilesAndToday(): Boolean {
+    suspend fun refreshAllProfilesAndToday(feedback: TodayRefresh? = null): Boolean {
         val old = withContext(Dispatchers.IO) { storedLogin() } ?: return false
         val (current, gone) = verify(old, refreshList = true)
         runCatching { api.refreshToken(current.serverUrl, current.token) }
-        refreshSelected(current)
+        refreshSelected(current, feedback)
         return gone
     }
 
@@ -621,17 +653,28 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         _consents.update { it + (profileId to transform(it[profileId] ?: ProfileConsent())) }
         if (_consents.value[profileId]?.required != null) {
             entryHints.update { it - profileId }
+            _scheduleNotice.update { it?.takeUnless { old -> old.profileId == profileId } }
             if (_review.value?.id == profileId) clearReview()
         }
+    }
+
+    /** 持有 stateLock，在已核对档案和当前授权后调用。菜单或残缺的旧回执只可收紧。 */
+    private suspend fun rememberCollection(id: String, held: Boolean?, canRelease: Boolean) {
+        if (held == null || !held && !canRelease) return
+        val owner = tokenStore.loadCredentials()?.ownerOrNull(id) ?: return
+        if (held || prefsStore.collectionHeld(id, owner)) prefsStore.holdCollection(id, owner, held)
+        if (held) recentReceipts.update { rows -> rows.filterNot { it.profileId == id } }
     }
 
     /** 在 stateLock 内调用。先持久锁课，再清这一份的可练课。其他设备撤回不丢本机待传。 */
     private suspend fun stopForWithdrawal(id: String, status: ConsentStatusDto? = null, request: ProfileResponseOrder.Request? = null) {
         if (request != null) request.withdraw() else order(id).invalidate()
+        recentReceipts.update { rows -> rows.filterNot { it.profileId == id } }
         voices.drop(tokenStore.loadCredentials(), id)
         tokenStore.loadCredentials()?.ownerOrNull(id)?.let { days.cancel(id, it) }
         days.block(id, REFRESH_DAY)
-        prefsStore.setWithdrawn(id, true)
+        val owner = tokenStore.loadCredentials()?.ownerOrNull(id)
+        prefsStore.setWithdrawn(id, true, owner, owner != null && owner in days.pendingOwners(id))
         prefsStore.forgetGuidance(setOf(id))
         val s = status ?: ConsentStatusDto(profileId = id, withdrawRequestedAt = Instant.now().toString())
         setConsent(id) { ProfileConsent(required = s) }
@@ -664,7 +707,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         if (id !in prefsStore.withdrawnFlow.first()) return
         request.markRecovery()
         tokenStore.loadCredentials()?.ownerOrNull(id)?.let { db.pendingSessionDao().clearWithdrawalErrors(id, it) }
-        prefsStore.setWithdrawn(id, false)
+        prefsStore.setWithdrawn(id, false, tokenStore.loadCredentials()?.ownerOrNull(id))
     }
 
     /** 这份档案的确认（"确认过的"、再看一遍、第一次练之前要看的都从这里取）。 */
@@ -674,10 +717,29 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         return fetchConsents(profileId, includeMenu, begin(profileId), creds)
     }
 
+    /** 提交结果不明时只读原会话。先停用旧正文，保留已有缺项、撤回和开练限制，刷新成功才恢复办理。 */
+    internal suspend fun recheckConsent(profileId: String, menu: Boolean, expected: AuthCredentials): ConsentStatusDto? {
+        val request = stateLock.withLock {
+            if (currentAccess(expected, profileId) == null) return null
+            val read = order(profileId).begin()
+            read.invalidateOthers()
+            if (!menu) setConsent(profileId) { old ->
+                old.copy(required = old.required?.copy(notices = emptyList()), suggested = null, firstLook = null)
+            }
+            read
+        }
+        return fetchConsents(profileId, menu, request, expected)?.status
+    }
+
     private suspend fun fetchConsents(profileId: String, includeMenu: Boolean, request: ProfileResponseOrder.Request, creds: AuthCredentials): MobileConsentResponse? {
         if (currentAccess(creds, profileId) == null) return null
+        val owner = creds.owner(profileId)
+        if (stateLock.withLock { (profileId to owner) in withdrawing }) return null
+        val verifyWithdrawal = prefsStore.withdrawalPending(profileId, owner) || profileId in prefsStore.withdrawnFlow.first()
         val res = try {
-            profileCall(creds, profileId, readsProfile = true) { api.fetchConsents(creds.serverUrl, creds.token, profileId, includeMenu) }
+            profileCall(creds, profileId, readsProfile = true) {
+                api.fetchConsents(creds.serverUrl, creds.token, profileId, includeMenu, verifyWithdrawal)
+            }
         } catch (e: ApiHttpException) {
             if (e.status in listOf(401,403,404,409,426)) stateLock.withLock {
                 if (acceptResponse(creds, profileId, request, e.code == "CONSENT_WITHDRAWN")) {
@@ -690,12 +752,18 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
         return stateLock.withLock {
             if (res.status.profileId != profileId || !acceptResponse(creds, profileId, request, res.status.withdrawRequestedAt != null)) return@withLock null
+            if ((profileId to owner) in withdrawing) return@withLock null
+            val checkingWithdrawal = prefsStore.withdrawalPending(profileId, owner)
+            if (checkingWithdrawal || res.status.withdrawRequestedAt == null && profileId in prefsStore.withdrawnFlow.first()) {
+                if (!verifyWithdrawal || !request.currentReceipt() || !res.verifiedWithdrawalState(profileId)) return@withLock null
+            }
             if (res.status.withdrawRequestedAt != null) {
                 if (!request.acceptWithdrawal()) return@withLock null
                 stopForWithdrawal(profileId, ConsentLogic.trainingOnly(res.status))
             } else {
                 if (!request.current()) return@withLock null
                 applyConsents(profileId, res, request)
+                if (checkingWithdrawal) prefsStore.setWithdrawalPending(profileId, owner, false)
             }
             res
         }
@@ -704,9 +772,11 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     /** 取回来的确认状态进内存：拦着的、这台手机要不要先看；记下这台手机能不能直接练。 */
     private suspend fun applyConsents(profileId: String, res: MobileConsentResponse, request: ProfileResponseOrder.Request, menuOnly: Boolean = false) {
         val status = ConsentLogic.trainingOnly(res.status)
-        val required = res.blocked || status.items.any { it.needsHealthUpdate }
         check(status.profileId == profileId) { "确认不属于这份档案，请刷新" }
         check(status.items.isNotEmpty()) { "没有取到训练确认，请刷新" }
+        val held = status.collectionHold(db.profileDao().getById(profileId)?.age.orEmpty())
+        rememberCollection(profileId, held, !menuOnly && request.currentReceipt())
+        val required = res.blocked || held == true || status.items.any { it.needsHealthUpdate }
         val seen = prefsStore.seenNoticesFlow.first()
         val need = ConsentLogic.needsLook(status, seen)
         // 菜单提交也可能带回新的训练须知。只能收紧，不能借菜单确认恢复上传或首次放行。
@@ -724,6 +794,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             it.copy(
                 required = if (required) status else null,
                 suggested = if (!required && status.items.any { i -> i.status != "齐" }) status else null,
+                confirmedHealthVersion = status.items.singleOrNull {
+                    it.by == "本人" && it.kind == "健康信息" && it.scope == "训练"
+                }?.version?.takeIf { status.hasConfirmedSelf("健康信息", it, "训练") },
                 // 要看、回应里又没带告知文字的：原来那份留着
                 firstLook = if (required || !need) null else ConsentLogic.firstLook(status, seen) ?: it.firstLook,
             )
@@ -735,7 +808,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     /** 先检查训练告知：登录着、看过安全须知了（或者不用看）。没定的联网取一次。能练返回 null。 */
     suspend fun startBlock(profileId: String): StartBlock? {
-        if (tokenStore.needsVerification() || tokenStore.loadCredentials()?.ownerOrNull(profileId) == null) return StartBlock.SIGNED_OUT
+        if (tokenStore.needsVerification()) return StartBlock.SIGNED_OUT
+        val owner = tokenStore.loadCredentials()?.ownerOrNull(profileId) ?: return StartBlock.SIGNED_OUT
+        if (prefsStore.withdrawalPending(profileId, owner)) return StartBlock.READ_FIRST
         stateLock.withLock { restoreLock(profileId) }
         val c = _consents.value[profileId]
         if (c != null && (ConsentLogic.gate(c.required) != TodayGate.OPEN || c.firstLook != null)) return StartBlock.READ_FIRST
@@ -755,6 +830,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     private suspend fun checkedDay(id: String, creds: AuthCredentials): DayView {
         check(currentAccess(creds, id) != null)
+        check(!prefsStore.withdrawalPending(id, creds.owner(id))) { VERIFY_WITHDRAWAL }
         ledger.checkPending(id, creds.owner(id), symptomInbox.transfer(days, checkpointStore))
         check(id in prefsStore.lookOkFlow.first() && id !in prefsStore.withdrawnFlow.first()) { REFRESH_DAY }
         return ledger.current(id, creds.owner(id))
@@ -1023,8 +1099,12 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     }
 
     /** 在手机上确认一条；记下这台手机看过这一版。 */
-    suspend fun confirmConsent(profileId: String, kind: String, seenVersion: String, scope: String = "训练"): MobileConsentResponse {
-        val creds = checkNotNull(tokenStore.loadCredentials()) { "请重新登录" }
+    suspend fun confirmConsent(
+        profileId: String, kind: String, seenVersion: String, scope: String = "训练",
+        expected: AuthCredentials? = tokenStore.loadCredentials(),
+    ): MobileConsentResponse {
+        // 页面看过的版本只属于当时的身份。profileCall 发送前和 acceptResponse 写入前各核一次。
+        val creds = checkNotNull(expected) { "请重新登录" }
         val request = begin(profileId)
         val res = try {
             profileCall(creds, profileId) { api.confirmConsent(creds.serverUrl, creds.token, profileId, kind, seenVersion, scope) }
@@ -1033,14 +1113,29 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             throw e
         }
         return stateLock.withLock {
-            check(res.status.profileId == profileId && acceptResponse(creds, profileId, request, res.status.withdrawRequestedAt != null)) {
+            val matches = res.status.profileId == profileId
+            check(acceptResponse(creds, profileId, request, matches && res.status.withdrawRequestedAt != null)) {
                 "档案状态已变，请刷新"
+            }
+            if (!matches) {
+                check(request.current()) { "档案状态已变，请刷新" }
+                throw UnverifiedConsent()
             }
             if (res.status.withdrawRequestedAt != null) {
                 check(request.acceptWithdrawal()) { "档案状态已变，请刷新" }
                 stopForWithdrawal(profileId, ConsentLogic.trainingOnly(res.status))
             } else {
                 check(request.current()) { "档案状态已变，请刷新" }
+                if (!res.status.hasConfirmedSelf(kind, seenVersion, scope)) {
+                    // 未能核实本人签署也可能同时明确报告其他必需角色仍缺健康确认，只能收紧。
+                    rememberCollection(profileId, res.status.collectionHold(""), canRelease = false)
+                    if (scope == "训练") {
+                        request.invalidateOthers()
+                        days.block(profileId, REFRESH_DAY)
+                        prefsStore.setLookOk(profileId, false)
+                    }
+                    throw UnverifiedConsent()
+                }
                 if (scope == "训练" && kind == "风险告知") prefsStore.markNoticeSeen(ConsentLogic.seenKey(profileId, seenVersion), allowStart = false)
                 applyConsents(profileId, res, request, menuOnly = scope == "菜单")
             }
@@ -1058,6 +1153,26 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         setConsent(profileId) { it.copy(firstLook = null) }
     }
 
+    private fun MobileConsentResponse.verifiedWithdrawalState(id: String): Boolean {
+        if (status.profileId != id) return false
+        val at = status.withdrawRequestedAt
+        if (at != null) return blocked && runCatching { Instant.parse(at) }.isSuccess
+        // 解除本机待核必须是同档完整的训练确认，不能只凭没返回撤回时间。
+        val roles = when (status.age) {
+            "a13" -> setOf("本人", "监护人")
+            "a18", "a40", "a65" -> setOf("本人")
+            else -> return false
+        }
+        val items = status.items.filter { it.scope == "训练" }
+        return items.size == roles.size * 2 && roles.all { role ->
+            listOf("健康信息","风险告知").all { kind ->
+                val i = items.singleOrNull { it.by == role && it.kind == kind }
+                i != null && i.status in setOf("齐","过期","缺") && (blocked ||
+                    i.status == "齐" || i.kind == "健康信息" && i.status == "过期" && !i.needsHealthUpdate)
+            }
+        }
+    }
+
     /** 先补传，未传完时返回待核对的记录。中途增加的记录不能按上次确认删除。 */
     suspend fun withdraw(
         profileId: String, confirmed: PendingWithdrawal? = null, known: ConsentStatusDto? = null,
@@ -1067,6 +1182,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val creds = checkNotNull(expected) { "请重新登录" }
         check(currentAccess(creds, profileId) != null) { VERIFY_IDENTITY }
         val owner = creds.owner(profileId)
+        check(!prefsStore.withdrawalPending(profileId, owner)) { VERIFY_WITHDRAWAL }
         check(confirmed == null || confirmed.matches(creds, profileId)) { VERIFY_IDENTITY }
         if (flushPendingSessions().authLost) throw ApiHttpException(401, "SESSION_INVALID", "登录已失效，请重新登录")
         val remaining = stateLock.withLock {
@@ -1078,19 +1194,73 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
         if (remaining.count > 0 && (confirmed == null || !confirmed.sessions.containsAll(remaining.sessions) ||
                 !confirmed.events.containsAll(remaining.events))) return remaining
-        val request = begin(profileId)
-        check(stillSelected()) { VERIFY_IDENTITY }
-        profileCall(creds, profileId) { api.withdraw(creds.serverUrl, creds.token, profileId) }
-        stateLock.withLock {
-            check(acceptResponse(creds, profileId, request, withdrawn = true) && request.acceptWithdrawal()) { "档案状态已变，请刷新" }
-            val s = known?.takeIf { it.profileId == profileId }?.let(ConsentLogic::trainingOnly)
-            stopForWithdrawal(profileId, s?.copy(withdrawRequestedAt = Instant.now().toString(), items = s.items.map { i -> i.copy(status = "缺") }))
-            db.withTransaction {
-                remaining.sessions.forEach { db.pendingSessionDao().deleteByKey(it) }
-                remaining.events.forEach { days.remove(it) }
+        val key = profileId to owner
+        val request = stateLock.withLock {
+            check(currentAccess(creds, profileId) != null && stillSelected()) { VERIFY_IDENTITY }
+            check(key !in withdrawing && !prefsStore.withdrawalPending(profileId, owner)) { VERIFY_WITHDRAWAL }
+            if (profileId in prefsStore.withdrawnFlow.first()) return null
+            // 先持久停用本机旧课，再发一次请求。断电、超时、切账号都不能丢掉原件。
+            prefsStore.setWithdrawalPending(profileId, owner, true)
+            order(profileId).invalidate()
+            days.block(profileId, REFRESH_DAY)
+            recentReceipts.update { rows -> rows.filterNot { it.profileId == profileId } }
+            setConsent(profileId) { ProfileConsent(required = ConsentStatusDto(profileId)) }
+            voices.drop(creds, profileId)
+            db.courseDao().deleteAllActiveForProfile(profileId)
+            check(stillSelected()) { VERIFY_WITHDRAWAL }
+            withdrawing.add(key)
+            order(profileId).begin()
+        }
+        try {
+            val at = try {
+                profileCall(creds, profileId) { api.withdraw(creds.serverUrl, creds.token, profileId) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                if (currentAccess(creds, profileId) == null) throw error
+                // 旧服务、代理错误、受理后断网均只回读一次。不能据其他设备的撤回清掉原件。
+                val read = try {
+                    profileCall(creds, profileId, readsProfile = true) {
+                        api.fetchConsents(creds.serverUrl, creds.token, profileId, checkingWithdrawal = true)
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+                if (read == null || !read.verifiedWithdrawalState(profileId) || read.status.withdrawRequestedAt == null)
+                    error(VERIFY_WITHDRAWAL)
+                stateLock.withLock {
+                    check(acceptResponse(creds, profileId, request, true) && request.acceptWithdrawal()) { VERIFY_IDENTITY }
+                    stopForWithdrawal(profileId, ConsentLogic.trainingOnly(read.status), request)
+                }
+                return null
+            }
+            stateLock.withLock {
+                check(acceptResponse(creds, profileId, request, withdrawn = true) && request.acceptWithdrawal()) { VERIFY_IDENTITY }
+                val s = known?.takeIf { it.profileId == profileId }?.let(ConsentLogic::trainingOnly)
+                stopForWithdrawal(profileId, s?.copy(withdrawRequestedAt = at, notices = emptyList(),
+                    items = s.items.map { i -> i.copy(status = "缺") }), request)
+                if (confirmed != null && remaining.count > 0) db.withTransaction {
+                    // 没有匹配回执、同档原授权和二次确认中的原编号，任何一项都不能清理。
+                    db.pendingSessionDao().listAll().filter { it.profileId == profileId && it.owner == owner &&
+                        it.idempotencyKey in remaining.sessions }.forEach { db.pendingSessionDao().deleteByKey(it.idempotencyKey) }
+                    days.list(owner).filter { it.profileId == profileId && it.id in remaining.events }.forEach { days.remove(it.id) }
+                }
+                if (owner !in days.pendingOwners(profileId)) prefsStore.setWithdrawalPending(profileId, owner, false)
+            }
+        } finally {
+            withContext(NonCancellable) { stateLock.withLock {
+                withdrawing.remove(key)
+                if (currentAccess(creds, profileId) != null) order(profileId).invalidate()
+            } }
+        }
+        // 只补充新的撤回后告知。断网或迟到的撤回前页面不能凭这个自动查询解除本机锁。
+        runCatching {
+            val fresh = profileCall(creds, profileId, readsProfile = true) {
+                api.fetchConsents(creds.serverUrl, creds.token, profileId, checkingWithdrawal = true)
+            }
+            if (fresh.verifiedWithdrawalState(profileId) && fresh.status.withdrawRequestedAt != null) stateLock.withLock {
+                if (currentAccess(creds, profileId) != null && request.acceptWithdrawal() && profileId in prefsStore.withdrawnFlow.first())
+                    setConsent(profileId) { ProfileConsent(required = ConsentLogic.trainingOnly(fresh.status)) }
             }
         }
-        runCatching { refreshTodayForProfile(profileId, creds) }
         return null
     }
 
@@ -1151,15 +1321,24 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
     }
 
-    suspend fun refreshTodayForProfile(profileId: String, expected: AuthCredentials? = tokenStore.loadCredentials()) {
+    suspend fun refreshTodayForProfile(profileId: String, expected: AuthCredentials? = tokenStore.loadCredentials(),
+        feedback: TodayRefresh? = null) {
         val creds = expected ?: return
         check(currentAccess(creds, profileId) != null) { VERIFY_IDENTITY }
+        if (prefsStore.withdrawalPending(profileId, creds.owner(profileId))) {
+            // “今天”本身不一定返回完整告知，不能根据空课程或缺字段判断撤回是否发生。
+            val confirmed = fetchConsents(profileId, false, begin(profileId), creds) ?: error(VERIFY_WITHDRAWAL)
+            if (confirmed.status.withdrawRequestedAt != null) return
+            // 仅向本次调用交回已核实的原档、原授权。后续取课可单独失败，补传还可能收到新的撤回。
+            feedback?.notWithdrawn = profileId to creds.owner(profileId)
+        }
         val beforeRead = stateLock.withLock { playbackWrites[profileId] }
         val request = begin(profileId, today = true)
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val today = try {
             profileCall(creds, profileId, readsProfile = true) { api.fetchToday(creds.serverUrl, creds.token, profileId) }.also { if (currentAccess(creds, profileId) != null) offline(profileId, false) }
         } catch (e: Exception) {
+            feedback?.courseFailure = e
             if (e.unreachable() && currentAccess(creds, profileId) != null) offline(profileId, true)
             if (e !is CancellationException && !e.unreachable()) stateLock.withLock {
                 val withdrawn = (e as? ApiHttpException)?.code == "CONSENT_WITHDRAWN"
@@ -1178,13 +1357,15 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             stateLock.withLock { dropGrant(creds, profileId) }
             error(VERIFY_IDENTITY)
         }
-        if (resolvedPid != profileId || (today.consentRequired != null && today.consentRequired.profileId != profileId)) {
+        val collection = today.consentRequired ?: today.consentSuggested
+        if (resolvedPid != profileId || collection != null && collection.profileId != profileId) {
             stateLock.withLock {
                 if (currentAccess(creds, profileId) != null) days.block(profileId, REFRESH_DAY)
             }
             error("取到的课程或确认不属于当前档案，请刷新")
         }
-        // 确认：拦着的、可以顺便重新确认的；没拦、这台手机就是本人的，看看第一次练之前要不要先看一遍安全须知
+        // 健康确认恢复后风险告知可能还缺。旧撤回锁只能由同档完整确认解除，不能靠今天的缺项推断。
+        var verifyRecovery = false
         stateLock.withLock {
             if (!acceptResponse(creds, profileId, request, today.consentRequired?.withdrawRequestedAt != null)) return
             if (today.consentRequired?.withdrawRequestedAt != null) {
@@ -1192,6 +1373,10 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 stopForWithdrawal(profileId, today.consentRequired, request)
             }
             if (!request.acceptToday()) return
+            verifyRecovery = collection?.withdrawRequestedAt == null && profileId in prefsStore.withdrawnFlow.first()
+            if (collection?.withdrawRequestedAt == null && !verifyRecovery) {
+                rememberCollection(profileId, collection?.collectionHold(prof.age), canRelease = true)
+            }
             if (ledger.today(profileId, creds.owner(profileId), today, request.canRebase())) request.rebase()
             val keep = request.acceptCourses(prof.version, today.activeCourses.map { it.id }.toSet()) ?: return
             val hint = EntryGuidance.from(today, creds, profileId, startedAt)
@@ -1206,12 +1391,27 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 prefsStore.setLookOk(resolvedPid, false)
                 voices.drop(creds, profileId)
                 db.courseDao().deleteAllActiveForProfile(profileId)
-                setConsent(resolvedPid) { ProfileConsent(today.consentRequired, today.consentSuggested, null) }
+                if (!verifyRecovery) setConsent(resolvedPid) { ProfileConsent(today.consentRequired, today.consentSuggested, null) }
             }
         }
-        if (today.consentRequired == null && today.supported) {
+        if (verifyRecovery || today.consentRequired == null && today.supported) {
             // 今天与确认之间也可能发生撤回。取不到确认时保留原来的限制。
-            runCatching { fetchConsents(resolvedPid, false, request, creds) }
+            val read = runCatching { fetchConsents(resolvedPid, false, request, creds) }
+            if (verifyRecovery && read.getOrNull() == null) {
+                stateLock.withLock {
+                    if (request.current() && currentAccess(creds, resolvedPid) != null &&
+                        resolvedPid in prefsStore.withdrawnFlow.first()) {
+                        // 旧恢复按钮可能已失效。先重读，不能借旧正文重复办理。
+                        setConsent(resolvedPid) { old ->
+                            old.copy(required = old.required?.copy(notices = emptyList()))
+                        }
+                    }
+                }
+                val failure = read.exceptionOrNull()
+                if (failure is CancellationException || failure is CredentialException ||
+                    failure is ApiHttpException && (failure.isAuthLost || failure.isUpgradeRequired)) throw failure
+                error(VERIFY_WITHDRAWAL)
+            }
         }
         val conflictMsg = prof.conflict?.get("message")?.jsonPrimitive?.content
             ?: if (prof.hasConflict) REVIEW_CONFLICT else null
@@ -1378,10 +1578,18 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             db.motionDao().touchUsed(neededHashes.keys.toList(), nowMs)
             db.motionDao().pruneLru(80)
         }
-        if (today.reviewGuide != null) stateLock.withLock {
+        if (today.reviewGuide != null || today.scheduleNotice != null || receipts.value.any { it.profileId == profileId }) stateLock.withLock {
             if (reviewRequest === request && request.current() && currentAccess(creds, profileId) != null &&
                 _consents.value[profileId]?.required == null && prefsStore.prefsFlow.first().activeProfileId == profileId) {
                 _review.value = ReviewGuidance.from(today, creds, profileId, startedAt)
+                val cache = days.cache(profileId)?.takeIf {
+                    it.owner == creds.owner(profileId) && it.blocked == null && it.version == prof.version &&
+                        it.timezone == prof.timezone && it.syncedAt == runCatching { Instant.parse(today.serverNow).toEpochMilli() }.getOrNull()
+                } ?: return@withLock
+                val day = dayJson.decodeFromString<DayState>(cache.state)
+                _scheduleNotice.value = today.checkedScheduleNotice(creds, cache, day)
+                if (cache.restoreGuard == "[]")
+                    recentReceipts.update { it.afterToday(profileId, cache.owner, day.pendingIds.toSet()) }
             }
         }
     }
@@ -1594,15 +1802,26 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     sessions.filter { it.owner == owner && it.profileId == id }.map { Upload(it.createdAt, id, session = it) }
             }.sortedBy { it.time }
         }
+        // 同一登录可以补传多个档案，提示只属于发起时的档案。开练、刚保存的练习优先认原编号。
+        val selected = queue.firstOrNull {
+            currentKey != null && it.session?.idempotencyKey == currentKey || starting != null && it.day?.id == starting
+        }?.id ?: creds.boundProfileId ?: prefsStore.prefsFlow.first().activeProfileId.ifBlank { creds.grants.keys.singleOrNull().orEmpty() }
+        val target = creds.ownerOrNull(selected)?.let { selected to it }
         var synced = 0
         var clockSkew = false
         var lastError: String? = null
         var authLost = false
         var current = SaveResult.PENDING
+        val received = mutableListOf<SyncReceipt>()
         val checked = mutableSetOf<String>()
         val refresh = mutableSetOf<String>()
         val unreachable = mutableSetOf<String>()
         val rejected = mutableSetOf<String>()
+        suspend fun pauseForWithdrawal(id: String, owner: String): Boolean {
+            if (!prefsStore.withdrawalPending(id, owner)) return false
+            if (id == selected) lastError = "撤回结果还没核实，原记录留在本机。请到「今天」联网刷新。"
+            return true
+        }
         for ((_, id, item, day) in queue) {
             if (currentAccess(creds, id) == null) return SyncReport(synced, clockSkew, "登录已变化", current = current)
             // 只发送队列原授权，不把已换绑的旧记录套上现有授权。
@@ -1610,12 +1829,17 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             check(owner == creds.owner(id))
             val grant = owner.substringAfterLast('|')
             val isCurrent = item != null && item.idempotencyKey == currentKey
+            if (pauseForWithdrawal(id, owner)) continue
             if (checked.add(id)) {
                 if ((day != null || item?.startEventId != null) && days.cache(id) == null) runCatching { refreshTodayForProfile(id, creds) }
-                if (id in prefsStore.withdrawnFlow.first() && currentAccess(creds, id) != null) runCatching { fetchConsents(id) }
+                if ((id in prefsStore.withdrawnFlow.first() || prefsStore.collectionHeld(id, owner)) &&
+                    currentAccess(creds, id) != null) runCatching { fetchConsents(id, false, begin(id), creds) }
+                // 只读核对也可能收到拒绝、失去授权或被另一账号替换。
+                if (currentAccess(creds, id) == null)
+                    return SyncReport(synced, clockSkew, "登录或授权已变化，请重新核对。", current = current)
             }
             if (id in prefsStore.withdrawnFlow.first()) {
-                lastError = "这份档案已撤回，记录留在本机"
+                if (id == selected) lastError = "这份档案已撤回，记录留在本机"
                 if (isCurrent) current = SaveResult.WITHDRAWN
                 continue
             }
@@ -1628,6 +1852,12 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (id in rejected && day != null &&
                 (day.id == starting || !dayJson.decodeFromString<DayEvent>(day.event).checkedIds.isNullOrEmpty())) continue
             val request = begin(id)
+            if (prefsStore.collectionHeld(id, owner)) {
+                if (id == selected)
+                    lastError = "还有记录留在原手机。请在「今天」核对健康信息确认，办好后再同步。"
+                continue
+            }
+            if (pauseForWithdrawal(id, owner)) continue
             try {
                 val result = profileCall(creds, id) {
                     if (item != null) api.syncSession(
@@ -1635,20 +1865,28 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         item.sessionJson, item.startEventId, item.completed, grant,
                     ) else api.syncDay(creds.serverUrl, creds.token, id, json.parseToJsonElement(day!!.event).jsonObject, day.offline, grant)
                 }
-                check(result.ok && (day == null || result.status in listOf("accepted","duplicate"))) { "服务器没有确认收到记录，请重试" }
+                val event = day?.let { dayJson.decodeFromString<DayEvent>(it.event) }
+                if (!result.matchesUpload(day, event, item)) throw UnverifiedReceipt()
                 stateLock.withLock {
                     if (!acceptResponse(creds, id, request)) return SyncReport(synced, clockSkew, "登录已变化", current = current)
+                    // 等待服务端回执时用户可能已在另一处签收、重新取回今天。旧回应不能撤下刚取的课。
+                    if (result.receiptOnly && !request.currentReceipt())
+                        return SyncReport(synced, clockSkew, if (id == selected) "今天的安排已更新，请用原手机再同步待核记录。"
+                            else lastError, current = current, feedbackTarget = target)
                     check(request.current()) { REFRESH_DAY }
                     offline(id, false)
+                    _scheduleNotice.update { it?.takeUnless { old -> old.profileId == id } }
                     // 一批补传只在最后重读一次。不在实时开练时为网页提示额外取课。
                     if (_review.value?.id == id) {
                         clearReview()
                         if (starting == null && currentKey == null) refresh += id
                     }
-                    db.withTransaction {
+                    val (receipt, pending) = db.withTransaction {
                         val ids = result.activeCourseRecordIds
                         if (ids != null) {
-                            request.acceptCourses(result.profileVersion, ids.toSet())?.let { retainActive(id, it) }
+                            val keep = request.acceptCourses(result.profileVersion, ids.toSet())
+                            if (keep == null && result.receiptOnly) throw UnverifiedReceipt()
+                            if (keep != null) retainActive(id, keep)
                         } else if (result.staleCourse || result.hasConflict || result.invalidatedCourses.isNotEmpty() || result.status == "duplicate") {
                             request.acceptCourses(null, emptySet())?.let {
                                 retainActive(id, it)
@@ -1657,8 +1895,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                         }
                         // 写入更新的限制与出队原子化。清单不完整只可收紧，重新取今天之前不可开练。
                         val applied = ledger.ack(id, owner, result)
+                        val stored = days.cache(id)
+                        val accepted = stored?.takeIf { applied && ids != null }?.let { dayJson.decodeFromString<DayState>(it.state) }
                         if (applied && ids != null) {
-                            val accepted = days.cache(id)?.let { dayJson.decodeFromString<DayState>(it.state) }
                             val calendar = accepted?.calendar
                             if (calendar != null && (calendar.awaitingWeek || calendar.missingRows(db.courseDao().listByProfile(id))))
                                 refresh += id
@@ -1673,38 +1912,62 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                             refresh += id
                         }
                         // 没有新版锁的旧练习仍可按原协议补传。新记录必须先取得可应用的限制快照。
-                        if (day != null || item?.startEventId != null) check(applied && ids != null) { REFRESH_DAY }
+                        if ((day != null || item?.startEventId != null) && (!applied || ids == null)) throw UnverifiedReceipt()
                         if (ids == null || result.hasConflict) days.block(id, REFRESH_DAY)
+                        val ack = result.displayReceipt(id, owner, event, item, if (ids == null || result.hasConflict) days.cache(id) else stored)
                         if (item != null) db.pendingSessionDao().deleteByKey(item.idempotencyKey)
                         if (day != null) days.remove(day.id)
+                        ack to accepted?.pendingIds?.takeIf { stored?.restoreGuard == "[]" }?.toSet()
+                    }
+                    if (result.receiptOnly) {
+                        request.invalidateOthers()
+                        refresh += id
+                    }
+                    if (day?.offline != false) {
+                        val first = received.none { it.profileId == id }
+                        received += receipt
+                        recentReceipts.update { it.withReceipt(receipt, first, pending) }
                     }
                 }
-                if (result.safetyOnly) lastError = "已保留不适。当天有限制，这项活动没有计入。"
                 synced++
                 if (isCurrent) current = SaveResult.SYNCED
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 val apiError = e as? ApiHttpException
                 val network = e.unreachable()
-                lastError = if (network) OFFLINE_DAY else apiError?.message ?: REFRESH_DAY
+                val reason = if (network) OFFLINE_DAY else (e as? UnverifiedReceipt)?.message ?: apiError?.message ?: REFRESH_DAY
+                if (id == selected) lastError = reason
                 if (network) unreachable += id else rejected += id
                 stateLock.withLock {
                     if (!acceptResponse(creds, id, request, apiError?.code == "CONSENT_WITHDRAWN"))
                         return SyncReport(synced, clockSkew, "登录已变化", authLost = apiError?.isAuthLost == true, current = current)
-                    if (item != null) db.pendingSessionDao().recordError(item.idempotencyKey, apiError?.code ?: "NETWORK_ERROR", lastError)
+                    if (e is UnverifiedReceipt && !request.currentReceipt())
+                        return SyncReport(synced, clockSkew, lastError, current = current, feedbackTarget = target)
+                    if (item != null) db.pendingSessionDao().recordError(item.idempotencyKey, apiError?.code ?: "NETWORK_ERROR", reason)
                     if (network) {
                         offline(id, true)
                         if (day != null && day.id == starting && id !in rejected) days.markOffline(day.id)
                     } else {
                         request.invalidateOthers()
                         days.block(id, REFRESH_DAY)
+                        if (e is UnverifiedReceipt) {
+                            // 不能证明本条已收，继续保留待传。此时也不能沿用旧的开练资格。
+                            retainActive(id, emptySet())
+                            _scheduleNotice.update { it?.takeUnless { old -> old.profileId == id } }
+                        }
+                        if (apiError?.code == "CONSENT_REQUIRED" && apiError.details?.get("gaps")?.let { gaps ->
+                                runCatching { gaps.jsonArray.any { gap ->
+                                    gap.jsonObject["kind"]?.jsonPrimitive?.content == "健康信息" &&
+                                        gap.jsonObject["scope"]?.jsonPrimitive?.content == "训练"
+                                } }.getOrDefault(false)
+                            } == true) rememberCollection(id, true, canRelease = false)
                         if (apiError?.code == "DAY_BLOCKED" && day != null) {
                             val event = dayJson.decodeFromString<DayEvent>(day.event)
                             if (event.schema == ACTIVITY_FORMAT && !event.symptoms.any) {
                                 // 服务器明确拒收，不能再试成一条训练记录。先刷新收到的锁。
                                 days.remove(day.id)
                                 refresh += id
-                                lastError = "当天有限制，这项活动没有计入。"
+                                if (id == selected) lastError = "当天有限制，这项活动没有计入。"
                             }
                         }
                         // 未执行的实时申请收到明确业务拒绝，取消占用。已离线执行的事实和不适始终保留。
@@ -1718,7 +1981,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     }
                 }
                 if (apiError?.code == "CLOCK_SKEW_FUTURE") {
-                    clockSkew = true
+                    if (id == selected) clockSkew = true
                     if (isCurrent) current = SaveResult.CLOCK
                 }
                 if (apiError?.isAuthLost == true) {
@@ -1727,8 +1990,19 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                 }
             }
         }
-        if (!authLost) for (id in refresh) runCatching { refreshTodayForProfile(id, creds) }
-        return SyncReport(synced, clockSkew, lastError, authLost, current)
+        if (!authLost) for (id in refresh) {
+            if (!pauseForWithdrawal(id, creds.owner(id))) runCatching { refreshTodayForProfile(id, creds) }
+        }
+        // 本次结果和页面上保留的历史提醒分开，不能拿旧回执替本次报成功。
+        val visible = stateLock.withLock {
+            val revoked = prefsStore.withdrawnFlow.first()
+            val allowed = received.map { it.profileId }.distinct().filter { id ->
+                currentAccess(creds, id) != null && id !in revoked && !prefsStore.collectionHeld(id, creds.owner(id)) &&
+                    !prefsStore.withdrawalPending(id, creds.owner(id))
+            }.toSet()
+            received.filter { it.profileId in allowed }
+        }
+        return SyncReport(synced, clockSkew, lastError, authLost, current, visible, target)
     }
 
     internal suspend fun readPlayback(

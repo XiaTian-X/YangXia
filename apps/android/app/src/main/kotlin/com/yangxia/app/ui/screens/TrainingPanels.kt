@@ -88,7 +88,7 @@ data class TrainingChrome(
     /** 这一刻正在念（念完、暂停以后不再写"正在念"）。 */
     val narrating: Boolean = false,
     val manual: (() -> Unit)? = null,
-    val adult: Boolean = true,
+    val age: String? = null,
 )
 
 @Composable
@@ -151,14 +151,14 @@ private fun LandscapeTraining(chrome: TrainingChrome, panels: @Composable RowSco
                 }
             }
         }
-        TrainingSafety(chrome.adult)
+        TrainingSafety(chrome.age)
     }
 }
 
 @Composable
-private fun TrainingSafety(adult: Boolean) {
+private fun TrainingSafety(age: String?) {
     Text(
-        if (adult) WORKOUT_SAFETY_TEXT else BASIC_SAFETY_TEXT,
+        BASIC_SAFETY_TEXT + emergencyAction(age),
         color = Color(0xFFC9D4CD),
         fontSize = 12.sp,
         lineHeight = 17.sp,
@@ -347,7 +347,7 @@ fun BreathingPracticePanel(frame: LiveFrame, course: CourseDto, n: Int, of: Int,
                     NextLine(frame.next)
                 }
                 Controls(chrome, compact)
-                TrainingSafety(chrome.adult)
+                TrainingSafety(chrome.age)
             }
         }
     }
@@ -670,7 +670,7 @@ fun ExplainPanel(
                 ExplainTimer(voice, leftSec, total, progress, stacked = short)
                 if (!short) NextLine(frame.next)
                 Controls(chrome, compact)
-                TrainingSafety(chrome.adult)
+                TrainingSafety(chrome.age)
             }
         }
     }

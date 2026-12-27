@@ -7,7 +7,7 @@ import {
   formalProblem, preExportErrors, exportProfileCourse,
   scheduleWindow, timelineProblem, weekday,
 } from "@yangxia/course-core";
-import type { CalendarEntry, ScheduleCalendar } from "../api/contracts.ts";
+import type { CalendarEntry, CalendarPublication, ScheduleCalendar } from "../api/contracts.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { newId } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
@@ -128,7 +128,12 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
   notes.push(...resume.resumeNotes);
   return {
     ...(pilot ? {pilot, currentWeekActivities, ...protections} : {}),
-    ...(pilot || available && !policy ? { savedDraftDates: [...drafted] } : {}),
+    savedDraftDates: [...drafted],
+    outdatedDraftDates: [...new Set(draftRows.filter(r => r.templateHash !== t.templateHash ||
+      r.product !== available?.seg.product).map(r => r.entry.date))],
+    stalePublished: pending.map(({ entry, product, id, batchId }) => ({
+      ...entry, product: String(product), id, batchId,
+    })),
     entryRequired, policy, knownFormal: occupied, clearedDates,
     withdrawableDates: [...new Set(saved.filter(r => r.entry.kind !== "empty").map(r => r.entry.date))],
     staleDates: [...new Set(pending.map(r => r.entry.date))], managed: status.managed, paused: status.paused, pauseDate: status.pauseDate, ...window,
@@ -341,6 +346,17 @@ export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: id,
       action: "calendar." + input.action, fields: ["calendar"], ruleOrReason: "calendar", now
     });
-    return { ok: true, version: meta.version + 1 };
+    const result = { ok: true, version: meta.version + 1 };
+    if (input.action !== "publish") return result;
+    const dates = new Set(input.entries!.map(e => e.date));
+    const entries = intents(db, id, "published", today, scheduleWindow(now, meta.timezone).through)
+      .filter(r => r.entry.kind !== "empty" && dates.has(r.entry.date))
+      .map(r => ({ id: r.id, date: r.entry.date, batchId: r.batchId }));
+    const batches = new Set(entries.flatMap(e => e.batchId ? [e.batchId] : []));
+    const courses = db.prepare(`SELECT id,batch_id,snapshot_hash FROM courses
+      WHERE profile_id=? AND status='active' AND assignment_id<>''`).all(id)
+      .filter(r => batches.has(String(r.batch_id)))
+      .map(r => ({ id: String(r.id), batchId: String(r.batch_id), snapshotHash: String(r.snapshot_hash) }));
+    return { ...result, publication: { entries, courses } satisfies CalendarPublication };
   });
 }

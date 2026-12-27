@@ -1,6 +1,9 @@
 package com.yangxia.app
 
 import com.yangxia.app.day.Question
+import com.yangxia.app.day.DayRules
+import com.yangxia.app.player.QuickJsTimelineProvider
+import kotlinx.coroutines.runBlocking
 import com.yangxia.app.day.Readiness
 import com.yangxia.app.day.dayJson
 import com.yangxia.app.day.checkedReadiness
@@ -10,6 +13,12 @@ import com.yangxia.app.ui.screens.SafetyTopic
 import com.yangxia.app.ui.screens.WORKOUT_SAFETY_TEXT
 import com.yangxia.app.ui.screens.adultEmergency
 import com.yangxia.app.ui.screens.currentEmergencyNotice
+import com.yangxia.app.ui.screens.emergencyAction
+import com.yangxia.app.ui.screens.emergencyNotice
+import com.yangxia.app.ui.screens.legacyEmergencyHelp
+import com.yangxia.app.ui.screens.stopFallback
+import com.yangxia.app.ui.screens.stopAdvice
+import com.yangxia.app.consent.ConsentStep
 import com.yangxia.app.ui.screens.safetyPreview
 import com.yangxia.app.ui.screens.safetyTopics
 import java.io.File
@@ -19,6 +28,60 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DailySafetyTest {
+    @Test fun oldTrainingConsentIsReadOnlyWithoutChangingTheDocument() {
+        for ((age, old) in mapOf(
+            "a06" to "胸口疼休息几分钟不缓解，或者伴有大汗、喘不上气",
+            "a13" to "胸痛、胸闷休息几分钟不缓解，或者伴有大汗、喘不上气、晕倒",
+            "a65" to "胸痛、胸闷、胸口发紧（**坐下休息几分钟仍不缓解，或者伴有大汗、气短",
+        )) {
+            val step = ConsentStep("风险告知", "old", old)
+            val help = checkNotNull(step.legacyEmergencyHelp())
+            assertTrue(help.contains(emergencyNotice(age)) && help.contains("仅供查阅"))
+            assertTrue(help.contains("120") && help.contains("其他地区"))
+            assertEquals(old, step.text)
+            assertNull(step.copy(scope = "菜单").legacyEmergencyHelp())
+            assertNull(step.copy(kind = "健康信息").legacyEmergencyHelp())
+            assertNull(step.copy(text = "天热，几分钟不缓解，打 120。").legacyEmergencyHelp())
+            assertNull(step.copy(text = emergencyNotice(age)).legacyEmergencyHelp())
+        }
+    }
+
+    @Test fun aFallAndLowSugarKeepAllUrgentSignsBeforeAnyOtherAdvice() {
+        val senior = products.values.first { it.age == "a65" }
+        for (fall in listOf("fall", "near")) for (q in listOf("glucoseSymptoms", "glucoseDizzy", "glucoseChest", "glucoseSpeech")) {
+            val input = setOf(fall, q, "calf", "ill")
+            val advice = senior.stopAdvice(input)
+            val text = checkNotNull(advice.first)
+            for (key in listOf("胸口发紧", "说话不清", "晕倒", "120", "不要自己起来", "不喂食", "不喂水", "问医生"))
+                assertTrue(key, key in text)
+            assertFalse("可以吃糖" in text)
+            assertEquals(fall == "fall", "触发评估" in text)
+            assertEquals(setOf("calf", "ill"), advice.questions)
+            assertEquals(advice, senior.stopAdvice(input.reversed().toSet()))
+        }
+        assertEquals(setOf("glucoseSymptoms"), senior.stopAdvice(setOf("glucoseSymptoms")).questions)
+    }
+
+    @Test fun urgentInstructionsNeverWaitForLookupOrRequireAnAnswer() {
+        val teen = products.values.first { it.age == "a13" }
+        val senior = products.values.first { it.age == "a65" }
+        assertTrue(emergencyAction(teen.age).contains("同时喊大人"))
+        assertTrue(emergencyAction(senior.age).contains("先扶稳"))
+        val t = teen.stopFallback(setOf("hit-head", "illChest", "hot")).joinToString()
+        assertTrue(t.contains("120") && t.contains("昏迷") && t.contains("病后"))
+        assertFalse(t.contains("减组") || t.contains("少做"))
+        val s = senior.stopFallback(setOf("chest", "fall", "glucoseSpeech", "sleep")).joinToString()
+        assertTrue(s.indexOf("120") in 0 until s.indexOf("吃糖"))
+        for (key in listOf("说话不清", "不喂食", "不喂水", "不要自己起来", "有稳固座位", "就医")) assertTrue(key, key in s)
+        assertFalse("走走" in s)
+        for (id in listOf("chest", "glucoseSpeech", "glucoseChest", "dizzyMedical", "fall")) {
+            val mixed = senior.stopFallback(setOf(id, "glucoseDizzy")).joinToString()
+            assertTrue(id, "不喂食" in mixed && "不喂水" in mixed && "可以吃糖" !in mixed)
+            assertTrue(id, mixed.indexOf("晕倒") in 0 until mixed.indexOf("吃糖"))
+        }
+        assertTrue(senior.stopFallback(setOf("glucoseSymptoms")).any { "只有意识清醒、能安全吞咽" in it })
+        assertTrue(senior.stopFallback(setOf("sleep","tired")).isEmpty())
+    }
     private val products = dayJson.parseToJsonElement(File("../../../contracts/fixtures/data/rules.json").readText())
         .jsonObject.getValue("readiness").jsonObject.getValue("byProduct").jsonObject
         .mapValues { dayJson.decodeFromJsonElement(Readiness.serializer(), it.value) }
@@ -66,6 +129,41 @@ class DailySafetyTest {
                 "a13" -> listOf("otherMedical")
                 else -> listOf("otherMedical", "overtime")
             }, ids(SafetyTopic.OTHER))
+        }
+    }
+
+    @Test fun oldPhoneReportsGoThroughTheSameCombinationRulesBeforeDisplay() = runBlocking {
+        QuickJsTimelineProvider({ File("src/main/assets/player-runtime.js").readText() }).use { js ->
+            val rules = DayRules(js)
+            for (spec in products.values.filter { it.age == "a65" || it.age == "a13" }) {
+                val senior = spec.age == "a65"
+                val old = spec.copy(questions = spec.questions.map { q ->
+                    when {
+                        senior && q.id in setOf("sleep", "tired") -> q.copy(notice = "只在家慢慢走走或者休息。")
+                        senior && q.id == "chest" -> q.copy(notice = "胸痛、胸闷或胸口发紧，坐下休息几分钟仍不缓解或伴大汗、气短，马上打 120。")
+                        !senior && q.id == "illChest" -> q.copy(notice = "胸痛、胸闷休息几分钟不缓解，或伴大汗、喘不上气、晕倒，马上打 120。恢复前还要核对病后条件。")
+                        else -> q
+                    }
+                })
+                val selected = if (senior) setOf("chest", "sleep", "glucoseSpeech", "tired")
+                               else setOf("illChest", "hit-head", "hot")
+                for (s in listOf(old, spec)) {
+                    val decision = rules.decide(dayJson.encodeToString(s), selected, "A")
+                    assertEquals("今天不练", decision.decision)
+                    assertTrue(decision.medical && decision.symptoms.chest && decision.variants.isEmpty())
+                    val message = decision.notices.joinToString()
+                    assertTrue(message, "120" in message && "几分钟" !in message && "慢慢走走" !in message)
+                    if (senior) {
+                        assertTrue(message, "吞咽" in message && "说话不清" in message && "可以吃糖" !in message)
+                        val ordinary = rules.decide(dayJson.encodeToString(s), setOf("sleep"), "")
+                        assertFalse(ordinary.medical || ordinary.symptoms.any || ordinary.notices.any { "120" in it || "走走" in it })
+                    } else {
+                        assertTrue(message, "撞头" in message && "病后" in message && "少做一组" !in message)
+                    }
+                    val chest = rules.decide(dayJson.encodeToString(s), setOf("chest"), "")
+                    assertTrue(chest.notices.any { "120" in it } && chest.notices.none { "几分钟" in it })
+                }
+            }
         }
     }
 

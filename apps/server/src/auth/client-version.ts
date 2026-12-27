@@ -25,7 +25,7 @@ export function requireClientVersion(c: Context, offlineUpload = false): void {
     if (offlineUpload || supportsGymSwaps(c) || c.req.header("x-yangxia-course") === "3") return;
     throw new AppError(426, "UPGRADE_REQUIRED", "请安装支持离线复核和逐次陪护核对的新版养夏，再联网取课。待传记录仍可同步。");
   }
-  throw new AppError(426, "UPGRADE_REQUIRED", "这个版本的养夏太旧了：请装新版再练（没上传的练习记录照常会传）", { minAndroidVersionCode: MIN_ANDROID_VERSION_CODE });
+  throw new AppError(426, "UPGRADE_REQUIRED", "请在原手机上更新养夏，不要卸载或清数据。更新后到「今天」核对待传记录和确认状态。", { minAndroidVersionCode: MIN_ANDROID_VERSION_CODE });
 }
 
 // 旧版把缩小的名单当成删除本地待传的依据。升级前不能下发新名单或课程。

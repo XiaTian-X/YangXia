@@ -63,6 +63,8 @@ private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, tit
     }, color = C.AccentStrong, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("calendar-readback-result"))
 }
 
+private const val LOCKED_DAY = "今天的安排已锁定，不能重发。请在原手机核对记录，还有待传记录时请联网同步，不用补练。"
+
 /** 只有对应日期、已完整回读且有管理权的账号才有草稿等依据。 */
 internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting: Boolean): String {
     val path = "手机网页「排课 → 本周 → $date」"
@@ -95,6 +97,7 @@ internal fun PlanCalendar.emptyMessage(date: String, offline: Boolean, awaiting:
         offline || awaiting || !pilot || hintDate != date -> "暂时无法核对今天的安排。请联网刷新，仍未取到时请管理人在$path 核对。"
         !canManage -> "今天暂未取到可用安排。请先联网刷新，仍没有请有管理权限的人在$path 核对发布结果。"
         todayHint == "rest" -> "今天计划休息"
+        todayHint == "locked" -> LOCKED_DAY
         todayHint == "draft" -> "今天的草稿尚未发布。请在$path 核对后发布，回手机刷新。$review"
         todayHint == "expired" -> "今天的安排已失效。请在$path 核对后重新发布，回手机刷新。$review"
         todayHint == null -> "今天还没排课。要安排今天，请到$path 选择时段并发布，回手机刷新。$review"
@@ -174,11 +177,31 @@ internal fun SchedulePreview(
     ReadbackResult(v, plan, actions.offline, ::title)
     val today = v.state.appointments
     // 第七天仍可能办今天的安排。过了原周或需先核对条件时以原周待办为先。
-    val sameDayPlan = week != null && week.kind != "check" && plan.todayHint in setOf("draft", "expired") &&
+    val currentWeek = !plan.beforeStart(v.date) && (plan.weekEnd == null || v.date <= plan.weekEnd)
+    val hint = plan.todayHint.takeIf { currentWeek && plan.pilot && plan.canManage && plan.hintDate == v.date }
+    val sameDayPlan = week != null && week.kind != "check" && hint in setOf("draft", "expired") &&
         java.time.LocalDate.parse(week.start).plusDays(6).toString() == v.date
-    val primary = today.isEmpty() && plan.todayHint != "rest" && !sameDayPlan
+    val canExplain = currentWeek && week?.kind != "check" && !actions.offline && !profile.hasConflict && !v.state.cannotStart &&
+        !v.reviewRestricted && today.isEmpty()
+    val locked = canExplain && (actions.scheduleNotice?.locked == true || hint == "locked")
+    val expired = canExplain && (actions.scheduleNotice?.expired == true || hint == "expired")
+    val primary = today.isEmpty() && hint != "rest" && !sameDayPlan && !expired && !locked
     if (today.isEmpty()) {
-        if (week != null && primary) ReviewPath(week, profile, actions, true)
+        if (locked) {
+            Text(LOCKED_DAY, modifier = Modifier.testTag("calendar-empty"), color = C.WarnInk, fontWeight = FontWeight.Bold)
+        } else if (expired) {
+            Text("${v.date} 的原安排已失效。请有管理权限的人在网页核对后重新发布，再回「今天」刷新。",
+                modifier = Modifier.testTag("calendar-empty"), color = C.WarnInk, fontWeight = FontWeight.Bold)
+            var expanded by remember(v.identity) { mutableStateOf(false) }
+            TextButton({ expanded = !expanded }, Modifier.testTag("expired-directions")) {
+                Text(if (expanded) "收起网页办理位置" else "查看网页办理位置")
+            }
+            if (expanded) {
+                Text("请用原站点。手机网页先在「更多」核对账号，右上角选「${profile.code}」。")
+                Text("点底栏「排课」或电脑网页「排课中心」，核对 ${v.date} 的原安排和可用时段，再按原条件「按日发布」。")
+                Text("若有其他限制请先核对页首提示，展开「其他待办与提醒」。手机打不开时可用可信电脑，地址不明请问家里的部署人。")
+            }
+        } else if (week != null && primary) ReviewPath(week, profile, actions, true)
         else if (!profile.hasConflict && !v.reviewRestricted && (!busy || plan.pendingChange || plan.awaitingWeek))
             Text(plan.emptyMessage(v.date, actions.offline, v.state.needsSync),
                 modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
@@ -244,8 +267,7 @@ internal fun DayActions.saveGuideStop(v: DayView, stop: GuideStop) {
 @Composable
 internal fun StopGuide(v: DayView, a: DayActions, onStop: () -> Unit = {}) {
     val context = LocalContext.current
-    Text(if (adultEmergency(v.spec.age)) "出现不适，请立即停止。" + EMERGENCY_ACTION + "安全后再点选实际情况。"
-        else "出现不适，请立即停止。回到安全姿势后点选实际情况，立即记录并停练。", color = C.WarnInk)
+    Text("出现不适，请立即停止。" + emergencyNotice(v.spec.age) + "安全后再点选实际情况。", color = C.WarnInk)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((label, symptom) in listOf(
             "疼痛" to Symptoms(pain = true), "头晕" to Symptoms(dizzy = true), "胸闷" to Symptoms(chest = true)

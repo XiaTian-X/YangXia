@@ -126,10 +126,10 @@ class PlaybackRecoveryDeviceTest {
                 repo.logout()
                 val starts = mutableListOf<Start>()
                 val completed = mutableListOf<String>()
-                fun ack(status: String, keep: Boolean = true): String {
+                fun ack(status: String, keep: Boolean = true, proof: String = ""): String {
                     val state = blankDay().copy(starts=starts, completedStartIds=completed, closedStartIds=completed)
                     val ids = if (keep) listOf("$a-1","$a-2") else emptyList()
-                    return """{"ok":true,"status":"$status","profileVersion":${starts.size + completed.size + 2},"activeCourseRecordIds":${dayJson.encodeToString(ids)},"serverNow":"${Instant.now()}","canCollectDayEvents":true,"dayState":${dayJson.encodeToString(state)}}"""
+                    return """{"ok":true,"status":"$status",$proof"profileVersion":${starts.size + completed.size + 2},"activeCourseRecordIds":${dayJson.encodeToString(ids)},"serverNow":"${Instant.now()}","canCollectDayEvents":true,"dayState":${dayJson.encodeToString(state)}}"""
                 }
                 server = FakeServer {
                     when (it.path) {
@@ -141,7 +141,13 @@ class PlaybackRecoveryDeviceTest {
                         }
                         "/api/mobile/sessions" -> when (code) {
                             201 -> { completed += starts.last().id; 201 to ack("accepted") }
-                            200 -> { completed += starts.last().id; 200 to ack("duplicate", false) }
+                            200 -> {
+                                completed += starts.last().id
+                                val body = dayJson.parseToJsonElement(it.body).jsonObject
+                                val spec = dayFixture(a, "a18", "test").spec
+                                val proof = """"receiptKind":"session","receiptProfileId":"$a","receiptRequestId":${body.getValue("idempotencyKey")},"receiptStartEventId":"${starts.last().id}","id":"original-session","timezone":"Asia/Shanghai","readiness":${dayJson.encodeToString(spec)},"""
+                                200 to ack("duplicate", false, proof)
+                            }
                             409 -> 409 to """{"ok":false,"code":"CONSENT_WITHDRAWN","message":"已撤回"}"""
                             else -> error("离线用例应已关闭服务")
                         }

@@ -58,6 +58,32 @@ class SettingsGuidanceDeviceTest {
         }
     }
 
+    @Test fun withdrawalDecisionSeparatesRetryFromDiscardAndCanBeCancelled() {
+        val count = mutableStateOf<Int?>(2)
+        var confirmed = 0
+        rule.setContent {
+            YangXiaTheme {
+                SettingsScreen(serverUrl = "https://example.invalid", trust = HttpTrustState(null),
+                    onReviewHttp = {}, profileCode = "合成档案", playbackEditor = null, sampleError = null,
+                    pendingSessionCount = 2, allowTailscale = false, devicePrefs = prefs.value, busy = false,
+                    message = null, error = null, onBack = {}, onToggleTailscale = {}, onUpdateDevicePrefs = {},
+                    onStopSample = {}, onTestOfflineVoice = {}, onOpenReminders = {}, onLogout = {},
+                    withdrawLeft = count.value, onWithdrawCancel = { count.value = null },
+                    onWithdrawForce = { confirmed++; count.value = null })
+            }
+        }
+        rule.onNodeWithText("还有 2 条记录传不上去", substring = true).assertExists()
+        rule.onNodeWithText("再次尝试同步", substring = true).assertExists()
+        rule.onNodeWithText("先不撤回").performClick()
+        rule.onNodeWithText("不要了，照样撤回").assertDoesNotExist()
+        assertEquals(0, confirmed)
+        rule.runOnIdle { count.value = 1 }
+        rule.onNodeWithText("还有 1 条记录传不上去", substring = true).assertExists()
+        rule.onNodeWithText("不要了，照样撤回").performClick()
+        rule.waitForIdle()
+        assertEquals(1, confirmed)
+    }
+
     @Test fun recordingGuidanceRemainsVisibleAndAdvancedSwitchKeepsItsValue() {
         settings()
         val mute = hasText("语音已静音", substring = true)

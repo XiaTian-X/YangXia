@@ -45,6 +45,43 @@ function schedule(rows: CalendarEntry[]): Schedule {
   return { calendar: cal, days: ["A", "B", "C", "D"], dayPreview: {}, date: day(4), currentSegment: { product: "18-39岁-居家版", type: "标准" } } as Schedule;
 }
 
+describe("换版后重新发布", () => {
+  it.each(["13-17岁-纯徒手版", "65岁以上-椅子辅助版"])("%s 回读时逐日核对新批次、分课、原周和未选草稿", product => {
+    const date = day(4), lesson = formal(4, "A");
+    const read = { ...schedule([lesson]), profileId: "member", version: 9, templateHash: "v2" };
+    read.currentSegment = { n: 1, week: 1, type: "标准", product, phase: "起始" };
+    const calendar = read.calendar;
+    delete calendar.pilot;
+    calendar.drafts = [formal(5, "B")];
+    calendar.published[0].batchId = "new";
+    const sent: CalendarReceipt = {
+      ...read, action: "publish", entries: [lesson], product,
+      calendar: { ...calendar, published: [], staleDates: [date], drafts: [lesson, ...calendar.drafts] },
+    };
+    read.activeCourses = [1, 2].map(n => {
+      const part = { n, of: 2 };
+      const id = courseIdFor(product, 1, "标准", 1, "A", false, part);
+      return { id: "id-" + n, batchId: "new", variant: "", status: "active", part: n, parts: 2,
+        courseId: id, segment: 1, week: 1, day: "A", half: false, envelope: { templateHash: "v2",
+          course: { id, source: { product, type: "标准", segment: 1, week: 1, day: "A" }, coaching: { part } } },
+      } as Schedule["activeCourses"][number];
+    });
+    expect([...verifiedDates(sent, read)]).toEqual([date]);
+    expect(verifiedDates(sent, { ...read, activeCourses: read.activeCourses.slice(1) }).size).toBe(0);
+    const stale = { ...lesson, id: "retired", product, batchId: "old" };
+    sent.calendar.stalePublished = [stale];
+    expect([...verifiedDates(sent, read)]).toEqual([date]);
+    expect(verifiedDates(sent, { ...read, activeCourses: [...read.activeCourses,
+      { ...read.activeCourses[0], id: "left", batchId: stale.batchId, variant: "short" }] }).size).toBe(0);
+    expect(verifiedDates(sent, { ...read, calendar: { ...calendar,
+      published: [{ ...calendar.published[0], id: stale.id }] } }).size).toBe(0);
+    for (const patch of [{ weekStart: day(2) }, { paused: true }, { drafts: [] },
+      { published: [{ ...calendar.published[0], batchId: "unrelated" }] }]) {
+      expect(verifiedDates(sent, { ...read, calendar: { ...calendar, ...patch } }).size).toBe(0);
+    }
+  });
+});
+
 describe("成人周预览", () => {
   it("提前开段不把起日前的空白或独立活动日自动补成正式课，也不填入独立恢复", () => {
     const cal = schedule([]).calendar;
@@ -100,6 +137,13 @@ describe("成人周预览", () => {
       } as Schedule["activeCourses"][number];
     }
     const first = record(1, 2), last = record(2, 2), whole = record(1, 1);
+    const preserved = { ...read, activeCourses: [whole] };
+    const sameDay: CalendarReceipt = { ...sent, entries: [moved], calendar: read.calendar };
+    expect([...verifiedDates(sameDay, preserved)]).toEqual([day(5)]);
+    const cleared = { ...read.calendar, published: [kept], clearedDates: [day(5)] };
+    const blank: CalendarReceipt = { ...sameDay, entries: [{ date: day(5), kind: "empty" }] };
+    expect(verifiedDates(blank, { ...preserved, calendar: cleared }).size).toBe(0);
+    expect([...verifiedDates(blank, { ...read, activeCourses: [], calendar: cleared })]).toEqual([day(5)]);
     const badPart = record(2, 2);
     badPart.envelope.course.coaching!.part = { n: 1, of: 2 };
     const badId = record(2, 2);
@@ -180,23 +224,46 @@ describe("成人周预览", () => {
     expect(savedDraft(cal, lunch.date)).toEqual([lunch]);
   });
 
-  it("旧青少年模板撤回按日发布，回读须同时核对留空和同日草稿", () => {
+  it("保存两天同内容旧稿必须逐日核对换版，未选日期不应被一起更新", () => {
+    const read = { ...schedule([]), profileId: "member", version: 9, templateHash: "v2" };
+    const drafts = [formal(4, "A"), formal(5, "B"), formal(6, "C")];
+    const all = drafts.map(e => e.date);
+    const calendar = { ...read.calendar, drafts, savedDraftDates: all, outdatedDraftDates: all };
+    const sent: CalendarReceipt = { ...read, action: "save", entries: drafts.slice(0, 2),
+      product: read.currentSegment?.product, calendar };
+    const verify = (outdatedDraftDates?: string[]) =>
+      [...verifiedDates(sent, { ...read, calendar: { ...calendar, outdatedDraftDates } })];
+    expect(verify(all)).toEqual([]);
+    expect(verify(all.slice(1))).toEqual([]);
+    expect(verify(undefined)).toEqual([]);
+    expect(verify([])).toEqual([]);
+    expect(verify([day(6)])).toEqual([day(4), day(5)]);
+  });
+
+  it.each([true, false])("旧青少年模板撤回原课（失效 %s），须核对原批次、留空和同日草稿", stale => {
     const data = schedule([]);
     const draft = formal(4, "B");
     const date = draft.date;
-    const before = { ...data.calendar, policy: undefined, pilot: false, staleDates: [date], withdrawableDates: [date],
-      savedDraftDates: [date], drafts: [draft] };
     const product = "13-17岁-纯徒手版";
+    const original = { ...formal(4, "A"), product, id: "original", batchId: "old" };
+    const before = { ...data.calendar, policy: undefined, pilot: false, staleDates: stale ? [date] : [],
+      published: stale ? [] : [original], stalePublished: stale ? [original] : [],
+      withdrawableDates: [date], savedDraftDates: [date], drafts: [draft] };
     const sent: CalendarReceipt = {
       action: "publish", profileId: "test", product, date, version: 3, templateHash: "old",
       entries: [{ date, kind: "empty" }], calendar: before,
     };
-    const after = { ...before, staleDates: [], withdrawableDates: [], clearedDates: [date] };
-    const verify = (cal: ScheduleCalendar) => verifiedDates(sent, {
+    const after = { ...before, published: [], stalePublished: [], staleDates: [], withdrawableDates: [], clearedDates: [date] };
+    const lesson = { batchId: "other", status: "active" } as Schedule["activeCourses"][number];
+    const verify = (cal: ScheduleCalendar, activeCourses = [lesson]) => verifiedDates(sent, {
       ...data, calendar: cal, age: "a13", profileId: "test", version: 3, templateHash: "old",
-      currentSegment: { ...data.currentSegment!, product },
+      currentSegment: { ...data.currentSegment!, product }, activeCourses,
     });
     expect([...verify(after)]).toEqual([date]);
+    expect([...verify(after, [])]).toEqual([date]);
+    expect(verify(after, [{ ...lesson, batchId: original.batchId }]).size).toBe(0);
+    expect(verify({ ...after, stalePublished: [original] }).size).toBe(0);
+    expect(verify({ ...after, withdrawableDates: [date] }).size).toBe(0);
     expect(verify({ ...after, drafts: [], savedDraftDates: [] }).size).toBe(0);
     expect(verify({ ...after, drafts: [formal(4, "A")] }).size).toBe(0);
     expect(verify({ ...after, clearedDates: [] }).size).toBe(0);
@@ -421,6 +488,30 @@ describe("成人周预览", () => {
     rejected(add([source]), "重核");
     cal.locked = [day(4)];
     rejected(add([]), "锁定");
+  });
+});
+
+describe("批量活动不代表本人选择了失效的课或旧草稿", () => {
+  it.each(["staleDates","outdatedDraftDates"] as const)("%s 的单项、两次散步、调整和跨周预览均需先核对", field => {
+    const data = schedule([]);
+    const cal = data.calendar;
+    const slot = { start: "12:15", end: "12:45" };
+    cal[field] = [day(4)];
+    for (const action of ["add","change","remove"] as const) {
+      const result = activityChange(cal,day(4),action==="add"?[source]:[source,lunch],[],action,"lunch",slot);
+      expect(result.items).toEqual([]);
+      expect(result.reason).toContain("重核");
+    }
+    expect(addWalkPair(cal,day(4),[source],[],slot,{start:"20:00",end:"20:30"}).reason).toContain("重核");
+    expect(gapReason(data,day(4),[],false)).toContain("重核");
+    cal.suggestions = [source];
+    expect(weekSuggestion(cal,[day(4)],[],day(4)).formal).toEqual([]);
+    expect(weekSuggestion(cal,[day(4)],[lunch],day(4)).alongside.size).toBe(0);
+    Object.assign(cal, { nextStart:day(8), through:day(14) });
+    expect(reuseActivities(data, [day(4)], () => [lunch], [], []).options).toEqual([]);
+    cal[field] = [day(11)];
+    expect(reuseActivities(data,[day(4)], d=>d===day(4)?[lunch]:[],[],[]).options[0]?.reason).toContain("重核");
+    expect(activityChange(cal,day(4),[source],[],"add","lunch",slot).items).toHaveLength(2);
   });
 });
 

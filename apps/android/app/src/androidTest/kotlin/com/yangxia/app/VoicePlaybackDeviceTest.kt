@@ -126,7 +126,7 @@ class VoicePlaybackDeviceTest {
         }?.notification
         fun signal(step: String) = inst.sendStatus(2, Bundle().apply { putString("voicePanel", step) })
         suspend fun verifyNotification(paused: Boolean) {
-            val title = if (paused) "已暂停 · " else "样例 · "
+            val title = if (paused) "已暂停 · " else "养夏跟练 · "
             await(15_000) { current()?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.startsWith(title) == true }
             val note = checkNotNull(current())
             assertEquals(Notification.VISIBILITY_PRIVATE, note.visibility)

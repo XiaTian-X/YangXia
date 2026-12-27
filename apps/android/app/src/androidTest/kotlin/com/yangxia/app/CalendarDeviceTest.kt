@@ -369,7 +369,9 @@ class CalendarDeviceTest {
         rule.onNodeWithTag("stretch-open").assertDoesNotExist()
         rule.onNodeWithTag("day-safe").assertDoesNotExist()
         rule.onNodeWithTag("prior-done").assertIsNotEnabled()
-        rule.onNodeWithText("先问医生", substring = true).assertExists()
+        rule.onNodeWithText("安全后问医生", substring = true).performScrollTo().assertIsDisplayed()
+            .assertTextContains("网页「排课中心 → 每周状态与其他运动」核对本次医生同意", substring = true)
+            .assertTextContains("不能只换成半量课", substring = true)
         assertEquals(listOf(original, original), stopAttempts)
         assertEquals(listOf(original), saved)
     }

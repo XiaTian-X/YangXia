@@ -1,5 +1,7 @@
 package com.yangxia.app
 
+import com.yangxia.app.ui.screens.ConsentGateCard
+
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -145,6 +147,10 @@ class ConsentUiDeviceTest {
         rule.onNodeWithText("监护人 · 请在网页上确认").assertExists()
         rule.runOnIdle { current = teen.copy(items = listOf(menu.copy(canConfirm = false), guardian.copy(canConfirm = true))) }
         rule.onNodeWithText("看菜单须知").assertDoesNotExist()
+        rule.onNodeWithText("本人 · 请孩子用绑定手机，在「设置 → 菜单的安全须知」点「看菜单须知」亲自确认").assertExists()
+        rule.onNodeWithText("自己的账号", substring = true).assertDoesNotExist()
+        rule.runOnIdle { current = current.copy(managed = true) }
+        rule.onNodeWithText("看菜单须知").assertDoesNotExist()
         rule.onNodeWithText("本人 · 请本人用自己的账号或绑定的手机确认").assertExists()
         rule.runOnIdle { current = teen.copy(withdrawRequestedAt = "2026-12-03T00:00:00Z") }
         rule.onNodeWithText("菜单的安全须知").assertDoesNotExist()
@@ -184,6 +190,149 @@ class ConsentUiDeviceTest {
         rule.onNode(hasText("第 2 条，共 2 条", substring = true)).assertExists()
         rule.onNodeWithText("往下看完，才能勾").assertExists()
         rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+    }
+
+    @Test
+    fun 旧急救须知保留原文_不能确认成新版或标记本机已读() {
+        val body = "胸痛、胸闷、胸口发紧（**坐下休息几分钟仍不缓解，或者伴有大汗、气短**）"
+        var mode by mutableStateOf(ConsentMode.RECORD)
+        var returned = false
+        safe { ConsentScreen("长者样例", ConsentStep("风险告知","old",body), 0, 1, mode, true, false, null,
+            { error("旧文不能记为确认") }, { returned = true }) }
+        for (next in listOf(ConsentMode.RECORD, ConsentMode.LOCAL, ConsentMode.READ)) {
+            rule.runOnIdle { mode = next }
+            rule.onNodeWithText("旧版，仅供查阅", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("练之前先看完", substring = true).assertDoesNotExist()
+            rule.onNodeWithText("立即打 120", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("坐下休息几分钟仍不缓解", substring = true).assertExists()
+            rule.onNodeWithTag("consent-ok").assertDoesNotExist()
+            rule.onNodeWithTag("consent-check").assertDoesNotExist()
+        }
+        rule.onNodeWithText("返回").performClick()
+        assertTrue(returned)
+    }
+
+    @Test
+    fun 未撤回提示和取课错误并列_设置与待确认入口都可用() {
+        val required = status("a65", true, item("健康信息", "本人", "齐", true), item("风险告知", "本人", "过期", true))
+        val readback = "服务器当前未显示撤回。如仍要撤回，请到「设置 → 不想用了」办理。"
+        val error = "没取到今天的课程。请联网后点右上角「刷新」。"
+        var settings = 0
+        var opened = 0
+        safe {
+            TodayScreen(listOf(profile), profile, true, emptyList(), emptyList(), null, false, error, readback,
+                {}, {}, {}, { settings++ }, consentRequired = required, onOpenConsent = { opened++ })
+        }
+        inside(error)
+        inside(readback)
+        shot("withdrawal-readback")
+        rule.onNodeWithText("撤回结果待核对").assertDoesNotExist()
+        rule.onNodeWithText("设置").performClick()
+        rule.onNodeWithText("去看、确认").performScrollTo().performClick()
+        assertEquals(1, settings)
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun 本机待传与新版确认可分开处理_撤回时不展示日期和同步键() {
+        val risk = item("风险告知", "本人", "过期", true)
+        val required = status("a65", true, item("健康信息", "本人", "齐", true), risk)
+        var state by mutableStateOf(required)
+        var pending by mutableStateOf(true)
+        var sync = 0
+        var signs = 0
+        safe {
+            TodayScreen(listOf(profile), profile, true, emptyList(), emptyList(), null, false, null, null,
+                {}, {}, { sync++; pending = false }, {}, consentRequired = state, onOpenConsent = { signs++ },
+                pendingNotice = "还没核实 2026-11-02 的记录。".takeIf { pending },
+                receiptNotice = "2026-11-02 · 练习记录已收到。".takeUnless { pending })
+        }
+        val urgent = rule.onNodeWithText("若现在突发", substring = true)
+        urgent.assertIsDisplayed()
+        rule.onNodeWithText("站着先扶稳", substring = true).assertIsDisplayed()
+        val syncAction = rule.onNodeWithText("联网后核对")
+        assertTrue(urgent.fetchSemanticsNode().boundsInRoot.bottom <= syncAction.fetchSemanticsNode().boundsInRoot.top)
+        syncAction.performScrollTo().performClick()
+        urgent.assertExists()
+        rule.onNodeWithText("2026-11-02 · 练习记录已收到", substring = true).assertExists()
+        rule.onNodeWithText("新版安全须知待本人确认").assertExists()
+        rule.onNodeWithText("去看、确认").performScrollTo().performClick()
+        assertEquals(1, sync)
+        assertEquals(1, signs)
+        rule.runOnIdle { state = required.copy(withdrawRequestedAt = "2026-11-04") }
+        urgent.assertDoesNotExist()
+        rule.onNodeWithText("2026-11-02", substring = true).assertDoesNotExist()
+        rule.runOnIdle { pending = true }
+        rule.onNodeWithText("2026-11-02", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("联网后核对").assertDoesNotExist()
+        rule.onNodeWithText("已撤回，暂停收记录", substring = true).assertExists()
+    }
+
+    @Test
+    fun 往日不适受限回执先给条件式提示_不当作正在发病或今天已放行() {
+        val teen = profile.copy(age = "a13", product = "13-17岁-纯徒手版")
+        val health = item("健康信息", "本人", "齐", true)
+        val risk = item("风险告知", "本人", "过期", true)
+        var required by mutableStateOf(status("a13", true, health, risk))
+        safe {
+            TodayScreen(listOf(teen), teen, true, emptyList(), emptyList(), null, false, null, null,
+                {}, {}, {}, {}, consentRequired = required,
+                receiptNotice = "2026-12-31 · 只收到不适记录，这项活动没计入。")
+        }
+        val help = rule.onNodeWithText("若现在突发", substring = true)
+        help.assertIsDisplayed()
+        rule.onNodeWithText("同时喊大人", substring = true).assertIsDisplayed()
+        val received = rule.onNodeWithText("2026-12-31", substring = true)
+        assertTrue(help.fetchSemanticsNode().boundsInRoot.bottom <= received.fetchSemanticsNode().boundsInRoot.top)
+        rule.onNodeWithText("请先停练").assertDoesNotExist()
+        rule.onNodeWithText("去看、确认").performScrollTo().assertIsEnabled()
+        rule.runOnIdle { required = status("a13", true, health.copy(needsHealthUpdate = true, status = "过期"), risk) }
+        received.assertDoesNotExist()
+        rule.onNodeWithText("只收到不适记录", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("联网后核对").assertDoesNotExist()
+    }
+
+    @Test
+    fun 青少年代管和独立档的家人都不能在这台手机代签() {
+        val teen = profile.copy(age = "a13", product = "13-17岁-纯徒手版")
+        val child = item("风险告知", "本人", "缺", false)
+        val guardian = item("风险告知", "监护人", "过期", false)
+        var state by mutableStateOf(status("a13", true, child, guardian))
+        safe {
+            TodayScreen(listOf(teen), teen, false, emptyList(), emptyList(), null, false, null, null,
+                {}, {}, {}, {}, consentRequired = state, onOpenConsent = { error("不能代签") })
+        }
+        val attended = rule.onNodeWithText("孩子在场且登记监护人的网页有「本人在场，一起看」", substring = true)
+        attended.performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("其他家庭成员有管理权限也不能代签", substring = true).assertExists()
+        rule.onNodeWithText("去看、确认").assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(managed = false) }
+        attended.assertDoesNotExist()
+        rule.onNodeWithText("用孩子自己的手机扫码绑定", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("关联的本人账号", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("去看、确认").assertDoesNotExist()
+    }
+
+    @Test
+    fun 青少年本人先办提示登记监护人_另端先办仅提示本人() {
+        val child = profile.copy(age = "a13", product = "13-17岁-纯徒手版")
+        val self = item("风险告知", "本人", "齐", true)
+        val guardian = item("风险告知", "监护人", "过期", false)
+        var required by mutableStateOf(status("a13", true, self, guardian))
+        var reload = 0
+        safe {
+            TodayScreen(listOf(child), child, true, emptyList(), emptyList(), null, false, null, null,
+                {}, { reload++ }, {}, {}, consentRequired = required)
+        }
+        rule.onNodeWithText("本人已确认，还差监护人这一份").assertExists()
+        rule.onNodeWithText("请登记监护人用自己的网页账号确认", substring = true).assertExists()
+        rule.onNodeWithText("去看、确认").assertDoesNotExist()
+        rule.onNodeWithText("确认好了，再取一次").performScrollTo().performClick()
+        assertEquals(1, reload)
+        rule.runOnIdle { required = status("a13", true, self.copy(status = "过期"), guardian.copy(status = "齐")) }
+        rule.onNodeWithText("本人已确认，还差监护人这一份").assertDoesNotExist()
+        rule.onNodeWithText("去看、确认").assertExists()
+        rule.onNodeWithText("新版安全须知待本人确认").assertExists()
     }
 
     @Test
@@ -230,6 +379,8 @@ class ConsentUiDeviceTest {
         rule.onNodeWithText("今天适合练吗？").assertExists()
         inside("看一遍、确认")
         rule.onNodeWithText("健康信息的说明或接收方有更新", substring = true).assertExists()
+        rule.onNodeWithText("课照常练", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("按「今天」的状态和限制核对", substring = true).assertExists()
         shot("今天页-健康信息更新")
         rule.onNodeWithText("以后再说").performClick()
         rule.waitForIdle()
@@ -249,8 +400,10 @@ class ConsentUiDeviceTest {
         rule.waitForIdle()
         listOf("不要先卸载", "还有 2 条记录没传", "装好了，再试一次").forEach { inside(it) }
         shot("请升级")
+        rule.onNodeWithText("若现在有急症", substring = true).assertExists()
         rule.onNodeWithText("现在传").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
         rule.runOnIdle { assertEquals(0, pending) }
+        rule.onNodeWithText("若现在有急症", substring = true).assertDoesNotExist()
         rule.onNodeWithText("请覆盖安装，保留本机待核记录。").performScrollTo().assertIsDisplayed()
         pending = 2
         which = "bound"
@@ -262,6 +415,167 @@ class ConsentUiDeviceTest {
         rule.waitForIdle()
         listOf("档案访问权限已变化", "查看当前可用档案").forEach { inside(it) }
         shot("档案没了")
+    }
+
+    @Test
+    fun 助手更新在今天和设置分别说明用途与返回页() {
+        var settings by mutableStateOf(false)
+        safe {
+            ConsentScreen("合成甲", ConsentStep("健康信息", "new", "模拟更新"), 0, 1,
+                ConsentMode.RECORD, true, false, null, {}, {}, assistantUpdate = true, returnToSettings = settings)
+        }
+        rule.onNodeWithText("使用助手前再确认", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("练之前先看完", substring = true).assertDoesNotExist()
+        inside("确认，返回今天")
+        rule.onNodeWithTag("consent-check").performClick()
+        rule.onNodeWithTag("consent-ok").assertIsEnabled()
+        rule.runOnIdle { settings = true }
+        rule.onNodeWithText("确认，返回今天").assertDoesNotExist()
+        rule.onNodeWithText("使用助手前再确认", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("consent-ok").assertIsNotEnabled()
+        inside("确认，返回设置")
+    }
+
+    @Test
+    fun 设置区分助手更新和训练必需_全文只读_另一端办结不重复提交() {
+        val health = item("健康信息", "本人", "过期", true)
+        val risk = item("风险告知", "本人", "齐", true)
+        val channel = status("a65", true, health, risk)
+        var shown by mutableStateOf(channel)
+        var current by mutableStateOf<ConsentStatusDto?>(channel)
+        var opened = 0
+        var read = 0
+        safe {
+            Column {
+                ConsentSettingsSection(shown, 0, false, { read++ }, {}, {},
+                    assistantUpdate = current, onOpenSuggested = { opened++ })
+            }
+        }
+        val open = rule.onNodeWithText("查看助手更新并确认")
+        rule.onNodeWithText("仅使用助手前需确认", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("「再看一遍全文」只供阅读", substring = true).assertExists()
+        rule.onNodeWithText("再看一遍全文").performClick()
+        assertEquals(1, read)
+        assertEquals(0, opened)
+        open.assertIsDisplayed().performClick()
+        assertEquals(1, opened)
+        rule.runOnIdle { current = null }
+        open.assertDoesNotExist()
+        rule.onNodeWithText("请回「今天」刷新，再到「设置」核对", substring = true).assertExists()
+        rule.runOnIdle { shown = status("a65", true, health.copy(needsHealthUpdate = true), risk) }
+        rule.onNodeWithText("训练前需本人确认", substring = true).assertExists()
+        rule.onNodeWithText("仅使用助手前需确认", substring = true).assertDoesNotExist()
+        rule.runOnIdle { shown = status("a65", true, health, risk.copy(status = "过期")) }
+        rule.onNodeWithText("请先办好训练缺项", substring = true).assertExists()
+        open.assertDoesNotExist()
+        rule.runOnIdle { shown = status("a65", true, health.copy(status = "齐"), risk) }
+        open.assertDoesNotExist()
+        rule.onNodeWithText("需本人确认", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun 独立青少年助手更新_家长手机只指网页和孩子绑定手机() {
+        val child = item("健康信息", "本人", "过期", false)
+        val guardian = child.copy(by = "监护人")
+        val family = status("a13", false, child, guardian)
+        safe {
+            Column {
+                ConsentSettingsSection(family, 0, false, {}, {}, {},
+                    assistantUpdate = family, onOpenSuggested = { error("不应代签") })
+            }
+        }
+        rule.onNodeWithText("孩子本人用绑定手机到「设置 → 确认过的」", substring = true).assertExists()
+        rule.onNodeWithText("使用助手前请登记监护人到手机网页「档案」", substring = true).assertExists()
+        rule.onNodeWithText("查看助手更新并确认").assertDoesNotExist()
+        rule.onNodeWithText("训练前", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun 本人提交结果未核实_只刷新不提示重新办理() {
+        val pending = status("a65", true, item("风险告知", "本人", "过期", true)).copy(notices = emptyList())
+        var reload = 0
+        safe {
+            TodayScreen(listOf(profile), profile, true, emptyList(), emptyList(), null, false, null, null,
+                {}, { reload++ }, {}, {}, consentRequired = pending, onOpenConsent = { error("不得重复签署") })
+        }
+        rule.onNodeWithText("确认结果待核对，暂时不能取课").assertExists()
+        rule.onNodeWithText("确认好了，再取一次").assertDoesNotExist()
+        rule.onNodeWithText("去看、确认").assertDoesNotExist()
+        rule.onNodeWithText("联网刷新核对").performScrollTo().performClick()
+        assertEquals(1, reload)
+    }
+
+    @Test
+    fun 青少年撤回后缺告知正文时提示本人刷新而非只等家长() {
+        val family = status("a13", true, item("健康信息", "本人", "缺", true),
+            item("健康信息", "监护人", "缺", false), withdrawn = "2026-12-27T01:00:00Z").copy(notices = emptyList())
+        var reads = 0
+        safe { ConsentGateCard(com.yangxia.app.consent.TodayGate.WITHDRAWN, family, "样例", false, {}, { reads++ }) }
+        rule.onNodeWithText("还没取到本人要看的最新告知", substring = true).assertExists()
+        rule.onNodeWithText("请登记监护人用自己的网页账号", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("联网刷新，查看确认状态").performClick()
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun 健康缺项时撤回先说明待传数量和暂停原因() {
+        val pending = item("健康信息", "本人", "过期", true).copy(needsHealthUpdate = true)
+        val mine = status("a65", true, pending, item("风险告知", "本人", "齐", true))
+        safe { Column { ConsentSettingsSection(mine, 2, false, {}, { error("只看说明") }, {}) } }
+        rule.onNodeWithText("撤回同意…").performClick()
+        rule.onNodeWithText("还有 2 条记录没传。健康信息确认不齐，暂不能补传。", substring = true).assertExists()
+        rule.onNodeWithText("会先传上去", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("还要用").performClick()
+    }
+
+    @Test
+    fun firstWithdrawalPromptClosesOnRemoteWithdrawalAndStaysClosedAfterRecovery() {
+        val self = status("a65", true, item("健康信息", "本人", "齐", true), item("风险告知", "本人", "齐", true))
+        var current by mutableStateOf(self)
+        var busy by mutableStateOf(false)
+        var submissions = 0
+        safe { Column { ConsentSettingsSection(current, 1, busy, {}, { submissions++ }, {}) } }
+        rule.onNodeWithText("撤回同意…").performClick()
+        rule.onNodeWithText("确定不想用了？").assertIsDisplayed()
+        rule.runOnIdle { busy = true }
+        rule.onNodeWithText("撤回同意").assertIsNotEnabled()
+        rule.onNodeWithText("还要用").assertIsEnabled()
+        rule.runOnIdle {
+            // 已撤回后仍有本人恢复权限，不能只靠角色变化隐藏弹窗。
+            current = self.copy(withdrawRequestedAt = "2026-12-27T02:00:00Z",
+                items = self.items.map { it.copy(status = "缺", have = null) })
+            busy = false
+        }
+        rule.onNodeWithText("确定不想用了？").assertDoesNotExist()
+        rule.onNodeWithText("撤回同意").assertDoesNotExist()
+        rule.onNodeWithText("撤回同意…").assertDoesNotExist()
+        rule.onNodeWithText("已经撤回").assertIsDisplayed()
+        rule.onNodeWithText("点错了：重新看完、确认").assertIsEnabled()
+        shot("设置-另一端已撤回")
+        rule.runOnIdle { current = self }
+        rule.onNodeWithText("确定不想用了？").assertDoesNotExist()
+        rule.onNodeWithText("撤回同意…").performClick()
+        rule.onNodeWithText("还要用").performClick()
+        assertEquals(0, submissions)
+    }
+
+    @Test
+    fun firstWithdrawalPromptDoesNotSurviveRoleOrProfileChanges() {
+        val self = status("a65", true, item("健康信息", "本人", "齐", true), item("风险告知", "本人", "齐", true))
+        var current by mutableStateOf(self)
+        safe { Column { ConsentSettingsSection(current, 0, false, {}, { error("旧弹窗不能提交") }, {}) } }
+        rule.onNodeWithText("撤回同意…").performClick()
+        rule.onNodeWithText("确定不想用了？").assertIsDisplayed()
+        rule.runOnIdle { current = self.copy(items = self.items.map { it.copy(canConfirm = false) }) }
+        rule.onNodeWithText("确定不想用了？").assertDoesNotExist()
+        rule.onNodeWithText("撤回同意…").assertDoesNotExist()
+        rule.runOnIdle { current = self }
+        rule.onNodeWithText("确定不想用了？").assertDoesNotExist()
+        rule.onNodeWithText("撤回同意…").performClick()
+        rule.onNodeWithText("确定不想用了？").assertIsDisplayed()
+        rule.runOnIdle { current = self.copy(profileId = "p2") }
+        rule.onNodeWithText("确定不想用了？").assertDoesNotExist()
+        rule.onNodeWithText("撤回同意…").assertIsEnabled()
     }
 
     @Test

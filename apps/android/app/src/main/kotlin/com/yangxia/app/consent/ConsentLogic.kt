@@ -82,6 +82,23 @@ object ConsentLogic {
         notices = s.notices.filter { it.scope == "训练" },
     )
 
+    internal fun assistantOnly(i: ConsentItemDto) =
+        i.scope == "训练" && i.kind == "健康信息" && i.status == "过期" && !i.needsHealthUpdate
+
+    /** 「以后再说」只收起今天页提示。设置要同时核对本次读到的正文和此刻可办的本人待办。 */
+    internal fun canOpenAssistantUpdate(settings: ConsentStatusDto, current: ConsentStatusDto?): Boolean {
+        if (current == null || settings.profileId.isBlank() || current.profileId != settings.profileId) return false
+        fun update(s: ConsentStatusDto): ConsentStep? {
+            if (s.withdrawRequestedAt != null || s.items.any {
+                    it.scope == "训练" && (it.needsHealthUpdate || it.status != "齐" && !assistantOnly(it))
+                }) return null
+            val item = s.items.singleOrNull { self(it) && assistantOnly(it) } ?: return null
+            return stepOf(s, item)?.takeIf { it.version.isNotBlank() && it.text.isNotBlank() }
+        }
+        val shown = update(settings) ?: return false
+        return shown == update(current)
+    }
+
     fun menuStep(s: ConsentStatusDto): ConsentStep? {
         if (s.withdrawRequestedAt != null) return null
         val item = s.items.firstOrNull { it.scope == "菜单" && it.kind == "风险告知" && self(it) } ?: return null
@@ -106,11 +123,19 @@ object ConsentLogic {
         val left = s.items.filter { it.scope == "训练" && it.status != "齐" && !self(it) }
         val out = mutableListOf<String>()
         left.filter { it.by == "监护人" }.map { name(it) }.distinct().takeIf { it.isNotEmpty() }
-            ?.let { out += "监护人的${it.joinToString("、")}：请监护人在网页「家庭与档案」里看完、确认。" }
+            ?.let { out += "还缺监护人的${it.joinToString("、")}。请登记监护人用自己的网页账号确认。其他家庭成员有管理权限也不能代签。" }
         left.filter { it.by == "本人" }.map { name(it) }.distinct().takeIf { it.isNotEmpty() }?.let {
             val what = "${if (s.age == "a13") "孩子本人" else "本人"}的${it.joinToString("、")}"
-            out += if (s.managed) "$what：这是你的手机，替不了本人。请本人用自己的手机（登录自己的账号，或者扫码绑定）看完；或者本人在旁边，在网页「家庭与档案」里一起看。"
-            else "$what：这是你的手机，替不了孩子。请用孩子自己的手机扫码绑定，在孩子的手机上看完。"
+            // 手机上无法区分代管青少年的登记监护人和仅有管理权限的账号，不推断当前人能代办或发码。
+            out += when {
+                s.age == "a13" && s.managed -> "还缺$what。请孩子用绑定手机或关联的本人账号，在「今天 → 去看、确认」亲自办理。" +
+                    "孩子在场且登记监护人的网页有「本人在场，一起看」时，也可由孩子当面看完并亲自确认。"
+                s.age == "a13" -> "还缺$what。请孩子打开自己的绑定手机，在「今天 → 去看、确认」亲自办理。" +
+                    "还没绑定时，请登记监护人在网页点「手机扫码绑定」，用孩子自己的手机扫码绑定。"
+                s.managed -> "$what：这是你的手机，替不了本人。请本人在绑定手机或本人账号里点「今天 → 去看、确认」。" +
+                    "本人在场且网页有「本人在场，一起看」时，也可由本人当面确认。"
+                else -> "还缺$what。请本人用自己的账号或绑定手机，在「今天 → 去看、确认」亲自办理。"
+            }
         }
         if (s.items.any { it.scope == "训练" && it.status != "齐" && it.version == null }) out += "成品里找不到《安全须知》：请管理员先把模板更新好。"
         return out

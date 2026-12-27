@@ -1,6 +1,6 @@
 // 只在管理网页中使用的预览。发布前仍由服务端按当前权限、原训练周和实练事实校验。
 import { addDays, adjacentFormalProblem, courseIdFor, formalProblem, isLessonProduct, lessonLabel, MAX_PARTS, suggestedDay, timelineIssue, weekday } from "@yangxia/course-core";
-import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
+import type { CalendarEntry, CalendarPublication, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
 /** 导航换行时按实际高度避开顶部固定栏。 */
 export function focusWeekTarget(node: HTMLElement) {
@@ -69,6 +69,7 @@ export function editableDrafts(cal: ScheduleCalendar) {
 export type CalendarReceipt = {
   profileId: string; date: string; version: number; templateHash: string; product: string | undefined;
   calendar: ScheduleCalendar; action: "save" | "publish" | "pause" | "resume"; entries: CalendarEntry[];
+  publication?: CalendarPublication;
 };
 
 /** 只见到周历时段还不够。同批正式课的原版应已完整交付，派生版本不替代缺少的原版部分。 */
@@ -86,7 +87,8 @@ export function hasPublishedCourse(read: ScheduleResponse, row: CalendarEntry & 
         !c.id || c.status !== "active" || c.segment !== segment.n || c.week !== segment.week ||
         c.day !== row.day || c.half !== !!row.half || c.envelope?.templateHash !== read.templateHash ||
         !source || source.product !== segment.product || source.segment !== segment.n || source.week !== segment.week ||
-        source.type !== segment.type || source.day !== row.day || !!source.half !== !!row.half || source.variant) return false;
+        source.type !== segment.type || source.day !== row.day || !!source.half !== !!row.half || source.variant ||
+        Object.entries(row.picks ?? {}).some(([group, id]) => source.picks?.[group] !== id)) return false;
     // 同一份课程改外层序号，仍不能充当另一部分。课程编号按核心库原规则重算。
     if (parts.length === 1 ? part !== undefined : part?.n !== c.part || part.of !== c.parts) return false;
     if (course.id !== c.courseId || c.courseId !== courseIdFor(segment.product, segment.n, segment.type,
@@ -101,6 +103,8 @@ export function publicationKey(cal: ScheduleCalendar, date: string, includeDraft
     copy(e), e.id, e.batchId, !!e.completed, e.activityState,
   ]);
   return JSON.stringify([posted, !!cal.clearedDates?.includes(date), !!cal.staleDates?.includes(date),
+    on(cal.stalePublished ?? [], date).sort(sortTime).map(e => [copy(e), e.product, e.id, e.batchId]),
+    includeDraft && !!cal.outdatedDraftDates?.includes(date),
     includeDraft && savedDraft(cal, date).sort(sortTime).map(e => copy(e)),
     includeDraft && !!cal.unknownFormalDates?.includes(date)]);
 }
@@ -112,13 +116,13 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
   if (!read || !cal || read.profileId !== sent.profileId || read.templateHash !== sent.templateHash ||
       read.currentSegment?.product !== sent.product || !sent.product && sent.entries.some(e => e.kind === "formal") ||
       read.date !== sent.date || read.version !== sent.version || !!cal.pilot !== !!sent.calendar.pilot) return none;
-  if (cal.pilot && sent.action === "publish" && (!cal.managed || cal.paused || cal.entryRequired ||
+  if (sent.action === "publish" && (read.coursesHidden || !cal.managed || cal.paused || cal.entryRequired ||
       cal.weekStart !== sent.calendar.weekStart || cal.weekEnd !== sent.calendar.weekEnd)) return none;
   const retain = sent.action === "publish" && withdrawalOnly({ age: read.age, calendar: sent.calendar });
   if (retain && (!withdrawalOnly(read) || !cal.managed || cal.paused ||
       sent.entries.some(e => e.kind !== "empty" || !sent.calendar.withdrawableDates?.includes(e.date)))) return none;
   const dates = byDate(sent.entries);
-  if (cal.pilot && (sent.action === "publish" || sent.action === "save")) {
+  if (sent.action === "publish" || sent.action === "save") {
     // 同一天跨过预排开窗时只比对原有窗口。未选的发布、留空和草稿必须仍在原位。
     for (let d = sent.date, n = 0; d <= sent.calendar.through && n < 14; d = addDays(d, 1), n++) {
       const retained = !dates.includes(d);
@@ -130,24 +134,80 @@ export function verifiedDates(sent: CalendarReceipt, read?: ScheduleResponse) {
     const items = on(sent.entries, d);
     const draft = savedDraft(cal, d);
     if (sent.action === "save") {
+      // 同一时段的旧稿也可能遇到其他资料更新。已知待重核时，必须读到新版标记已清除。
+      if (cal.outdatedDraftDates?.includes(d) ||
+          sent.calendar.outdatedDraftDates?.includes(d) && !Array.isArray(cal.outdatedDraftDates)) return none;
       if (cal.unknownFormalDates?.includes(d) || !sameEntries(items, draft)) return none;
       continue;
     }
     const actual = on(cal.published, d);
     const saved = cal.clearedDates?.includes(d) ? [...actual, empty(d)] : actual;
     if (!sameEntries(draft, retain ? savedDraft(sent.calendar, d) : []) ||
-        cal.staleDates?.includes(d) || !sameEntries(items, saved)) return none;
-    if (!cal.pilot) continue;
+        cal.staleDates?.includes(d) || cal.stalePublished?.some(e => e.date === d) ||
+        !actual.length && cal.withdrawableDates?.includes(d) || !sameEntries(items, saved)) return none;
+    // 留空标记或新课都不能证明原批次已撤回。仅成人周课表上原样保留的项目还可沿用原批次。
+    const removed = on(sent.calendar.published, d).filter(old =>
+      !cal.pilot || !actual.some(row => row.id === old.id && sameEntries([row], [old])));
+    for (const old of [...removed, ...on(sent.calendar.stalePublished ?? [], d)]) {
+      if (cal.published.some(row => row.id === old.id) ||
+          old.kind === "formal" && (!old.batchId || !Array.isArray(read.activeCourses) ||
+            read.activeCourses.some(course => course.batchId === old.batchId))) return none;
+    }
     for (const row of actual) {
       if (!row.id || row.kind === "formal" && !hasPublishedCourse(read, row)) return none;
-      const prior = sent.calendar.published.find(old => sameEntries([old], [row]));
+      const prior = cal.pilot && sent.calendar.published.find(old => sameEntries([old], [row]));
       if (prior) {
         if (row.id !== prior.id || row.batchId !== prior.batchId || !!row.completed !== !!prior.completed ||
             row.activityState !== prior.activityState) return none;
       } else if (sent.calendar.published.some(old => old.id === row.id || row.batchId && row.batchId === old.batchId)) return none;
     }
   }
+  if (sent.publication && !matchesPublication(sent.publication, read, dates)) return none;
   return new Set(dates);
+}
+
+/** 只核所选日期。明确回执还须逐条核对原编号、课程批次与快照，缺件不能仅凭相同的时段提示成功。 */
+function matchesPublication(proof: CalendarPublication, read: ScheduleResponse, dates: string[]) {
+  if (!Array.isArray(proof.entries) || !Array.isArray(proof.courses)) return false;
+  const actual = read.calendar!.published.filter(e => dates.includes(e.date));
+  if (actual.length !== proof.entries.length || new Set(actual.map(e => e.id)).size !== actual.length ||
+      !actual.every(e => proof.entries.some(r => r?.id === e.id && r.date === e.date && r.batchId === e.batchId))) return false;
+  const batches = new Set(actual.flatMap(e => e.batchId ? [e.batchId] : []));
+  const courses = read.activeCourses.filter(c => batches.has(c.batchId));
+  return courses.length === proof.courses.length && new Set(courses.map(c => c.id)).size === courses.length &&
+    courses.every(c => c.snapshotHash && proof.courses.some(r =>
+      r?.id === c.id && r.batchId === c.batchId && r.snapshotHash === c.snapshotHash));
+}
+
+export type DirectRequest = {
+  before: ScheduleResponse;
+  day: string;
+  half: boolean;
+  picks: Record<string, string>;
+  receipt?: { version: number; batchId: string; parts: { id: string; snapshotHash: string }[] };
+};
+
+/** 无日期同周重发不能用旧课代替。本次回执丢失时只指认当前唯一新批次，不声明是谁发布。 */
+export function directPublication(request: DirectRequest, read?: ScheduleResponse) {
+  const { before, day, half, picks, receipt } = request;
+  const segment = read?.currentSegment, prior = before.currentSegment;
+  if (!read || !segment || !prior || read.coursesHidden || read.calendar?.managed || read.calendar?.paused ||
+      read.calendar?.entryRequired || read.profileId !== before.profileId || !before.templateHash ||
+      read.templateHash !== before.templateHash || !before.date || read.date !== before.date ||
+      read.version !== before.version + 1 || segment.n !== prior.n || segment.week !== prior.week ||
+      segment.type !== prior.type || segment.product !== prior.product ||
+      read.calendar?.weekStart !== before.calendar?.weekStart || read.calendar?.weekEnd !== before.calendar?.weekEnd) return;
+  const batch = read.activeCourses.filter(c => c.segment === segment.n && c.week === segment.week &&
+    c.day === day && c.half === half && !c.variant).sort((a,b) => a.part - b.part);
+  const first = batch[0];
+  if (!first?.batchId || batch.some(c => c.batchId !== first.batchId ||
+      before.activeCourses.some(old => old.id === c.id || old.batchId === c.batchId)) ||
+      !hasPublishedCourse(read, { date: read.date!, kind: "formal", day, half, picks, batchId: first.batchId })) return;
+  if (receipt && (receipt.version !== read.version || receipt.batchId !== first.batchId ||
+      !Array.isArray(receipt.parts) || receipt.parts.length !== batch.length ||
+      batch.some((r, i) => !r.snapshotHash || receipt.parts[i]?.id !== r.id ||
+        receipt.parts[i].snapshotHash !== r.snapshotHash))) return;
+  return first;
 }
 
 export function inPrescription(cal: ScheduleCalendar, date: string) {
@@ -299,7 +359,7 @@ export function moveBlock(data: Schedule, date: string) {
   if (cal.paused) return "计划已暂停，请先核对恢复条件。";
   if (cal.locked.includes(date)) return lockedReason(data, date);
   if (date === data.date && cal.movingTodayBlocked) return "今天的状态或记录还不允许调课，请在原设备同步并核对。";
-  if (cal.staleDates?.includes(date)) return "这一天的课已失效，请先重新核对。";
+  if (needsDateReview(cal, date)) return "这一天的课或草稿有变化，请先重新核对。";
   const from = formalOf(on(cal.published, date));
   const options = from ? cal.recoveryOptions : cal.trainingOptions;
   const kept = protectedOn(cal, date).find(e => !options.some(o => o.id === e.relaxId));
@@ -328,6 +388,11 @@ export function moveOptions(data: Schedule, date: string, dates: string[], edits
   });
 }
 
+/** 旧发布与另存草稿可同时存在。批量操作不能代替本人选择。 */
+export function needsDateReview(cal: ScheduleCalendar, date: string) {
+  return !!(cal.staleDates?.includes(date) || cal.outdatedDraftDates?.includes(date));
+}
+
 export type DailyAction = "add" | "reserve" | "change" | "remove";
 export function activityChange(cal: ScheduleCalendar, date: string, rows: CalendarEntry[], holds: Hold[],
   action: DailyAction, id: string, slot: Pick<Hold,"start"|"end">) {
@@ -335,6 +400,7 @@ export function activityChange(cal: ScheduleCalendar, date: string, rows: Calend
   const old = rows.find(e => e.relaxId === id && e.kind === "recovery");
   const refuse = (reason: string) => ({ reason, items: [] as CalendarEntry[] });
   if (cal.locked.includes(date)) return refuse("已锁定");
+  if (action !== "reserve" && needsDateReview(cal, date)) return refuse("原安排或草稿待重核，请先点日期选择");
   if (action !== "remove" && (!slot.start || !slot.end || slot.start >= slot.end))
     return refuse("请填写有效时段");
   if (action === "reserve") {
@@ -344,7 +410,7 @@ export function activityChange(cal: ScheduleCalendar, date: string, rows: Calend
   if (old && protectedActivity(cal, old)) return refuse("已开始或已记录");
   if (action === "add") {
     if (old) return refuse("已有这项活动");
-    if (rows[0]?.kind === "empty") return refuse("已明确留空");
+    if (rows[0]?.kind === "empty" || cal.clearedDates?.includes(date)) return refuse("已明确留空");
   } else if (!old) return refuse("没有该项活动");
   const rest = rows.filter(e => e !== old);
   const items = normalize(date, action === "remove" ? rest : [...rest, { date, kind: "recovery", relaxId: id, ...slot }]);
@@ -364,7 +430,7 @@ export function addWalkPair(cal: ScheduleCalendar, date: string, rows: CalendarE
   const refuse = (reason: string) => ({ reason, items: [] as CalendarEntry[] });
   if (!canPairWalks(cal)) return refuse("这份计划未开放两次散步");
   if (cal.locked.includes(date)) return refuse("已锁定");
-  if (cal.staleDates?.includes(date)) return refuse("原安排待重核");
+  if (needsDateReview(cal, date)) return refuse("原安排或草稿待重核，请先点日期选择");
   if (rows[0]?.kind === "empty" || cal.clearedDates?.includes(date)) return refuse("已明确留空");
   // 草稿可能删掉了手机仍在使用的某次散步，不能借合选悄悄重排该项。
   const hidden = cal.published.find(e => e.date === date && e.kind === "recovery" &&
@@ -386,7 +452,7 @@ export function reuseActivities(data: Schedule, days: string[], choices: (d: str
   const options: { key: string; item: CalendarEntry; date: string; reason: string }[] = [];
   if (!cal.pilot || !next || cal.paused) return { options, changes };
   const past = (cal.currentWeekActivities ?? []).filter(e => e.date < data.date);
-  const current = days.filter(d => !cal.staleDates?.includes(d)).flatMap(choices);
+  const current = days.filter(d => !needsDateReview(cal, d)).flatMap(choices);
   for (const item of recoveryOf([...past, ...current])) {
     const date = addDays(item.date, 7);
     if (!item.start || !item.end || !item.relaxId || date < next || date > cal.through ||
@@ -394,7 +460,7 @@ export function reuseActivities(data: Schedule, days: string[], choices: (d: str
     const key = [item.date, item.relaxId, item.start, item.end].join("/");
     const old = changes[date] ?? choices(date);
     const result = activityChange(cal, date, old, holds, "add", item.relaxId, { start: item.start, end: item.end });
-    const reason = cal.staleDates?.includes(date) ? "下周原安排待重核" : result.reason;
+    const reason = needsDateReview(cal, date) ? "下周原安排待重核" : result.reason;
     options.push({ key, item, date, reason });
     if (selected.includes(key) && !reason) changes[date] = result.items;
   }

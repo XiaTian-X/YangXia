@@ -195,6 +195,8 @@ data class MobileTodayResponse(
     val entryAction: String? = null,
     /** 可缺省的网页指路。单独解析，未知提示不影响原有取课和安全限制。 */
     val reviewGuide: JsonElement? = null,
+    /** 仅本次取今天可用的日期提示，不参与判断课程资格。 */
+    val scheduleNotice: JsonElement? = null,
 )
 
 @Serializable
@@ -244,6 +246,12 @@ data class SessionSyncResponse(
     val safetyOnly: Boolean = false,
     val staleCourse: Boolean = false,
     val invalidatedCourses: List<JsonElement> = emptyList(),
+    val receiptOnly: Boolean = false,
+    val receiptKind: String? = null,
+    val receiptRequestId: String? = null,
+    val receiptProfileId: String? = null,
+    val receiptStartEventId: String? = null,
+    val recheckRequired: Boolean = false,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -294,7 +302,7 @@ class YangXiaApiClient internal constructor(
     private val UUID_RE = Regex("^[0-9a-fA-F-]{36}$")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    // 登录、配对与偏好保存每次只发送一次。即使收到 408 或要求立即重试的 503，也交给本人决定。
+    // 登录、配对、本人确认与偏好保存每次只发送一次。408、503 也不能由网络层重交。
     private class SingleUseBody(private val body: RequestBody) : RequestBody() {
         override fun contentType() = body.contentType()
         override fun contentLength() = body.contentLength()
@@ -317,9 +325,11 @@ class YangXiaApiClient internal constructor(
         bodyJson: String? = null,
         grant: String? = null,
         singleUse: Boolean = false,
+        receipt: Boolean = false,
         approval: HttpTrustState = httpTrust.state.value,
     ): String = withContext(Dispatchers.IO) {
         val reqBuilder = requestBuilder(serverUrl, pathSegments, query, grant, token, approval)
+        if (receipt) reqBuilder.header("X-YangXia-Receipt", "1")
         when (method.uppercase()) {
             "GET" -> reqBuilder.get()
             "POST", "PATCH" -> {
@@ -486,9 +496,16 @@ class YangXiaApiClient internal constructor(
     private fun profileQuery(profileId: String?) = if (!profileId.isNullOrBlank()) mapOf("profileId" to profileId) else emptyMap()
 
     /** 要哪几条确认、这台手机能不能确认、告知全文。 */
-    suspend fun fetchConsents(serverUrl: String, token: String, profileId: String?, includeMenu: Boolean = false): MobileConsentResponse {
+    suspend fun fetchConsents(serverUrl: String, token: String, profileId: String?, includeMenu: Boolean = false,
+        checkingWithdrawal: Boolean = false): MobileConsentResponse {
         val query = if (includeMenu) profileQuery(profileId) + ("includeMenu" to "1") else profileQuery(profileId)
         val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), query = query, token = token)
+        if (checkingWithdrawal) {
+            // 缺字段不能按“尚未撤回”处理，尤其是代理页和旧缓存。
+            val result = json.parseToJsonElement(raw).jsonObject
+            val status = result.getValue("status").jsonObject
+            check("withdrawRequestedAt" in status && result["blocked"] in setOf(JsonPrimitive(true), JsonPrimitive(false)))
+        }
         return json.decodeFromString(MobileConsentResponse.serializer(), raw)
     }
 
@@ -500,7 +517,8 @@ class YangXiaApiClient internal constructor(
             put("scope", scope)
             put("seenVersion", seenVersion)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), method = "POST", token = token, bodyJson = body)
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "consents"), method = "POST", token = token,
+            bodyJson = body, singleUse = true)
         return json.decodeFromString(MobileConsentResponse.serializer(), raw)
     }
 
@@ -518,15 +536,27 @@ class YangXiaApiClient internal constructor(
                 put("kind",need.kind)
                 put("seenVersion",requireNotNull(need.notice).version)
             }
-            executeJson(serverUrl,path,method = "POST",token = token,bodyJson = body.toString())
+            executeJson(serverUrl,path,method = "POST",token = token,bodyJson = body.toString(),singleUse = true)
         }
         return json.decodeFromString(ChangeNoticeDto.serializer(), raw)
     }
 
     /** 本人撤回同意：立即停课、停助手；删档案在网页上做。 */
-    suspend fun withdraw(serverUrl: String, token: String, profileId: String?) {
-        val body = buildJsonObject { if (!profileId.isNullOrBlank()) put("profileId", profileId) }.toString()
-        executeJson(serverUrl, listOf("api", "mobile", "withdraw"), method = "POST", token = token, bodyJson = body)
+    /** 请求号只用于核实本次回执。没有完整回执时只读核对，不重发撤回。 */
+    suspend fun withdraw(serverUrl: String, token: String, profileId: String): String {
+        require(profileId.isNotBlank())
+        val requestId = java.util.UUID.randomUUID().toString()
+        val body = buildJsonObject { put("profileId", profileId); put("requestId", requestId) }.toString()
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "withdraw"), method = "POST",
+            token = token, bodyJson = body, singleUse = true)
+        val ack = json.parseToJsonElement(raw).jsonObject
+        val at = ack.getValue("withdrawRequestedAt").jsonPrimitive.content
+        val invalidated = ack.getValue("invalidatedCourses").jsonPrimitive.int
+        check(ack["ok"] == JsonPrimitive(true) && ack["profileId"] == JsonPrimitive(profileId) &&
+            ack["requestId"] == JsonPrimitive(requestId) && ack["withdrawRequestedAt"] == JsonPrimitive(at) &&
+            invalidated >= 0 && ack["invalidatedCourses"] == JsonPrimitive(invalidated))
+        java.time.Instant.parse(at)
+        return at
     }
 
     suspend fun fetchCoursePrecomputedPlan(serverUrl: String, token: String, courseRecordId: String): PlayerPlanResultDto? {
@@ -579,7 +609,7 @@ class YangXiaApiClient internal constructor(
             put("event", event)
             if (offline) put("offline", true)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "mobile", "day-events"), method = "POST", token = token, bodyJson = body, grant = grant)
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "day-events"), method = "POST", token = token, bodyJson = body, grant = grant, receipt = true)
         return json.decodeFromString(SessionSyncResponse.serializer(), raw)
     }
 
@@ -607,7 +637,8 @@ class YangXiaApiClient internal constructor(
             }
             put("session", sessionEl)
         }.toString()
-        val raw = executeJson(serverUrl, listOf("api", "mobile", "sessions"), method = "POST", token = token, bodyJson = body, grant = grant)
+        val raw = executeJson(serverUrl, listOf("api", "mobile", "sessions"), method = "POST", token = token, bodyJson = body, grant = grant,
+            receipt = startEventId != null)
         return json.decodeFromString(SessionSyncResponse.serializer(), raw)
     }
 

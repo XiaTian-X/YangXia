@@ -42,6 +42,7 @@ import com.yangxia.app.data.VoiceStatus
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import com.yangxia.app.ui.PlaybackEditor
+import com.yangxia.app.ui.SettingsConsentRead
 import kotlin.math.roundToInt
 
 @Composable
@@ -66,15 +67,20 @@ internal fun SettingsScreen(
     onOpenReminders: () -> Unit,
     placeView: com.yangxia.app.day.DayView? = null,
     onLogout: () -> Unit,
-    /** 安全与适配 S1d：这份档案的确认（取不到是 null，不显示）。 */
+    /** 只有本档已核实的状态才能显示办理入口。 */
     consent: com.yangxia.app.consent.ConsentStatusDto? = null,
+    consentRead: SettingsConsentRead? = null,
+    onRetryConsent: () -> Unit = {},
     changeNotice: @Composable () -> Unit = {},
     onReadConsent: () -> Unit = {},
     onMenuConsent: () -> Unit = {},
+    assistantUpdate: com.yangxia.app.consent.ConsentStatusDto? = null,
+    onOpenSuggested: (() -> Unit)? = null,
     onWithdraw: () -> Unit = {},
     onReconfirm: () -> Unit = {},
     /** 撤回之前还有几条传不上去（null 是没在问）。 */
     withdrawLeft: Int? = null,
+    withdrawalPending: Boolean = false,
     onWithdrawForce: () -> Unit = {},
     onWithdrawCancel: () -> Unit = {},
     totalPending: Int = pendingSessionCount,
@@ -125,6 +131,21 @@ internal fun SettingsScreen(
             ) {
                 Text(message, modifier = Modifier.padding(12.dp), fontSize = 13.sp, color = YangXiaColors.AccentStrong)
             }
+        }
+
+        if (withdrawalPending) {
+            Text("撤回结果待核对。请回「今天」联网点「刷新」，待传记录仍在本机。")
+        } else if (consent == null && consentRead != null) {
+            if (consentRead.failed) {
+                Card(colors = CardDefaults.cardColors(containerColor = YangXiaColors.WarnSoft)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("没能加载确认与撤回设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.WarnInk)
+                        Text("联网后再试。这里只核对状态，不会提交确认或撤回。", color = YangXiaColors.WarnInk)
+                        OutlinedButton(onClick = onRetryConsent, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("重新加载确认状态") }
+                    }
+                }
+            } else Text("正在加载确认状态…", color = YangXiaColors.Ink)
         }
 
         val sliderColors = SliderDefaults.colors(
@@ -260,7 +281,11 @@ internal fun SettingsScreen(
             PlaybackCard(profileCode, playbackEditor, busy)
         }
 
-        if (consent != null) ConsentSettingsSection(status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent, onWithdraw = onWithdraw, onReconfirm = onReconfirm, onMenu = onMenuConsent)
+        if (!withdrawalPending && consent != null) ConsentSettingsSection(
+            status = consent, pendingCount = pendingSessionCount, busy = busy, onRead = onReadConsent,
+            onWithdraw = onWithdraw, onReconfirm = onReconfirm, onMenu = onMenuConsent,
+            assistantUpdate = assistantUpdate, onOpenSuggested = onOpenSuggested,
+        )
 
 
         changeNotice()
@@ -316,7 +341,7 @@ internal fun SettingsScreen(
         AlertDialog(
             onDismissRequest = onWithdrawCancel,
             title = { Text("「${profileCode.orEmpty()}」还有 $withdrawLeft 条记录传不上去") },
-            text = { Text("撤回后服务器不再接收。继续会清掉本机这几条未传记录，无法找回。也可以先联网补传。") },
+            text = { Text("继续时会再次尝试同步。收到本次撤回的完整回执后，只清掉其中仍未传出的记录，无法找回。已同步的记录仍在服务器上。若要保留本机记录，请选「先不撤回」，回「今天」核对健康信息和同步结果。") },
             confirmButton = { TextButton(onClick = onWithdrawForce) { Text("不要了，照样撤回", color = YangXiaColors.Danger) } },
             dismissButton = { TextButton(onClick = onWithdrawCancel) { Text("先不撤回") } },
         )
@@ -350,11 +375,11 @@ internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: 
     val refresh = "联网后回到「今天」点「刷新」"
     val status = when (voice.status) {
         VoiceStatus.OFF -> return "已清除本档案的本机录音。重新开启后会在联网时准备。"
-        VoiceStatus.RETRY -> "录音暂时不可用。可以照常跟练。"
+        VoiceStatus.RETRY -> "录音暂时不可用。能否开练请按「今天」的提示核对。"
         VoiceStatus.DEFERRED -> "录音暂未下载。"
         VoiceStatus.EXPIRED -> "录音需要联网更新。"
         VoiceStatus.NO_SPACE -> "手机空间不足。请先腾出空间。"
-        VoiceStatus.DOWNLOADING -> "正在准备录音，可以照常跟练。"
+        VoiceStatus.DOWNLOADING -> "正在准备录音。能否开练请按「今天」的提示核对。"
         VoiceStatus.NO_MATCH -> noMatch
         VoiceStatus.READY -> when {
             todayBatch != null && todayBatch !in voice.batches -> noMatch

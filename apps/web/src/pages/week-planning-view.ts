@@ -1,7 +1,7 @@
 // 预览按日期看本人选择，发布结果只看服务端。未安排的编辑占位不能传给计数。
 import { addDays, clockMinutes } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../types.ts";
-import { byDate, empty, formalConflict, formalOf, inPrescription, on, recoveryOf, sameEntries, savedDraft, timeIssues,
+import { byDate, empty, formalConflict, formalOf, inPrescription, needsDateReview, on, recoveryOf, sameEntries, savedDraft, timeIssues,
   type Hold, type Schedule } from "./week-planning.ts";
 
 export function publishedDay(cal: ScheduleCalendar, date: string): CalendarEntry[] {
@@ -36,7 +36,7 @@ export function allCalendarDays(today: string, cal: ScheduleCalendar) {
 export function activityBlock(data: Schedule, d: string, blocked: boolean) {
   const cal = data.calendar;
   if (cal.locked.includes(d)) return "已有记录，已锁定";
-  if (cal.staleDates?.includes(d) || cal.unknownFormalDates?.includes(d)) return "原安排待重核";
+  if (needsDateReview(cal,d) || cal.unknownFormalDates?.includes(d)) return "原安排待重核";
   if (!cal.weekStart || !cal.weekEnd) return "训练周待核对";
   if (d < cal.weekStart) return "早于训练周起日";
   if (!inPrescription(cal, d)) return "尚未放行，只能预排";

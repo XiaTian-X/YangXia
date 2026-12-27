@@ -118,7 +118,8 @@ internal fun RecommendationText(info: DayRecommendation, result: Decision, reaso
             Text(it, color = C.Ink2, modifier = if (info.incomplete) Modifier.testTag("today-parts-incomplete") else Modifier)
         }
         // 调整项的单条建议可能与实际可选结果不同。停练提示不走这里，始终直接展示。
-        val grouped = notices.isNotEmpty() && (notices.size > 1 || info.explanation != null)
+        val grouped = result.decision !in setOf("今天不练", "生病停练") && !result.symptoms.any && !result.medical &&
+            notices.isNotEmpty() && (notices.size > 1 || info.explanation != null)
         var details by remember(result, info) { mutableStateOf(false) }
         if (grouped) TextButton({ details = !details }, Modifier.testTag("day-notices")) {
             Text(if (details) "收起原文提示" else "查看各项原文提示")
