@@ -23,17 +23,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangxia.app.day.Question
 import com.yangxia.app.day.Readiness
+import com.yangxia.app.day.DayView
 import com.yangxia.app.ui.theme.YangXiaColors as C
 
-// 不依赖在线规则、语音或当天问卷的选项。急症不能先等保存或补答。
-internal const val EMERGENCY_ACTION = "突发胸痛、胸闷等急症，在中国大陆立即拨打 120。"
-internal const val EMERGENCY_NOTICE = "突发胸痛、胸闷、胸口压迫感或呼吸困难，在中国大陆立即拨打 120。" +
-    "不等症状缓解，不等保存、登录或同步，不自行驾车。"
-internal fun adultEmergency(age: String?) = age == "a18" || age == "a40"
-
-// 已缓存的旧提示有两个版本，共用这一句。仅替换界面中的原句，保留病后恢复和就医要求。
-internal const val LEGACY_ADULT_WAIT = "胸痛、胸闷坐下休息几分钟仍不缓解"
-internal fun String.currentEmergencyNotice() = replace("$LEGACY_ADULT_WAIT，马上打 120。", EMERGENCY_NOTICE)
+/** 当天报告和补答都按本次命中的原题组合排提示。只读判定，不写入或重放原报告。 */
+@Composable
+internal fun StopNotices(view: DayView, actions: DayActions, reported: Set<String>) {
+    if (reported.isEmpty()) return
+    val (first, selected) = remember(view.spec, reported) { view.spec.stopAdvice(reported) }
+    if (first != null) Text(first, color = C.Danger, fontWeight = FontWeight.Bold)
+    var notices by remember(view.identity, reported) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(view.identity, reported) {
+        notices = if (selected.isEmpty()) emptyList() else try {
+            val answer = actions.rules.decide(view.cache.spec, selected, "")
+            check(answer.decision in setOf("今天不练", "生病停练") && answer.notices.isNotEmpty())
+            answer.notices.map { it.currentEmergencyNotice() }.distinct()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            view.spec.stopFallback(selected) + "当天规则未能核实。今天不练，按《安全须知》处理。安全后请更新并联网刷新。"
+        }
+    }
+    val display = notices ?: view.spec.stopFallback(selected)
+    for (line in display) Text(line, color = C.WarnInk, fontWeight = FontWeight.Bold)
+}
 
 internal enum class SafetyTopic(val tag: String, val title: String) {
     HEAD("head", "撞头与恢复"),
@@ -106,9 +119,7 @@ internal fun DailySafety(
 ) {
     val topics = remember(spec) { spec.safetyTopics() }
     var expanded by remember(spec) { mutableStateOf(emptySet<SafetyTopic>()) }
-    if (adultEmergency(spec.age)) {
-        Text(EMERGENCY_NOTICE, color = C.Danger, modifier = Modifier.testTag("day-emergency"))
-    }
+    Text(emergencyNotice(spec.age), color = C.Danger, modifier = Modifier.testTag("day-emergency"))
     Text(
         when {
             expanded.isNotEmpty() -> "只报告符合的情况，今天不能改回。拿不准先停下。"
@@ -119,7 +130,7 @@ internal fun DailySafety(
         fontSize = 14.sp, lineHeight = 20.sp,
     )
     if (spec.age == "a65") {
-        Text("摔倒或差点摔倒请直接报告，今天停练。先告诉家人，问医生。", color = C.WarnInk)
+        Text("摔倒或差点摔倒，今天停练。安全后告诉家人、问医生，再报告。", color = C.WarnInk)
         Pick("上次练完后差点摔倒", false, !busy, "day-near") { onReport("near") }
         Pick("上次练完后摔倒过", false, !busy, "day-fall") { onReport("fall") }
     }

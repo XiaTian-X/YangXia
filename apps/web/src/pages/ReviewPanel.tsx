@@ -7,7 +7,7 @@ import { ReviewReceipt, type SavedWeek } from "./ReviewReceipt.tsx";
 import { reviewMatch, type ReviewHandoff, type ReviewSubmission } from "./review-handoff.ts";
 import { confirmationLabel, validEndRevision, validWithdrawal, type EndRevision, type Withdrawal } from "./end-revision.ts";
 import { CrossSegmentReview } from "./CrossSegmentReview.tsx";
-import { emergencyNotice } from "../lib/emergency.ts";
+import { emergencyFor } from "../lib/emergency.ts";
 import { focusWeekTarget } from "./week-planning.ts";
 import { masteryMismatch, reviewIssue, ReviewHistory } from "./ReviewHistory.tsx";
 import { DayPanel } from "./DayPanel.tsx";
@@ -744,7 +744,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       {form.symptomsLocked && (!crossActive || uncertain) && (
         <div class="notice danger" role="alert">
           {!hurt.length && "当天状态或其他运动写了不适"}{hurt.map((s) => `${s.date.slice(5)} 的练习记录写了${s.symptoms.join("、")}`).join("；")}：这一周按"有不适"复盘，不能推到下一周，个人进度只能往下调。
-          先按成品要求处理不适，头晕站不稳要就医。{emergencyNotice}
+          {emergencyFor(form.age)} 安全后按成品要求核对原周，头晕站不稳要就医。
         </div>
       )}
 
@@ -823,6 +823,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
                       setSelfSymptoms(v as "有" | "没有");
                     }} />
                 )}
+                {selfSymptoms === "有" && !form.symptomsLocked && !crossActive &&
+                  <div class="notice danger" role="alert">{emergencyFor(form.age)} 安全后再记录。</div>}
               </div>
           </section>
 

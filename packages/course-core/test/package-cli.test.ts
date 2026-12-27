@@ -28,7 +28,8 @@ const t = hasTemplates ? await loadTemplates() : null;
 const hasMotions = hasTemplates && existsSync(join(t!.dir, "dist", "data", "motions.json"));
 const root = mkdtempSync(join(tmpdir(), "yangxia-pkg-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
-const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
+const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const today = localDate(new Date());
 const PRODUCT = "18-39岁-纯徒手版";
 
 /** 假编排器：改坏哪一项就是"过期""动图对不上"。 */
@@ -46,16 +47,16 @@ const DECL = "> 本计划由养夏计划模板生成，未经专业审核，不�
 const back = (days: number) => { const x = new Date(Date.now() - days * 86_400_000); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
 
 /** 能导出第 1 周课程的档案（今天开始）；twoWeeks：第 1 周 8 天前开始、复盘过，现在是第 2 周。 */
-function dir(name: string, code = name, twoWeeks = false, training = false) {
+function dir(name: string, code = name, twoWeeks = false, training = false, start = today) {
   const product = training ? "18-39岁-健身房版" : PRODUCT;
   const prod = t!.manifest.products.find((p) => p.name === product)!;
   const items = t!.manifest.intake.screening.find((s) => s.age === prod.age)!.items;
   const p = {
-    schema: PROFILE_FORMAT, code, stage: "18–39 岁", age: prod.age, venue: prod.venue, product, startDate: today, birth: "1996-05", body: "不记",
-    ...(training ? { trainingSince: today } : {}),
-    screening: { answers: items.map((item) => ({ item, answer: "否" })), doctorCleared: false, date: today },
+    schema: PROFILE_FORMAT, code, stage: "18–39 岁", age: prod.age, venue: prod.venue, product, startDate: start, birth: "1996-05", body: "不记",
+    ...(training ? { trainingSince: start } : {}),
+    screening: { answers: items.map((item) => ({ item, answer: "否" })), doctorCleared: false, date: start },
     segments: twoWeeks ? [{ n: 1, type: "标准", week: 1, start: back(8), product: PRODUCT }, { n: 1, type: "标准", week: 2, start: back(1), product: PRODUCT }]
-      : [{ n: 1, type: "标准", week: 1, start: today, product, ...(training ? { training: true } : {}) }],
+      : [{ n: 1, type: "标准", week: 1, start, product, ...(training ? { training: true } : {}) }],
     conditions: { 高血压: false }, progress: {}, progressLog: [],
   };
   if (twoWeeks) (p as Record<string, unknown>).startDate = back(8);
@@ -63,7 +64,7 @@ function dir(name: string, code = name, twoWeeks = false, training = false) {
   mkdirSync(join(d, "评估"), { recursive: true });
   writeFileSync(join(d, "档案.json"), JSON.stringify(p));
   confirmAll(d, t!, p);
-  const entry = twoWeeks ? back(8) : today;
+  const entry = twoWeeks ? back(8) : start;
   writeFileSync(join(d, "评估", `${entry}-入门.json`), JSON.stringify({ schema: ASSESS_FORMAT, date: entry, kind: "入门",
     tests: training ? [] : [{ id: "pushup-test", level: 2, value: 12 }, { id: "wallsit-test", value: 30 }], conclusion: {} }));
   if (twoWeeks) {
@@ -236,10 +237,11 @@ describe.skipIf(!hasMotions)("profile check 认课程包", () => {
 describe.skipIf(!hasMotions)("profile import", () => {
   const setup = async (name: string) => {
     const seq = await fakeSequencer(`imp-${name}`);
-    const d = dir(`imp-${name}`);
+    // 凌晨一小时内，一小时前的练习仍属昨天。合成档案从练习日开始，保留跨日导入。
+    const started = new Date(Date.now() - 3600_000);
+    const d = dir(`imp-${name}`, undefined, false, false, localDate(started));
     run({ YANGXIA_SEQUENCER: seq }, "export", d, "1", "A");
     const course = JSON.parse(readFileSync(join(d, "课程", "第1段-第1周-腿臀训练.json"), "utf8")) as Course;
-    const started = new Date(Date.now() - 3600_000);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const rec = (o: Record<string, unknown> = {}): Record<string, any> => ({ ...buildSession(course, {
       playbackHash: createHash("sha256").update(playbackText(course)).digest("hex"),

@@ -587,7 +587,10 @@ class SummaryFlowDeviceTest {
         }
         rule.onNodeWithText("已完成呼吸练习，查看坐站起").performScrollTo().performClick()
         rule.onNodeWithText("坐站起 · 自己掌握节奏").assertIsDisplayed()
-        rule.onNodeWithText("陪护人离开时先停下来。有不适立即结束并如实记录。").assertIsDisplayed()
+        rule.onNodeWithText("陪护人离开或有不适，立即停下。站着先扶稳，有稳固座位再坐下。若摔倒，不要急着起来。" +
+            "遇到急症先呼救，不等吃糖后再看。意识不清或不能安全吞咽时，马上呼救，不喂食、不喂水。安全后再如实记录。").assertIsDisplayed()
+        rule.onNodeWithTag("stand-emergency").assertIsDisplayed()
+        rule.onNodeWithText("结束本次练习").assertIsDisplayed()
         rule.onNodeWithText("已坐稳，开始后续播放").assertIsNotDisplayed()
     }
 }

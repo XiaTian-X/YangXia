@@ -21,6 +21,7 @@ export type {
   ProgressLogResponse,
   ReviewFormResponse,
   CalendarEntry,
+  CalendarPublication,
   ScheduleCalendar,
   ScheduleResponse,
   ScheduleCheckResponse, ScheduleCheckItem, ScheduleCheckTarget,

@@ -540,6 +540,8 @@ class Mi6UiLayoutTest {
         val mark = rule.onNodeWithText("已坐稳，确认一组")
         mark.performScrollTo().performClick()
         mark.assertIsNotEnabled()
+        rule.onNodeWithTag("stand-emergency").assertIsDisplayed()
+        rule.onNodeWithText("结束本次练习").assertIsDisplayed()
         rule.onNodeWithText("已确认 1 / 1 组").assertExists()
         rule.onNodeWithText("撤销上一组").performScrollTo().performClick()
         mark.assertIsEnabled()

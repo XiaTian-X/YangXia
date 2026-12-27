@@ -77,6 +77,7 @@ class DailyChoiceDeviceTest {
     private val activityActions = mutableListOf<Pair<String, String>>()
     private var todayVisible by mutableStateOf(true)
     private var reviewWeek by mutableStateOf<ReviewWeek?>(null)
+    private var notice by mutableStateOf<com.yangxia.app.data.ScheduleNotice?>(null)
 
     private fun sample(
         product: String = "18-39岁-居家版", day: String = "A", id: String = "one", state: DayState = today,
@@ -143,6 +144,7 @@ class DailyChoiceDeviceTest {
                 },
                 webAddress = "https://example.test/base/",
                 reviewWeek = reviewWeek, webAccount = "松果",
+                scheduleNotice = notice,
                 calendarBrowser = { { url ->
                     check(current?.view?.state?.calendar?.pendingChange == true)
                     launchUrls.add(url)
@@ -1527,6 +1529,9 @@ class DailyChoiceDeviceTest {
         // 旧的正文还在本机。周起日前看不到它，不影响补报入口。
         show(sample(state = today.copy(calendar = pre)))
         rule.onNodeWithTag("calendar-empty").assertTextContains("下周预排 → $start", substring = true)
+        rule.runOnIdle { current = emptyDay(pre.copy(todayHint = "expired")) }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("下周预排 → $start", substring = true)
+        absent("expired-directions")
         absent("day-safe", "day-arrange", "warmup-confirm", "day-start")
         rule.onNodeWithTag("day-report").assertIsEnabled()
         rule.runOnIdle { current = emptyDay(pre.copy(awaitingStart = true)) }
@@ -1582,6 +1587,21 @@ class DailyChoiceDeviceTest {
         absent("day-start")
         rule.runOnIdle { current = sample(state = state.copy(recheckOn = today.date)).copy(rows = emptyList()) }
         rule.onNodeWithText("首次恢复正式训练", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun lockedDayDoesNotOfferRepublishingOnEitherPhone() {
+        show(emptyDay(beforePublishing.copy(managed = true, todayHint = "locked")))
+        rule.onNodeWithTag("calendar-empty").assertTextContains("已锁定，不能重发", substring = true)
+        absent("expired-directions", "day-start")
+        rule.runOnIdle {
+            current = emptyDay(beforePublishing.copy(managed = true, canManage = false))
+            notice = com.yangxia.app.data.ScheduleNotice("one", "fixture", today.date, expired = false, locked = true)
+        }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("已锁定，不能重发", substring = true)
+        absent("expired-directions", "day-start")
+        rule.runOnIdle { notice = notice?.copy(expired = true, locked = false) }
+        rule.onNodeWithTag("calendar-empty").assertTextContains("重新发布", substring = true)
+        rule.onNodeWithTag("expired-directions").assertExists()
     }
 
     @Test fun lastDayDraftAndExpiredPlanRemainVisibleAlongsideTheReview() {

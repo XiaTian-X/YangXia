@@ -15,8 +15,9 @@ import kotlinx.serialization.json.*
 internal class DayUnavailable(message: String) : IllegalStateException(message)
 
 internal const val REFRESH_DAY = "请先联网刷新，核对新版告知和当天规则"
+internal const val RECEIPT_LOCK = "记录已收到。还不能开练，请联网刷新「今天」，核对安全须知和当前限制。"
 internal const val SCREEN_REQUIRED = "请先到网页的家庭与档案补完筛查，再联网刷新"
-internal const val OFFLINE_DAY = "暂时离线，只能按本机已知限制练。今天只用这一台，联网同步后再换设备。"
+internal const val OFFLINE_DAY = "暂时离线，其他设备的新限制可能还没同步。请按「今天」核对，停练或待核时不练。今天只用这一台，联网同步后再换设备。"
 
 internal fun AuthCredentials.owner(id: String) = ownerOrNull(id) ?: error(VERIFY_IDENTITY)
 
@@ -100,12 +101,28 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             return false
         }
         val previous = cached?.let { runCatching { dayJson.parseToJsonElement(it.spec).jsonObject }.getOrNull() }.orEmpty()
+        // 新受限回执先在同步队列比对原请求。即使没有当天缓存也要落锁，不能借旧题库开练。
+        if (r.receiptOnly) {
+            val zone = r.timezone ?: return false
+            // 无缓存或仅有空锁可以收件。旧题库不要求支持新版开练，但损坏的原缓存要保留待核。
+            if (cached != null) {
+                if (cached.spec.isEmpty()) {
+                    if (cached.blocked == null) return false
+                } else if (cached.state.isEmpty() || runCatching { dayJson.decodeFromString<Readiness>(cached.spec) }.isFailure) return false
+            }
+            if (r.receiptProfileId != id || r.readiness != null || r.activeCourseRecordIds?.isEmpty() != true ||
+                r.profileVersion <= 0 || r.receiptKind !in listOf("day", "session") || r.receiptRequestId.isNullOrBlank() ||
+                !r.dayState.keys.containsAll(listOf("conflict", "conflictIds", "proofIds"))) return false
+            if (dao.holds(id).any { it.owner == owner && (it.version > r.profileVersion || it.timezone != zone) }) return false
+            return save(id, owner, r.profileVersion, r.serverNow, zone, cached?.spec.orEmpty(),
+                r.dayState, emptyList(), fresh = false, receiptLock = RECEIPT_LOCK)
+        }
         // 缺规则时服务端仍可收下已发生的事实。这种回执只更新限制，不能延续旧规则的开练资格。
         if (r.readiness == null && r.activeCourseRecordIds?.isEmpty() == true &&
             (previous["age"] == JsonPrimitive("a13") || db.profileDao().getById(id)?.age == "a13")) {
             val zone = cached?.timezone ?: r.timezone ?: return false
             return save(id, owner, r.profileVersion, r.serverNow, zone, cached?.spec.orEmpty(),
-                r.dayState, emptyList(), fresh = false, teenReceiptOnly = true)
+                r.dayState, emptyList(), fresh = false, receiptLock = REFRESH_TEEN)
         }
         val old = cached ?: return false
         if (r.readiness != null && JsonObject(previous - "week") != r.readiness) {
@@ -118,17 +135,21 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
     private suspend fun save(
         id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject,
         ids: List<String>, fresh: Boolean, authoritative: Boolean = false, age: String? = null,
-        teenReceiptOnly: Boolean = false,
+        receiptLock: String? = null,
     ): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         val next = runCatching {
-            if (!teenReceiptOnly) rules.supportedSpec(spec, age)
+            if (receiptLock == null) rules.supportedSpec(spec, age)
             val time = Instant.parse(now)
             val date = time.atZone(ZoneId.of(zone)).toLocalDate().toString()
             require(raw.keys.containsAll(listOf("medicalIds","fallIds","closedStartIds","completedStartIds")))
             val incoming = dayJson.decodeFromJsonElement<DayState>(raw)
             incoming.calendar?.checkSupported()
-            if (teenReceiptOnly) require(incoming.recheckOn == date && incoming.calendar?.assignments?.isEmpty() == true)
+            if (receiptLock != null) {
+                val calendar = requireNotNull(incoming.calendar)
+                require(incoming.recheckOn == date && calendar.assignments.isEmpty())
+                require(!calendar.canManage && !incoming.halfReminder && calendar.expectedRows.isEmpty())
+            }
             // 补传回执能立即收紧。延长离线期限前，须完整刷新课程、限制和对应规则。
             val previous = old?.state?.takeIf { !fresh && it.isNotEmpty() }?.let { dayJson.decodeFromString<DayState>(it) }
             val state = incoming.copy(
@@ -141,7 +162,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             require(!state.conflict || state.conflictIds.isNotEmpty())
             DayCache(id, owner, zone, time.toEpochMilli(), SystemClock.elapsedRealtime(), version, spec, dayJson.encodeToString(state),
                 when {
-                    teenReceiptOnly -> REFRESH_TEEN
+                    receiptLock != null -> receiptLock
                     fresh -> null
                     else -> old?.blocked
                 })

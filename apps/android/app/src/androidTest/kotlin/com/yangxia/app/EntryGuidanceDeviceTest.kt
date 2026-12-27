@@ -12,7 +12,9 @@ import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.day.DayScreen
 import com.yangxia.app.day.EntryAction
 import com.yangxia.app.day.PlanCalendar
+import com.yangxia.app.day.RECEIPT_LOCK
 import com.yangxia.app.storage.CachedProfileEntity
+import com.yangxia.app.storage.LocalCollection
 import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.ConnectionForm
 import com.yangxia.app.ui.screens.*
@@ -125,8 +127,58 @@ class EntryGuidanceDeviceTest {
             }
         }
         rule.onNodeWithText("查看原档限制").assertDoesNotExist()
+        rule.onNodeWithText("若现在突发", substring = true).assertIsDisplayed()
         rule.onNodeWithText("还有 2 条当天记录待传，点此同步").performScrollTo().performClick()
         assertEquals(1, synced)
+    }
+
+    @Test fun restrictedReceiptAfterRestartNeedsNoCachedAnswersOrSessionDetails() {
+        val profile = CachedProfileEntity("p1", "合成甲", "a13", "样例", true, false, null, null, "")
+        rule.setContent {
+            YangXiaTheme {
+                val a = fixtureActions(profile.profileId, profile.age)
+                val actions = DayActions(DayScreen(problem = RECEIPT_LOCK), a.rules, a.save, a.hit, a.open, {}, offline = true)
+                TodayScreen(listOf(profile), profile, true, emptyList(), emptyList(), null, false, null, null,
+                    {}, {}, {}, {}, dayActions = actions)
+            }
+        }
+        rule.onNodeWithText("若现在突发", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("同时喊大人", substring = true).assertIsDisplayed()
+        rule.onNodeWithText(RECEIPT_LOCK).assertExists()
+        rule.onNodeWithText("立即同步").assertDoesNotExist()
+        rule.onNodeWithTag("day-start").assertDoesNotExist()
+    }
+
+    @Test fun localHoldHidesDetailsAndActionsUntilTheOwnersHealthIsVerified() {
+        val p = CachedProfileEntity("p1","合成甲","a65","样例",true,false,null,null,"")
+        val session = PendingSessionEntity("item","p1",null,"test",null,"","",null,null,0,0)
+        var local by mutableStateOf(LocalCollection.CHECKING)
+        rule.setContent {
+            YangXiaTheme {
+                TodayScreen(listOf(p), p, true, emptyList(), listOf(session), null, false, null, null,
+                    {}, {}, {}, {}, pendingNotice = "2026-11-02 待传", receiptNotice = "2026-11-02 收件",
+                    localCollection = local, suggestConsent = true)
+            }
+        }
+        val help = rule.onNodeWithText("若现在突发", substring = true)
+        val date = rule.onAllNodes(hasText("2026-11-02", substring = true))
+        val upload = rule.onNodeWithText("立即同步")
+        date.assertCountEquals(0)
+        upload.assertDoesNotExist()
+        rule.runOnIdle { local = LocalCollection.HEALTH }
+        help.assertIsDisplayed()
+        rule.onNodeWithText("站着先扶稳", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("安全后再同步", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("右上角「刷新」", substring = true).assertExists()
+        date.assertCountEquals(0)
+        rule.onNodeWithTag("practice-pending").assertDoesNotExist()
+        rule.onNodeWithText("以后再说").assertDoesNotExist()
+        rule.runOnIdle { local = LocalCollection.WITHDRAWN }
+        help.assertDoesNotExist()
+        date.assertCountEquals(0)
+        rule.runOnIdle { local = LocalCollection.OPEN }
+        date.assertCountEquals(2)
+        upload.assertExists()
     }
 
     @Test fun entryReminderStillShowsStopAndSupplementaryChecks() {
@@ -137,9 +189,11 @@ class EntryGuidanceDeviceTest {
             YangXiaTheme {
                 TodayScreen(listOf(p),p,false,emptyList(),emptyList(),null,false,null,null,
                     {},{},{},{}, dayActions = fixtureActions(p.profileId, p.age, pending),
-                    entryAction = EntryAction.HISTORY_LOCKED)
+                    entryAction = EntryAction.HISTORY_LOCKED, suggestConsent = true)
             }
         }
+        rule.onNodeWithText("课照常练", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("按「今天」的状态和限制核对", substring = true).assertExists()
         rule.onNodeWithText("已停练，继续补完安全问题").assertExists()
         rule.onNodeWithText("补完之前的安全核对").assertExists()
         rule.onNodeWithText("查看原档限制").performScrollTo().performClick()
@@ -165,7 +219,11 @@ class EntryGuidanceDeviceTest {
                 }
             }
         }
-        rule.onNodeWithText("立即同步").performScrollTo().performClick()
+        val help = rule.onNodeWithText("若现在突发", substring = true)
+        help.assertIsDisplayed()
+        val upload = rule.onNodeWithText("立即同步")
+        assertTrue(help.fetchSemanticsNode().boundsInRoot.bottom <= upload.fetchSemanticsNode().boundsInRoot.top)
+        upload.performScrollTo().performClick()
         rule.onNodeWithText("还有 1 条当天记录待传，点此同步").performScrollTo().performClick()
         assertEquals(2, synced)
         rule.onNodeWithText("查看原档限制").performScrollTo().performClick()
@@ -180,6 +238,8 @@ class EntryGuidanceDeviceTest {
         rule.onNodeWithText("在哪里核对原档案？").assertDoesNotExist()
         rule.onNodeWithText("收起网页核对方法").assertDoesNotExist()
         rule.runOnIdle { offline = false; blocked = true }
+        help.assertDoesNotExist()
+        upload.assertDoesNotExist()
         rule.onNodeWithText("在哪里核对原档案？").assertDoesNotExist()
         rule.onNodeWithText("收起网页核对方法").assertDoesNotExist()
     }

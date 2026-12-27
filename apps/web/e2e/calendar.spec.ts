@@ -1,6 +1,6 @@
 // 真服务端和一次性合成档案。档案时间由服务端测试时钟控制，不修改浏览器或系统日期。
 import { expect, test, type Page } from "@playwright/test";
-import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildReviewRecord, buildSession, type ReviewForm } from "@yangxia/course-core";
+import { ASSESS_FORMAT, DAY_FORMAT, DECLARATION, buildAssessmentRecord, buildReviewRecord, buildSession, type ReviewForm } from "@yangxia/course-core";
 import { api } from "./api.ts";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi, readNotice } from "./wizard.ts";
@@ -39,6 +39,311 @@ async function setup(page: Page, srv: Server) {
   });
   return "/api/profiles/" + created.id;
 }
+
+test("换版重发 · 成人另存的时段与失效课程分开，不自动勾选或连带重发别天", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    const lesson = { kind: "formal", date: "2026-11-02", day: "A", start: "16:00", end: "18:00" };
+    const activity = { kind: "recovery", date: "2026-11-03", relaxId: "lunch", start: "12:15", end: "12:45" };
+    const blank = { kind: "empty", date: "2026-11-04" };
+    for (const action of ["publish", "save"]) {
+      const { templateHash, date, version } = await read();
+      await api(page, path + "/calendar", { templateHash, date, action, expectedVersion: version, pilotRevision: 1,
+        entries: action === "save" ? [{ ...lesson, start: "15:00" }] : [lesson, activity, blank] });
+    }
+    srv.earlierTeenReadiness(); // 别人成品的变更也会影响整套摘要，未改成人须知
+    await page.setViewportSize({ width: 360, height: 720 });
+    await page.reload();
+    await button(page, "核对 11 月 2 日").click();
+    const summary = page.getByRole("region", { name: "原安排与本次选择" });
+    await expect(summary).toContainText(/原发布已失效.*16:00/);
+    await expect(summary).toContainText(/另存草稿.*15:00/);
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await expect(button(page, "发布本周安排")).toBeDisabled();
+    await button(page, "按原安排重新核对").click();
+    await button(page, "按日发布").click();
+    const confirm = page.getByRole("region", { name: "核对调整" });
+    await expect(confirm).toContainText(/原发布已失效.*16:00/);
+    await expect(confirm).toContainText(/这些日期另有不同的草稿.*15:00/);
+    await expect(button(page, "确认发布")).toBeDisabled();
+    await confirm.getByRole("button", { name: "取消" }).click();
+    await button(page, "放弃当天修改").click();
+    await button(page, "使用已存草稿").click();
+    await button(page, "按日发布").click();
+    await expect(confirm).toContainText(/本次发布.*15:00/);
+    await button(page, "确认发布").click();
+    await expect(page.getByText("已发布日期安排")).toBeVisible();
+    const posted = (await read()).calendar!;
+    expect(posted.published).toMatchObject([{ ...lesson, start: "15:00" }]);
+    expect(posted.clearedDates).toEqual([blank.date]);
+    expect(posted.staleDates).toEqual([activity.date]);
+    await expect(button(page, "核对 11 月 3 日")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally { await srv.close(); }
+});
+
+test("草稿结果待核 · 换版后同内容的旧稿不能用其他资料的版本变化核销", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    const lesson = { kind: "formal", date: "2026-11-02", day: "A", end: "18:00" };
+    for (const action of ["publish", "save"]) {
+      const { templateHash, date, version } = await read();
+      await api(page, path + "/calendar", { templateHash, date, action, expectedVersion: version, pilotRevision: 1,
+        entries: [{ ...lesson, start: action === "save" ? "15:00" : "16:00" }] });
+    }
+    srv.earlierTeenReadiness();
+    await page.setViewportSize({ width: 320, height: 680 });
+    await page.reload();
+    const before = await read();
+    expect(before.calendar?.outdatedDraftDates).toEqual([lesson.date]);
+    await button(page, "核对 11 月 2 日").click();
+    await button(page, "使用已存草稿").click();
+    let writes = 0;
+    await page.route("**" + path + "/calendar", route => { writes++; return route.abort(); });
+    await button(page, "保存本周草稿").click();
+    await button(page, "确认保存草稿").click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await api(page, path + "/documents", { expectedVersion: before.version, docType: "monthly_summary",
+      title: "合成月结", contentMd: DECLARATION + "\n\n合成月结" });
+    const changed = await read();
+    expect(changed.version).toBe(before.version + 1);
+    expect(changed.calendar?.drafts).toEqual(before.calendar?.drafts);
+    expect(changed.calendar?.outdatedDraftDates).toEqual([lesson.date]);
+    await button(page, "重新读取并检查").click();
+    await expect(page.getByText(/重读后仍不能核实.*草稿/)).toBeVisible();
+    await expect(page.getByText("已核对草稿，未发布到手机。")).toHaveCount(0);
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await expect(button(page, "结束本次核对")).toBeEnabled();
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+for (const saved of [true, false]) test("草稿结果待核 · " + (saved ? "缺件、错版、断网后完整重读才算保存" : "未送达时可主动结束核对并保留原日期修改"), async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    await page.setViewportSize({ width: 320, height: 680 });
+    await page.reload();
+    await date(page, "2026-11-02").click();
+    await formal(page).selectOption("A");
+    await reserve(page, "腿臀训练", "15:00", "17:00");
+    await date(page, "2026-11-03").click();
+    await formal(page).selectOption("B");
+    await reserve(page, "胸肩与核心", "16:00", "18:00");
+    let writes = 0;
+    await page.route("**" + path + "/calendar", async route => {
+      writes++;
+      expect(route.request().postDataJSON().action).toBe("save");
+      if (saved) expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    const save = button(page, "保存本周草稿");
+    const publish = button(page, "发布本周安排");
+    const retry = button(page, "重新读取并检查");
+    const end = button(page, "结束本次核对");
+    await save.click();
+    await button(page, "确认保存草稿").click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    const dates = page.getByText(/草稿待核对.*2026-11-02、2026-11-03/);
+    await expect(dates).toBeVisible();
+    await expect(dates).toContainText("请留在本页，退出或换档可能丢失本页修改");
+    await expect(retry).toBeEnabled();
+    if (saved) await page.route("**" + path + "/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.calendar.drafts = json.calendar.drafts.filter((e: {date:string}) => e.date !== "2026-11-03");
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await retry.click();
+    await expect(page.getByText(/重读后仍不能核实.*草稿/)).toBeVisible();
+    await expect(end).toBeEnabled();
+    await expect(save).toBeDisabled();
+    await expect(publish).toBeDisabled();
+    await expect(page.getByText("已核对草稿，未发布到手机。")).toHaveCount(0);
+    if (saved) {
+      await page.route("**" + path + "/schedule", async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        await route.fulfill({ response, json: { ...json, version: json.version + 1 } });
+      }, { times: 1 });
+      await button(page, "刷新").click();
+      await expect(retry).toBeEnabled();
+      await expect(dates).toBeVisible();
+      await expect(publish).toBeDisabled();
+      await page.route("**" + path + "/schedule", route => route.abort(), { times: 1 });
+      await retry.click();
+      await expect(page.getByText(/本周课程未能读取/)).toBeVisible();
+      await expect(dates).toBeVisible();
+      await expect(button(page, "重新读取课程")).toHaveCount(0);
+      await expect(retry).toBeEnabled();
+      await expect(end).toBeEnabled();
+      await retry.click();
+      await expect(page.getByText("已核对草稿，未发布到手机。")).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expect(save).toBeDisabled();
+      expect((await read()).calendar!.drafts.map(d => d.start)).toEqual(["15:00", "16:00"]);
+    } else {
+      let question = "";
+      page.once("dialog", dialog => { question = dialog.message(); return dialog.dismiss(); });
+      await end.click();
+      expect(question).toContain("草稿");
+      await expect(retry).toBeEnabled();
+      await expect(save).toBeDisabled();
+      // 结束前读不到最新课表，仍保留原核对和编辑，不触发会关闭本页的名单刷新。
+      await page.route("**/api/profiles", route => route.abort());
+      await page.route("**" + path + "/schedule", route => route.abort(), { times: 1 });
+      page.once("dialog", dialog => dialog.accept());
+      await end.click();
+      await expect(page.getByText(/本周课程未能读取/)).toBeVisible();
+      await expect(dates).toBeVisible();
+      await expect(end).toBeEnabled();
+      await page.unroute("**/api/profiles");
+      page.once("dialog", dialog => dialog.accept());
+      await end.click();
+      await expect(retry).toHaveCount(0);
+      await expect(save).toBeEnabled();
+      await expect(page.getByText("已核对草稿，未发布到手机。")).toHaveCount(0);
+      await date(page, "2026-11-02").click();
+      await expect(time(page, "腿臀训练开始时间")).toHaveValue("15:00");
+      await date(page, "2026-11-03").click();
+      await expect(time(page, "胸肩与核心开始时间")).toHaveValue("16:00");
+      expect((await read()).calendar!.drafts).toHaveLength(0);
+    }
+    expect((await read()).calendar!.published).toHaveLength(0);
+    await expect(dates).toHaveCount(0);
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+test("换版重发 · 长者周三逐日核对，丢回执只重读，不用缺件回读换取课提示", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await init(page, srv);
+    const answers = { stage: "65 岁以上", product: "65岁以上-椅子辅助版" };
+    const { form } = await api(page, "/api/intake/form", answers);
+    const screening = Object.fromEntries(form.screening.items.map((s: string) => [s, "否"]));
+    const startDate = "2026-11-02";
+    const { id } = await createByApi(page, api, "/api/profiles/from-intake", { isManaged: true, input: {
+      answers: { ...answers, screening }, code: "松柏", startDate, timezone: "Asia/Shanghai", wake: "07:00",
+      birth: "1950-05", walkBase: 20, doctorCleared: true, doctorDate: startDate,
+    } });
+    const path = "/api/profiles/" + id;
+    const assessment = (await api(page, path + "/assessments/form?kind=入门")).form;
+    const record = buildAssessmentRecord({ ...assessment, lines: [] }, {
+      companion: true, doctorCleared: true, doctorDate: startDate, "tests.chair-stand-30s.value": 10,
+      "tests.chair-stand-30s.hands": "扶椅子", "tests.chair-stand-30s.done": true,
+      "fallRisk.askedOn": startDate, "fallRisk.general.fell": false, "fallRisk.general.unsteady": false,
+      "fallRisk.general.fear": false, "fallRisk.needsSupport": false, "fallRisk.hardToStand": false, "fallRisk.dizzy": false,
+      "fallRisk.walk4m": { seconds: 3.5, cane: false, siteOk: true, testedOn: startDate },
+      "fallRisk.tug": { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: startDate },
+    }, startDate);
+    await api(page, path + "/assessments", { record });
+    const wed = "2026-11-04";
+    const before = await api<ScheduleResponse>(page, path + "/schedule");
+    await api(page, path + "/calendar", { action: "publish", expectedVersion: before.version,
+      date: startDate, templateHash: before.templateHash, confirmedNoFall: true,
+      entries: [{ kind: "formal", date: wed, day: "A", start: "08:00", end: "11:30" }] });
+    srv.earlierTeenReadiness();
+    srv.setNow(new Date(wed + "T00:00Z"));
+    await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });
+    await page.reload();
+    await button(page, "核对 11 月 4 日").click();
+    await button(page, "按日发布").click();
+    const noFall = page.getByRole("checkbox", { name: /本人或家人确认最近未发生/ });
+    await expect(noFall).not.toBeChecked();
+    await expect(button(page, "确认发布")).toBeDisabled();
+    await noFall.check();
+    let writes = 0;
+    await page.route("**/calendar", async route => {
+      writes++;
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await button(page, "确认发布").click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), activeCourses: [] } });
+    }, { times: 1 });
+    await button(page, "重新读取并检查").click();
+    await expect(page.getByText(/重读后仍不能核实/)).toBeVisible();
+    await expect(page.getByText("已发布日期安排")).toHaveCount(0);
+    await button(page, "重新读取并检查").click();
+    await expect(page.getByText(/目前已发布的安排/)).toBeVisible();
+    await expect(page.getByText(/网页已发布，还要在原手机取回/)).toBeVisible();
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+test("换版重发 · 无日期直发须找到匹配的新批次，缺件只读重查", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    await api(page, path + "/courses/publish", { day: "A", week: 1 });
+    await page.reload();
+    const publish = page.getByRole("button", { name: /发布第 1 周 腿臀训练课程/ });
+    await expect(publish).toBeEnabled();
+    const prior = await api<ScheduleResponse>(page, path + "/schedule");
+    let writes = 0;
+    await page.route("**/courses/publish", async route => {
+      writes++;
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await publish.click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), activeCourses: prior.activeCourses } });
+    }, { times: 1 });
+    await button(page, "重新读取并检查").click();
+    await expect(page.getByText(/尚未核实这次无日期发布/)).toBeVisible();
+    await expect(publish).toBeDisabled();
+    await button(page, "重新读取并检查").click();
+    await expect(page.getByText(/目前已发布的安排为第 1 周/)).toBeVisible();
+    const current = await api<ScheduleResponse>(page, path + "/schedule");
+    await api(page, path + "/courses/" + current.activeCourses[0].id + "/invalidate",
+      { expectedVersion: current.version, reason: "合成另一端撤回" });
+    await refresh(page);
+    await expect(page.getByText("本周有作废的无日期课程")).toBeVisible();
+    await expect(page.getByText(/目前已发布的安排为第 1 周/)).toHaveCount(0);
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+for (const cause of ["批次", "跨日", "版本", "另端撤课"]) test("无日期发布后自动重读 · " + cause + "变化撤下原取课提示", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    await page.reload();
+    const publish = page.getByRole("button", { name: /发布第 1 周 腿臀训练课程/ });
+    await publish.click();
+    const notice = page.getByRole("status").filter({ hasText: "网页无法确认手机已收到" });
+    await expect(notice).toBeVisible();
+    await expect(publish).toBeEnabled();
+    const current = await api<ScheduleResponse>(page, path + "/schedule");
+    if (cause === "跨日") srv.setNow(new Date("2026-11-03T03:00Z"));
+    else if (cause === "另端撤课") await api(page, path + "/courses/" + current.activeCourses[0].id + "/invalidate",
+      { expectedVersion: current.version, reason: "合成另端撤回" });
+    else await page.route("**/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (cause === "批次") for (const c of json.activeCourses) c.batchId = "other";
+      else json.version++;
+      await route.fulfill({ response, json });
+    });
+    const check = page.waitForRequest("**/schedule/check");
+    await refresh(page);
+    await check;
+    if (cause === "另端撤课") await expect(page.getByText("本周有作废的无日期课程")).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  } finally { await srv.close(); }
+});
 
 test("服务端开窗自动刷新，跨日撤销旧预览，保留仍可编辑的原日期", async ({ page }) => {
   const srv = await startLiveTestServer();
@@ -115,10 +420,50 @@ test("周日提前定下周重练，默认定位周一，前一天只存意向�
   } finally { await srv.close(); }
 });
 
-test("首次发布留空提示核对日期，不声称撤回了原安排", async ({ page }) => {
+for (const completed of [true, false]) test("周日已定周一重练，原活动" +
+  (completed ? "已完成时不再提示留空撤回" : "未开始仍可明确撤回"), async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
-    await setup(page, srv);
+    const path = await setup(page, srv);
+    const sunday = "2026-11-08";
+    srv.setNow(new Date(sunday + "T06:00:00Z"));
+    await api(page, "/api/auth/login", {username:"admin",password:"AdminPass123!",kind:"web"});
+    const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    const before = await read();
+    await api(page, path + "/calendar", {action:"publish", expectedVersion:before.version, date:sunday,
+      templateHash:before.templateHash, pilotRevision:1,
+      entries:[{date:sunday,kind:"recovery",relaxId:"lunch",start:"12:15",end:"12:45"}]});
+    if (completed) await api(page, "/api/mobile/day-events", {profileId:before.profileId, event:{
+      schema: DAY_FORMAT, id:"noon", date:sunday, decision:"照常", symptoms:{pain:false,dizzy:false,chest:false},
+      recoveryAssignmentId:(await read()).calendar!.published[0].id,
+    }});
+    const {form,version} = await api(page, path + "/reviews/form", {symptoms:false});
+    await api(page, path + "/reviews", {expectedVersion:version, startDate:form.start, week:1, next:"repeat",
+      reviewJson:buildReviewRecord(form, {trainings:0,symptoms:false,"habits.散步":3,"habits.冥想":4}),
+      reviewMd:DECLARATION});
+    await page.reload();
+    await button(page,"本周").click();
+    await date(page,sunday).click();
+    await expect(calendar(page)).toContainText("这个训练周从 2026-11-09 开始");
+    if (completed) {
+      await expect(calendar(page)).not.toContainText(/按日发布以撤回|可撤回旧安排|可留空撤回|新安排仅可保存意向/);
+      await expect(calendar(page)).toContainText("已锁定，不能撤回");
+      await expect(button(page,"当天留空")).toBeDisabled();
+      await expect(button(page,"按日发布")).toBeDisabled();
+    } else {
+      await expect(calendar(page)).toContainText("按日发布以撤回");
+      await expect(calendar(page)).toContainText("训练周开始前，可撤回旧安排");
+      await button(page,"当天留空").click();
+      await expect(button(page,"按日发布")).toBeEnabled();
+    }
+  } finally { await srv.close(); }
+});
+
+for (const managed of [false, true]) test((managed ? "代管人" : "本人") + "首次发布留空提示核对日期，不声称撤回了原安排", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    if (managed) await setupTeen(page, srv);
+    else await setup(page, srv);
     await page.reload();
     await date(page, "2026-11-02").click();
     await button(page, "当天留空").click();
@@ -127,6 +472,7 @@ test("首次发布留空提示核对日期，不声称撤回了原安排", async
     const result = page.getByRole("status").filter({hasText:"本次仅发布留空"});
     await expect(result).toContainText("核对留空日期");
     await expect(result).not.toContainText("撤回");
+    await expect(result).not.toContainText("开练前");
   } finally { await srv.close(); }
 });
 
@@ -260,8 +606,9 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
     await expect(calendar(page)).toContainText(`正式课 ${count} 节`);
     await date(page, "2026-11-02").click();
     await expect(calendar(page).getByText("按当天状态、场地和版本核对")).toBeVisible();
+    await expect(calendar(page)).toContainText("有不适先停下，按安全须知处理，安全后再记录。");
     await button(page, "练后整理").click();
-    await expect(calendar(page)).toContainText("先保存完成量和不适");
+    await expect(calendar(page)).toContainText("安全后再保存完成量和不适");
     await calendar(page).getByLabel("批量选择恢复项目").selectOption("lunch");
     await button(page, "补到适用日期（7 天）").click();
     await reserve(page, "统一", "12:20", "12:40");
@@ -294,7 +641,7 @@ test("七天快排保留已选项目，整批预览后提交，回执缺失先�
     await date(page, "2026-11-08").click();
     await calendar(page).getByRole("region", { name: "当天时间线" }).getByRole("button", { name: "午餐后散步" }).click();
     await calendar(page).getByRole("button", { name: "完成记录", exact: true }).click();
-    await expect(calendar(page)).toContainText("恢复课单独记录，不计正式训练次数，不重置中断。有不适先停下并记录。");
+    await expect(calendar(page)).toContainText("恢复课单独记录，不计正式训练次数，不重置中断。有不适先停下，按安全须知处理，安全后再记录。");
     await button(page, "当天留空").click();
     await expect(calendar(page)).toContainText("只存草稿不会撤回原安排。发布留空后才撤回");
     expect((await read()).calendar!.published).toEqual(published);
@@ -845,6 +1192,38 @@ for (const managed of [false, true]) test(`病后整周核对逐日定位受拒�
   } finally { await srv.close(); }
 });
 
+test("换版后下周旧草稿尚未放行，提示调整后保存，不引导立即发布", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const path = await setup(page, srv);
+    srv.setNow(new Date("2026-11-07T10:00:00Z"));
+    const read = () => api<ScheduleResponse>(page, path + "/schedule");
+    const { templateHash, date, version } = await read();
+    const next = "2026-11-09";
+    await api(page, path + "/calendar", { templateHash, date, action: "save", expectedVersion: version, pilotRevision: 1,
+      entries: [{ kind: "formal", date: next, day: "A", start: "16:00", end: "18:00" }] });
+    srv.earlierTeenReadiness();
+    await page.reload();
+    await button(page, "核对 11 月 9 日").click();
+    const summary = page.getByRole("region", { name: "原安排与本次选择" });
+    await expect(summary).toContainText("尚未放行");
+    await expect(summary).toContainText("保存下周草稿");
+    await expect(summary).not.toContainText("点「按日发布」");
+    await expect(button(page, "按日发布")).toBeDisabled();
+    await reserve(page, "腿臀训练", "15:00", "18:00");
+    await button(page, "保存下周草稿").click();
+    const confirm = page.getByRole("region", { name: "核对调整" });
+    await expect(confirm).not.toContainText("点「按日发布」");
+    await confirm.getByRole("checkbox", { name: /放弃以上旧草稿/ }).check();
+    await button(page, "确认保存草稿").click();
+    await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
+    const after = (await read()).calendar!;
+    expect(after.published).toEqual([]);
+    expect(after.drafts).toMatchObject([{date: next, start: "15:00"}]);
+    expect(after.outdatedDraftDates).toEqual([]);
+  } finally { await srv.close(); }
+});
+
 test("未放行日期可撤回旧模板的已发布活动，不能连带发布新的空白日", async ({page}) => {
   const srv = await startLiveTestServer();
   try {
@@ -856,7 +1235,11 @@ test("未放行日期可撤回旧模板的已发布活动，不能连带发布�
     await date(page, original).click();
     await expect(button(page, "按日发布")).toBeDisabled();
     await expect(calendar(page)).toContainText("可留空撤回旧安排");
+    const summary = page.getByRole("region", { name: "原安排与本次选择" });
+    await expect(summary).toContainText("尚未放行");
+    await expect(summary).not.toContainText("点「按日发布」");
     await button(page, "当天留空").click();
+    await expect(summary).toContainText("点「按日发布」");
     await expect(calendar(page)).toContainText("只存草稿不会撤回原安排。发布留空后才撤回");
     await expect(button(page, "发布下周安排")).toBeEnabled();
     await date(page, "2026-11-10").click();
@@ -893,29 +1276,186 @@ test("改日期入口先核对原账号与档案，既不自动选档也不在�
   }finally{await srv.close()}
 });
 
-for (const lost of [false, true]) test("旧青少年模板撤回已失效的 A 日时保留同日的 B 日草稿" + (lost ? "，丢失回执后只读核对" : ""), async ({ page }) => {
+async function createTeen(page: Page, isManaged: boolean, memberUserId?: string, guardianRead = true) {
+  const answers = { stage: "初中", product: "13-17岁-纯徒手版" };
+  const { form } = await api(page, "/api/intake/form", answers);
+  const screening = Object.fromEntries(form.screening.items.map((item: string) => [item, "否"]));
+  const { id } = await createByApi(page, (p, path, body) => {
+    if (!guardianRead && path === "/api/profiles/from-intake") {
+      const input = body as { consents: { kind: string }[] };
+      return api(p, path, { ...input, consents: input.consents.filter(i => i.kind !== "风险告知") });
+    }
+    return api(p, path, body);
+  }, "/api/profiles/from-intake", {
+    isManaged, ...(memberUserId ? { memberUserId, memberVerified: true } : {}), input: {
+      code: "周历少年", school: { stage: "初中", entry: 2025 }, choices: ["door-row"],
+      timezone: "Asia/Shanghai", startDate: "2026-11-02", wake: "07:00",
+      answers: { ...answers, screening, conditions: { 家长在旁边: false, 没地方跳: true } },
+    }, initialAssessment: { schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0, tests: [] },
+  });
+  return id as string;
+}
+async function setupTeen(page: Page, srv: Server) {
+  await init(page, srv);
+  const id = await createTeen(page, true);
+  await page.reload();
+  await button(page, "家庭与档案").click();
+  for (const kind of ["健康信息", "风险告知"]) {
+    const row = page.locator(`[data-consent="${kind}-本人-训练"]`);
+    await row.getByRole("button", { name: "本人在场，一起看" }).click();
+    await readNotice(page, kind === "健康信息" ? /健康信息告知全文/ : /安全须知全文/);
+    await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+    await expect(row).toContainText("网页当面确认");
+  }
+  return id;
+}
+
+test("排课指路 · 独立青少年缺本人时只指已绑定手机，发布后不让孩子登录不存在的账号", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await init(page, srv);
+    await createTeen(page, false);
+    await page.reload();
+    await button(page, "档案").click();
+    await button(page, "手机扫码绑定").click();
+    const code = await page.getByLabel("或者手动输入绑定码").inputValue();
+    await button(page, "关闭").click();
+    const headers = { "X-YangXia-Identity": "1", "Content-Type": "application/json", "X-YangXia-Client": "android/3", "X-YangXia-Course": "3" };
+    const pair = await page.request.post(srv.baseUrl + "/api/auth/pair", { headers, data: { code, deviceName: "合成手机" } });
+    expect(pair.status()).toBe(201);
+    const phone = { ...headers, Authorization: "Bearer " + (await pair.json()).token };
+    const endpoint = srv.baseUrl + "/api/mobile/consents";
+    const { status } = await (await page.request.get(endpoint, { headers: phone })).json();
+    for (const kind of ["健康信息", "风险告知"]) {
+      if (kind === "风险告知") {
+        await page.reload();
+        const task = page.getByRole("status", { name: /还有告知没确认/ });
+        await expect(task).toContainText("还差孩子本人");
+        await expect(task).toContainText("今天 → 去看、确认");
+        await expect(task).toContainText("手机网页点「档案」");
+        await expect(task).toContainText("手机扫码绑定");
+        await expect(button(page, "去核对告知")).toHaveCount(0);
+        await button(page, "档案").click();
+        const panel = page.getByRole("region", { name: "确认", exact: true });
+        await expect(panel).toContainText("还差孩子本人");
+        await expect(panel).not.toContainText(/本人的账号|本人在场，一起看/);
+      }
+      const { version } = status.items.find((i: { kind: string; by: string }) => i.kind === kind && i.by === "本人");
+      expect((await page.request.post(endpoint, { headers: phone, data: { kind, seenVersion: version } })).status()).toBe(201);
+    }
+    await page.reload();
+    await date(page, "2026-11-03").click();
+    await formal(page).selectOption("A");
+    await reserve(page, "A 日", "15:00", "18:00");
+    await button(page, "按日发布").click();
+    await button(page, "确认发布").click();
+    const result = page.getByRole("status").filter({ hasText: "已发布日期安排" });
+    await result.getByText("手机还没连接").click();
+    await expect(result).not.toContainText("本人账号登录");
+    await expect(result).toContainText("手机网页点「档案」");
+    await expect(result).toContainText("登记监护人");
+    await result.getByRole("button", { name: "去本档案的手机绑定入口" }).click();
+    await expect(button(page, "手机扫码绑定")).toBeVisible();
+  } finally { await srv.close(); }
+});
+
+for (const guardianRead of [true, false]) test("排课指路 · 关联青少年、登记监护人与其他管理员分开办理，缺" +
+  (guardianRead ? "孩子本人" : "监护人"), async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
     await init(page, srv);
-    const answers = { stage: "初中", product: "13-17岁-纯徒手版" };
-    const { form } = await api(page, "/api/intake/form", answers);
-    const screening = Object.fromEntries(form.screening.items.map((item: string) => [item, "否"]));
-    const { id } = await createByApi(page, api, "/api/profiles/from-intake", {
-      isManaged: true, input: {
-        code: "周历少年", school: { stage: "初中", entry: 2025 }, choices: ["door-row"],
-        timezone: "Asia/Shanghai", startDate: "2026-11-02", wake: "07:00",
-        answers: { ...answers, screening, conditions: { 家长在旁边: false, 没地方跳: true } },
-      }, initialAssessment: { schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门", base: 0, tests: [] },
-    });
-    await page.reload();
-    await button(page, "家庭与档案").click();
-    for (const kind of ["健康信息", "风险告知"]) {
-      const row = page.locator(`[data-consent="${kind}-本人-训练"]`);
-      await row.getByRole("button", { name: "本人在场，一起看" }).click();
+    const password = "AdminPass123!";
+    const { user } = await api(page, "/api/admin/users", { username: "pupil", role: "member", password });
+    await api(page, "/api/admin/users", { username: "another", role: "admin", password });
+    const id = await createTeen(page, true, user.id, guardianRead);
+    const enter = async (username: string) => {
+      await api(page, "/api/auth/login", { username, password, kind: "web" });
+      await page.reload();
+    };
+    const confirm = async (kind: "健康信息" | "风险告知", by = "本人") => {
+      const row = page.locator('[data-consent="' + kind + '-' + by + '-训练"]');
+      await row.getByRole("button", { name: "看完、确认" }).click();
       await readNotice(page, kind === "健康信息" ? /健康信息告知全文/ : /安全须知全文/);
       await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
-      await expect(row).toContainText("网页当面确认");
-    }
+      await expect(row).toContainText("已确认");
+    };
+    await enter("pupil");
+    const profiles = page.getByRole("navigation").getByRole("button", { name: /^(家庭与档案|档案)$/ });
+    await profiles.click();
+    await confirm("健康信息");
+    if (!guardianRead) await confirm("风险告知");
+    await enter("another");
+    const task = page.getByRole("status", { name: /还有告知没确认/ });
+    await expect(task).toContainText(guardianRead ? "还差孩子本人" : "还差监护人");
+    await expect(task).toContainText(guardianRead ? "今天 → 去看、确认" : "训练安全须知 · 监护人");
+    await expect(task).toContainText("登记监护人");
+    await expect(button(page, "去核对告知")).toHaveCount(0);
+    await expect(button(page, "核对训练须知")).toHaveCount(0);
+    await profiles.click();
+    await expect(button(page, "手机扫码绑定")).toHaveCount(0);
+    await expect(button(page, "本人在场，一起看")).toHaveCount(0);
+    await enter("admin");
+    await expect(task).toContainText(guardianRead ? "还差孩子本人" : "还差监护人");
+    await task.getByRole("button", { name: "去核对告知" }).click();
+    const target = guardianRead ? "本人" : "监护人";
+    await expect(page.locator('[data-consent="风险告知-' + target + '-训练"]')).toBeFocused();
+    if (guardianRead) {
+      await enter("pupil");
+      await profiles.click();
+      await confirm("风险告知");
+      const panel = page.getByRole("region", { name: "确认", exact: true });
+      await expect(panel).toContainText("请管理这份档案的人");
+      await expect(panel).not.toContainText("回「排课」逐日核对");
+      await enter("admin");
+    } else await confirm("风险告知", "监护人");
+    const path = "/api/profiles/" + id;
+    const { version, date, templateHash } = await api<ScheduleResponse>(page, path + "/schedule");
+    await api(page, path + "/calendar", { action: "publish", expectedVersion: version, date, templateHash,
+      entries: [{ date: "2026-11-03", kind: "formal", day: "A", start: "15:00", end: "18:00" }] });
+    await enter("pupil");
+    await expect(page.getByText(/按日期发布的课程.*今天 → 刷新/)).toBeVisible();
+    await expect(page.getByText(/核对尚未完成的告知|还有告知没确认/)).toHaveCount(0);
+    await expect(button(page, "按日发布")).toHaveCount(0);
+  } finally { await srv.close(); }
+});
+
+test("换版重发 · 青少年按日发布回执必须对应当前批次，不能拿相同时段的其他批次代替", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    await setupTeen(page, srv);
+    await page.reload();
+    await date(page, "2026-11-03").click();
+    await formal(page).selectOption("A");
+    await reserve(page, "A 日", "15:00", "18:00");
+    await button(page, "按日发布").click();
+    let writes = 0;
+    await page.route("**/calendar", async route => {
+      writes++;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await page.route("**/schedule", async incoming => {
+        const result = await incoming.fetch();
+        const json = await result.json();
+        for (const c of json.activeCourses) c.batchId = "another-release";
+        json.calendar.published[0].batchId = "another-release";
+        await incoming.fulfill({ response: result, json });
+      }, { times: 1 });
+      await route.fulfill({ response });
+    });
+    await button(page, "确认发布").click();
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await expect(page.getByText("已发布日期安排")).toHaveCount(0);
+    await button(page, "重新读取并检查").click();
+    await expect(page.getByText("已发布日期安排")).toBeVisible();
+    expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+for (const lost of [false, true]) test("旧青少年模板撤回已失效的 A 日时保留同日的 B 日草稿" + (lost ? "，丢失回执后只读核对" : ""), async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const id = await setupTeen(page, srv);
     const read = () => api<ScheduleResponse>(page, "/api/profiles/" + id + "/schedule");
     const entry = { date: "2026-11-03", kind: "formal", day: "A", start: "15:00", end: "18:00" };
     const draft = { ...entry, day: "B", start: "14:00" };

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.yangXiaDataStore by preferencesDataStore(name = "yangxia_device_prefs")
@@ -24,6 +25,20 @@ data class DevicePrefs(
 )
 
 data class ReminderSetup(val seen: Boolean, val askedNotifications: Boolean)
+
+enum class LocalCollection { CHECKING, OPEN, HEALTH, WITHDRAWAL_PENDING, WITHDRAWN }
+
+/** 同一份快照核对撤回和收件限制，切档时不沿用上一份的判断。 */
+internal data class CollectionLimits(
+    private val withdrawn: Set<String>, private val paused: Set<String>, private val uncertain: Set<String> = emptySet(),
+) {
+    fun forOwner(id: String, owner: String): LocalCollection = when {
+        id in withdrawn -> LocalCollection.WITHDRAWN
+        DevicePrefsStore.digest("$id|$owner") in uncertain -> LocalCollection.WITHDRAWAL_PENDING
+        DevicePrefsStore.digest("$id|$owner") in paused -> LocalCollection.HEALTH
+        else -> LocalCollection.OPEN
+    }
+}
 
 /** 设备级偏好存储（仅留本机，不上传服务端；安全下限永远优先于设备偏好）。 */
 class DevicePrefsStore(private val context: Context) {
@@ -116,10 +131,52 @@ class DevicePrefsStore(private val context: Context) {
 
     val withdrawnFlow: Flow<Set<String>> = context.yangXiaDataStore.data.map { it[KEY_WITHDRAWN].orEmpty() }
 
-    suspend fun setWithdrawn(profileId: String, value: Boolean) {
+    internal val collectionLimits = context.yangXiaDataStore.data.map {
+        CollectionLimits(it[KEY_WITHDRAWN].orEmpty(), it[KEY_CHECK_COLLECTION].orEmpty(), it[KEY_CHECK_WITHDRAWAL].orEmpty())
+    }
+
+    /** 与已经撤回分开。进程退出仍按原授权保留，不能按已撤回显示，也不能继续补传。 */
+    internal suspend fun withdrawalPending(id: String, owner: String): Boolean {
+        val p = context.yangXiaDataStore.data.first()
+        return id !in p[KEY_WITHDRAWN].orEmpty() && digest("$id|$owner") in p[KEY_CHECK_WITHDRAWAL].orEmpty()
+    }
+
+    internal suspend fun setWithdrawalPending(id: String, owner: String, pending: Boolean) {
+        val key = digest("$id|$owner")
+        context.yangXiaDataStore.edit { p ->
+            val previous = p[KEY_CHECK_WITHDRAWAL].orEmpty()
+            val updated = if (pending) previous + key else previous - key
+            if (updated.isEmpty()) p.remove(KEY_CHECK_WITHDRAWAL) else p[KEY_CHECK_WITHDRAWAL] = updated
+            if (pending) p[KEY_LOOK_OK] = p[KEY_LOOK_OK].orEmpty() - id
+        }
+    }
+
+    // 只保留原授权与档案的摘要，供同一部手机上的后台同步、重启和原身份重登核对。
+    // 退出后待传原件仍在，不能靠退出清掉收件限制。其他账号、档案或新授权都不会命中。
+    internal suspend fun collectionHeld(profileId: String, owner: String) =
+        digest("$profileId|$owner") in context.yangXiaDataStore.data.first()[KEY_CHECK_COLLECTION].orEmpty()
+
+    internal suspend fun holdCollection(profileId: String, owner: String, hold: Boolean) {
+        val key = digest("$profileId|$owner")
+        context.yangXiaDataStore.edit { p ->
+            val old = p[KEY_CHECK_COLLECTION].orEmpty()
+            val next = if (hold) old + key else old - key
+            if (next.isEmpty()) p.remove(KEY_CHECK_COLLECTION) else p[KEY_CHECK_COLLECTION] = next
+            if (hold) p[KEY_LOOK_OK] = p[KEY_LOOK_OK].orEmpty() - profileId
+        }
+    }
+
+    suspend fun setWithdrawn(profileId: String, value: Boolean, owner: String? = null, retain: Boolean = false) {
         context.yangXiaDataStore.edit { p ->
             val ids = p[KEY_WITHDRAWN].orEmpty()
             p[KEY_WITHDRAWN] = if (value) ids + profileId else ids - profileId
+            // 退出会清除可读的档案号，仍有原件时按原授权保留待核，重新登录也不能先传后查。
+            if (owner != null) {
+                val key = digest("$profileId|$owner")
+                val before = p[KEY_CHECK_WITHDRAWAL].orEmpty()
+                val after = if (value && retain) before + key else before - key
+                if (after.isEmpty()) p.remove(KEY_CHECK_WITHDRAWAL) else p[KEY_CHECK_WITHDRAWAL] = after
+            }
             if (value) p[KEY_LOOK_OK] = p[KEY_LOOK_OK].orEmpty() - profileId
         }
     }
@@ -205,6 +262,8 @@ class DevicePrefsStore(private val context: Context) {
         private val KEY_LOST_OWNER = stringPreferencesKey("binding_lost_owner")
         private val KEY_LOOK_OK = stringSetPreferencesKey("look_ok_profiles")
         private val KEY_WITHDRAWN = stringSetPreferencesKey("withdrawn_profiles")
+        private val KEY_CHECK_COLLECTION = stringSetPreferencesKey("check_collection")
+        private val KEY_CHECK_WITHDRAWAL = stringSetPreferencesKey("check_withdrawal")
         private val KEY_DONE_PARTS = stringSetPreferencesKey("done_parts")
         private val KEY_ACTIVE_PROFILE = stringPreferencesKey("active_profile_id")
         private val KEY_VOICE_VOL = intPreferencesKey("voice_vol")

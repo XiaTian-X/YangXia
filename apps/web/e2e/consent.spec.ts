@@ -105,7 +105,18 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
     await expect(page.getByText(/已建档「青青」。孩子本人还要看完/)).toBeVisible();
     await expect(row(page, "健康信息-监护人-训练")).toContainText("已确认");
     await expect(row(page, "健康信息-本人-训练")).toContainText("孩子本人");
+    // 本人已在场，丢失训练须知的提交回执。页面只读回同档、角色、范围和版本。
+    let lost = 0;
+    await page.route("**/api/profiles/*/consents", async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST" || req.postDataJSON().kind !== "风险告知") return route.continue();
+      const saved = await route.fetch();
+      expect(saved.status()).toBe(201);
+      lost++;
+      await route.abort("failed");
+    });
     for (const key of ["健康信息-本人-训练", "风险告知-本人-训练"]) {
+      if (key.startsWith("风险")) await expect(page.getByText(/还差孩子本人。请孩子打开自己的绑定手机/)).toBeVisible();
       await row(page, key).getByRole("button", { name: "本人在场，一起看" }).click();
       await expect(page.getByRole("dialog").getByRole("button", { name: "确认", exact: true })).toBeDisabled();
       await readNotice(page, key.startsWith("健康") ? /健康信息告知全文/ : /安全须知全文/);
@@ -115,12 +126,16 @@ test("确认和撤回：四种档案建档、重新确认、代管本人手机�
       await expect(row(page, key)).toContainText("网页当面确认");
     }
     await expect(page.locator(".grid-3 .card", { hasText: "青青" })).not.toContainText("缺确认");
+    await expect(page.getByText("已核实孩子本人的训练安全须知确认记录。")).toBeVisible();
+    expect(lost).toBe(1);
+    await page.unroute("**/api/profiles/*/consents");
 
     // ④ 6–12 岁：监护人确认；第 1 步选了自己，不能选小学
     await page.getByRole("button", { name: "新建档案", exact: true }).click();
     await createProfileByWizard(page, { code: "童童", stage: "小学", product: "6-12岁-户外与游戏版（家长版）", school: { stage: "小学", entry: "2022" }, startDate: "2026-11-02", entry: "later" });
     await expect(row(page, "风险告知-监护人-训练")).toContainText("已确认");
     await expect(row(page, "健康信息-本人-训练")).toHaveCount(0);
+    await expect(page.getByText(/替换旧交接卡和打印页/)).toBeVisible();
 
     // 大模型：选服务商 → 自己填地址要选在哪 → 换的时候提醒 → 健康信息要重新看，只停助手
     await tab(page, "系统管理");
@@ -396,7 +411,8 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
     await readNotice(page, /健康信息告知全文/);
     await ok.click();
     await expect(row(page, "健康信息-本人-训练")).toContainText("已确认", { timeout: 8000 });
-    await page.unroute("**/consents");
+    // 档案摘要刷新也可能触发同版本复读，等慢网请求结束后再导航。
+    await page.unrouteAll({ behavior: "wait" });
     // 取要问什么失败：能再试一次，不卡住
     await page.getByRole("button", { name: "新建档案", exact: true }).click();
     await page.getByRole("group", { name: "这份档案给谁" }).getByRole("button", { name: "我自己" }).click();
@@ -425,7 +441,8 @@ test("确认和撤回：换人重来、看过以后变了、慢网、普通账�
       school: { stage: "初中", entry: "2025" }, startDate: "2026-11-02", entry: "later",
     });
     await expect(page.getByText(/用孩子自己的手机扫/)).toBeVisible();
-    await expect(row(page, "健康信息-本人-训练")).toContainText("用本人的账号，或者绑定这份档案的手机");
+    await expect(row(page, "健康信息-本人-训练")).toContainText("请孩子本人在绑定这份档案的手机上确认");
+    await expect(row(page, "健康信息-本人-训练")).not.toContainText("用本人的账号");
     await page.locator(".grid-3 .card", { hasText: "豆豆" }).getByRole("button", { name: "手机扫码绑定" }).click();
     const pairCode = await page.getByLabel("或者手动输入绑定码").inputValue();
     await page.getByRole("button", { name: "关闭" }).click();

@@ -28,6 +28,7 @@ import com.yangxia.app.ui.AppViewModel
 import com.yangxia.app.ui.screens.ConditionChecks
 import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.ui.screens.guideIdentity
+import com.yangxia.app.ui.screens.receiptText
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import kotlinx.coroutines.Dispatchers
@@ -64,13 +65,16 @@ class DayFlowDeviceTest {
         CachedCourseEntity("row",id,"c","样例",1,1,"A",false,"hash",dayJson.encodeToString(env),null,"active",null,"t",batchId="batch")
     }
 
-    private suspend fun setup(handler: (ConsentFlowDeviceTest.Req) -> Pair<Int,String>) {
+    private suspend fun setup(other: String? = null, handler: (ConsentFlowDeviceTest.Req) -> Pair<Int,String>) {
         Assume.assumeTrue(app.packageName != "com.yangxia.app")
         repo = YangXiaRepository(app)
         Assume.assumeTrue(repo.isEmptyFixture())
         ownsData = true
-        val srv = FakeServer { if (it.path == "/api/mobile/profiles") directory(id) else handler(it) }.also { server=it; it.identity.bound=id }
-        val c = AuthCredentials(srv.url,"sample-token","mobile_bound",id,"样例",null).verified(id)
+        val ids = listOfNotNull(id, other).toTypedArray()
+        val srv = FakeServer { if (it.path == "/api/mobile/profiles") directory(*ids) else handler(it) }
+            .also { server=it; it.identity.bound = if (other == null) id else null }
+        val c = if (other == null) AuthCredentials(srv.url,"sample-token","mobile_bound",id,"样例",null).verified(id)
+            else AuthCredentials(srv.url,"sample-token","mobile_account",null,null,"a").verified(*ids)
         owner = c.owner(id)
         repo.tokenStore.saveCredentials(c)
         repo.db.profileDao().upsert(CachedProfileEntity(id,"样例","a18","样例",true,false,null,null,"t"))
@@ -82,7 +86,10 @@ class DayFlowDeviceTest {
     @After fun clean() {
         server?.close()
         if (ownsData) RelaxTimerService.stop(app)
-        if (ownsData) runBlocking { repo.clearFixture() }
+        if (ownsData) runBlocking {
+            if (::owner.isInitialized) repo.prefsStore.holdCollection(id, owner, false)
+            repo.clearFixture()
+        }
         if (::repo.isInitialized) repo.quickJsProvider.close()
     }
 
@@ -154,6 +161,108 @@ class DayFlowDeviceTest {
             Assert.assertEquals(1, callbacks)
             Assert.assertEquals(listOf(stop), received.filter { it.symptoms.any })
             Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+        } finally {
+            inst.runOnMainSync { vm.viewModelScope.cancel() }
+        }
+    }
+
+    @Test fun manualUploadThenAutomaticSafetyOnlyDoesNotReuseTheFirstCount() = runBlocking {
+        val base = blankDay()
+        val spec = dayFixture(id, "a18", "sample").spec
+        val ordinary = DayEvent(base.date, decision = "照常")
+        val sport = DayEvent(base.date, Symptoms(pain = true), schema = ACTIVITY_FORMAT, category = "散步", minutes = 10)
+        val locked = base.copy(blocked = true, symptoms = sport.symptoms, decision = "今天不练")
+        val version = AtomicLong(2)
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(base)}}"""
+                "/api/mobile/day-events" -> {
+                    val partial = sport.id in req.body
+                    200 to """{"ok":true,"status":"accepted","safetyOnly":$partial,"activeCourseRecordIds":[],"canCollectDayEvents":true,
+                        "profileVersion":${version.incrementAndGet()},"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(if (partial) locked else base)}}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        lateinit var vm: AppViewModel
+        inst.runOnMainSync { vm = AppViewModel(app.applicationContext as Application, repo) }
+        try {
+            withTimeout(10_000) { while (vm.busy.value || vm.dayScreen.value.view == null) delay(20) }
+            repo.db.dayDao().add(PendingDay(ordinary.id, id, owner, ordinary.wire().toString(), 1L, true))
+            inst.runOnMainSync { vm.syncPendingNow() }
+            withTimeout(10_000) { while (vm.uploadCount.value == null || vm.busy.value) delay(20) }
+            Assert.assertEquals(1, vm.uploadCount.value!!.days)
+            val before = repo.requireDay(id)
+            inst.runOnMainSync { vm.saveDay(before, sport) }
+            withTimeout(10_000) {
+                while (repo.receipts.value.none { it.eventId == sport.id } || vm.message.value == "已经记在本机，联网后同步。") delay(20)
+            }
+            Assert.assertNull(vm.uploadCount.value)
+            Assert.assertNull(vm.message.value)
+            Assert.assertTrue(repo.receipts.value.single().safetyOnly)
+            Assert.assertTrue(receiptText(repo.receipts.value, id, owner).orEmpty().contains("没计入"))
+        } finally {
+            inst.runOnMainSync { vm.viewModelScope.cancel() }
+        }
+    }
+
+    @Test fun safetyOnlyIsNotSuccessAndStaysVisibleAfterAnotherUpload() = runBlocking {
+        val base = blankDay()
+        val spec = dayFixture(id, "a18", "sample").spec
+        val sport = DayEvent(base.date, Symptoms(pain = true), schema = ACTIVITY_FORMAT, category = "散步", minutes = 10)
+        val locked = base.copy(blocked = true, symptoms = sport.symptoms, decision = "今天不练")
+        val other = DayEvent(base.date, Symptoms(pain = true), decision = "今天不练")
+        val version = AtomicLong(2)
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(base)}}"""
+                "/api/mobile/day-events" -> {
+                    val onlySafety = sport.id in req.body || "mixed-sport" in req.body
+                    200 to """{"ok":true,"status":"accepted","safetyOnly":$onlySafety,"activeCourseRecordIds":[],"canCollectDayEvents":true,
+                        "profileVersion":${version.incrementAndGet()},"serverNow":"${Instant.now()}","dayState":${dayJson.encodeToString(locked)}}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        lateinit var vm: AppViewModel
+        inst.runOnMainSync { vm = AppViewModel(app.applicationContext as Application, repo) }
+        try {
+            withTimeout(10_000) { while (vm.busy.value || vm.dayScreen.value.view == null) delay(20) }
+            val before = repo.requireDay(id)
+            inst.runOnMainSync { vm.saveDay(before, sport) }
+            withTimeout(10_000) {
+                while (repo.receipts.value.none { it.eventId == sport.id } || vm.message.value == "已经记在本机，联网后同步。") delay(20)
+            }
+            Assert.assertNotEquals("已保存并同步", vm.message.value)
+            Assert.assertTrue(repo.receipts.value.single().safetyOnly)
+            repo.db.dayDao().add(PendingDay(other.id, id, owner, other.wire().toString(), 1L, true))
+            val next = repo.flushPendingSessions()
+            Assert.assertEquals(other.id, next.receipts.single().eventId)
+            Assert.assertFalse(next.receipts.single().safetyOnly)
+            val text = checkNotNull(receiptText(repo.receipts.value, id, owner))
+            Assert.assertTrue(text.contains("只收到不适记录") && text.contains("没计入"))
+            Assert.assertFalse(text.contains("已保存并同步") || text.contains("共 2 条"))
+            Assert.assertEquals(1, repo.receipts.value.count { it.eventId == sport.id })
+            Assert.assertTrue(repo.requireDay(id).state.cannotStart)
+            // 后续同一批既有完整记录也有只收不适。条数不能跨批累加，也不能把活动算作已记。
+            listOf(other.copy(id = "mixed-ordinary"), sport.copy(id = "mixed-sport")).forEachIndexed { n, event ->
+                repo.db.dayDao().add(PendingDay(event.id, id, owner, event.wire().toString(), n + 2L, true))
+            }
+            inst.runOnMainSync { vm.syncPendingNow() }
+            withTimeout(10_000) { while (vm.uploadCount.value == null || vm.busy.value) delay(20) }
+            val count = checkNotNull(vm.uploadCount.value)
+            Assert.assertEquals("本次同步已收到 1 条当天记录。", count.forOwner(id, owner))
+            Assert.assertNull(count.forOwner(id, "$owner-new"))
+            Assert.assertTrue(repo.receipts.value.single { it.eventId == "mixed-sport" }.safetyOnly)
+            Assert.assertTrue(checkNotNull(receiptText(repo.receipts.value, id, owner)).contains("没计入"))
+            Assert.assertNull(vm.message.value)
+            Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
         } finally {
             inst.runOnMainSync { vm.viewModelScope.cancel() }
         }
@@ -834,6 +943,296 @@ class DayFlowDeviceTest {
         val saved = dayJson.decodeFromString<DayState>(after.state)
         Assert.assertTrue(saved.cannotStart && saved.symptoms.dizzy)
         Assert.assertEquals(listOf(stop.id), saved.pendingIds)
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+    }
+
+    private fun restrictedState(day: DayState) = day.copy(recheckOn = day.date,
+        calendar = PlanCalendar(false, false, emptyList(), templateHash = "updated"))
+
+    /** 只在隔离包的临时触发器中模拟写入失败；不改变应用数据库结构。 */
+    private suspend fun interruptedWrite(operation: String, verify: suspend () -> Unit) {
+        val db = repo.db.openHelper.writableDatabase
+        db.execSQL("CREATE TEMP TRIGGER stop_receipt BEFORE $operation BEGIN SELECT RAISE(ABORT,'rollback'); END")
+        try { verify() } finally { db.execSQL("DROP TRIGGER stop_receipt") }
+    }
+
+    private fun receipt(day: DayState, key: String, session: Boolean = false, version: Int = 5): String {
+        val proof = if (session) """"receiptKind":"session","receiptStartEventId":"opening","id":"session-row""""
+            else """"receiptKind":"day""""
+        return """{"ok":true,"status":"duplicate","receiptOnly":true,"receiptProfileId":"$id","receiptRequestId":"$key",$proof,
+            "profileVersion":$version,"activeCourseRecordIds":[],"timezone":"Asia/Shanghai","canCollectDayEvents":true,
+            "serverNow":"${Instant.now()}","readiness":null,"dayState":${dayJson.encodeToString(day)}}"""
+    }
+
+    @Test fun restrictedDayReceiptPersistsEvenWithNoCacheAndNoFollowupConnection() = runBlocking {
+        val day = blankDay()
+        val oldDate = java.time.LocalDate.parse(day.date).minusDays(1).toString()
+        val report = DayEvent(oldDate, Symptoms(chest = true), id = "late", pending = true, decision = "今天不练")
+        val received = restrictedState(day).copy(pendingIds = listOf(report.id), medicalIds = listOf(report.id),
+            pendingDates = mapOf(report.id to oldDate), blocked = true)
+        setup { req ->
+            if (req.path == "/api/mobile/day-events") 200 to receipt(received, report.id)
+            else error("重取今天时断网")
+        }
+        val dao = repo.db.dayDao()
+        dao.clearCache()
+        dao.add(PendingDay(report.id, id, owner, report.wire().toString(), 1L, true))
+        val result = repo.flushPendingSessions()
+        Assert.assertEquals(1, result.syncedCount)
+        Assert.assertTrue(result.receipts.single().restricted)
+        Assert.assertEquals(oldDate, result.receipts.single().date)
+        Assert.assertTrue(dao.list(owner).isEmpty())
+        Assert.assertEquals(RECEIPT_LOCK, dao.cache(id)?.blocked)
+        Assert.assertEquals(listOf(report.id), dayJson.decodeFromString<DayState>(checkNotNull(dao.cache(id)).state).medicalIds)
+        Assert.assertNull(repo.db.courseDao().getByRecordId("row"))
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+        repo.flushPendingSessions()
+        Assert.assertEquals(result.receipts, repo.receipts.value)
+        Assert.assertEquals(1, server!!.log.count { it.path == "/api/mobile/day-events" })
+    }
+
+    @Test fun restrictedPracticeRequiresVerifiedOriginalAndCannotReuseOldLessons() = runBlocking {
+        val day = blankDay()
+        val state = restrictedState(day).copy(fallIds = listOf("fall"), blocked = true)
+        val reply = AtomicReference("""{"ok":true,"status":"duplicate","activeCourseRecordIds":[]}""")
+        setup { req ->
+            if (req.path == "/api/mobile/sessions") 200 to reply.get()
+            else error("无新版今天")
+        }
+        val original = PendingSessionEntity("key", id, "row", "c", "hash", Instant.now().toString(),
+            """{"symptoms":{"pain":false,"dizzy":false,"chest":false}}""",
+            null, null, 0, 0L, owner, "opening", false)
+        repo.db.dayDao().store(dayFixture(id, "a65", owner).cache)
+        repo.db.pendingSessionDao().insertIgnore(original)
+        for (response in listOf(reply.get(), receipt(state, "other", true), receipt(state, "key", true).replace("opening", "wrong"))) {
+            reply.set(response)
+            val failed = repo.flushPendingSessions()
+            Assert.assertEquals(0, failed.syncedCount)
+            Assert.assertTrue(failed.receipts.isEmpty())
+            Assert.assertEquals("key", repo.db.pendingSessionDao().listAll().single().idempotencyKey)
+            Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+        }
+        reply.set(receipt(state, "key", true))
+        interruptedWrite("DELETE ON pending_sessions") {
+            Assert.assertEquals(0, repo.flushPendingSessions().syncedCount)
+            Assert.assertEquals("key", repo.db.pendingSessionDao().listAll().single().idempotencyKey)
+            Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+        }
+        val success = repo.flushPendingSessions()
+        Assert.assertEquals(1, success.syncedCount)
+        Assert.assertTrue(success.receipts.single().practice && success.receipts.single().restricted)
+        Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+        Assert.assertTrue(repo.db.courseDao().listByProfile(id).none { it.status == "active" })
+        val saved = checkNotNull(repo.db.dayDao().cache(id))
+        Assert.assertEquals(listOf("fall"), dayJson.decodeFromString<DayState>(saved.state).fallIds)
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+    }
+
+    @Test fun malformedRestrictedSnapshotsAndInterruptedCommitKeepQueueAndGuards() = runBlocking {
+        val day = blankDay()
+        val report = DayEvent(day.date, Symptoms(pain = true), id = "local", decision = "今天不练")
+        val locked = restrictedState(day).copy(blocked = true, symptoms = report.symptoms)
+        val valid = receipt(locked, report.id)
+        val reply = AtomicReference(valid)
+        setup { req ->
+            if (req.path == "/api/mobile/day-events") 200 to reply.get()
+            else error("暂不能完整刷新")
+        }
+        val dao = repo.db.dayDao()
+        val original = dayFixture(id, "a65", owner, day.copy(medicalIds = listOf("prior"))).cache.copy(version = 3)
+        dao.store(original)
+        dao.add(PendingDay(report.id, id, owner, report.wire().toString(), 2L, true))
+        suspend fun expectPending() {
+            Assert.assertEquals(0, repo.flushPendingSessions().syncedCount)
+            Assert.assertEquals(report.id, dao.list(owner).single().id)
+            Assert.assertEquals(original.state, dao.cache(id)?.state)
+            Assert.assertNotNull(dao.cache(id)?.blocked)
+        }
+        for (response in listOf(valid.replace("Asia/Shanghai", "UTC"), valid.replace("fallIds", "removed"),
+            receipt(locked, report.id, version = 2), receipt(locked.copy(recheckOn = "2099-01-01"), report.id))) {
+            reply.set(response)
+            expectPending()
+        }
+        reply.set(valid)
+        dao.store(original.copy(spec = "{"))
+        expectPending()
+        Assert.assertEquals("{", dao.cache(id)?.spec)
+        dao.store(original)
+        repo.db.courseDao().upsertAll(listOf(course))
+        for (operation in listOf("DELETE ON cached_courses", "INSERT ON day_cache", "DELETE ON pending_day")) {
+            interruptedWrite(operation) { expectPending() }
+            Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+        }
+        Assert.assertEquals(1,repo.flushPendingSessions().syncedCount)
+        Assert.assertTrue(dao.list(owner).isEmpty())
+        val cache = checkNotNull(dao.cache(id))
+        Assert.assertTrue(dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { "prior" in it.medicalIds })
+        Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
+    }
+
+    @Test fun anotherProfilesHealthRejectionDoesNotAppearOnThisProfilesRefresh() = runBlocking {
+        val other = "00000000-0000-4000-8000-0000000000b7"
+        val base = blankDay()
+        val spec = dayFixture(id, "a18", "sample").spec
+        setup(other) { req ->
+            when (req.path) {
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(base)}}"""
+                "/api/mobile/sessions" -> if (req.grant == "grant-$other") 409 to
+                    """{"code":"CONSENT_REQUIRED","message":"监护人要重新确认健康信息","details":{"gaps":[{"kind":"健康信息","scope":"训练"}]}}"""
+                    else 201 to """{"ok":true,"status":"created"}"""
+                else -> 200 to "{}"
+            }
+        }
+        val key = checkNotNull(repo.tokenStore.loadCredentials()).owner(other)
+        repo.prefsStore.setActiveProfileId(id)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        lateinit var vm: AppViewModel
+        inst.runOnMainSync { vm = AppViewModel(app.applicationContext as Application, repo) }
+        try {
+            withTimeout(10_000) { while (vm.busy.value || vm.dayScreen.value.view == null) delay(20) }
+            val first = PendingSessionEntity("a", id, "row", "c", "hash", Instant.now().toString(),
+                "{}", null, null, 0, 1L, owner)
+            repo.db.pendingSessionDao().insertIgnore(first)
+            repo.db.pendingSessionDao().insertIgnore(first.copy(idempotencyKey = "b", profileId = other, owner = key, createdAt = 2L))
+            inst.runOnMainSync { vm.refreshAll() }
+            withTimeout(10_000) { while (vm.busy.value || !repo.prefsStore.collectionHeld(other, key)) delay(20) }
+            Assert.assertEquals(id, vm.devicePrefs.value.activeProfileId)
+            Assert.assertNull(vm.error.value)
+            val pending = repo.db.pendingSessionDao().listAll().single()
+            Assert.assertEquals(other, pending.profileId)
+            Assert.assertEquals("CONSENT_REQUIRED", pending.lastErrorCode)
+            Assert.assertTrue(pending.lastErrorMessage.orEmpty().contains("监护人"))
+            Assert.assertFalse(repo.prefsStore.collectionHeld(id, owner))
+            Assert.assertEquals(1, server!!.log.count { it.path == "/api/mobile/sessions" && it.grant == "grant-$other" })
+        } finally {
+            inst.runOnMainSync { vm.viewModelScope.cancel() }
+            repo.prefsStore.holdCollection(other, key, false)
+        }
+    }
+
+    @Test fun pendingWithdrawalNeverPostsOrAutoRechecksThatOwnerDuringFamilySync() = runBlocking {
+        val other = "00000000-0000-4000-8000-0000000000b9"
+        setup(other) { req ->
+            if (req.path == "/api/mobile/sessions" && req.grant == "grant-$id")
+                201 to """{"ok":true,"status":"created"}"""
+            else error("不应替另一份档案核对或补传")
+        }
+        val key = checkNotNull(repo.tokenStore.loadCredentials()).owner(other)
+        repo.prefsStore.setActiveProfileId(id)
+        repo.prefsStore.setWithdrawalPending(other, key, true)
+        try {
+            val a = PendingSessionEntity("a", id, "row", "c", "hash", Instant.now().toString(),
+                "{}", null, null, 0, 2L, owner)
+            val b = a.copy(idempotencyKey = "b", profileId = other, owner = key, createdAt = 1L, startEventId = "start-b")
+            repo.db.pendingSessionDao().insertIgnore(a)
+            repo.db.pendingSessionDao().insertIgnore(b)
+            val accepted = repo.flushPendingSessions()
+            Assert.assertEquals(id, accepted.receipts.single().profileId)
+            Assert.assertNull(accepted.lastError)
+            repo.prefsStore.setActiveProfileId(other)
+            val blocked = repo.flushPendingSessions()
+            Assert.assertTrue(blocked.lastError.orEmpty().contains("撤回结果还没核实"))
+            Assert.assertTrue(repo.prefsStore.withdrawalPending(other, key))
+            Assert.assertEquals(b, repo.db.pendingSessionDao().listAll().single())
+            Assert.assertEquals("grant-$id", server!!.log.single { it.method == "POST" }.grant)
+            Assert.assertFalse(server!!.log.any { it.path == "/api/mobile/today" || it.path == "/api/mobile/consents" })
+        } finally {
+            repo.prefsStore.setWithdrawalPending(other, key, false)
+        }
+    }
+
+    @Test fun clockAndWithdrawalErrorsStayWithTheirOwnProfileEvenAfterAnotherError() = runBlocking {
+        val other = "00000000-0000-4000-8000-0000000000b8"
+        val phase = AtomicReference("clock")
+        setup(other) { req ->
+            when {
+                req.path == "/api/mobile/consents" -> 503 to """{"code":"BUSY","message":"请稍后再试"}"""
+                req.grant == "grant-$id" -> 503 to """{"code":"BUSY","message":"本档暂时未收，请重试"}"""
+                phase.get() == "clock" -> 409 to """{"code":"CLOCK_SKEW_FUTURE","message":"其他档案时钟超前"}"""
+                else -> 409 to """{"code":"CONSENT_WITHDRAWN","message":"其他档案已撤回"}"""
+            }
+        }
+        val key = checkNotNull(repo.tokenStore.loadCredentials()).owner(other)
+        val first = PendingSessionEntity("a", id, "row", "c", "hash", Instant.now().toString(),
+            "{}", null, null, 0, 1L, owner)
+        repo.db.pendingSessionDao().insertIgnore(first)
+        repo.db.pendingSessionDao().insertIgnore(first.copy(idempotencyKey = "b", profileId = other, owner = key, createdAt = 2L))
+        repo.prefsStore.setActiveProfileId(id)
+        fun ownFailure(report: com.yangxia.app.data.SyncReport) {
+            Assert.assertFalse(report.clockSkewBlocked)
+            Assert.assertEquals("本档暂时未收，请重试", report.lastError)
+        }
+        ownFailure(repo.flushPendingSessions())
+        repo.prefsStore.setActiveProfileId(other)
+        val clock = repo.flushPendingSessions()
+        Assert.assertTrue(clock.clockSkewBlocked)
+        Assert.assertEquals("其他档案时钟超前", clock.lastError)
+        phase.set("withdrawn")
+        repo.prefsStore.setActiveProfileId(id)
+        ownFailure(repo.flushPendingSessions())
+        Assert.assertTrue(other in repo.prefsStore.withdrawnFlow.first())
+        ownFailure(repo.flushPendingSessions())
+        Assert.assertEquals(2, repo.db.pendingSessionDao().listAll().size)
+    }
+
+    @Test fun healthHoldKeepsThisOwnersDayAndPracticeAcrossRestartButAllowsOtherProfile() = runBlocking {
+        val other = "00000000-0000-4000-8000-00000000000e"
+        val state = restrictedState(blankDay())
+        val phase = AtomicReference("missing")
+        fun status() = """{"profileId":"$id","age":"a18","items":[
+            {"kind":"健康信息","by":"本人","scope":"训练","status":"过期","needsHealthUpdate":${phase.get() != "channel"}},
+            {"kind":"风险告知","by":"本人","scope":"训练","status":"过期"}]}"""
+        setup(other) { req ->
+            when (req.path) {
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","version":2},"consentRequired":${status()}}"""
+                "/api/mobile/consents" -> if (phase.get() == "offline") error("断网")
+                    else 200 to """{"blocked":true,"status":${status()}}"""
+                "/api/mobile/day-events" -> 200 to receipt(state, "held-day")
+                "/api/mobile/sessions" -> if (req.grant == "grant-$other") 201 to """{"ok":true,"status":"created"}"""
+                    else 200 to receipt(state, "held-practice", session = true)
+                else -> error("意外的请求")
+            }
+        }
+        val account = checkNotNull(repo.tokenStore.loadCredentials())
+        repo.prefsStore.setActiveProfileId(id)
+        val event = DayEvent(state.date, Symptoms(pain = true), id = "held-day", decision = "今天不练")
+        val day = PendingDay(event.id, id, owner, event.wire().toString(), 1L, true)
+        val practice = PendingSessionEntity("held-practice", id, "row", "c", "snapshot", Instant.now().toString(),
+            "{}", null, null, 0, 2L, owner, "opening", false)
+        repo.db.dayDao().add(day)
+        repo.db.pendingSessionDao().insertIgnore(practice)
+        repo.db.pendingSessionDao().insertIgnore(practice.copy(idempotencyKey = "other", profileId = other,
+            startEventId = null, owner = account.owner(other), createdAt = 3L))
+        repo.refreshTodayForProfile(id)
+        Assert.assertTrue(repo.prefsStore.collectionHeld(id, owner))
+        Assert.assertFalse(repo.prefsStore.collectionHeld(id, account.owner(other)))
+        Assert.assertFalse(repo.prefsStore.collectionHeld(id, "$owner-renewed"))
+        val first = repo.flushPendingSessions()
+        Assert.assertEquals(1, first.syncedCount)
+        Assert.assertTrue(first.lastError.orEmpty().contains("健康信息"))
+        Assert.assertEquals(other, first.receipts.single().profileId)
+        repo.quickJsProvider.close()
+        repo = YangXiaRepository(app)
+        phase.set("offline")
+        Assert.assertEquals(0, repo.flushPendingSessions().syncedCount)
+        val restart = repo.prefsStore.collectionLimits.first()
+        Assert.assertEquals(LocalCollection.HEALTH, restart.forOwner(id, owner))
+        Assert.assertEquals(LocalCollection.OPEN, restart.forOwner(other, account.owner(other)))
+        Assert.assertEquals(LocalCollection.OPEN, restart.forOwner(id, "$owner-renewed"))
+        Assert.assertEquals(day, repo.db.dayDao().list(owner).single())
+        Assert.assertEquals(practice, repo.db.pendingSessionDao().listAll().single())
+        val log = checkNotNull(server).log
+        Assert.assertEquals(1, log.count { it.method == "POST" })
+        Assert.assertEquals("grant-$other", log.single { it.method == "POST" }.grant)
+        phase.set("channel")
+        Assert.assertEquals(2, repo.flushPendingSessions().syncedCount)
+        Assert.assertFalse(repo.prefsStore.collectionHeld(id, owner))
+        Assert.assertEquals(LocalCollection.OPEN, repo.prefsStore.collectionLimits.first().forOwner(id, owner))
+        Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+        Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+        Assert.assertEquals(2, log.count { it.method == "POST" && it.grant == "grant-$id" })
         Assert.assertTrue(runCatching { repo.requireDay(id) }.isFailure)
     }
 

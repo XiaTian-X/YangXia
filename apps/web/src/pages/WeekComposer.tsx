@@ -4,11 +4,11 @@ import { adjacentFormalProblem, clockMinutes, formalProblem, suggestedDay, weekd
 import { useState, type Dispatch, type StateUpdater } from "preact/hooks";
 import type { CalendarEntry, ScheduleCalendar, ScheduleResponse } from "../types.ts";
 
-import { draftFormals, inPrescription, plannedLesson, skipMainToday, timeIssues, withChanges, type CalendarEdits, type Hold } from "./week-planning.ts";
+import { draftFormals, inPrescription, needsDateReview, plannedLesson, skipMainToday, timeIssues, withChanges, type CalendarEdits, type Hold } from "./week-planning.ts";
 
 export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: CalendarEntry[], today: string, edits: CalendarEdits = {}) {
   const existing = new Set(changes.map(e => e.date));
-  const skip = (d: string) => (!!cal.weekStart && d < cal.weekStart) || (d === today && skipMainToday(cal));
+  const skip = (d: string) => needsDateReview(cal,d) || (!!cal.weekStart && d < cal.weekStart) || (d === today && skipMainToday(cal));
   const available = week.filter(d => !skip(d) && !cal.locked.includes(d) && !existing.has(d) &&
     !cal.published.some(e => e.date === d) && !cal.clearedDates?.includes(d));
   const known = withChanges(cal, changes.filter(e => inPrescription(cal, e.date)));
@@ -24,7 +24,7 @@ export function weekSuggestion(cal: ScheduleCalendar, week: string[], changes: C
   const formal: CalendarEntry[] = [];
   const alongside = new Map<string, CalendarEntry[]>();
   if (cal.pilot) for (const d of week) {
-    if (skip(d) || cal.locked.includes(d) || cal.clearedDates?.includes(d) || cal.staleDates?.includes(d)) continue;
+    if (skip(d) || cal.locked.includes(d) || cal.clearedDates?.includes(d)) continue;
     const day = (existing.has(d) ? changes : cal.published).filter(e => e.date === d);
     if (day.length && day.every(e => e.kind === "recovery" && cal.trainingOptions.some(o => o.id === e.relaxId))) {
       alongside.set(d, day);

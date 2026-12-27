@@ -21,6 +21,24 @@ import java.net.InetSocketAddress
 
 /** 安全与适配 S1d：这台手机要看哪几条、今天页开不开、第一次练之前要不要先看；版本头、升级、登录失效。 */
 class ConsentLogicTest {
+    @Test fun 家庭管理人不能代签_当面办理只指向登记监护人的网页和孩子本人() {
+        val guardian = item("风险告知", "监护人", "缺", false)
+        val child = item("风险告知", "本人", "过期", false)
+        val family = status("a13", true, guardian, child)
+        assertEquals(TodayGate.WAIT, ConsentLogic.gate(family))
+        assertTrue(ConsentLogic.steps(family).isEmpty())
+        val hints = ConsentLogic.waiting(family)
+        assertEquals(2, hints.size)
+        assertTrue("登记监护人" in hints[0] && "有管理权限也不能代签" in hints[0])
+        assertTrue("绑定手机或关联的本人账号" in hints[1] && "孩子在场且登记监护人的网页有「本人在场，一起看」" in hints[1])
+        assertTrue("由孩子当面看完并亲自确认" in hints[1])
+        val signed = family.copy(items = listOf(guardian.copy(status = "齐"), child))
+        assertEquals(listOf(hints[1]), ConsentLogic.waiting(signed))
+        val own = family.copy(items = listOf(guardian, child.copy(canConfirm = true)))
+        assertEquals(listOf(hints[0]), ConsentLogic.waiting(own))
+        assertEquals(listOf("安全须知"), ConsentLogic.steps(own).map { it.title })
+    }
+
     private fun item(kind: String, by: String, status: String, can: Boolean, inPerson: Boolean = false, version: String? = "v-$kind") =
         ConsentItemDto(kind = kind, by = by, status = status, version = version, canConfirm = can, needInPerson = inPerson, have = ConsentHaveDto())
 
@@ -28,6 +46,32 @@ class ConsentLogicTest {
 
     private fun status(age: String, managed: Boolean, vararg items: ConsentItemDto, withdrawn: String? = null) =
         ConsentStatusDto("p1", age, managed, withdrawn, items.toList(), listOf(notice("健康信息"), notice("风险告知"), notice("风险告知", "监护人")))
+
+    @Test
+    fun 设置仅开放同一档案同一正文的本人助手更新() {
+        val channel = item("健康信息", "本人", "过期", true)
+        val risk = item("风险告知", "本人", "齐", true)
+        val current = status("a65", true, channel, risk)
+        val settings = current.copy(items = current.items + risk.copy(scope = "菜单", status = "缺"))
+        assertTrue(ConsentLogic.canOpenAssistantUpdate(settings, current))
+        assertFalse(ConsentLogic.canOpenAssistantUpdate(settings, null))
+        val invalid = listOf(
+            current.copy(profileId = "p2"), current.copy(withdrawRequestedAt = "已撤回"),
+            current.copy(notices = emptyList()), current.copy(notices = listOf(notice("健康信息").copy(text = "新版全文"))),
+            status("a65", true, channel.copy(status = "齐"), risk),
+            status("a65", true, channel.copy(needsHealthUpdate = true), risk),
+            status("a65", true, channel.copy(canConfirm = false), risk),
+            status("a65", true, channel.copy(needInPerson = true), risk),
+            status("a65", true, channel.copy(version = "其他版本"), risk),
+            status("a65", true, channel, risk.copy(status = "缺")),
+            status("a13", false, channel, risk, item("风险告知", "监护人", "过期", false)),
+            status("a13", false, channel.copy(by = "监护人"), risk),
+        )
+        invalid.forEach {
+            assertFalse(ConsentLogic.canOpenAssistantUpdate(settings, it))
+            assertFalse(ConsentLogic.canOpenAssistantUpdate(it, current))
+        }
+    }
 
     @Test
     fun 没拦的照常开_拦着的看这台手机能不能确认() {
@@ -44,11 +88,13 @@ class ConsentLogicTest {
         val teen = status("a13", true, item("健康信息", "监护人", "缺", false), item("健康信息", "本人", "齐", true), item("风险告知", "本人", "齐", true))
         assertEquals(TodayGate.WAIT, ConsentLogic.gate(teen))
         assertTrue(ConsentLogic.isSelf(teen))
-        assertEquals(listOf("监护人的健康信息：请监护人在网页「家庭与档案」里看完、确认。"), ConsentLogic.waiting(teen))
+        assertEquals(listOf("还缺监护人的健康信息。请登记监护人用自己的网页账号确认。其他家庭成员有管理权限也不能代签。"), ConsentLogic.waiting(teen))
         // 监护人的手机看独立 13–17 岁档案：只能用孩子的手机；没有"本人在场"这条路
         val parent = status("a13", false, item("健康信息", "监护人", "缺", false), item("健康信息", "本人", "缺", false))
         assertEquals(2, ConsentLogic.waiting(parent).size)
-        assertTrue(ConsentLogic.waiting(parent)[1].contains("用孩子自己的手机扫码绑定") && !ConsentLogic.waiting(parent)[1].contains("本人在旁边"))
+        val binding = ConsentLogic.waiting(parent)[1]
+        assertTrue("用孩子自己的手机扫码绑定" in binding && "登记监护人" in binding && "今天 → 去看、确认" in binding)
+        assertFalse("本人在旁边" in binding || "本人在场" in binding || "关联" in binding)
         assertTrue(ConsentLogic.waiting(status("a18", false, item("风险告知", "本人", "缺", true, version = null))).single().contains("模板更新"))
         assertEquals("你的监护人", ConsentLogic.deleter(status("a13", true)))
         assertEquals("你的监护人", ConsentLogic.deleter(status("a06", true)))

@@ -4,10 +4,15 @@ import android.app.Application
 import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.consent.ConsentHaveDto
+import com.yangxia.app.consent.ConsentItemDto
 import com.yangxia.app.consent.ConsentLogic
+import com.yangxia.app.consent.ConsentNoticeDto
+import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.SaveResult
+import com.yangxia.app.data.UnverifiedConsent
 import com.yangxia.app.day.*
 import com.yangxia.app.security.legacyOwner
 import com.yangxia.app.security.AuthCredentials
@@ -17,11 +22,13 @@ import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.ui.AppViewModel
+import com.yangxia.app.ui.screens.ConsentMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -149,7 +156,10 @@ class ConsentFlowDeviceTest {
 
     private fun ok(body: String = """{"ok":true}""") = 200 to body
     private fun err(code: Int, c: String) = code to """{"ok":false,"code":"$c","message":"出错了"}"""
-    private val item = { kind: String, st: String, can: Boolean -> """{"kind":"$kind","by":"本人","scope":"训练","status":"$st","version":"v-$kind","canConfirm":$can,"needInPerson":false}""" }
+    private val item = { kind: String, st: String, can: Boolean ->
+        val have = if (st == "齐") ""","have":{"version":"v-$kind","date":"2026-11-02","via":"手机"}""" else ""
+        """{"kind":"$kind","by":"本人","scope":"训练","status":"$st","version":"v-$kind","canConfirm":$can,"needInPerson":false$have}"""
+    }
     private fun status(id: String, vararg items: String, withdrawn: String? = null) =
         """{"profileId":"$id","age":"a65","managed":true,"withdrawRequestedAt":${withdrawn?.let { "\"$it\"" }},"items":[${items.joinToString(",")}],"notices":[{"kind":"健康信息","audience":"本人","scope":"训练","version":"v-健康信息","text":"健康"},{"kind":"风险告知","audience":"本人","scope":"训练","version":"v-风险告知","text":"须知"}]}"""
 
@@ -557,7 +567,7 @@ class ConsentFlowDeviceTest {
             when {
                 it.path == "/api/mobile/profiles" && more.get() -> list(idA, idB)
                 it.path == "/api/mobile/sessions" -> err(503, "BUSY")
-                it.path == "/api/mobile/withdraw" -> ok().also { withdrawn.set(true) }
+                it.path == "/api/mobile/withdraw" -> acknowledgedWithdrawal(it, idA).also { withdrawn.set(true) }
                 it.path == "/api/mobile/today" && withdrawn.get() -> today(idA, required = status(idA, withdrawn = "今天"))
                 else -> normal(it, idA)
             }
@@ -581,7 +591,599 @@ class ConsentFlowDeviceTest {
         assertEquals(TodayGate.WITHDRAWN, ConsentLogic.gate(v.repo.consents.value[idA]?.required))
     }
 
-    private suspend fun settingsWithPending(srv: FakeServer): AppViewModel {
+    private fun acknowledgedWithdrawal(req: Req, id: String): Pair<Int, String> {
+        val requestId = org.json.JSONObject(req.body).getString("requestId")
+        return ok("""{"ok":true,"requestId":"$requestId","profileId":"$id","withdrawRequestedAt":"2026-12-27T02:00:00Z","invalidatedCourses":1}""")
+    }
+
+    @Test fun gatewayPageCannotDiscardDataOrClaimWithdrawal() = uncertainWithdrawal("html")
+    @Test fun timeoutAndNotWithdrawnReadbackCannotReleaseOriginals() = uncertainWithdrawal("still-active")
+    @Test fun lostWithdrawalReadsStatusOnceAndKeepsUnmatchedQueue() = uncertainWithdrawal("timeout")
+    @Test fun legacyReceiptAndLostReadbackHoldAcrossRestart() = uncertainWithdrawal("legacy")
+    @Test fun foreignWithdrawalReadbackDoesNotConfirmThisProfile() = uncertainWithdrawal("foreign")
+    @Test fun laterWithdrawalDuringUploadSupersedesActiveReadback() = uncertainWithdrawal("later-withdrawal")
+
+    @Test fun withdrawalReadbackSurvivesTodayTimeout() = refreshWithdrawal(AfterCheck.TIMEOUT)
+    @Test fun withdrawalReadbackPrecedesAutomaticConfirmation() = refreshWithdrawal(AfterCheck.CONFIRM)
+    @Test fun withdrawalReadbackPrecedesFirstLook() = refreshWithdrawal(AfterCheck.FIRST_LOOK)
+    @Test fun incompleteWithdrawalReadbackStillHolds() = refreshWithdrawal(AfterCheck.INCOMPLETE)
+    @Test fun sameAccountSignInKeepsReadbackBeforeConfirmation() = refreshWithdrawal(AfterCheck.CONFIRM, login = true)
+    @Test fun sameAccountSignInKeepsReadbackBeforeFirstLook() = refreshWithdrawal(AfterCheck.FIRST_LOOK, login = true)
+    @Test fun sameAccountSignInSeparatesReadbackFromFailedToday() = refreshWithdrawal(AfterCheck.TIMEOUT, login = true)
+    @Test fun sameAccountSignInKeepsIncompleteReadbackOnHold() = refreshWithdrawal(AfterCheck.INCOMPLETE, login = true)
+
+    private enum class AfterCheck { TIMEOUT, CONFIRM, FIRST_LOOK, INCOMPLETE }
+
+    /** 没有待传时，测试结果本身能否留在今天页，不借助待传队列阻止自动跳转。 */
+    private fun refreshWithdrawal(next: AfterCheck, login: Boolean = false) = runBlocking {
+        val submitted = java.util.concurrent.atomic.AtomicBoolean()
+        val checking = java.util.concurrent.atomic.AtomicBoolean()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val risk = item("风险告知", "过期", true)
+        val srv = start { req ->
+            when {
+                req.path == "/api/mobile/withdraw" -> { submitted.set(true); err(408, "GATEWAY") }
+                req.path == "/api/mobile/consents" && submitted.get() -> when {
+                    !checking.get() -> err(503, "BUSY")
+                    next == AfterCheck.INCOMPLETE -> consents(idA, false, done.first)
+                    next == AfterCheck.CONFIRM || next == AfterCheck.TIMEOUT -> consents(idA, true, done.first, risk)
+                    next == AfterCheck.FIRST_LOOK -> ok(consents(idA, false, done.first, done.second).second
+                        .replace("v-风险告知", "新版风险告知"))
+                    else -> normal(req, idA)
+                }
+                req.path == "/api/mobile/today" && checking.get() -> when (next) {
+                    AfterCheck.TIMEOUT -> if (login) err(504, "GATEWAY_TIMEOUT") else {
+                        // 实际等待客户端读超时，不能把取课失败误作撤回未核实。
+                        release.await(35, java.util.concurrent.TimeUnit.SECONDS)
+                        today(idA)
+                    }
+                    AfterCheck.CONFIRM -> today(idA, required = status(idA, done.first, risk))
+                    else -> today(idA)
+                }
+                else -> normal(req, idA)
+            }
+        }
+        val v = openWithdrawalSettings(srv, withPending = false)
+        val owner = checkNotNull(repo.tokenStore.loadCredentials()).owner(idA)
+        try {
+            onMain { v.withdraw() }
+            until("撤回结果待核对") { submitted.get() && !v.busy.value && v.screen.value == AppScreen.TODAY }
+            assertTrue(repo.prefsStore.withdrawalPending(idA, owner))
+            assertNull(v.message.value)
+            if (login) {
+                onMain { v.logout() }
+                until("退出后仍保留原授权待核") { v.screen.value == AppScreen.CONNECT && !v.busy.value }
+                assertTrue(repo.prefsStore.withdrawalPending(idA, owner))
+            }
+            val before = srv.log.size
+            checking.set(true)
+            onMain { if (login) v.loginWithPassword(srv.url, "a", "x") else v.refreshAll() }
+            until("单独核对撤回和取课", if (next == AfterCheck.TIMEOUT) 30_000 else 8_000) {
+                !v.busy.value && srv.log.drop(before).any { it.path == "/api/mobile/consents" }
+            }
+            assertEquals(AppScreen.TODAY, v.screen.value)
+            assertEquals(owner, v.creds.value?.owner(idA))
+            assertEquals(if (login) 1 else 0, srv.log.count { it.path == "/api/auth/login" })
+            assertEquals(next == AfterCheck.INCOMPLETE, repo.prefsStore.withdrawalPending(idA, owner))
+            assertEquals(next != AfterCheck.INCOMPLETE, srv.log.drop(before).any { it.path == "/api/mobile/today" })
+            if (next != AfterCheck.INCOMPLETE) {
+                assertTrue(v.message.value.orEmpty().contains("服务器当前未显示撤回"))
+                assertTrue(v.message.value.orEmpty().contains("设置 → 不想用了"))
+            }
+            when (next) {
+                AfterCheck.INCOMPLETE -> {
+                    assertNull(v.message.value)
+                    assertFalse(v.repo.consentAllows(idA))
+                    assertFalse(v.error.value.orEmpty().contains("没取到今天的课程"))
+                }
+                AfterCheck.TIMEOUT, AfterCheck.CONFIRM -> {
+                    if (next == AfterCheck.TIMEOUT) assertEquals("没取到今天的课程。请联网后点右上角「刷新」。", v.error.value)
+                    else assertNull(v.error.value)
+                    assertEquals(TodayGate.CONFIRM, ConsentLogic.gate(v.repo.consents.value[idA]?.required))
+                    onMain { assertTrue(v.openConsent()) }
+                    assertEquals(AppScreen.CONSENT, v.screen.value)
+                }
+                AfterCheck.FIRST_LOOK -> {
+                    assertNotNull(v.repo.consents.value[idA]?.firstLook)
+                    onMain { v.refreshAll() }
+                    until("下次普通刷新仍会自动打开须知") { !v.busy.value && v.screen.value == AppScreen.CONSENT }
+                }
+            }
+            assertEquals(1, srv.log.count { it.path == "/api/mobile/withdraw" })
+            assertFalse(srv.log.any { it.method == "POST" && it.path == "/api/mobile/consents" })
+        } finally {
+            release.countDown()
+            repo.prefsStore.setWithdrawalPending(idA, owner, false)
+        }
+    }
+
+    @Test fun otherAccountCannotClaimAnEarlierWithdrawalReadback() = otherWithdrawalOwner("account")
+    @Test fun replacementGrantCannotClaimAnEarlierWithdrawalReadback() = otherWithdrawalOwner("grant")
+    @Test fun newBindingCannotClaimAnAccountWithdrawalReadback() = otherWithdrawalOwner("binding")
+
+    @Test fun onlyFailedTodayShowsCourseRetryAndRecoveryClearsIt() = runBlocking {
+        val path = java.util.concurrent.atomic.AtomicReference("")
+        val srv = start { r -> if (r.path == path.get()) err(503, "BUSY") else normal(r, idA) }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("原档已读") { v.repo.consents.value[idA] != null && !v.busy.value }
+        for (failed in listOf("/api/mobile/profiles", "/api/mobile/today", "")) {
+            path.set(failed)
+            val before = srv.log.size
+            onMain { v.refreshAll() }
+            until("核对本次刷新") {
+                !v.busy.value && srv.log.drop(before).any { it.path == failed.ifEmpty { "/api/mobile/today" } }
+            }
+            assertNull(v.message.value)
+            when (failed) {
+                "/api/mobile/profiles" -> {
+                    assertFalse(v.error.value.isNullOrEmpty())
+                    assertFalse(v.error.value.orEmpty().contains("没取到今天的课程"))
+                }
+                "/api/mobile/today" -> assertEquals("没取到今天的课程。请联网后点右上角「刷新」。", v.error.value)
+                else -> assertNull(v.error.value)
+            }
+        }
+    }
+
+    private fun otherWithdrawalOwner(change: String) = runBlocking {
+        val srv = start { normal(it, idA) }
+        val original = AuthCredentials(srv.url, "old", "mobile_account", null, null, "a").verified(idA).owner(idA)
+        repo.prefsStore.setWithdrawalPending(idA, original, true)
+        try {
+            if (change == "grant") srv.identity.generation = "-new"
+            val v = openVm()
+            onMain {
+                if (change == "binding") v.loginWithPairCode(srv.url, "test")
+                else v.loginWithPassword(srv.url, if (change == "account") "b" else "a", "x")
+            }
+            until("新身份仍按正常首阅办理") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
+            assertTrue(original != v.creds.value?.owner(idA))
+            assertTrue(repo.prefsStore.withdrawalPending(idA, original))
+            assertFalse(v.message.value.orEmpty().contains("未显示撤回"))
+            assertFalse(srv.log.any { it.path == "/api/mobile/withdraw" })
+        } finally { repo.prefsStore.setWithdrawalPending(idA, original, false) }
+    }
+
+    @Test fun retainedWithdrawnQueueSurvivesMissingFieldsAndReloginOnAnotherProfile() = runBlocking {
+        val phase = java.util.concurrent.atomic.AtomicInteger()
+        val srv = start { r ->
+            when {
+                r.path == "/api/mobile/sessions" && phase.get() == 0 -> err(503, "BUSY")
+                r.path == "/api/mobile/withdraw" -> { phase.set(1); err(408, "GATEWAY") }
+                r.path == "/api/mobile/consents" && phase.get() == 1 ->
+                    ok("""{"blocked":true,"status":${status(idB, withdrawn = "2026-12-27T02:00:00Z")}}""")
+                r.path == "/api/mobile/consents" && phase.get() == 2 ->
+                    ok("""{"status":{"profileId":"$idB","age":"a65","items":[${done.first}]}}""")
+                r.path == "/api/mobile/consents" && phase.get() == 3 -> consents(idB,false,done.first)
+                r.path == "/api/mobile/consents" && phase.get() == 4 -> consents(idB,false,done.first,done.second)
+                else -> normal(r,idA,idB)
+            }
+        }
+        seed(idA, pending = 0)
+        seed(idB)
+        val login = creds(srv.url)
+        val owner = login.owner(idB)
+        repo.tokenStore.saveCredentials(login)
+        repo.prefsStore.setActiveProfileId(idB)
+        try {
+            val dialog = checkNotNull(repo.withdraw(idB))
+            assertNull(repo.withdraw(idB, dialog))
+            assertTrue(idB in repo.prefsStore.withdrawnFlow.first())
+            val sent = srv.log.count { it.path == "/api/mobile/sessions" }
+            for (n in 2..3) {
+                phase.set(n)
+                assertNull(runCatching { repo.fetchConsents(idB) }.getOrNull())
+                assertFalse(repo.consentAllows(idB))
+                assertEquals(0,repo.flushPendingSessions().syncedCount)
+            }
+            repo.logout()
+            repo.tokenStore.saveCredentials(login.copy(token = "new-token"))
+            repo.prefsStore.setActiveProfileId(idA)
+            assertTrue(repo.prefsStore.withdrawalPending(idB,owner))
+            assertFalse(repo.prefsStore.withdrawalPending(idA,login.owner(idA)))
+            assertEquals(0,repo.flushPendingSessions().syncedCount)
+            assertEquals(listOf(idB),pendingIds())
+            assertEquals(sent, srv.log.count { it.path == "/api/mobile/sessions" })
+            assertEquals(1,srv.log.count { it.path == "/api/mobile/withdraw" })
+            phase.set(4)
+            assertNotNull(repo.fetchConsents(idB))
+            assertFalse(repo.prefsStore.withdrawalPending(idB,owner))
+            assertEquals(1,repo.flushPendingSessions().syncedCount)
+            assertTrue(pendingIds().isEmpty())
+        } finally { repo.prefsStore.setWithdrawalPending(idB,owner,false) }
+    }
+
+    private fun uncertainWithdrawal(case: String) = runBlocking {
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val restored = java.util.concurrent.atomic.AtomicBoolean()
+        val committed = case == "timeout"
+        val srv = start { req ->
+            when {
+                req.path == "/api/mobile/sessions" && restored.get() && case == "later-withdrawal" ->
+                    err(409, "CONSENT_WITHDRAWN")
+                req.path == "/api/mobile/sessions" -> err(503, "BUSY")
+                req.path == "/api/mobile/withdraw" -> {
+                    sent.incrementAndGet()
+                    when (case) {
+                        "html" -> ok("<html>site unavailable</html>")
+                        "foreign" -> acknowledgedWithdrawal(req,idB)
+                        "legacy" -> ok("""{"ok":true,"invalidatedCourses":1}""")
+                        else -> err(408, "GATEWAY")
+                    }
+                }
+                req.path == "/api/mobile/consents" && sent.get() > 0 -> {
+                    reads.incrementAndGet()
+                    when {
+                        restored.get() || case in setOf("html", "still-active", "later-withdrawal") -> normal(req,idA)
+                        case == "legacy" -> err(503,"BUSY")
+                        else -> {
+                            val actual = status(if (committed) idA else idB, item("健康信息","缺",true),
+                                item("风险告知","缺",true), withdrawn = "2026-12-27T02:00:00Z")
+                            ok("""{"blocked":true,"status":$actual}""")
+                        }
+                    }
+                }
+                else -> normal(req,idA)
+            }
+        }
+        val v = settingsWithPending(srv)
+        val owner = checkNotNull(repo.tokenStore.loadCredentials()).owner(idA)
+        try {
+            onMain { v.withdraw() }
+            until("只核对原队列") { v.withdrawLeft.value != null && !v.busy.value }
+            val dialog = checkNotNull(v.withdrawLeft.value)
+            assertEquals(1, dialog.pending.count)
+            onMain { v.withdraw(dialog); v.withdraw(dialog) }
+            until("只提交和回读一次") { !v.busy.value && sent.get() > 0 }
+            assertEquals(1, sent.get())
+            assertEquals(1, reads.get())
+            assertEquals(listOf(idA), pendingIds())
+            assertEquals(AppScreen.TODAY, v.screen.value)
+            assertEquals(committed, idA in repo.prefsStore.withdrawnFlow.first())
+            assertEquals(committed, v.message.value.orEmpty().contains("已经撤回"))
+            assertEquals(!committed, repo.prefsStore.withdrawalPending(idA, owner))
+            val reopened = YangXiaRepository(app)
+            try {
+                assertFalse(reopened.consentAllows(idA))
+                if (!committed) {
+                    val uploads = srv.log.count { it.path == "/api/mobile/sessions" }
+                    assertEquals(0, reopened.flushPendingSessions().syncedCount)
+                    assertEquals(uploads, srv.log.count { it.path == "/api/mobile/sessions" })
+                    assertTrue(runCatching { reopened.withdraw(idA, dialog.pending) }.isFailure)
+                    assertEquals(1, sent.get())
+                    restored.set(true)
+                    onMain { v.refreshAll() }
+                    if (case == "later-withdrawal") {
+                        until("补传时发现已撤回") {
+                            !v.busy.value && ConsentLogic.gate(v.repo.consents.value[idA]?.required) == TodayGate.WITHDRAWN
+                        }
+                        assertFalse(v.message.value.orEmpty().contains("未显示撤回"))
+                    } else {
+                        until("原档已核实当前未撤回") {
+                            !v.busy.value && v.message.value.orEmpty().contains("服务器当前未显示撤回")
+                        }
+                        assertTrue(v.message.value.orEmpty().contains("设置 → 不想用了"))
+                    }
+                    assertFalse(repo.prefsStore.withdrawalPending(idA, owner))
+                    assertEquals(listOf(idA), pendingIds())
+                    assertEquals(1, sent.get())
+                }
+            } finally { reopened.quickJsProvider.close() }
+        } finally {
+            repo.prefsStore.setWithdrawalPending(idA,owner,false)
+        }
+    }
+
+    private suspend fun settingsWithPending(srv: FakeServer) = openWithdrawalSettings(srv, withPending = true)
+
+    private enum class RecoveryReply { UNAVAILABLE, MISSING_FLAG, INCOMPLETE, OTHER_PROFILE, WAIT_GUARDIAN, COMPLETE }
+
+    /** 另一端办好健康信息后便能恢复，但仍可能缺本人或监护人的风险确认。本机没有待传可触发额外核对。 */
+    private inner class RemoteRecovery(val age: String = "a65", val missingRisk: String? = null) {
+        @Volatile private var reply: RecoveryReply? = null
+        private val json = Json { encodeDefaults = true }
+        private val profile = """{"id":"$idA","code":"合成","age":"$age","product":"测试版","version":2}"""
+        private val srv = start { r ->
+            val phase = reply
+            val withdrawn = phase == null || phase == RecoveryReply.WAIT_GUARDIAN
+            val blocked = withdrawn || missingRisk != null
+            when {
+                r.path == "/api/mobile/profiles" -> ok("""{"profiles":[$profile]}""")
+                r.path == "/api/mobile/today" -> {
+                    val required = if (blocked) body(withdrawn, menu = false, onlyMissing = true) else "null"
+                    ok("""{"profile":$profile,"supported":true,"activeCourses":[],"invalidatedCourses":[],"consentRequired":$required}""")
+                }
+                r.path == "/api/mobile/consents" && r.method == "GET" -> {
+                    val full = body(withdrawn, "includeMenu=1" in r.query.split('&'))
+                    val actual = when (phase) {
+                        RecoveryReply.UNAVAILABLE -> null
+                        RecoveryReply.MISSING_FLAG -> org.json.JSONObject(full).apply { remove("withdrawRequestedAt") }.toString()
+                        RecoveryReply.INCOMPLETE -> org.json.JSONObject(full).apply { getJSONArray("items").remove(0) }.toString()
+                        RecoveryReply.OTHER_PROFILE -> full.replace(idA, idB)
+                        else -> full
+                    }
+                    if (actual == null) err(503, "BUSY") else ok("""{"blocked":$blocked,"status":$actual}""")
+                }
+                else -> normal(r, idA)
+            }
+        }
+
+        private fun body(withdrawn: Boolean, menu: Boolean, onlyMissing: Boolean = false): String {
+            val items = mutableListOf<ConsentItemDto>()
+            val notices = mutableListOf<ConsentNoticeDto>()
+            val roles = if (age == "a13") listOf("本人", "监护人") else listOf("本人")
+            for (role in roles) {
+                fun add(kind: String, scope: String, version: String, missing: Boolean) {
+                    items += ConsentItemDto(kind, role, scope, if (missing) "缺" else "齐", version,
+                        canConfirm = role == "本人", needsHealthUpdate = kind == "健康信息" && missing,
+                        have = if (missing) null else ConsentHaveDto("原文-$kind", "2026-12-27", "网页"))
+                    if (missing || !onlyMissing) notices += ConsentNoticeDto(kind, role, scope, version, "$role$version")
+                }
+                add("健康信息", "训练", "恢复健康", withdrawn && (role == "监护人" || reply != RecoveryReply.WAIT_GUARDIAN))
+                add("风险告知", "训练", "恢复风险", withdrawn || role == missingRisk)
+                if (menu) add("风险告知", "菜单", if (withdrawn) "旧菜单" else "新菜单", true)
+            }
+            return json.encodeToString(ConsentStatusDto.serializer(), ConsentStatusDto(idA, age, age != "a40",
+                if (withdrawn) "2026-12-27T02:00:00Z" else null, items, notices))
+        }
+
+        suspend fun open(): AppViewModel {
+            seed(idA, pending = 0)
+            srv.identity.bound = idA
+            repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", bound = idA, user = null))
+            repo.prefsStore.setActiveProfileId(idA)
+            val v = openVm()
+            until("手机已知撤回") {
+                !v.busy.value && v.screen.value == AppScreen.TODAY &&
+                    v.repo.consents.value[idA]?.required?.withdrawRequestedAt != null
+            }
+            assertTrue(idA in repo.prefsStore.withdrawnFlow.first())
+            assertTrue(repo.db.dayDao().pendingOwners(idA).isEmpty())
+            return v
+        }
+
+        fun refresh(v: AppViewModel, next: RecoveryReply = RecoveryReply.COMPLETE): Int {
+            val before = srv.log.size
+            reply = next
+            onMain { v.reconnect() }
+            val path = if (next == RecoveryReply.WAIT_GUARDIAN) "/api/mobile/today" else "/api/mobile/consents"
+            until("核对当前撤回与确认状态") {
+                !v.busy.value && srv.log.drop(before).any { it.path == path && it.method == "GET" }
+            }
+            return before
+        }
+
+        fun checkReadOnly(before: Int, settings: Boolean = false) {
+            val reads = srv.log.drop(before).filter { it.path == "/api/mobile/consents" }
+            assertTrue(reads.isNotEmpty() && reads.all { "profileId=$idA" in it.query.split('&') })
+            if (settings) assertTrue(reads.any { "includeMenu=1" in it.query.split('&') })
+            assertFalse(srv.log.any { it.path == "/api/mobile/withdraw" ||
+                it.path == "/api/mobile/consents" && it.method != "GET" })
+        }
+    }
+
+    @Test fun recoveredTeenWithoutUploadsOnlyNeedsOwnRisk() = recoveredTeen("本人")
+    @Test fun recoveredTeenWithoutUploadsWaitsForGuardianRisk() = recoveredTeen("监护人")
+
+    private fun recoveredTeen(missing: String) = runBlocking {
+        val source = RemoteRecovery("a13", missing)
+        val v = source.open()
+        val before = source.refresh(v)
+        assertFalse(idA in repo.prefsStore.withdrawnFlow.first())
+        assertFalse(idA in repo.prefsStore.lookOkFlow.first())
+        val required = checkNotNull(v.repo.consents.value[idA]?.required)
+        assertNull(required.withdrawRequestedAt)
+        assertEquals(listOf(missing to "风险告知"), required.items.filter { it.status != "齐" }.map { it.by to it.kind })
+        if (missing == "本人") {
+            assertEquals(TodayGate.CONFIRM, ConsentLogic.gate(required))
+            if (v.screen.value == AppScreen.TODAY) onMain { assertTrue(v.openConsent()) }
+            assertEquals("恢复风险", v.consentView.value?.steps?.single()?.version)
+        } else {
+            assertEquals(TodayGate.WAIT, ConsentLogic.gate(required))
+            assertEquals(AppScreen.TODAY, v.screen.value)
+            onMain { assertFalse(v.openConsent()) }
+        }
+        source.checkReadOnly(before)
+    }
+
+    @Test fun recoveredTodayCannotReleaseWithdrawalWithoutCompleteOwnReadback() = runBlocking {
+        val source = RemoteRecovery(missingRisk = "本人")
+        val v = source.open()
+        for (failure in listOf(RecoveryReply.UNAVAILABLE, RecoveryReply.MISSING_FLAG, RecoveryReply.INCOMPLETE, RecoveryReply.OTHER_PROFILE)) {
+            val before = source.refresh(v, failure)
+            assertTrue(failure.name, idA in repo.prefsStore.withdrawnFlow.first())
+            assertFalse(idA in repo.prefsStore.lookOkFlow.first())
+            assertEquals(AppScreen.TODAY, v.screen.value)
+            assertNull(v.consentView.value)
+            source.checkReadOnly(before)
+        }
+        val before = source.refresh(v)
+        assertFalse(idA in repo.prefsStore.withdrawnFlow.first())
+        assertEquals(TodayGate.CONFIRM, ConsentLogic.gate(v.repo.consents.value[idA]?.required))
+        source.checkReadOnly(before)
+    }
+
+    @Test fun recoveryReadFailureRetiresTheOpenHealthPage() = invalidatedHealth(RecoveryReply.UNAVAILABLE)
+    @Test fun waitingForGuardianRetiresTheTeenHealthPage() = invalidatedHealth(RecoveryReply.WAIT_GUARDIAN)
+
+    private fun invalidatedHealth(reply: RecoveryReply) = runBlocking {
+        val source = RemoteRecovery("a13", "本人")
+        val v = source.open()
+        onMain { assertTrue(v.openConsent()) }
+        val old = checkNotNull(v.consentView.value)
+        assertEquals("健康信息", old.steps[old.index].kind)
+        val before = source.refresh(v, reply)
+        assertEquals(AppScreen.TODAY, v.screen.value)
+        assertNull(v.consentView.value)
+        assertTrue(idA in repo.prefsStore.withdrawnFlow.first())
+        onMain { assertNull(v.confirmConsentStep(old)) }
+        assertFalse(checkNotNull(server).log.drop(before).any { it.path == "/api/mobile/withdraw" ||
+            it.path == "/api/mobile/consents" && it.method != "GET" })
+        val after = source.refresh(v)
+        source.checkReadOnly(after)
+        if (v.screen.value == AppScreen.TODAY) onMain { assertTrue(v.openConsent()) }
+        assertEquals("风险告知", v.consentView.value?.steps?.single()?.kind)
+    }
+
+    @Test fun remoteRecoveryReloadsCurrentSettingsAndMenu() = recoveredSettings(reading = false)
+    @Test fun remoteRecoveryWhileReadingReturnsToFreshSettings() = recoveredSettings(reading = true)
+
+    private fun recoveredSettings(reading: Boolean) = runBlocking {
+        val source = RemoteRecovery()
+        val v = source.open()
+        onMain { v.openSettings() }
+        until("设置已读到撤回") {
+            v.settingsConsent.value?.withdrawRequestedAt != null && v.settingsRead.value == null
+        }
+        if (reading) {
+            onMain { v.readConsent() }
+            assertEquals(ConsentMode.READ, v.consentView.value?.mode)
+        }
+        val before = source.refresh(v)
+        if (reading) onMain { repeat(2) { if (v.screen.value == AppScreen.CONSENT) v.closeConsent() } }
+        until("恢复后按原档重读设置和菜单") {
+            v.screen.value == AppScreen.SETTINGS && v.settingsConsent.value?.let {
+                it.profileId == idA && it.withdrawRequestedAt == null && ConsentLogic.menuStep(it)?.version == "新菜单"
+            } == true
+        }
+        assertNull(v.withdrawLeft.value)
+        assertFalse(idA in repo.prefsStore.withdrawnFlow.first())
+        source.checkReadOnly(before, settings = true)
+    }
+
+    @Test fun remoteHealthCompletionKeepsManagedRiskFirstRecord() = recoveredWhileSigning("a65")
+    @Test fun remoteHealthCompletionKeepsIndependentRiskLocalRead() = recoveredWhileSigning("a40")
+
+    private fun recoveredWhileSigning(age: String) = runBlocking {
+        val source = RemoteRecovery(age)
+        val v = source.open()
+        onMain { assertTrue(v.openConsent()) }
+        val old = checkNotNull(v.consentView.value)
+        assertEquals("健康信息", old.steps[old.index].kind)
+        val before = source.refresh(v)
+        until("另一端已办，回今天保留本机首阅") {
+            v.screen.value == AppScreen.TODAY && v.repo.consents.value[idA]?.firstLook != null
+        }
+        onMain {
+            assertTrue(v.openConsent())
+            assertNull("旧页点击不能签新页", v.confirmConsentStep(old))
+        }
+        val current = checkNotNull(v.consentView.value)
+        assertEquals("恢复风险", current.steps.single().version)
+        assertEquals(age == "a65", current.firstRecord)
+        assertEquals(if (age == "a65") ConsentMode.RECORD else ConsentMode.LOCAL, current.mode)
+        assertFalse(ConsentLogic.seenKey(idA, "恢复风险") in repo.prefsStore.seenNoticesFlow.first())
+        source.checkReadOnly(before)
+    }
+
+    @Test fun withdrawalWhileReadingCannotReopenTheOldEntryOrAcceptALateClick() = runBlocking {
+        val withdrawn = java.util.concurrent.atomic.AtomicBoolean()
+        val revoked = status(idA, item("健康信息", "缺", true), item("风险告知", "缺", true),
+            withdrawn = "2026-12-27T02:00:00Z")
+        val srv = start { r ->
+            when {
+                withdrawn.get() && r.path == "/api/mobile/today" -> today(idA, required = revoked)
+                withdrawn.get() && r.path == "/api/mobile/consents" -> ok("""{"blocked":true,"status":$revoked}""")
+                else -> normal(r, idA)
+            }
+        }
+        val v = openWithdrawalSettings(srv, withPending = false)
+        onMain { v.readConsent() }
+        assertEquals(AppScreen.CONSENT, v.screen.value)
+        withdrawn.set(true)
+        onMain { v.reconnect() }
+        until("阅读中已收到撤回") {
+            !v.busy.value && v.repo.consents.value[idA]?.required?.withdrawRequestedAt != null
+        }
+        onMain { v.closeConsent(); v.closeConsent() }
+        assertEquals(AppScreen.SETTINGS, v.screen.value)
+        assertNotNull(v.settingsConsent.value?.withdrawRequestedAt)
+        val count = srv.log.size
+        onMain {
+            v.withdraw()
+            assertFalse("迟到点击不能开始补传", v.busy.value)
+        }
+        assertEquals(count, srv.log.size)
+        assertFalse(srv.log.any { it.path == "/api/mobile/withdraw" || it.path == "/api/mobile/sessions" })
+    }
+
+    @Test fun settingsRepeatRetryReadsOnceAndNeverOffersWithdrawalAfterRevocation() = runBlocking {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val waiting = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start { r ->
+            if (r.path == "/api/mobile/consents" && "includeMenu=1" in r.query) {
+                when (reads.incrementAndGet()) {
+                    1 -> consents(idB, false, done.first, done.second)
+                    2 -> {
+                        waiting.countDown()
+                        release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                        err(503, "BUSY")
+                    }
+                    else -> ok("""{"blocked":true,"status":${status(idA, withdrawn = "2026-12-27T02:00:00Z")}}""")
+                }
+            } else normal(r, idA)
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("本档已刷新") { v.repo.consents.value[idA] != null && !v.busy.value }
+        onMain { v.openSettings() }
+        until("错档回包不能恢复撤回按钮") { v.settingsRead.value?.failed == true }
+        assertNull(v.settingsConsent.value)
+        try {
+            onMain { v.retrySettingsConsent(); v.retrySettingsConsent(); v.withdraw() }
+            assertTrue(waiting.await(8, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(false, v.settingsRead.value?.failed)
+            assertNull(v.settingsConsent.value)
+        } finally { release.countDown() }
+        until("读取失败后仍能重试") { v.settingsRead.value?.failed == true }
+        assertEquals(2, reads.get())
+        onMain { v.retrySettingsConsent() }
+        until("已有撤回优先") { v.settingsConsent.value?.withdrawRequestedAt != null && v.settingsRead.value == null }
+        assertNull(v.settingsRead.value)
+        assertFalse(v.message.value.orEmpty().contains("不想用了"))
+        assertEquals(3, reads.get())
+        assertFalse(srv.log.any { it.path == "/api/mobile/withdraw" })
+    }
+
+    @Test fun settingsFailureCannotFollowTheUserBackToToday() = runBlocking {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start { r ->
+            if (r.path == "/api/mobile/consents" && "includeMenu=1" in r.query) {
+                started.countDown()
+                release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                err(503, "BUSY")
+            } else normal(r, idA)
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("设置可打开") { v.repo.consents.value[idA] != null && !v.busy.value }
+        try {
+            onMain { v.openSettings() }
+            assertTrue(started.await(8, java.util.concurrent.TimeUnit.SECONDS))
+            onMain { v.backToToday() }
+        } finally { release.countDown() }
+        val before = srv.log.size
+        onMain { v.retrySettingsConsent(); v.refreshAll() }
+        until("返回原档，重新取课") { !v.busy.value && srv.log.drop(before).any { it.path == "/api/mobile/today" } }
+        assertNull(v.settingsRead.value)
+        assertNull(v.error.value)
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/consents" && "includeMenu=1" in it.query })
+    }
+
+    private suspend fun openWithdrawalSettings(srv: FakeServer, withPending: Boolean): AppViewModel {
         seed(idA, pending = 0)
         repo.tokenStore.saveCredentials(creds(srv.url))
         repo.prefsStore.setActiveProfileId(idA)
@@ -590,7 +1192,7 @@ class ConsentFlowDeviceTest {
         until("初次刷新") { v.repo.consents.value[idA] != null && !v.busy.value && v.devicePrefs.value.activeProfileId == idA }
         onMain { v.openSettings() }
         until("本档设置") { v.settingsConsent.value?.profileId == idA }
-        seed(idA)
+        if (withPending) seed(idA)
         return v
     }
 
@@ -694,12 +1296,19 @@ class ConsentFlowDeviceTest {
     @Test
     fun 刷新单课预计算返回撤回后清除播报设置() = runBlocking { playbackWithdrawal(precomputed = true) }
 
-    private suspend fun playbackWithdrawal(precomputed: Boolean) {
+    @Test fun withdrawalAfterSettingsRetryClearsTheEarlierDirections() = runBlocking {
+        playbackWithdrawal(precomputed = false, retry = true)
+    }
+
+    private suspend fun playbackWithdrawal(precomputed: Boolean, retry: Boolean = false) {
         val saved = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failFirst = java.util.concurrent.atomic.AtomicBoolean(retry)
         val withdrawn = java.util.concurrent.atomic.AtomicBoolean(false)
         val revoked = status(idA, withdrawn = "今天")
         val srv = start {
             when {
+                it.path == "/api/mobile/consents" && "includeMenu=1" in it.query && failFirst.getAndSet(false) ->
+                    err(503, "BUSY")
                 it.path == "/api/mobile/playback" -> {
                     saved.set(true)
                     ok("""{"ok":true,"version":2,"playback":{"breathAfter":"pluck"}}""")
@@ -728,6 +1337,11 @@ class ConsentFlowDeviceTest {
             repo.prefsStore.update { it.copy(useServerPrecomputed = precomputed) }
             val v = openVm()
             onMain { v.openSettings() }
+            if (retry) {
+                until("确认设置读取失败") { v.settingsRead.value?.failed == true }
+                onMain { v.retrySettingsConsent() }
+                until("重试后指向本人撤回入口") { v.message.value.orEmpty().contains("不想用了") }
+            }
             until("档案播报偏好与设置页确认已读取") {
                 v.playbackEditor.value?.state?.value?.draft != null && v.settingsConsent.value != null
             }
@@ -738,8 +1352,10 @@ class ConsentFlowDeviceTest {
                 editor.save(checkNotNull(editor.state.value.draft))
             }
             until("刷新已发现撤回") {
-                v.repo.consents.value[idA]?.required?.withdrawRequestedAt != null && !editor.state.value.busy
+                v.repo.consents.value[idA]?.required?.withdrawRequestedAt != null && !editor.state.value.busy &&
+                    v.settingsConsent.value?.withdrawRequestedAt != null
             }
+            assertFalse(v.message.value.orEmpty().contains("不想用了"))
             assertTrue(withdrawn.get())
             assertEquals(AppScreen.SETTINGS, v.screen.value)
             assertNull(v.playbackEditor.value)
@@ -848,6 +1464,54 @@ class ConsentFlowDeviceTest {
         onMain { v.dismissDeepLinkDialog() }
         assertNull(v.deepLinkDialog.value)
         assertEquals(idA, repo.prefsStore.prefsFlow.first().activeProfileId)
+    }
+
+    @Test
+    fun withdrawalReadbackStaysOnCancelAndClearsOnDeepLinkSwitch() = runBlocking {
+        val withdrawn = status(idB, withdrawn = "2026-12-27T02:00:00Z")
+        val srv = start { req ->
+            when {
+                req.path == "/api/mobile/today" && idB in req.query -> today(idB, required = withdrawn)
+                req.path == "/api/mobile/today" -> err(504, "GATEWAY_TIMEOUT")
+                else -> normal(req, idA, idB)
+            }
+        }
+        seed(idA, pending = 0)
+        seed(idB, pending = 0)
+        val login = creds(srv.url)
+        val owner = login.owner(idA)
+        repo.tokenStore.saveCredentials(login)
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.setWithdrawalPending(idA, owner, true)
+        try {
+            val link = "yangxia://profile/$idB"
+            onMain { vm = AppViewModel(app).also { it.handleDeepLink(link) } }
+            val v = checkNotNull(vm)
+            until("原档已核实未撤回，取课失败，等待切档选择") {
+                v.deepLinkDialog.value?.confirmTargetProfileId == idB && !v.busy.value &&
+                    v.message.value.orEmpty().contains("服务器当前未显示撤回") && !v.error.value.isNullOrBlank()
+            }
+            val readback = v.message.value
+            val error = v.error.value
+            onMain { v.dismissDeepLinkDialog() }
+            assertEquals(idA, v.devicePrefs.value.activeProfileId)
+            assertEquals(readback, v.message.value)
+            assertEquals(error, v.error.value)
+
+            onMain { v.handleDeepLink(link) }
+            until("重新请求换档") { v.deepLinkDialog.value?.confirmTargetProfileId == idB }
+            lateinit var switch: kotlinx.coroutines.Job
+            onMain { switch = checkNotNull(v.confirmDeepLinkSwitch()) }
+            kotlinx.coroutines.withTimeout(10_000) { switch.join() }
+            until("新档已撤回") {
+                v.devicePrefs.value.activeProfileId == idB &&
+                    ConsentLogic.gate(v.activeConsent.value.first.required) == TodayGate.WITHDRAWN
+            }
+            assertEquals(AppScreen.TODAY, v.screen.value)
+            assertNull("不能把原档的未撤回提示带到新档", v.message.value)
+            assertNull("不能把原档的取课报错带到新档", v.error.value)
+            assertFalse(srv.log.any { it.path == "/api/mobile/withdraw" })
+        } finally { repo.prefsStore.setWithdrawalPending(idA, owner, false) }
     }
 
     @Test
@@ -1069,8 +1733,56 @@ class ConsentFlowDeviceTest {
     }
 
     @Test
-    fun 菜单确认不算看过训练须知_只记本人菜单这一份() = runBlocking {
+    fun 确认前切换登录或更换授权_旧页面不得用新身份提交() = runBlocking {
         val srv = start { normal(it, idA) }
+        seed(idA, pending = 0)
+        srv.identity.bound = idA
+        val login = creds(srv.url, "mobile_bound", idA, null)
+        repo.tokenStore.saveCredentials(login)
+        for (prior in listOf(login.copy(token = "previous"), login.copy(grants = mapOf(idA to "old-grant")),
+            login.copy(serverUrl = "https://other.invalid"))) {
+            val failure = runCatching {
+                repo.confirmConsent(idA, "风险告知", "v-风险告知", expected = prior)
+            }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+        }
+        assertTrue(srv.log.isEmpty())
+        assertTrue(repo.prefsStore.seenNoticesFlow.first().isEmpty())
+    }
+
+    @Test
+    fun 风险确认回执只认同一展示版本人在案原件_撤回恢复后保留原件版本() = runBlocking {
+        val shown = "8".repeat(64)
+        val exact = done.second.replaceFirst("v-风险告知", shown)
+        var returned = done.second
+        val srv = start {
+            if (it.path == "/api/mobile/consents" && it.method == "POST")
+                consents(idA, false, done.first, returned)
+            else normal(it, idA)
+        }
+        seed(idA, pending = 0)
+        srv.identity.bound = idA
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        for (bad in listOf(done.second, exact.replace("本人", "监护人"), exact.replace("训练", "菜单"),
+            exact.substringBefore(""","have":""") + "}", "$exact,$exact")) {
+            returned = bad
+            val rejected = runCatching { repo.confirmConsent(idA, "风险告知", shown) }.exceptionOrNull()
+            assertTrue(rejected is UnverifiedConsent)
+            assertTrue(repo.prefsStore.seenNoticesFlow.first().isEmpty())
+            assertFalse(idA in repo.prefsStore.lookOkFlow.first())
+        }
+        returned = exact
+        repo.confirmConsent(idA, "风险告知", shown)
+        assertEquals(setOf(ConsentLogic.seenKey(idA, shown)), repo.prefsStore.seenNoticesFlow.first())
+    }
+
+    @Test
+    fun 菜单确认不算看过训练须知_只记本人菜单这一份() = runBlocking {
+        val srv = start {
+            if (it.path == "/api/mobile/consents" && it.method == "POST")
+                consents(idA, false, done.first, done.second, done.second.replace("训练", "菜单"))
+            else normal(it, idA)
+        }
         seed(idA, pending = 0)
         srv.identity.bound = idA
         repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
@@ -1240,7 +1952,7 @@ class ConsentFlowDeviceTest {
         val srv = start {
             when {
                 it.path == "/api/mobile/sessions" -> err(500, "BUSY")
-                it.path == "/api/mobile/withdraw" -> ok().also { withdrawn = true }
+                it.path == "/api/mobile/withdraw" -> acknowledgedWithdrawal(it, idA).also { withdrawn = true }
                 withdrawn && it.path == "/api/mobile/today" -> err(503, "BUSY")
                 else -> normal(it, idA)
             }
@@ -1323,7 +2035,65 @@ class ConsentFlowDeviceTest {
         until("回今天页") { v.screen.value == AppScreen.TODAY }
         until("提示卡") { v.activeConsent.value.second }
         onMain { v.openSuggested() }
+        assertTrue(v.consentView.value!!.assistantUpdate)
+        assertEquals(AppScreen.TODAY, v.consentView.value!!.backTo)
         assertEquals(listOf("记哪些健康信息"), v.consentView.value!!.steps.map { it.title })
+        onMain { v.closeConsent(); v.suggestLater(); v.openSettings() }
+        until("稍后仍可在设置里办理") { !v.activeConsent.value.second && v.settingsConsent.value?.profileId == idA }
+        onMain { v.openSuggested() }
+        assertTrue(v.consentView.value!!.assistantUpdate)
+        assertEquals(AppScreen.SETTINGS, v.consentView.value!!.backTo)
+        assertEquals(listOf("记哪些健康信息"), v.consentView.value!!.steps.map { it.title })
+        onMain { v.closeConsent() }
+        assertEquals(AppScreen.SETTINGS, v.screen.value)
+        assertTrue(v.repo.consentAllows(idA))
+    }
+
+    @Test
+    fun deferredAssistantUpdateReadsBackInSettingsWithoutAnotherSignature() = runBlocking {
+        val old = item("健康信息", "过期", true)
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        val readAfter = java.util.concurrent.atomic.AtomicBoolean()
+        val srv = start { r ->
+            when {
+                r.path == "/api/mobile/today" && writes.get() == 0 -> today(idA, suggested = status(idA, old, done.second))
+                r.path == "/api/mobile/consents" && r.method == "POST" -> {
+                    writes.incrementAndGet()
+                    consents(idA, false, done.first, done.second)
+                }
+                r.path == "/api/mobile/consents" -> {
+                    if (writes.get() > 0) readAfter.set(true)
+                    consents(idA, false, if (writes.get() == 0) old else done.first, done.second)
+                }
+                else -> normal(r, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        srv.identity.bound = idA
+        repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.markSeen(idA, "v-风险告知")
+        val v = openVm()
+        until("显示助手更新") { v.screen.value == AppScreen.TODAY && v.activeConsent.value.second }
+        onMain { v.suggestLater(); v.openSettings() }
+        until("设置内可办理本人项") { v.settingsConsent.value?.profileId == idA && !v.busy.value }
+        assertEquals(0, writes.get())
+        onMain { v.openSuggested() }
+        assertEquals("健康信息", v.consentView.value!!.steps.single().kind)
+        onMain { v.confirmConsentStep(); v.confirmConsentStep() }
+        until("回到设置且已重读") {
+            readAfter.get() && !v.busy.value && v.screen.value == AppScreen.SETTINGS &&
+                v.settingsConsent.value?.items?.singleOrNull { it.kind == "健康信息" }?.status == "齐"
+        }
+        val req = srv.log.single { it.path == "/api/mobile/consents" && it.method == "POST" }
+        val body = org.json.JSONObject(req.body)
+        assertEquals("健康信息", body.getString("kind"))
+        assertEquals("训练", body.getString("scope"))
+        assertEquals("v-健康信息", body.getString("seenVersion"))
+        onMain { v.openSuggested() }
+        assertNull(v.consentView.value)
+        assertEquals(1, writes.get())
+        assertTrue(v.repo.consentAllows(idA))
     }
 
     @Test
@@ -1357,6 +2127,120 @@ class ConsentFlowDeviceTest {
         srv.identity.bound = idA
         repo.tokenStore.saveCredentials(creds(srv.url, "mobile_bound", idA, null))
         assertEquals(YangXiaRepository.StartBlock.OLD_SERVER, repo.startBlock(idA))
+    }
+
+    @Test fun gatewayTimeoutOnlyReadsBackTheDisplayedConsent() = uncertainConsent(408, saved = true)
+    @Test fun gatewayUnavailableCannotClaimAnUnconfirmedRecord() = uncertainConsent(503, saved = false)
+    @Test fun damagedSuccessBodyDoesNotSubmitAgainOrMarkDeviceRead() = uncertainConsent(201, saved = true)
+    @Test fun foreignReceiptNeedsOwnProfileReadback() = uncertainConsent(200, saved = false)
+    @Test fun backWhileConfirmingStillChecksTheOriginalWithoutSigningAgain() =
+        uncertainConsent(408, saved = true, leave = true)
+    @Test fun failedReadbackCannotReuseTheOldConsentUntilFreshStatus() =
+        uncertainConsent(503, saved = false, failRead = true)
+    @Test fun backAndLostReadbackDoNotReopenTheOldConsent() =
+        uncertainConsent(408, saved = true, leave = true, failRead = true)
+
+    @Test fun menuTimeoutAfterReturnWithLostReadbackMustRefreshBeforeOpeningAgain() = runBlocking {
+        val submitted = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val srv = start { r ->
+            when {
+                r.path != "/api/mobile/consents" -> normal(r, idA)
+                r.method == "POST" -> {
+                    submitted.countDown()
+                    release.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    err(408, "GATEWAY")
+                }
+                "includeMenu=1" !in r.query.split('&') -> normal(r, idA)
+                submitted.count == 0L && reads.incrementAndGet() == 1 -> err(503, "BUSY")
+                else -> {
+                    val menu = item("风险告知", if (submitted.count == 0L) "齐" else "缺", true).replace("训练", "菜单")
+                    val body = status(idA, done.first, done.second, menu).dropLast(2) +
+                        """,{"kind":"风险告知","scope":"菜单","audience":"本人","version":"v-风险告知","text":"菜单须知"}]}"""
+                    ok("""{"blocked":false,"status":$body}""")
+                }
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        onMain { v.openSettings() }
+        until("菜单可办") { v.settingsConsent.value?.let(ConsentLogic::menuStep) != null }
+        try {
+            onMain { v.openMenuConsent(); v.confirmConsentStep() }
+            until("已发菜单确认") { submitted.count == 0L }
+            onMain { v.closeConsent() }
+            assertEquals(AppScreen.SETTINGS, v.screen.value)
+        } finally { release.countDown() }
+        until("重读失败后回到设置") { !v.busy.value && v.error.value.orEmpty().contains("未核实菜单") }
+        assertEquals(1, reads.get())
+        onMain { v.openMenuConsent() }
+        assertNull(v.consentView.value)
+        onMain { v.backToToday(); v.openSettings() }
+        until("菜单已确认") { v.settingsConsent.value?.items?.any { it.scope == "菜单" && it.status == "齐" } == true }
+        onMain { v.openMenuConsent(); v.confirmConsentStep() }
+        assertEquals(com.yangxia.app.ui.screens.ConsentMode.READ, v.consentView.value?.mode)
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/consents" && it.method == "POST" })
+    }
+
+    private fun uncertainConsent(code: Int, saved: Boolean, leave: Boolean = false, failRead: Boolean = false) = runBlocking {
+        val missing = item("风险告知", "过期", true)
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val respond = java.util.concurrent.CountDownLatch(if (leave) 1 else 0)
+        val srv = start { r ->
+            when {
+                r.path == "/api/mobile/today" && saved && writes.get() > 0 -> today(idA)
+                r.path == "/api/mobile/today" -> today(idA, required = status(idA, done.first, missing))
+                r.path == "/api/mobile/consents" && r.method == "POST" -> {
+                    writes.incrementAndGet()
+                    respond.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    if (code == 200) consents(idB, false, done.first, done.second)
+                    else code to if (code == 201) "{" else """{"code":"GATEWAY"}"""
+                }
+                r.path == "/api/mobile/consents" -> {
+                    val first = writes.get() != 0 && reads.incrementAndGet() == 1
+                    if (failRead && first) err(503, "BUSY")
+                    else if (saved && writes.get() != 0) consents(idA, false, done.first, done.second)
+                    else consents(idA, true, done.first, missing)
+                }
+                else -> normal(r,idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        val v = openVm()
+        until("打开本人须知") { v.screen.value == AppScreen.CONSENT && !v.busy.value }
+        onMain { v.confirmConsentStep(); v.confirmConsentStep() }
+        if (leave) {
+            try {
+                until("服务器已收到确认") { writes.get() > 0 }
+                onMain { v.closeConsent() }
+                assertEquals(AppScreen.TODAY, v.screen.value)
+                onMain { assertFalse(v.openConsent()) }
+            } finally { respond.countDown() }
+        }
+        until("一次提交后核对原件") { writes.get() > 0 && !v.busy.value }
+        assertEquals(1, writes.get())
+        assertEquals(1, reads.get())
+        assertEquals(AppScreen.TODAY, v.screen.value)
+        if (saved && !failRead) assertTrue(v.message.value.orEmpty().contains("已核实本人"))
+        else assertTrue(v.error.value.orEmpty().contains("未核实"))
+        if (failRead) {
+            until("只允许重读") { ConsentLogic.gate(v.activeConsent.value.first.required) == TodayGate.WAIT }
+            onMain { assertFalse(v.openConsent()); v.confirmConsentStep() }
+            assertFalse(v.repo.consentAllows(idA))
+            onMain { v.refreshAll() }
+            until("刷新后核对实际状态") { !v.busy.value && v.screen.value == AppScreen.CONSENT }
+            // 已齐的代管长者只走本机首次阅读。缺项仍可主动确认。两种结果都不自动发起写请求。
+            assertEquals(saved, v.consentView.value?.firstRecord)
+            assertEquals(1, writes.get())
+        }
+        assertFalse(ConsentLogic.seenKey(idA,"v-风险告知") in repo.prefsStore.seenNoticesFlow.first())
     }
 
     @Test
@@ -1430,6 +2314,193 @@ class ConsentFlowDeviceTest {
         onMain { v.closeConsent() }
         onMain { v.openConsent(idA) }
         assertEquals(listOf("安全须知"), v.consentView.value!!.steps.map { it.title })
+    }
+
+    // 提交后多次离开、重新进入设置，同档旧菜单不能抢在保存结果前重新开放。
+    @Test fun menuReentryWaitsForConfirmedPost() = menuReentry(lost = false)
+    @Test fun menuReentryWaitsForLostReplyReadback() = menuReentry(lost = true)
+    @Test fun menuReentryRequiresRefreshWhenBothRepliesLost() = menuReentry(lost = true, failRead = true)
+    @Test fun trainingReadCannotHideInFlightMenuConfirmation() = menuReentry(lost = false, stayInSettings = true)
+    @Test fun trainingReadCannotHideMenuReadback() = menuReentry(lost = true, stayInSettings = true)
+
+    private fun menuReentry(lost: Boolean, failRead: Boolean = false, stayInSettings: Boolean = false) = runBlocking {
+        val sent = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val committed = java.util.concurrent.atomic.AtomicBoolean()
+        val after = java.util.concurrent.atomic.AtomicInteger()
+        fun menuStatus() : Pair<Int, String> {
+            val menu = item("风险告知", if (committed.get()) "齐" else "缺", true).replace("训练", "菜单")
+            val body = status(idA, done.first, done.second, menu).dropLast(2) +
+                """,{"kind":"风险告知","scope":"菜单","audience":"本人","version":"v-风险告知","text":"菜单须知"}]}"""
+            return ok("""{"blocked":false,"status":$body}""")
+        }
+        val srv = start { r ->
+            when {
+                r.path != "/api/mobile/consents" -> normal(r, idA)
+                r.method == "POST" -> {
+                    sent.countDown()
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    committed.set(true)
+                    if (lost) err(408, "GATEWAY") else 201 to menuStatus().second
+                }
+                "includeMenu=1" !in r.query.split('&') -> normal(r, idA)
+                committed.get() && after.incrementAndGet() == 1 && failRead -> err(503, "UNAVAILABLE")
+                else -> menuStatus()
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        onMain { v.openSettings() }
+        until("菜单可办") { v.settingsConsent.value?.let(ConsentLogic::menuStep) != null }
+        fun menuReads() = srv.log.count { it.path == "/api/mobile/consents" && it.method == "GET" && "includeMenu=1" in it.query }
+        val reads = menuReads()
+        lateinit var submitting: kotlinx.coroutines.Job
+        try {
+            onMain { v.openMenuConsent(); submitting = checkNotNull(v.confirmConsentStep()) }
+            assertTrue(sent.await(8, java.util.concurrent.TimeUnit.SECONDS))
+            onMain {
+                v.closeConsent()
+                assertTrue(v.busy.value)
+                v.readConsent()
+                assertNull(v.consentView.value)
+                if (!stayInSettings) {
+                    v.backToToday()
+                    v.openSettings()
+                }
+                v.openMenuConsent()
+            }
+            assertEquals(AppScreen.SETTINGS, v.screen.value)
+            assertNull(v.consentView.value)
+            if (!stayInSettings) assertNull(v.settingsConsent.value?.let(ConsentLogic::menuStep))
+            assertEquals(reads, menuReads())
+        } finally { release.countDown() }
+        kotlinx.coroutines.withTimeout(12_000) { submitting.join() }
+        assertTrue(committed.get())
+        assertEquals(if (lost) 1 else 0, after.get())
+        if (failRead) {
+            assertTrue(v.error.value.orEmpty().contains("未核实菜单"))
+            onMain { v.openMenuConsent() }
+            assertNull(v.consentView.value)
+            onMain { v.backToToday(); v.openSettings() }
+        }
+        until("重进设置后只读") { v.settingsConsent.value?.items?.any { it.scope == "菜单" && it.status == "齐" } == true }
+        if (stayInSettings) {
+            onMain { v.readConsent() }
+            assertEquals(com.yangxia.app.ui.screens.ConsentMode.READ, v.consentView.value?.mode)
+            assertEquals(2, v.consentView.value?.steps?.size)
+            onMain { v.closeConsent(); v.closeConsent() }
+            assertEquals(AppScreen.SETTINGS, v.screen.value)
+        }
+        onMain { v.openMenuConsent(); v.confirmConsentStep() }
+        assertEquals(com.yangxia.app.ui.screens.ConsentMode.READ, v.consentView.value?.mode)
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/consents" && it.method == "POST" })
+    }
+
+    @Test fun anotherDeviceFinishedBothAndThisPhoneAlreadyRead() = afterFirstConfirmation(seen = true)
+    @Test fun anotherDeviceFinishedBothButIndependentAdultStillReadsLocally() =
+        afterFirstConfirmation(seen = false, managed = false)
+    @Test fun anotherDeviceFinishedBothButManagedAdultNeedsFirstRecord() = afterFirstConfirmation(seen = false)
+    @Test fun nextConfirmationUsesChangedVersionAndText() = afterFirstConfirmation(seen = true, changed = true)
+
+    private fun afterFirstConfirmation(seen: Boolean, managed: Boolean = true, changed: Boolean = false) = runBlocking {
+        val posted = java.util.concurrent.atomic.AtomicBoolean()
+        fun mode(text: String) = if (managed) text else text.replace("\"managed\":true", "\"managed\":false")
+            .replace("\"a65\"", "\"a40\"")
+        val srv = start { r ->
+            when {
+                r.path == "/api/mobile/today" && !posted.get() ->
+                    ok(mode(today(idA, required = status(idA, item("健康信息", "缺", true), item("风险告知", "缺", true))).second))
+                r.path == "/api/mobile/consents" && r.method == "POST" -> {
+                    posted.set(true)
+                    val risk = if (changed) item("风险告知", "过期", true) else done.second
+                    val body = mode(consents(idA, changed, done.first, risk).second)
+                    201 to if (changed) body.replace("v-风险告知", "new-risk").replace("\"须知\"", "\"新版须知\"") else body
+                }
+                else -> normal(r, idA)
+            }
+        }
+        seed(idA, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        if (seen) repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idA, "v-风险告知"))
+        val v = openVm()
+        until("两条待办") { v.screen.value == AppScreen.CONSENT && v.consentView.value?.steps?.size == 2 }
+        lateinit var submitting: kotlinx.coroutines.Job
+        onMain { submitting = checkNotNull(v.confirmConsentStep()) }
+        kotlinx.coroutines.withTimeout(10_000) { submitting.join() }
+        if (seen && !changed) {
+            assertEquals(AppScreen.TODAY, v.screen.value)
+            assertNull(v.consentView.value)
+            assertNull(v.repo.consents.value[idA]?.required)
+        } else {
+            val view = checkNotNull(v.consentView.value)
+            assertEquals("风险告知", view.steps[view.index].kind)
+            if (changed) {
+                assertEquals("new-risk", view.steps[view.index].version)
+                assertEquals("新版须知", view.steps[view.index].text)
+                assertFalse(view.firstRecord)
+            } else if (managed) {
+                assertEquals(com.yangxia.app.ui.screens.ConsentMode.RECORD, view.mode)
+                assertTrue(view.firstRecord)
+            } else {
+                assertEquals(com.yangxia.app.ui.screens.ConsentMode.LOCAL, view.mode)
+                onMain { submitting = checkNotNull(v.confirmConsentStep()) }
+                kotlinx.coroutines.withTimeout(10_000) { submitting.join() }
+                assertTrue(ConsentLogic.seenKey(idA,"v-风险告知") in repo.prefsStore.seenNoticesFlow.first())
+            }
+        }
+        assertTrue(srv.log.single { it.path == "/api/mobile/consents" && it.method == "POST" }.body.contains("健康信息"))
+    }
+
+    @Test fun switchingProfileHidesLateSuccessfulLessonRefresh() = switchAfterConfirmation(failed = false)
+    @Test fun switchingProfileHidesLateFailedLessonRefresh() = switchAfterConfirmation(failed = true)
+
+    private fun switchAfterConfirmation(failed: Boolean) = runBlocking {
+        val posted = java.util.concurrent.atomic.AtomicBoolean()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val srv = start { r ->
+            when {
+                r.path == "/api/mobile/today" && idB in r.query -> today(idB)
+                r.path == "/api/mobile/today" && !posted.get() ->
+                    today(idA, required = status(idA, done.first, item("风险告知", "过期", true)))
+                r.path == "/api/mobile/today" -> {
+                    entered.countDown()
+                    release.await(12, java.util.concurrent.TimeUnit.SECONDS)
+                    if (failed) err(503, "LATE") else today(idA)
+                }
+                r.path == "/api/mobile/consents" && r.method == "POST" -> {
+                    posted.set(true)
+                    consents(idA, false, done.first, done.second)
+                }
+                r.path == "/api/mobile/consents" && idB in r.query -> consents(idB, false, done.first, done.second)
+                else -> normal(r, idA, idB)
+            }
+        }
+        for (id in listOf(idA, idB)) seed(id, pending = 0)
+        repo.tokenStore.saveCredentials(creds(srv.url))
+        repo.prefsStore.setActiveProfileId(idA)
+        repo.prefsStore.markNoticeSeen(ConsentLogic.seenKey(idB, "v-风险告知"))
+        val v = openVm()
+        until("本档待确认") { v.screen.value == AppScreen.CONSENT }
+        lateinit var saving: kotlinx.coroutines.Job
+        try {
+            onMain { saving = checkNotNull(v.confirmConsentStep()) }
+            assertTrue(entered.await(8, java.util.concurrent.TimeUnit.SECONDS))
+            onMain { v.switchProfile(idB) }
+            until("第二档刷新完毕") { v.devicePrefs.value.activeProfileId == idB && !v.busy.value &&
+                srv.log.any { it.path == "/api/mobile/today" && idB in it.query } }
+        } finally { release.countDown() }
+        kotlinx.coroutines.withTimeout(10_000) { saving.join() }
+        assertEquals(AppScreen.TODAY, v.screen.value)
+        assertEquals(idB, v.devicePrefs.value.activeProfileId)
+        assertNull(v.consentView.value)
+        assertNull(v.message.value)
+        assertNull(v.error.value)
+        assertEquals(1, srv.log.count { it.path == "/api/mobile/consents" && it.method == "POST" })
     }
 
     // ---------- 请升级 ----------

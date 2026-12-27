@@ -67,6 +67,10 @@ internal fun YangXiaRepository.isEmptyFixture(): Boolean {
 /** 普通退出会保留队列。只有空白隔离测试包才能在用例结束时清合成数据。 */
 internal suspend fun YangXiaRepository.clearFixture() {
     check(InstrumentationRegistry.getInstrumentation().targetContext.packageName != "com.yangxia.app")
+    for (p in db.profileDao().listAll()) {
+        val id = p.profileId
+        for (owner in db.dayDao().pendingOwners(id)) prefsStore.setWithdrawalPending(id, owner, false)
+    }
     tokenStore.clearToken()
     logout()
     check(httpTrust.forget())

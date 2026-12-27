@@ -56,6 +56,10 @@ interface Props {
 }
 
 const shortDate = (date: string) => date.slice(5).replace("-", "/");
+const monthDay = (date: string) => Number(date.slice(5, 7)) + " 月 " + Number(date.slice(8)) + " 日";
+function reviewDates(cal: ScheduleCalendar) {
+  return [...new Set([...(cal.staleDates ?? []), ...(cal.outdatedDraftDates ?? [])])].sort();
+}
 const weekday = (date: string) => "周" + "一二三四五六日"[weekdayIndex(date) - 1];
 // 未放行的日期可以明确撤回已有安排。空白日留空与新排课一样，只能保存意向。
 function draftOnly(cal: ScheduleCalendar, entry: CalendarEntry) {
@@ -179,16 +183,16 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned }: { data: S
             {!!preview.variants?.length && <div>同批可选版本有{preview.variants.join("、")}，在手机上按实际条件核对。</div>}
           </>}
           {stage === 2 && <>
-            <strong>先保存完成量和不适</strong>
+            <strong>安全后再保存完成量和不适</strong>
             {preview.stretch?.length ? <Guide lines={preview.stretch}/> :
               <div>按实际版本核对成品整理。未写明的组合不自动拼接。</div>}
             {preview.parts && <div>每部分结束分别整理，成品要求只做一次的项目照原顺序完成。</div>}
           </>}
-          <small>时长仅供估算，手动项目另计。出现不适先停下并记录。</small>
+          <small>时长仅供估算，手动项目另计。有不适先停下，按安全须知处理，安全后再记录。</small>
         </> : !recovery ? <div>该恢复项目需重新核对，请重选。</div> :
         stage === 0 ? <div>在手机上核对当天状态。需要停练时不能开始恢复课。</div> :
         stage === 1 ? <><strong>{recovery.label}{recovery.seconds ? " · " + duration(recovery.seconds) : ""}</strong>
-          <div>{recovery.text}</div></> : <div>恢复课单独记录，不计正式训练次数，不重置中断。有不适先停下并记录。</div>}
+          <div>{recovery.text}</div></> : <div>恢复课单独记录，不计正式训练次数，不重置中断。有不适先停下，按安全须知处理，安全后再记录。</div>}
       </div>
     </>}
   </section>;
@@ -208,6 +212,7 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
   const [discardDraft, setDiscardDraft] = useState(false);
   const [checkedChanges, setCheckedChanges] = useState(false);
   const local = action === "local";
+  const saving = action === "save";
   const publishing = action === "publish";
   const withdrawing = publishing && withdrawalOnly(data);
   const pausing = action === "pause";
@@ -221,11 +226,11 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
   const retained = affectedWeek.filter(d => !dates.includes(d) && publishedDay(cal, d).length);
   const untouched = affectedWeek.filter(d => !dates.includes(d) && !publishedDay(cal, d).length);
   const total = weekCounts(affectedWeek, d => dates.includes(d) ? on(entries, d) : publishedDay(cal, d));
-  const changedBefore = cal.pilot && !local ? dates.filter(d => {
+  const changedBefore = !local && !withdrawing ? dates.filter(d => {
     const initial = editBasis.get(props.edits[d]);
     return initial && publicationKey(initial, d) !== publicationKey(cal, d);
   }) : [];
-  const changedDraft = cal.pilot && !local ? dates.filter(d => {
+  const changedDraft = !local && !withdrawing ? dates.filter(d => {
     const draft = savedDraft(cal, d);
     return draft.length && !sameEntries(on(drafts, d), on(entries, d));
   }) : [];
@@ -233,13 +238,7 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
   const prior = pausing && cal.managed ? data.activeCourses.filter(c => !cal.published.some(e => e.batchId === c.batchId)) : [];
   const formal = publishing ? entries.filter(entry => entry.kind === "formal") : [];
   const noFall = data.age === "a65" && formal.length > 0;
-  const before = (d: string) => {
-    if (local) return current(d);
-    const draft = on(drafts, d);
-    if (!publishing && draft.length) return draft;
-    const published = on(cal.published, d);
-    return !published.length && cal.clearedDates?.includes(d) ? [empty(d)] : published;
-  };
+  const before = (d: string) => local ? current(d) : publishedDay(cal, d);
   const describeAll = (rows: CalendarEntry[]) => [...rows].sort(sortTime).map(row => timing(row) + describe(row)).join("、") || "未安排";
   const future = publishing ? byDate(entries.filter(e => draftOnly(cal, e))) : [];
   const problems = local && !(fill && (start || end)) ? [] :
@@ -325,7 +324,9 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
     {publishing && (legacy || !!withdraw.length) && <div class="banner warn">
       请让所有能访问这份档案的设备联网同步。离线设备无法立即收到撤回通知。
     </div>}
-    {action === "save" && <div>只保存意向，手机仍按原来的已发布安排执行。</div>}
+    {saving && <div>只保存草稿，不会发布到手机。{dates.some(d => cal.staleDates?.includes(d)) &&
+      (dates.some(d => !inPrescription(cal, d)) ? "失效的安排不会恢复。需要重发时，等对应日期放行后再逐日核对。" :
+        "失效的安排不会恢复。需要重发时，请逐日核对后点「按日发布」。")}</div>}
     {local && <div>先更新本页选择，不自动保存或发布。</div>}
     {fill && <>
       <div>可统一预留新增项目的时间，也可先留空，之后逐日填写。</div>
@@ -337,13 +338,19 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
     </>}
     {dates.map(d => <div key={d} class="week-change">
       <strong>{shortDate(d)} {weekday(d)}</strong>
-      {cal.pilot && action === "save" && on(cal.drafts, d).length > 0 && on(cal.published, d).length > 0 &&
-        <small>手机仍按已发布安排执行 · {describeAll(on(cal.published, d))}</small>}
-      <span>{publishing && cal.staleDates?.includes(d) ? "旧安排待重核" : describeAll(before(d))} → {describeAll(on(entries, d))}</span>
+      {saving && publishedDay(cal, d).length > 0 &&
+        <small>已发布安排不变 · {describeAll(publishedDay(cal, d))}</small>}
+      {(saving || publishing) && cal.staleDates?.includes(d) && !withdrawing &&
+        <span>原发布已失效 · {on(cal.stalePublished ?? [], d).map(e =>
+          timing(e) + (e.product === data.currentSegment?.product ? describe(e) : "旧成品 · 请重选")).join("、") || "旧安排待重核"}</span>}
+      {saving || (publishing && cal.staleDates?.includes(d) && !withdrawing) ? <>
+        <span>{saving ? "本次草稿" : "本次发布"} · {describeAll(on(entries, d))}</span>
+        {publishing && !!savedDraft(cal, d).length && !changedDraft.includes(d) && <small>这份草稿发布后不再另存。</small>}
+      </> : <span>{publishing && cal.staleDates?.includes(d) ? "旧安排待重核" : describeAll(before(d))} → {describeAll(on(entries, d))}</span>}
       {withdrawing && !!savedDraft(cal, d).length && <small>保留草稿 · {describeAll(on(drafts, d))}</small>}
       {publishing && !withdrawing && !cal.pilot && on(entries, d).some(e => e.kind === "empty") &&
         <small>发布留空会替换整天的安排，如有同日草稿，也会一并清除。</small>}
-      {withdraw.includes(d) && <b>{cal.pilot && on(entries, d).some(e => e.kind !== "empty") ?
+      {withdraw.includes(d) && <b>{cal.pilot && !cal.staleDates?.includes(d) && on(entries, d).some(e => e.kind !== "empty") ?
         "只更新变更的项目，保留其余安排和完成记录" : "撤回原安排及同批版本"}</b>}
     </div>)}
     {changedBefore.length > 0 && <div class="banner warn">
@@ -478,6 +485,7 @@ export function WeeklySchedule(props: Props) {
     }).join("、");
   const activityChoices = (d: string) => choices(d).length ? entries(d) : [];
   const rows = entries(selected);
+  const onlyDraft = rows.some(e => draftOnly(cal, e));
   const formal = formalOf(rows);
   const recoveries = recoveryOf(rows);
   const permitted = options(rows);
@@ -487,7 +495,19 @@ export function WeeklySchedule(props: Props) {
     set.includes(id) && day.some(e => e.relaxId && e.relaxId !== id && set.includes(e.relaxId)));
   const readOnly = disabled || locked(selected) || cal.paused;
   const formalReadOnly = readOnly || selected === today && skipMainToday(cal);
-  const target = editable.find(d => d === moveTo && d !== selected && !formalOf(entries(d)));
+  // 旧课和旧草稿先在对应日明确选择。发布回读仍保留原始日历与批次。
+  const affected = reviewDates(cal);
+  const pendingDate = (d: string) => affected.includes(d) && !edits[d] && !kept(d);
+  const bulkDays = editable.filter(d => !pendingDate(d));
+  const bulkCalendar = {
+    ...cal, staleDates: cal.staleDates?.filter(pendingDate),
+    outdatedDraftDates: cal.outdatedDraftDates?.filter(pendingDate),
+    clearedDates: cal.clearedDates?.filter(d => !edits[d]),
+  };
+  const bulkSchedule = { ...schedule, calendar: bulkCalendar };
+  const moveTargets = pendingDate(selected) ? [] : bulkDays.filter(d =>
+    d !== selected && !formalOf(entries(d)) && choices(d)[0]?.kind !== "empty" && !bulkCalendar.clearedDates?.includes(d));
+  const target = moveTargets.find(d => d === moveTo);
   function invalid(row: CalendarEntry, day: CalendarEntry[]) {
     return !protectedActivity(cal, row) && (row.kind === "formal" && (!row.day || !data.days.includes(row.day)) ||
       row.kind === "recovery" && !options(day).some(o => o.id === row.relaxId));
@@ -546,7 +566,7 @@ export function WeeklySchedule(props: Props) {
     if (keep !== props.keep) props.setKeep(keep);
     for (const [d, rows] of Object.entries(updated)) {
       const old = edits[d];
-      if (cal.pilot && !editBasis.has(rows)) editBasis.set(rows, editBasis.get(old) ?? cal);
+      if (!editBasis.has(rows)) editBasis.set(rows, editBasis.get(old) ?? cal);
       if (old && old !== rows && (old[0]?.kind === "empty" || editedFromEmpty.has(old))) editedFromEmpty.add(rows);
     }
     props.setEdits(updated);
@@ -586,14 +606,19 @@ export function WeeklySchedule(props: Props) {
     const next = previous?.day === day ? previous : { date: selected, kind: "formal" as const, day, start: formal?.start, end: formal?.end };
     change(day ? [next, ...recoveries] : recoveries);
   }
-  const fillDays = editable.filter(d => !beforeStart(d) && (!cal.pilot || choices(d)[0]?.kind !== "empty") &&
+  const fillDays = bulkDays.filter(d => !beforeStart(d) && choices(d)[0]?.kind !== "empty" && !bulkCalendar.clearedDates?.includes(d) &&
     (!onlyEmpty || entries(d)[0].kind === "empty") &&
     !conflicts(fillId, entries(d)) && !recoveryOf(entries(d)).some(r => r.relaxId === fillId) &&
     options(entries(d)).some(option => option.id === fillId));
   const buildRecovery = (id: string, date: string): CalendarEntry => ({ date, kind: "recovery", relaxId: id });
-  const forWeek = editable.filter(d => edits[d] || drafts[d]).flatMap(entries);
+  const original = on(cal.stalePublished ?? [], selected);
+  const saved = savedDraft(cal, selected);
+  const needsChoice = pendingDate(selected) && !!saved.length && cal.staleDates?.includes(selected) &&
+    (!original.length || !sameEntries(saved, original));
+  const preparedDays = editable.filter(d => edits[d] || drafts[d]);
+  const forWeek = preparedDays.filter(d => !pendingDate(d)).flatMap(entries);
   const adjacent = formal && !locked(selected) && adjacentNotice(cal, formal, edits, forWeek);
-  const suggestion = weekSuggestion(cal, week, forWeek, today, edits);
+  const suggestion = weekSuggestion(bulkCalendar, week, forWeek, today, edits);
   const suggestions = suggestion.formal.filter(e => !suggestion.alongside.has(e.date));
   // 只显示服务端实际给出的建议，且不覆盖草稿或明确留空。用户选择后才在本页填入。
   const back = props.reviewReturn;
@@ -601,14 +626,15 @@ export function WeeklySchedule(props: Props) {
   const starting = returning || props.firstLesson && weekKnown && !next && !forWeek.length;
   const first = starting && suggestions.find(e => within(e.date) && e.day && data.days.includes(e.day) && unplanned(e.date) &&
     (!back || e.date === back.suggestion));
-  const manualDate = starting && editable.find(d => within(d) && (d !== today || !skipMainToday(cal)) && unplanned(d));
+  const manualDate = starting && bulkDays.find(d => within(d) && (d !== today || !skipMainToday(cal)) && unplanned(d));
   const conflict = formalConflict(cal, forWeek.filter(e => within(e.date)));
   const notReleased = byDate(forWeek.filter(e => draftOnly(cal, e)));
-  const withdrawable = week.filter(d => !within(d) && cal.withdrawableDates?.includes(d));
+  const outsideWeek = editable.filter(d => !within(d));
+  const withdrawable = outsideWeek.filter(d => cal.withdrawableDates?.includes(d));
   const ready = weekKnown && !notReleased.length && !!forWeek.length;
-  const counts = weekCounts(week, activityChoices);
-  const unavailable = (d: string) => activityBlock(schedule, d, props.blocked);
-  const gap = (d: string) => !gapReason(schedule, d, activityChoices(d), props.blocked);
+  const counts = weekCounts(week, d => pendingDate(d) ? publishedDay(cal,d) : activityChoices(d));
+  const unavailable = (d: string) => activityBlock(bulkSchedule, d, props.blocked);
+  const gap = (d: string) => !gapReason(bulkSchedule, d, activityChoices(d), props.blocked);
   const free = week.filter(gap);
   const unresolved = week.filter(d => !choices(d).length && (locked(d) || cal.pilot && unavailable(d)));
   const unfilled = week.filter(d => unplanned(d) && !unresolved.includes(d));
@@ -631,7 +657,7 @@ export function WeeklySchedule(props: Props) {
       items.at(-1);
     changeDate(d, "day", missing);
   }
-  const dayIssues = cal.pilot ? editable.filter(d => !!issueOn(d)) : [];
+  const dayIssues = cal.pilot ? bulkDays.filter(d => !!issueOn(d)) : [];
   const canAdd = (d: string) => !unavailable(d) && choices(d).some(e => e.kind !== "empty") &&
     options(entries(d)).some(o => !entries(d).some(e => e.relaxId === o.id) && !conflicts(o.id, entries(d)));
   function openPicker(day?: string, id?: string) {
@@ -677,7 +703,7 @@ export function WeeklySchedule(props: Props) {
     });
   }
   function applySuggestion(items: CalendarEntry[], removing = false) {
-    if (disabled || items.some(e => locked(e.date))) return;
+    if (disabled || items.some(e => locked(e.date) || pendingDate(e.date))) return;
     applyEdits(group(items), removing);
     showOverview();
   }
@@ -707,6 +733,20 @@ export function WeeklySchedule(props: Props) {
         <button class="btn small" disabled={disabled} onClick={() => propose("暂停这份训练计划", "pause")}>暂停计划</button>
       </div>}
     </div>
+    {!!affected.length && !cal.paused && !moving && !canOnlyWithdraw && weekKnown &&
+      <section class="banner warn stack" aria-label="换版后核对日期">
+        <strong>有 {affected.length} 天安排需要核对</strong>
+        <span>未核对的旧安排不会随其他日期发布。请先同步原手机，已练过的不用补练。</span>
+        {affected.map(d => <div key={d} class="row">
+          <button type="button" class="btn small" disabled={disabled} onClick={() => changeDate(d)}>
+            {locked(d) ? "查看" : "核对"} {monthDay(d)}
+          </button>
+          <span>{d} · {cal.staleDates?.includes(d) ? "原发布已失效" : "旧草稿待核对"}
+            {cal.staleDates?.includes(d) && !!savedDraft(cal, d).length && " · 另有草稿"}
+            {locked(d) ? " · 已锁定，不能重发" : edits[d] ? " · 修改未保存" :
+              !within(d) ? " · 训练周尚未放行" : ""}</span>
+        </div>)}
+      </section>}
     {starting && !cal.paused && !moving && !props.blocked && <section class="banner ok" ref={prompt} tabIndex={-1}
       aria-label={back ? "安排下一练" : "安排第一练"}>
       <h3 class="h2">{back ? "安排下一练" : "安排第一练"}</h3>
@@ -784,7 +824,7 @@ export function WeeklySchedule(props: Props) {
         暂时无法核对处方周。请先核对档案所选成品，或请部署者检查配套训练单和排课规则。
         <div><button class="btn small" onClick={() => props.go("profiles")}>核对档案与成品</button></div>
       </div> : week.some(d => !within(d)) && <div class="banner info">
-        <strong>{week.filter(d => !within(d)).map(shortDate).join("、")} 新安排仅可保存意向</strong>
+        {outsideWeek.length > 0 && <strong>{outsideWeek.map(shortDate).join("、")} 新安排仅可保存意向</strong>}
         {withdrawable.length > 0 && <span>{withdrawable.map(shortDate).join("、")} 仍有旧安排。可点日期，选“当天留空”后按日发布以撤回。</span>}
         {awaitingStart && cal.weekStart && week.some(beforeStart) && <span>这个训练周从 {cal.weekStart} 开始。
           {dates.includes(cal.weekStart) ? `可在「${firstTab}」选 ${shortDate(cal.weekStart)} 提前安排。到当天再回手机刷新。` : "请在预排开放后再来安排。"}
@@ -804,10 +844,10 @@ export function WeeklySchedule(props: Props) {
               rememberLessons(omitted ?? []);
               applySuggestion(items);
             }} holds={holds}/>
-          {cal.pilot && <DailyActivities key={JSON.stringify([data.profileId, data.version, week[0]])} cal={cal} days={week}
+          {cal.pilot && <DailyActivities key={JSON.stringify([data.profileId, data.version, week[0]])} cal={bulkCalendar} days={week}
             choices={activityChoices} following={next ? undefined : weeks[1]}
             disabled={disabled} holds={holds} setHolds={onHold} apply={applySuggestion}/>}
-          {cal.pilot && !next && cal.nextStart && <NextWeekActivities key={data.version} data={schedule} days={week}
+          {cal.pilot && !next && cal.nextStart && <NextWeekActivities key={data.version} data={bulkSchedule} days={week}
             choices={activityChoices} disabled={disabled} holds={holds}
             apply={items => {
               changeDate(cal.nextStart!, "week");
@@ -830,7 +870,7 @@ export function WeeklySchedule(props: Props) {
               {!!unresolved.length && <span>仅有记录或暂不能安排 {unresolved.length} 天</span>}
             </div>
           </div>
-          {cal.pilot && picking && <WeekActivityPicker key={JSON.stringify(picking)} day={picking.day} data={schedule}
+          {cal.pilot && picking && <WeekActivityPicker key={JSON.stringify(picking)} day={picking.day} data={bulkSchedule}
             days={week} choices={activityChoices} holds={holds} disabled={disabled} blocked={props.blocked}
             prior={picking.id && picking.id !== lastActivity?.setting.id ? { id: picking.id, slot: { start: "", end: "" } } :
               lastActivity?.key === weekKey ? lastActivity.setting : undefined}
@@ -856,7 +896,7 @@ export function WeeklySchedule(props: Props) {
           <div class="week-grid">
             {week.map(d => {
               const items = entries(d);
-              const state = locked(d) ? "已锁定" : edits[d] ? "未保存" : !kept(d) && savedDraft(cal, d).length ? "已存草稿" :
+              const state = locked(d) ? "已锁定" : edits[d] ? "未保存" : pendingDate(d) ? "待重核" : !kept(d) && savedDraft(cal, d).length ? "已存草稿" :
                 drafts[d] ? "待重核" :
                 published[d] ? "已发布" : cal.clearedDates?.includes(d) ? "已发留空" :
                 !weekKnown ? "待核对" : !within(d) ? "仅草稿" : "未安排";
@@ -934,11 +974,12 @@ export function WeeklySchedule(props: Props) {
       </div>)}
       <details class="week-more">
         <summary>更多操作 · 批量添加或留空</summary>
+        {week.some(pendingDate) && <small>批量操作会跳过待重核日期。要安排这些日期，请先点上方对应的「核对」按钮。</small>}
         <div class="row">
           <button class="btn small" disabled={disabled || !suggestions.length}
             onClick={() => propose("按模板补充正式课", "local", suggestions, "formal")}>按模板填入正式课</button>
-          <button class="btn small" disabled={disabled || !editable.length}
-            onClick={() => propose(`${weekLabel}可编辑日期留空`, "local", editable.flatMap(d => preserveActivities(cal, d, [empty(d)])))}>{weekLabel}留空</button>
+          <button class="btn small" disabled={disabled || !bulkDays.length}
+            onClick={() => propose(`${weekLabel}可编辑日期留空`, "local", bulkDays.flatMap(d => preserveActivities(cal, d, [empty(d)])))}>{weekLabel}留空</button>
         </div>
       {allOptions.length > 0 && <div class="row week-fill">
         <select aria-label="批量选择恢复项目" value={fillId} disabled={disabled} onChange={e => { setFillId(e.currentTarget.value); setReview(undefined); }}>
@@ -946,7 +987,7 @@ export function WeeklySchedule(props: Props) {
           {[...new Map(allOptions.map(r => [r.id, r])).values()].map(r => <option value={r.id} key={r.id}>{r.label}</option>)}
         </select>
         <label class="check"><input type="checkbox" checked={onlyEmpty} disabled={disabled}
-          onChange={e => { setOnlyEmpty(e.currentTarget.checked); setReview(undefined); }}/>{cal.pilot ? "仅填未安排的日期" : "仅填未安排或已留空的日期"}</label>
+          onChange={e => { setOnlyEmpty(e.currentTarget.checked); setReview(undefined); }}/>仅填未安排的日期</label>
         {cal.pilot && onlyEmpty ? <button class="btn small" disabled={disabled || !free.length}
           onClick={() => openPicker(undefined, fillId)}>选择要补的日期（{free.length} 天）</button> :
         <button class="btn small" disabled={disabled || !fillDays.length}
@@ -965,10 +1006,30 @@ export function WeeklySchedule(props: Props) {
           </div>}
           <div class="row-between">
             <h3 class="h3">{selected} · {weekday(selected)}</h3>
-            <span class="tag">{!weekKnown ? "训练周待核对" : within(selected) ? "按当前处方周核对" :
+            <span class="tag">{locked(selected) ? "已锁定，不能撤回" :
+              !weekKnown ? "训练周待核对" : within(selected) ? "按当前处方周核对" :
               beforeStart(selected) ? (withdrawable.includes(selected) ? "训练周开始前，可撤回旧安排" : "训练周开始前，仅存草稿") :
               withdrawable.includes(selected) ? "待放行，可留空撤回旧安排" : "待放行，仅存草稿"}</span>
           </div>
+          {affected.includes(selected) && <section class="banner warn stack" aria-label="原安排与本次选择">
+            <strong>{selected} · 请按当前训练周核对</strong>
+            {cal.staleDates?.includes(selected) && <span>原发布已失效 · {original.map(row =>
+              timing(row) + (row.product === data.currentSegment?.product ? describe(row) : "旧成品 · 请重选")).join("、") || "旧版服务未提供完整时段"}</span>}
+            {!!saved.length && <span>另存草稿 · {allDrafts[selected].map(row => timing(row) + describe(row)).join("、")}</span>}
+            {!locked(selected) && <>
+              <span>本次选择 · {needsChoice ? "请先选择或在下方修改" : summary(selected, true)}</span>
+              {needsChoice && <div class="row">
+                <button type="button" class="btn small" disabled={readOnly}
+                  onClick={() => change(allDrafts[selected])}>使用已存草稿</button>
+                {!!original.length && original.every(row => row.product === data.currentSegment?.product) &&
+                  <button type="button" class="btn small" disabled={readOnly}
+                    onClick={() => change(original)}>按原安排重新核对</button>}
+              </div>}
+              <small>{!weekKnown ? weekUnverified : onlyDraft
+                ? <>这一天尚未放行。调整后可点「保存{weekLabel}草稿」，放行后再核对发布。</>
+                : <>在下方调整或合并时段，点「按日发布」再核对。确认后会替换这一天的安排{saved.length ? "，同日草稿不再另存" : ""}。</>}</small>
+            </>}
+          </section>}
           {locked(selected) && <div class="banner info">
             <strong>{completed.length ? completed.join("、") + "已记录" : cal.pilot ? "当天安排已锁定" : "当天已有开练或完成记录"}</strong>
             <span>{cal.pilot ? lockedReason(schedule, selected) :
@@ -1110,7 +1171,7 @@ export function WeeklySchedule(props: Props) {
           {!cal.pilot && rows[0].kind !== "empty" && !readOnly && <div class="row week-fill">
             <select aria-label="改排到" value={target ?? ""} onChange={e => { setMoveTo(e.currentTarget.value); setReview(undefined); }}>
               <option value="">改排整天到…</option>
-              {editable.filter(d => d !== selected && !formalOf(entries(d))).map(d =>
+              {moveTargets.map(d =>
                 <option value={d} key={d}>{shortDate(d)} {weekday(d)} · {summary(d)}</option>)}
             </select>
             <button class="btn small" disabled={!target || error} onClick={() => {
@@ -1131,7 +1192,7 @@ export function WeeklySchedule(props: Props) {
           {!fromSettings && <button class="btn" onClick={showOverview}>返回整周预览</button>}
           {back && edits[selected] && <button class="btn" disabled={!weekKnown || readOnly || error}
             onClick={() => propose("保存当天修改", "save", rows)}>只保存当天草稿</button>}
-          <button class={back ? "btn primary" : "btn"} disabled={!weekKnown || readOnly || error || rows.some(e => draftOnly(cal, e)) || (!edits[selected] && !drafts[selected])}
+          <button class={back ? "btn primary" : "btn"} disabled={!weekKnown || readOnly || error || !!needsChoice || onlyDraft || (!edits[selected] && !drafts[selected])}
             onClick={() => propose("发布当天安排", "publish", rows)}>按日发布</button>
         </div>
       </details>

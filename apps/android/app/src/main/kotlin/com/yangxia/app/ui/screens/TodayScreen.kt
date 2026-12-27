@@ -3,6 +3,7 @@ package com.yangxia.app.ui.screens
 import com.yangxia.app.data.REVIEW_CONFLICT
 import com.yangxia.app.data.SaveResult
 import com.yangxia.app.day.EntryAction
+import com.yangxia.app.day.RECEIPT_LOCK
 import com.yangxia.app.day.sameGroup
 import com.yangxia.app.day.historyLabel
 import com.yangxia.app.day.lessonName
@@ -64,6 +65,7 @@ import com.yangxia.app.player.PreSessionCheckDto
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.PendingSessionEntity
+import com.yangxia.app.storage.LocalCollection
 import com.yangxia.app.ui.practiceLabel
 import com.yangxia.app.ui.theme.YangXiaColors
 import kotlinx.serialization.Serializable
@@ -110,23 +112,38 @@ fun TodayScreen(
     onOpenSuggested: () -> Unit = {},
     dayActions: DayActions? = null,
     entryAction: EntryAction? = null,
+    pendingNotice: String? = null,
+    receiptNotice: String? = null,
+    firstLook: com.yangxia.app.consent.ConsentLogic.FirstLook? = null,
+    localCollection: LocalCollection = LocalCollection.OPEN,
 ) {
-    val gate = com.yangxia.app.consent.ConsentLogic.gate(consentRequired)
+    val required = consentRequired?.forRequiredTraining()
+    val gate = com.yangxia.app.consent.ConsentLogic.gate(required)
+    val withdrawn = consentRequired?.withdrawRequestedAt != null || localCollection == LocalCollection.WITHDRAWN
+    val withdrawalPending = localCollection == LocalCollection.WITHDRAWAL_PENDING && !withdrawn
+    val held = localCollection != LocalCollection.OPEN || consentRequired.holdsCollection()
+    val hasQueue = pendingSessions.isNotEmpty() || pendingNotice != null || (dayActions?.screen?.pendingDayCount ?: 0) > 0
+    val knownHealthGap = localCollection == LocalCollection.HEALTH || consentRequired?.items?.any {
+        it.scope == "训练" && it.kind == "健康信息" && (it.status == "缺" || it.needsHealthUpdate)
+    } == true
     val day = dayActions?.screen?.view?.takeIf { it.profileId == activeProfile?.profileId }
     // 受限回执不会带回课程详情。本机可能仍有旧信封，不能用它补出作废课名或待传详情。
-    val canDescribe = gate == com.yangxia.app.consent.TodayGate.OPEN && activeProfile?.supportedForWorkout == true &&
+    val canDescribe = !held && gate == com.yangxia.app.consent.TodayGate.OPEN && firstLook == null && activeProfile?.supportedForWorkout == true &&
         day != null && day.cache.blocked == null && day.spec.age == activeProfile.age
     val invalidatedCourses = if (canDescribe)
         courses.filter { it.profileId == activeProfile?.profileId && it.status == "invalidated" } else emptyList()
     val saved = dayActions?.writes?.justSaved?.takeIf { it.receipt == message }
     val pendingReports = day?.pendingReportDates.orEmpty().takeIf { canDescribe }.orEmpty()
     val reportPending = pendingReports.isNotEmpty()
+    // 补传不依赖开练资格。风险须知待重读、没有当天题库时也要先给求助入口。
+    val transfer = !held && (!canDescribe || day?.state?.cannotStart == true) &&
+        (hasQueue || receiptNotice != null || dayActions?.screen?.problem == RECEIPT_LOCK)
     val hidden = saved != null && (!canDescribe || saved.profileId != activeProfile?.profileId ||
         day?.cache?.owner != saved.owner ||
         saved.result == SaveResult.WITHDRAWN)
     // 从网页回来先看到核对结果。只切换滚动位置，保留回答、待写记录和前后台监听。
     val scroll = key(activeProfile?.profileId, day?.cache?.owner, day?.date, day?.state?.calendar?.pendingChange == true,
-        activeProfile?.hasConflict) {
+        activeProfile?.hasConflict, held, transfer) {
         rememberScrollState()
     }
 
@@ -152,11 +169,18 @@ fun TodayScreen(
                 }
             }
 
-            if (activeProfile != null && activeProfile.age in setOf("a18", "a40") &&
-                (reportPending || day?.state?.symptoms?.any == true || activeProfile.hasConflict)) {
-                Banner(title = "请先停练", body = EMERGENCY_NOTICE, bg = YangXiaColors.DangerSoft, fg = YangXiaColors.Danger)
+            if (!withdrawn && activeProfile != null && activeProfile.age != "a06") {
+                val stop = canDescribe && (reportPending || day?.state?.symptoms?.any == true ||
+                    day?.state?.fallIds?.isNotEmpty() == true)
+                when {
+                    held && (knownHealthGap || withdrawalPending) && hasQueue -> Banner(null, transferEmergency(activeProfile.age, paused = true),
+                        YangXiaColors.DangerSoft, YangXiaColors.Danger)
+                    stop || !held && activeProfile.hasConflict && !transfer -> Banner("请先停练", emergencyNotice(activeProfile.age),
+                        YangXiaColors.DangerSoft, YangXiaColors.Danger)
+                    transfer -> Banner(null, transferEmergency(activeProfile.age), YangXiaColors.DangerSoft, YangXiaColors.Danger)
+                }
             }
-            if (clockSkewAlert != null) {
+            if (!held && clockSkewAlert != null) {
                 Banner(
                     title = "手机的时间比服务器快，先停了同步",
                     body = clockSkewAlert.lastErrorMessage ?: "把手机时间调准，再点\"立即同步\"。",
@@ -175,7 +199,7 @@ fun TodayScreen(
                     onClick = onSyncPending, enabled = !busy, modifier = Modifier.testTag("pending-report-sync"),
                 ) { Text("同步本机记录") }
             }
-            if (activeProfile?.hasConflict == true) {
+            if (!held && activeProfile?.hasConflict == true) {
                 // 旧缓存、扫码绑定、待核授权或离线时不给原周详情，也不把本机待核误报成已收件。
                 val calendar = day?.state?.calendar
                 val details = canDescribe && !isMobileBound && !reportPending && dayActions?.offline == false &&
@@ -199,7 +223,23 @@ fun TodayScreen(
                 }
             }
 
-            if (pendingSessions.isNotEmpty()) {
+            if (receiptNotice != null && !held && activeProfile != null) {
+                Banner("原记录收件结果", receiptNotice + "\n收件不会解除停练限制，也不表示今天已取到课。",
+                    YangXiaColors.Surface, YangXiaColors.Ink)
+            }
+            if (held && hasQueue && !withdrawalPending && (knownHealthGap || withdrawn)) {
+                val reason = if (withdrawn) "已撤回，暂停收记录。" else "健康信息待核对，暂停收记录。"
+                Banner(null, reason + "原记录留在本机，不要卸载、清数据或换账号重记。",
+                    YangXiaColors.WarnSoft, YangXiaColors.WarnInk)
+            }
+            if (!held && activeProfile != null && pendingNotice != null && !canDescribe) {
+                Banner(null, pendingNotice, YangXiaColors.WarnSoft, YangXiaColors.WarnInk)
+                if (clockSkewAlert == null && pendingSessions.isEmpty() &&
+                    (consentRequired != null || firstLook != null || (dayActions?.screen?.pendingDayCount ?: 0) == 0)) {
+                    OutlinedButton(onClick = onSyncPending, enabled = !busy) { Text("联网后核对") }
+                }
+            }
+            if (!held && pendingSessions.isNotEmpty()) {
                 PendingPracticeCard(
                     pendingSessions, courses,
                     day?.cache?.takeIf { cache ->
@@ -210,16 +250,31 @@ fun TodayScreen(
                 )
             }
 
-            if (suggestConsent && gate == com.yangxia.app.consent.TodayGate.OPEN) ConsentSuggestCard(busy = busy, onOpen = onOpenSuggested, onLater = onSuggestLater)
+            if (!held && suggestConsent && gate == com.yangxia.app.consent.TodayGate.OPEN) ConsentSuggestCard(busy = busy, onOpen = onOpenSuggested, onLater = onSuggestLater)
 
             when {
-                activeProfile != null && !activeProfile.supportedForWorkout -> InfoCard(
+                activeProfile?.age == "a06" -> InfoCard(
                     title = "6–12 岁家长版没有手机跟练",
-                    body = "在网页上的「饮食与模板」看《${activeProfile.product}》，陪孩子做户外游戏。",
+                    body = emergencyNotice("a06") + "请登记监护人在手机网页「档案」选择代号，核对「训练安全须知」。到「排课」打开家长版，更新交接卡和纸页。",
                 )
-                gate != com.yangxia.app.consent.TodayGate.OPEN && consentRequired != null -> ConsentGateCard(
-                    gate = gate, status = consentRequired, profileCode = activeProfile?.code.orEmpty(), busy = busy, onOpen = onOpenConsent, onRefresh = onRefresh,
+                withdrawalPending -> InfoCard("撤回结果待核对",
+                    "本机已暂停跟练和补传，待传原件仍保留。请联网点右上角「刷新」核对，不会自动再次撤回。若服务端未撤回，仍要办理请到「设置 → 不想用了」。")
+                localCollection == LocalCollection.WITHDRAWN && required?.withdrawRequestedAt == null ->
+                    InfoCard("已撤回同意", "请联网点右上角「刷新」，核对原档案的确认状态。")
+                localCollection == LocalCollection.HEALTH && !consentRequired.holdsCollection() ->
+                    InfoCard("先核对健康信息", "请联网点右上角「刷新」，只办仍缺的确认。办好后回「今天」同步。")
+                gate != com.yangxia.app.consent.TodayGate.OPEN && required != null -> ConsentGateCard(
+                    gate = gate, status = required, profileCode = activeProfile?.code.orEmpty(), busy = busy, onOpen = onOpenConsent, onRefresh = onRefresh,
                 )
+                held && activeProfile != null -> InfoCard("正在核对收件状态", "暂时无法核实时，请联网点右上角「刷新」。")
+                firstLook != null -> {
+                    Banner("这台手机还没读过本版须知", if (firstLook.record) "以前的确认仍在。请本人看完，阅读和确认会记在这份档案中。"
+                        else "以前的确认仍在。请本人读一遍，本次已读只记在这台手机上。",
+                        YangXiaColors.Surface, YangXiaColors.Ink)
+                    Action(if (firstLook.record) "去看、确认" else "阅读本版安全须知", !busy, "first-look", onOpenConsent)
+                }
+                activeProfile != null && !activeProfile.supportedForWorkout -> InfoCard(
+                    title = "暂时无法跟练", body = "请联网刷新。仍无法取课时，请有管理权限的人到同一站点「排课」核对。")
                 dayActions != null && activeProfile != null -> DayPanel(
                     dayActions, activeProfile, courses, focusCourseId, busy,
                     when {
@@ -269,7 +324,7 @@ internal fun PendingPracticeCard(
             OutlinedButton(onClick = onSync, enabled = !busy) { Text("立即同步", fontSize = 14.sp) }
         }
         if (timezone == null) {
-            Text("保留原手机上的记录，联网后用原账号或配对身份同步。无需重记。", color = YangXiaColors.InhaleInk)
+            Text("原记录在这台手机上。联网后用原账号或配对身份核对，勿卸载、清数据或重记。", color = YangXiaColors.InhaleInk)
         } else {
             Text("开练时间按当前档案时区显示。请用这台手机同步，不用重记。", fontSize = 13.sp, color = YangXiaColors.InhaleInk)
             (if (showAll) sessions else sessions.take(2)).forEach { session ->

@@ -61,12 +61,17 @@ data class PlanCalendar(
 
     internal fun missingRows(active: List<CachedCourseEntity>): Boolean {
         if (paused) return false
-        val ids = active.filter { it.status == "active" }.mapTo(mutableSetOf()) { it.courseRecordId }
-        if (!ids.containsAll(expectedRows)) return true
+        val expected = expectedRows.toSet()
+        val current = active.filter { it.status == "active" && (expected.isEmpty() || it.courseRecordId in expected) }
+        if (expected.size != expectedRows.size || !current.mapTo(mutableSetOf()) { it.courseRecordId }.containsAll(expected)) return true
+        // 收到同名、同号或相同数量，不证明清单里的每一部分都属于当前发布。
+        if (managed && expected.isNotEmpty() && current.any { row ->
+                assignments.none { it.kind == "formal" && it.batchId == row.batchId && it.day == row.day && it.half == row.half }
+            }) return true
         // 兼容之前没有保存清单的周历。判断原课，不能拿同批替代或不完整的拆课充数。
         return assignments.any { slot ->
             if (slot.kind != "formal") return@any false
-            val rows = active.filter { it.status == "active" && it.variant.isEmpty() && it.batchId == slot.batchId && it.day == slot.day }
+            val rows = current.filter { it.variant.isEmpty() && it.batchId == slot.batchId && it.day == slot.day && it.half == slot.half }
             rows.isEmpty() || rows.any { it.parts != rows.size } || rows.map { it.part }.sorted() != (1..rows.size).toList()
         }
     }

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { ConsentNotice } from "../types.ts";
 import { MarkdownView } from "./MarkdownView.tsx";
+import { legacyEmergencyWarning } from "../lib/emergency.ts";
 
 /** 健康信息告知是一行一条的文字（"- "开头的是清单，其余一行一段，冒号前面加粗）；安全须知是成品原文，照 Markdown 显示。 */
 export function NoticeText({ notice }: { notice: ConsentNotice }) {
@@ -65,6 +66,7 @@ export function ConsentReader({ notice, checked, onChange, label, hint, big, rea
     return () => ob.disconnect();
   }, [key, end]);
   const helpId = `consent-help-${notice.kind}-${notice.audience}-${notice.scope}`;
+  const obsolete = notice.kind === "风险告知" && !!legacyEmergencyWarning(notice.text);
   const title = notice.kind === "健康信息" ? "健康信息告知全文" : notice.scope === "菜单" ? "菜单的安全须知全文" : "安全须知全文";
   return (
     <div class="stack" style={{ gap: "14px" }}>
@@ -73,9 +75,10 @@ export function ConsentReader({ notice, checked, onChange, label, hint, big, rea
           <NoticeText notice={notice} />
           <span ref={tail} class="consent-tail">（告知到这里结束）</span>
         </div>
-        {!end && !readOnly && <div class="consent-more" id={helpId}>请读到末尾，再亲自确认</div>}
+        {!end && !readOnly && !obsolete && <div class="consent-more" id={helpId}>请读到末尾，再亲自确认</div>}
       </div>
-      {!readOnly && <label class={`consent-check ${end ? (checked ? "on" : "") : "off"}`}>
+      {obsolete && !readOnly && <div class="banner warn" role="alert">这份旧版须知仅供查阅。请家庭部署人更新配套模板，再刷新网页，阅读新版后亲自确认。</div>}
+      {!readOnly && !obsolete && <label class={`consent-check ${end ? (checked ? "on" : "") : "off"}`}>
         <input type="checkbox" checked={checked && end} disabled={!end || disabled} aria-describedby={end ? undefined : helpId} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />
         <span class="stack" style={{ gap: "2px" }}>
           <strong>{label}</strong>

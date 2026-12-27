@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -250,14 +251,11 @@ internal fun StandScreen(state: WorkoutSessionState, onFinish: () -> Unit) {
         }
     }
     CompositionLocalProvider(LocalContentColor provides YangXiaColors.WorkoutInk) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(YangXiaColors.WorkoutGround)
-                .verticalScroll(scroll)
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(Modifier.fillMaxSize().background(YangXiaColors.WorkoutGround).padding(horizontal = 18.dp)) {
+            // 不随做法、计数和陪护核对向上滚走。停练和呼救不能等计时结束。
+            Text("突发胸痛、胸闷、喘不上气或有人晕倒，立即停下呼救。在中国大陆打 120，其他地区拨当地急救电话。",
+                color = YangXiaColors.WorkoutDanger, fontSize = 15.sp,
+                fontWeight = FontWeight.Bold, lineHeight = 20.sp, modifier = Modifier.padding(top = 6.dp).testTag("stand-emergency"))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -284,41 +282,45 @@ internal fun StandScreen(state: WorkoutSessionState, onFinish: () -> Unit) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = YangXiaColors.WorkoutDanger),
                 ) { Text("结束本次练习", fontSize = 14.sp) }
             }
-            Text(
-                text = "陪护人离开时先停下来。有不适立即结束并如实记录。",
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
-                color = YangXiaColors.ExhaleText,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(YangXiaColors.ExhaleDisc)
-                    .border(1.dp, Color(0xFF6B4A22), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            )
-            if (policy == null) {
-                Text("正在核对本次可练范围，请等待。", fontSize = 16.sp, color = YangXiaColors.WorkoutInkMuted)
-            } else {
-                val check = if (state.standRecheck > 0) key(state.startEventId, state.standRecheck) {
-                    ManualSeniorFields(policy, state.supervision, dark = true) { selected ->
-                        WorkoutPlaybackBus.retainSupervision(ctx, state, selected)
-                    }
-                } else null
-                val mode = if (state.standRecheck == 0L) state.supervision else check?.mode
-                StandSteps(state, mode != null && policy.allows(mode), onPrepared = {
-                    // 呼吸页按钮在末尾，不能把原来的偏移带到坐站起的做法和提醒中段。
-                    scope.launch { scroll.scrollTo(0) }
-                }) {
-                    val revision = state.standRecheck
-                    val supervision = check?.capture()
-                    if (mode != null && (revision == 0L || supervision?.invoke() == mode)) {
-                        WorkoutPlaybackBus.togglePause(ctx, state.startEventId, mode, revision) {
-                            revision == 0L || supervision?.invoke() == mode
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "陪护人离开或有不适，立即停下。站着先扶稳，有稳固座位再坐下。若摔倒，不要急着起来。" +
+                        "遇到急症先呼救，" + SUGAR_PROTECTION + "安全后再如实记录。",
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    color = YangXiaColors.ExhaleText,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(YangXiaColors.ExhaleDisc)
+                        .border(1.dp, Color(0xFF6B4A22), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+                if (policy == null) {
+                    Text("正在核对本次可练范围，请等待。", fontSize = 16.sp, color = YangXiaColors.WorkoutInkMuted)
+                } else {
+                    val check = if (state.standRecheck > 0) key(state.startEventId, state.standRecheck) {
+                        ManualSeniorFields(policy, state.supervision, dark = true) { selected ->
+                            WorkoutPlaybackBus.retainSupervision(ctx, state, selected)
+                        }
+                    } else null
+                    val mode = if (state.standRecheck == 0L) state.supervision else check?.mode
+                    StandSteps(state, mode != null && policy.allows(mode), onPrepared = {
+                        // 呼吸页按钮在末尾，不能把原来的偏移带到坐站起的做法和提醒中段。
+                        scope.launch { scroll.scrollTo(0) }
+                    }) {
+                        val revision = state.standRecheck
+                        val supervision = check?.capture()
+                        if (mode != null && (revision == 0L || supervision?.invoke() == mode)) {
+                            WorkoutPlaybackBus.togglePause(ctx, state.startEventId, mode, revision) {
+                                revision == 0L || supervision?.invoke() == mode
+                            }
                         }
                     }
                 }
+                WorkoutSafetyNote(age = "a65")
             }
-            WorkoutSafetyNote()
         }
     }
 }
