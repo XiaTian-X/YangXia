@@ -18,6 +18,8 @@ test("练后可就地核对原课另做顺序和用量，保留已有输入及�
   await openSettings(page);
   await page.locator('[data-nav="today"]').click();
   const card = form.locator("[data-follow]");
+  await expect(card.locator("summary")).toContainText("原安排，仅供核对");
+  await expect(card).not.toHaveAttribute("open", "");
   await card.locator("summary").click();
   await expect(card).toContainText("请先对照原课");
   expect(await card.innerText()).toMatch(/项目甲.*本次用量甲[\s\S]*项目乙.*本次用量乙[\s\S]*项目丙.*本次用量丙/);

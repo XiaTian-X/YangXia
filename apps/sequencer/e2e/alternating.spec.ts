@@ -96,6 +96,7 @@ test("末尾肩点在正常结束后可查，报告不适立即收起", async ({
   await expect(open).toBeVisible({ timeout: 25000 });
   await open.click();
   await expect(page.getByText("本次已做 0 / 2 组")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "手动换侧" }).locator("[data-safety]")).toContainText("120");
   await page.getByRole("button", { name: "关闭", exact: true }).click();
   await page.locator('[data-symptom="pain"]').click();
   await expect(open).toHaveCount(0);

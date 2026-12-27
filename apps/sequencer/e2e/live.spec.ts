@@ -3,7 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Course } from "@yangxia/course-core";
 import { readFileSync } from "node:fs";
-import { APP, liveButton, loadCourse, openSettings, startLive } from "./ui.ts";
+import { APP, endLive, liveButton, loadCourse, openSettings, startLive } from "./ui.ts";
 
 const COURSE: Course = {
   schema: "yangxia.course/1", id: "c_livetest01", name: "跟练测试", age: "a18",
@@ -33,6 +33,39 @@ async function fakeTts(page: Page, voices: { lang: string; name: string }[]) {
   }, voices);
 }
 const said = (page: Page) => page.evaluate(() => (window as unknown as { __said: string[] }).__said.length);
+
+test("离线青少年课关人声仍有求助入口，切到后台要主动继续，练后不推断正在发病", async ({ page }) => {
+  await page.context().setOffline(true);
+  await fakeTts(page, [{ lang: "zh-CN", name: "中文" }]);
+  await page.goto(APP);
+  const teen = { ...COURSE, age: "a13", source: { product: "13-17岁-纯徒手版", week: 1 },
+    presentation: { sequencer: { voiceBake: false, voiceEngine: "tts", music: "none" } } };
+  await loadCourse(page, teen, teen.name);
+  await expect(page.locator(".today [data-safety]")).toContainText(/120.*喊身边的大人/);
+  await expect(page.getByText(/今天撞过头就不练/)).toBeVisible();
+  await openSettings(page);
+  await expect(page.locator('[data-setting="voiceBake"]')).not.toBeChecked();
+  await startLive(page);
+  const notice = page.locator("[data-live] [data-safety]");
+  await expect(notice).toContainText(/立即停下呼救.*120.*当地急救电话.*喊身边的大人/);
+  await expect(notice).not.toHaveAttribute("aria-live", /polite|assertive/);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(liveButton(page, "[data-pause]")).toBeVisible();
+  await page.evaluate(() => {
+    for (const value of [true, false]) {
+      Object.defineProperty(document, "hidden", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  });
+  await expect(liveButton(page, "[data-resume]")).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(notice).toHaveCount(1);
+  await endLive(page);
+  expect(await said(page)).toBe(0);
+  await page.locator('[data-symptom="chest"]').click();
+  await expect(page.getByRole("alert")).toContainText(/若现在.*120.*别等家长.*即使缓解/);
+  await expect(page.getByRole("alert")).not.toContainText("吞咽");
+});
 
 for (const countTiming of ["on-up", "on-rep"] as const) {
   test(`实时系统朗读保留最后一个数，不宣告完成 · ${countTiming}`, async ({ page }) => {

@@ -119,7 +119,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .today { display: grid; grid-template-columns: 1fr; gap: 18px; }
 .today-main, .today-side { display: flex; flex-direction: column; gap: 18px; }
 @media (min-width: 600px) {
-  .today { grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  .today { grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 18px 28px; align-items: start; }
+  .today-main { grid-area: 1 / 1 / 3 / 2; }
   .h1 { font-size: 40px; }
 }
 /* 手机横屏用列间距分隔提示，避免再叠加段落的默认边距。 */
@@ -243,8 +244,10 @@ pre.notices { white-space: pre-wrap; max-height: 420px; overflow: auto; font-siz
 .options button i { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid #A5AEA8; }
 .options button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .options button[aria-pressed="true"] i { border: 5px solid var(--accent); background: var(--surface); }
-.warn-panel { background: var(--danger-soft); border-radius: 16px; padding: 12px 14px; display: flex; gap: 10px; color: var(--danger-ink); font-size: 14px; line-height: 1.6; }
-.warn-panel svg { flex: none; margin-top: 2px; }
+.safety-notice { background: var(--danger-soft); color: var(--danger-ink); border-radius: 14px; padding: 12px 14px;
+  font-size: max(1em, 1rem, 16px); line-height: 1.5; overflow-wrap: anywhere; }
+.safety-notice > div { margin-top: 6px; color: var(--ink); }
+dialog .safety-notice { margin-bottom: 12px; }
 
 /* ---------- 跟练（全屏，深色） ----------
    中间一格是尺寸容器：环的大小取"这一格的宽"和"这一格的高减去口令那一块的实际高度"（--info-h，LiveView 量出来）里小的，
@@ -318,7 +321,9 @@ html.living, html.living body { overscroll-behavior: none; overflow: hidden; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
 .controls button.pause { height: 72px; border-radius: 22px; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 20px; font-weight: 700; flex-direction: row; gap: 8px; }
 .controls button.pause.resume { background: var(--exhale); }
-.live-foot { grid-area: foot; }
+.live-foot { grid-area: foot; min-width: 0; line-height: 1.35; }
+.live-foot .safety-notice { color: #FFD1B8; background: none; line-height: inherit; padding: 0; }
+.live .manual-card .safety-notice { background: var(--exhale-soft); color: var(--exhale-ink); }
 .live-foot .disc { font-size: 16px; line-height: 1.5; color: var(--ink-2); }
 .live-side, .live-list, .live-end { display: none; }
 
@@ -365,12 +370,15 @@ html.living, html.living body { overscroll-behavior: none; overflow: hidden; }
   .live-center .phase b { font-size: 18px; }
   .live-center .breath-pills > span { font-size: 15px; padding: 6px 12px; }
   .live-next { display: none; }
-  .live > .controls, .live > .live-foot { display: none; }
+  .live > .controls { display: none; }
+  /* 提示横跨所有栏，不挤在操作按钮下方，也不随讲解正文滚动。 */
+  .live > .live-foot { grid-column: 1 / -1; grid-row: -1; line-height: 1.25; }
+  .live-foot .safety-notice { display: inline; margin-right: 1em; }
+  .live-foot .disc { line-height: inherit; }
   .live-side { grid-area: side; display: flex; flex-direction: column; justify-content: center; gap: 8px; min-height: 0; }
   .live-side .controls { grid-template-columns: 1fr 1fr; gap: 8px; }
   .live-side .controls .pause { grid-column: 1 / -1; order: -1; height: 56px; }
   .live-side .controls button { height: 48px; flex-direction: row; font-size: 14px; }
-  .live-side .disc { font-size: 16px; line-height: 1.45; }
   /* 没有示意图：次数和口令左右排 */
   .live[data-figure="0"] { grid-template-columns: minmax(0, 1fr) 210px; grid-template-areas: "head head" "center side"; }
   .live[data-figure="0"] .live-center { flex-direction: row; gap: 18px; }

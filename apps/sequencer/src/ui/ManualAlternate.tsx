@@ -1,5 +1,6 @@
 import type { Course } from "@yangxia/course-core";
 import { useRef, useState } from "preact/hooks";
+import { SafetyNotice } from "./SafetyNotice.tsx";
 
 export function ManualInstructions({ course }: { course: Course }) {
   const m = course.coaching?.manualAlternate;
@@ -22,6 +23,7 @@ export function ManualCounter({ course, paused, finished = false }: { course: Co
   return <>
     <button class="manual-open" onClick={() => ref.current?.showModal()}>肩点卡</button>
     <dialog ref={ref} class="manual-card" aria-label="手动换侧" onKeyDown={e => e.stopPropagation()}>
+      <SafetyNotice age={course.age} />
       <ManualInstructions course={course} />
       <p>支撑时不用碰设备。有不适就停。两侧都做完一组，回到安全姿势再点。这里只帮你记组数，不自动打卡或作为进阶依据。</p>
       <p role="status">本次已做 {done} / {m.sets} 组</p>

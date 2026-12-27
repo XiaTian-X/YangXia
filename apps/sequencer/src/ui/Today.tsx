@@ -10,6 +10,7 @@ import { hasBalance, SENIOR_MEDIA } from "./SeniorCheck.tsx";
 import { ManualInstructions } from "./ManualAlternate.tsx";
 import { StandInstructions } from "./ManualStand.tsx";
 import { BreathingLesson } from "./BreathingLesson.tsx";
+import { SafetyNotice } from "./SafetyNotice.tsx";
 
 interface Props {
   course: Course | null;
@@ -117,6 +118,7 @@ export function Today(p: Props) {
   return (
     <div class="page with-dock">
       <div class="today">
+        <SafetyNotice age={course.age} compact />
         <div class="today-main">
           <section style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <div class="eyebrow">{eyebrow}</div>
