@@ -111,6 +111,9 @@ blob-report/
 # 导出比对快照。安卓离线音频 audio_pcm.gz 仍需提交。
 *.json.gz
 
+# 冥想与放松试听的本机配乐、录音、合成语音和混音
+/scripts/relaxation/local/
+
 # 编排器导出的媒体；测试样例目录里的同类文件例外（只放开这四种，别的忽略规则照旧生效）
 *.webm
 *.wav
