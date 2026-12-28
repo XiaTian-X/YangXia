@@ -77,6 +77,13 @@
 
         <receiver android:name=".service.RelaxTimerService$Signal" android:exported="false" />
 
+        <receiver android:name=".service.RelaxationPreviewService$Exit" android:exported="false" />
+        <service
+            android:name=".service.RelaxationPreviewService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="mediaPlayback" />
+
         <service
             android:name=".service.RelaxTimerService"
             android:exported="false"

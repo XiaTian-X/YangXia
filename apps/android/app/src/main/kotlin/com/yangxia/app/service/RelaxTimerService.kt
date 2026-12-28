@@ -29,12 +29,14 @@ class RelaxTimerService : Service() {
         val timer = active.asStateFlow()
         // 仅主线程读写。进程重建后不恢复计时，迟到的广播也不能重新开计时。
         private var running: RelaxTimerService? = null
+        internal val occupied get() = running != null
 
         fun canScheduleEnd(context: Context) = Build.VERSION.SDK_INT < 31 ||
             context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
         fun start(context: Context, profile: String, date: String, seconds: Int, inhale: Int, exhale: Int, item: String, assignmentId: String? = null) {
             require(seconds > 0)
+            RelaxationPreview.stop()
             context.startForegroundService(Intent(context, RelaxTimerService::class.java)
                 .putExtra("item", item).putExtra("assignment", assignmentId).putExtra("profile", profile).putExtra("date",date)
                 .putExtra("seconds", seconds).putExtra("in", inhale).putExtra("out", exhale))
@@ -142,6 +144,7 @@ class RelaxTimerService : Service() {
         val session = Session(startId)
         current = session
         running = this
+        RelaxationPreview.stop()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "放松计时", NotificationManager.IMPORTANCE_LOW))
         val notice = NotificationCompat.Builder(this, CHANNEL)
