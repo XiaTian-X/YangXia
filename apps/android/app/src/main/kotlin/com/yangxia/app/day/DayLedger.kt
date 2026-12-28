@@ -66,7 +66,8 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         return view.copy(retryStartId = retryId)
     }
 
-    suspend fun today(id: String, owner: String, r: MobileTodayResponse, canRebase: Boolean): Boolean {
+    suspend fun today(id: String, owner: String, r: MobileTodayResponse, canRebase: Boolean,
+        onStored: ((DayCache) -> Unit)? = null, concurrentStart: String? = null): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         val missingTeenRules = r.profile.age == "a13" && r.supported && r.readiness == null &&
             r.consentRequired == null && r.consentSuggested?.items?.none { it.needsHealthUpdate } != false
@@ -89,7 +90,10 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
         }
         val spec = JsonObject(r.readiness + ("week" to (r.profile.week?.let(::JsonPrimitive) ?: JsonNull))).toString()
         val saved = save(id, owner, r.profile.version, r.serverNow, r.profile.timezone, spec, r.dayState,
-            r.activeCourses.map { it.id }, fresh = true, authoritative = canRebase, age = r.profile.age)
+            r.activeCourses.map { it.id }, fresh = true, authoritative = canRebase, age = r.profile.age,
+            concurrentStart = concurrentStart)
+        // 仅完整的今日读取可核实此前失联的时段。补传收件和缓存时钟变化都不算。
+        if (saved && onStored != null) dao.cache(id)?.takeIf { it.owner == owner && it.blocked == null }?.let(onStored)
         return saved && rollback
     }
 
@@ -135,7 +139,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
     private suspend fun save(
         id: String, owner: String, version: Int, now: String?, zone: String, spec: String, raw: JsonObject,
         ids: List<String>, fresh: Boolean, authoritative: Boolean = false, age: String? = null,
-        receiptLock: String? = null,
+        receiptLock: String? = null, concurrentStart: String? = null,
     ): Boolean {
         val old = dao.cache(id)?.takeIf { it.owner == owner }
         val next = runCatching {
@@ -153,7 +157,7 @@ internal class DayLedger(private val db: YangXiaDatabase, val rules: DayRules) {
             // 补传回执能立即收紧。延长离线期限前，须完整刷新课程、限制和对应规则。
             val previous = old?.state?.takeIf { !fresh && it.isNotEmpty() }?.let { dayJson.decodeFromString<DayState>(it) }
             val state = incoming.copy(
-                calendar = incoming.calendar?.withReceipt(previous?.calendar, ids, fresh),
+                calendar = incoming.calendar?.withReceipt(previous?.calendar, ids, fresh, concurrentStart),
                 recheckOn = if (previous == null) incoming.recheckOn
                     else if (previous.recheckOn == null || incoming.recheckOn == null) null
                     else minOf(previous.recheckOn, incoming.recheckOn),
@@ -230,6 +234,7 @@ data class OfferedLesson(
 }
 
 internal fun DayAnswers.checkSite(env: DeliveryEnvelopeDto, view: DayView) {
+    check(view.state.pendingActivityStart == null) { "请先联网刷新，核对这次独立活动是否已开始。" }
     check(view.state.appointments.none { it.activityState == "started" && !it.completed }) { "请先结束这次独立活动并同步。" }
     check(stillCurrent()) { "本次状态已变化，请回到今天页重新核对。" }
     check(if (view.state.calendar?.managed == true) warmup?.invoke() == true else warmup?.invoke() != false) {

@@ -392,6 +392,211 @@ class DayFlowDeviceTest {
         Assert.assertEquals(listOf(Triple("noon", "start", 1), Triple("noon", "skip", 2)), calls)
     }
 
+    @Test fun failedEveningSaveClearsSyncedLunchAndRetriesOriginalEvent() = eveningFailure()
+    @Test fun failedEveningSaveClearsPendingLunchEvenWhenItsReceiptArrives() = eveningFailure(pending = true)
+    @Test fun failedEveningStartClearsSyncedLunch() = eveningFailure(action = "start")
+    @Test fun failedEveningSkipClearsSyncedLunch() = eveningFailure(action = "skip")
+
+    private fun eveningFailure(pending: Boolean = false, action: String? = null) = runBlocking {
+        val base = blankDay()
+        val noon = Assignment("00000000-0000-4000-8000-000000000011", base.date, "recovery",
+            relaxId = "lunch", start = "12:00", end = "12:30")
+        val night = Assignment("00000000-0000-4000-8000-000000000012", base.date, "recovery",
+            relaxId = "walk", start = "20:00", end = "20:30")
+        val plan = PlanCalendar(true, false, listOf(noon, night), templateHash = "sample", pilot = true)
+        val options = listOf(Relax("lunch", "午餐后散步", "样例", 900), Relax("walk", "晚餐后散步", "样例", 1200))
+        val spec = dayFixture(id, "a18", "sample").spec.copy(relax = options,
+            schedule = CalendarRules("样例", listOf("lunch", "walk"), guideVariants = listOf("")))
+        val lunch = DayEvent(base.date, decision = "照常", recoveryAssignmentId = noon.id)
+        val evening = DayEvent(base.date, decision = "照常", recoveryAssignmentId = night.id)
+        val releaseLunch = CountDownLatch(if (pending) 1 else 0)
+        setup { req ->
+            when {
+                req.path == "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(base.copy(calendar = plan))}}"""
+                req.path != "/api/mobile/day-events" -> 200 to "{}"
+                "activityAction" in req.body -> 503 to "{}"
+                else -> {
+                    val first = lunch.id in req.body
+                    if (first) check(releaseLunch.await(20, TimeUnit.SECONDS))
+                    val slots = listOf(noon.copy(completed = true), night.copy(completed = !first))
+                    val state = base.copy(calendar = plan.copy(assignments = slots))
+                    200 to """{"ok":true,"status":"accepted","profileVersion":${if (first) 3 else 4},
+                        "activeCourseRecordIds":[],"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                        "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(state)}}"""
+                }
+            }
+        }
+        fun calls() = server!!.log.filter { it.path == "/api/mobile/day-events" }.map { org.json.JSONObject(it.body) }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        lateinit var vm: AppViewModel
+        inst.runOnMainSync { vm = AppViewModel(app.applicationContext as Application, repo) }
+        suspend fun waitFor(condition: () -> Boolean) = withTimeout(10_000) {
+            while (vm.busy.value || !condition()) delay(20)
+        }
+        try {
+            waitFor { vm.screen.value == AppScreen.TODAY && vm.dayScreen.value.view?.state?.appointments == listOf(noon, night) }
+            val before = repo.requireDay(id)
+            inst.runOnMainSync { vm.saveDay(before, lunch) }
+            val previous = if (pending) "已经记在本机，联网后同步。" else "已保存并同步"
+            waitFor { vm.message.value == previous && calls().isNotEmpty() }
+            Assert.assertEquals(lunch.id, calls().single().getJSONObject("event").getString("id"))
+            val current = repo.requireDay(id)
+            Assert.assertEquals(before.identity, current.identity)
+            Assert.assertEquals(listOf(noon.copy(completed = true), night), current.state.appointments)
+            if (action != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    vm.dayWrites.request(current, night, "未核实", starting = action == "start") {
+                        vm.activityAction(current, night, action)
+                    }
+                    Assert.assertNotNull(vm.dayWrites.checkFor(current, night))
+                    Assert.assertEquals(if (action == "start") night else null, vm.dayWrites.pendingStart(current))
+                }
+                Assert.assertNull(vm.message.value)
+                Assert.assertEquals(2, calls().size)
+                val command = calls().last().getJSONObject("activityAction")
+                Assert.assertEquals(night.id, command.getString("assignmentId"))
+                Assert.assertEquals(action, command.getString("action"))
+                val cached = repo.requireDay(id)
+                if (action == "start") {
+                    Assert.assertEquals(night, DayWrites().pendingStart(cached))
+                    Assert.assertEquals(current.state, cached.state.copy(calendar = cached.state.calendar?.copy(pendingStartId = null)))
+                    Assert.assertTrue(runCatching { repo.recordDay(cached, evening) }.isFailure)
+                    Assert.assertEquals(2, calls().size)
+                } else Assert.assertEquals(current.state, cached.state)
+            } else {
+                // 同一档案日，沿用午间完成前的旧页面。仓库必须拒绝这次过期提交，保留晚间原编号。
+                inst.runOnMainSync { vm.saveDay(before, evening) }
+                waitFor { vm.error.value == "当天安排或限制已变，请重新核对" }
+                Assert.assertNull(vm.message.value)
+                Assert.assertEquals(1, calls().size)
+                Assert.assertEquals(if (pending) setOf(noon.id) else emptySet<String>(), repo.requireDay(id).pendingActivityIds)
+                releaseLunch.countDown()
+                waitFor { repo.receipts.value.any { it.eventId == lunch.id } && vm.dayScreen.value.view?.queued == 0 }
+                val fresh = repo.requireDay(id)
+                val retry = checkNotNull(vm.dayWrites.failedFor(fresh, night))
+                Assert.assertEquals(evening, retry)
+                Assert.assertTrue(vm.dayWrites.canRetry(fresh, night, retry))
+                Assert.assertNull(vm.message.value)
+                inst.runOnMainSync { vm.saveDay(fresh, retry) }
+                waitFor { vm.message.value == "已保存并同步" && repo.receipts.value.any { it.eventId == evening.id } }
+                Assert.assertNull(vm.error.value)
+                Assert.assertNull(vm.dayWrites.failedFor(fresh, night))
+                Assert.assertEquals(listOf(lunch.id, evening.id), calls().map { it.getJSONObject("event").getString("id") })
+                Assert.assertEquals(listOf(noon.copy(completed = true), night.copy(completed = true)), repo.requireDay(id).state.appointments)
+            }
+        } finally {
+            releaseLunch.countDown()
+            inst.runOnMainSync { vm.viewModelScope.cancel() }
+        }
+    }
+
+    @Test fun todayDuringStartCannotClearTheRestartGuardUntilAReadAfterFailure() = runBlocking {
+        val base = blankDay()
+        val noon = Assignment("noon", base.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
+        val night = Assignment("night", base.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        val state = base.copy(calendar = PlanCalendar(true, false, listOf(noon, night), templateHash = "sample", pilot = true))
+        val spec = dayFixture(id, "a18", "sample").spec.copy(
+            relax = listOf(Relax("lunch", "午餐后散步", "样例", 900), Relax("walk", "晚餐后散步", "样例", 1200)),
+            schedule = CalendarRules("样例", listOf("lunch", "walk"), guideVariants = listOf("")))
+        val received = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        setup { req ->
+            when (req.path) {
+                "/api/mobile/day-events" -> {
+                    val command = org.json.JSONObject(req.body).getJSONObject("activityAction")
+                    check(command.getString("assignmentId") == noon.id && command.getString("action") == "start")
+                    received.countDown()
+                    check(release.await(20, TimeUnit.SECONDS))
+                    503 to "{}"
+                }
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":1},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(state)}}"""
+                else -> 200 to "{}"
+            }
+        }
+        val cache = repo.requireDay(id).cache
+        repo.db.dayDao().store(cache.copy(spec = dayJson.encodeToString(spec), state = dayJson.encodeToString(state)))
+        val original = repo.requireDay(id)
+        val post = async(Dispatchers.IO) { runCatching { repo.activityAction(original, noon, "start") } }
+        try {
+            Assert.assertTrue(received.await(10, TimeUnit.SECONDS))
+            // POST 还在途，刷新拿到的仍是“未开始”。不能用它清除本机的待核编号。
+            repo.refreshTodayForProfile(id)
+            Assert.assertFalse(post.isCompleted)
+            Assert.assertEquals(noon, DayWrites().pendingStart(repo.requireDay(id)))
+        } finally {
+            release.countDown()
+        }
+        Assert.assertTrue(post.await().exceptionOrNull() is ApiHttpException)
+        val restarted = DayWrites()
+        val held = repo.requireDay(id)
+        Assert.assertEquals(noon.id, held.state.calendar?.pendingStartId)
+        Assert.assertEquals(noon, restarted.pendingStart(held))
+        val evening = DayEvent(base.date, decision = "照常", recoveryAssignmentId = night.id)
+        Assert.assertTrue(runCatching { repo.recordDay(held, evening) }.isFailure)
+        Assert.assertEquals(0, repo.requireDay(id).queued)
+        repo.refreshTodayForProfile(id)
+        val verified = repo.requireDay(id)
+        Assert.assertNull(verified.state.calendar?.pendingStartId)
+        Assert.assertNull(restarted.pendingStart(verified))
+        Assert.assertNotNull(verified.recoveryLesson(night.id))
+        Assert.assertEquals(2, server!!.log.count { it.path == "/api/mobile/today" })
+        Assert.assertEquals(1, server!!.log.count { it.path == "/api/mobile/day-events" })
+    }
+
+    @Test fun earlierUploadDoesNotAcknowledgeFailedEveningRequestUntilFreshToday() = runBlocking {
+        val base = blankDay()
+        val noon = Assignment("mid", base.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
+        val night = Assignment("late", base.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        val plan = PlanCalendar(true, false, listOf(noon, night), templateHash = "sample", pilot = true)
+        val options = listOf(Relax("lunch", "午餐后散步", "样例", 900), Relax("walk", "晚餐后散步", "样例", 1200))
+        val spec = dayFixture(id,"a18","sample").spec.copy(relax = options,
+            schedule = CalendarRules("样例", listOf("lunch", "walk"), guideVariants = listOf("")))
+        val afterLunch = base.copy(calendar = plan.copy(assignments = listOf(noon.copy(completed = true), night)))
+        setup { req ->
+            when (req.path) {
+                // 纯活动日没有主课。虚构有效主课会先触发缺件重读，无法模拟晚间请求失联。
+                "/api/mobile/day-events" -> if (req.body.contains("activityAction")) 503 to "{}"
+                else 200 to """{"ok":true,"status":"accepted","profileVersion":2,
+                    "activeCourseRecordIds":[],"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(afterLunch)}}"""
+                "/api/mobile/today" -> 200 to """{"profile":{"id":"$id","age":"a18","timezone":"Asia/Shanghai","version":2},
+                    "supported":true,"canCollectDayEvents":true,"serverNow":"${Instant.now()}",
+                    "readiness":${dayJson.encodeToString(spec)},"dayState":${dayJson.encodeToString(afterLunch)}}"""
+                else -> 200 to "{}"
+            }
+        }
+        val cache = repo.requireDay(id).cache
+        repo.db.dayDao().store(cache.copy(spec = dayJson.encodeToString(spec), state = dayJson.encodeToString(base.copy(calendar = plan))))
+        repo.recordDay(repo.requireDay(id), DayEvent(base.date, decision = "照常", recoveryAssignmentId = noon.id))
+        val original = repo.requireDay(id)
+        Assert.assertEquals(1, original.queued)
+        val writes = com.yangxia.app.ui.screens.DayWrites()
+        writes.request(original, night, "未核实") { repo.activityAction(original, night, "skip") }
+        val saved = repo.requireDay(id)
+        Assert.assertEquals(0, saved.queued)
+        Assert.assertTrue(saved.cache.elapsedAtSync > original.cache.elapsedAtSync)
+        Assert.assertNotNull(writes.checkFor(saved, night))
+        val calls = server!!.log.filter { it.path == "/api/mobile/day-events" }.map { org.json.JSONObject(it.body) }
+        Assert.assertEquals(2, calls.size)
+        Assert.assertEquals("mid", calls.first().getJSONObject("event").getString("recoveryAssignmentId"))
+        val attempted = calls.last().getJSONObject("activityAction")
+        Assert.assertEquals("late", attempted.getString("assignmentId"))
+        Assert.assertEquals("skip", attempted.getString("action"))
+        Assert.assertEquals(2, attempted.getInt("expectedVersion"))
+        Assert.assertEquals(0, server!!.log.count { it.path == "/api/mobile/today" })
+        val requested = writes.awaitingReadback()
+        val read = com.yangxia.app.data.TodayRefresh()
+        repo.refreshTodayForProfile(id, feedback = read)
+        writes.acceptReadback(requested, checkNotNull(read.verifiedDay))
+        Assert.assertNull(writes.checkFor(repo.requireDay(id), night))
+        Assert.assertEquals(1, server!!.log.count { it.path == "/api/mobile/today" })
+        Assert.assertEquals(1, server!!.log.count { it.path == "/api/mobile/day-events" && it.body.contains("activityAction") })
+    }
+
     @Test fun handoffLocksCachedLessonUntilFullCalendarReadBack() = runBlocking {
         val base = blankDay()
         val lesson = Assignment("original", base.date, "formal", "A", "batch", start="17:00", end="18:00")

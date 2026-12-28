@@ -77,3 +77,16 @@
 .weekly .week-times input { width: 100%; }
 .weekly :is(.week-times, .week-daily) .field { min-width: 0; }
 .weekly .week-content :is(.formal,.recovery) small { width: 100%; font-weight: 400; }
+.weekly :is(.activity-day,.activity-kept) {
+  display: grid; gap: 5px; min-width: 0; border-radius: 12px; padding: 12px;
+  background: var(--accent-soft); color: var(--accent-strong); font-variant-numeric: tabular-nums;
+}
+.activity-kept span, .weekly .activity-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.activity-kept b { margin-left: auto; }
+.weekly .activity-choice { min-width: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.activity-choice .check { flex: 1 1 140px; margin-block: 0; }
+.activity-choice small { font-variant-numeric: tabular-nums; }
+@container weekly (max-width: 440px) {
+  .activity-choice .check { flex-basis: 100%; }
+  .activity-choice button { margin-left: auto; }
+}

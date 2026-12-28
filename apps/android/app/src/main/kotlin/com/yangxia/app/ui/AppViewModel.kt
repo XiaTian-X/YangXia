@@ -102,6 +102,9 @@ data class DeepLinkDialogState(
     val confirmTarget: DeepLinkTarget? = null,
 )
 
+private const val DAY_QUEUED = "已经记在本机，联网后同步。"
+private const val DAY_SYNCED = "已保存并同步"
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppViewModel internal constructor(application: Application, val repo: YangXiaRepository) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, YangXiaRepository(application))
@@ -133,6 +136,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         // 旧请求不能在凭据锁定后切回普通页面。只允许本次练习进入总结。
         if (storageLocked && next != AppScreen.LOST && next != AppScreen.SUMMARY && next != AppScreen.CHECKING) return
         if (_screen.value != next) {
+            endListening()
             if (_screen.value == AppScreen.CONNECT) connection.reset()
             if (next == AppScreen.CONNECT) {
                 connection.reset(repo.tokenStore.getServerUrl())
@@ -163,6 +167,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     private var uploadTurn = 0L
     private fun beginUploadFeedback(): Long {
         _uploadCount.value = null
+        // 上一项的通用回执不能和新一项的失败并列。其他提示、待传原件和已保存的限制不变。
+        _message.value?.takeIf { it == DAY_QUEUED || it == DAY_SYNCED }?.let { _message.compareAndSet(it, null) }
         return ++uploadTurn
     }
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -312,12 +318,65 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             if (id.isBlank() || token == null) flowOf(DayScreen()) else repo.dayScreen(id)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, DayScreen())
 
-    internal val dayWrites = DayWrites()
+    internal val dayWrites = DayWrites { view, event ->
+        clearDayFailure(DayWriteKey(view.identity, action = event.copy(id = "")))
+    }
+    // 独立于 Activity 的生命周期。首次未读到时仍按核对中处理，旋转不丢失已核结果。
+    internal val collectionLimits = repo.prefsStore.collectionLimits.retainedLimits(viewModelScope)
+    private val _listening = MutableStateFlow<ListeningVisit?>(null)
+    internal val listening = _listening.asStateFlow()
+
+    internal fun beginListening(original: DayView, selection: ListeningSlot? = null) {
+        val current = dayScreen.value.view ?: return
+        if (_screen.value != AppScreen.TODAY || _listening.value != null || _busy.value ||
+            current.identity != original.identity || activePid != current.profileId ||
+            collectionLimits.value?.forOwner(current.profileId, current.cache.owner) != LocalCollection.OPEN ||
+            !current.canListenHere(profiles.value.firstOrNull { it.profileId == activePid }, _creds.value) ||
+            !current.isCurrentListeningDay(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime()) ||
+            com.yangxia.app.service.RelaxationPreview.occupiedReason() != null) return
+        val visit = ListeningVisit(current.identity, selection)
+        _listening.value = visit
+        // 息屏时也继续观察当前身份和限制。不能依赖界面重绘来停止旧声音。
+        val allowed = combine(dayScreen, activeConsent, _creds, profiles, repo.access) { day, consent, login, list, access ->
+            val v = day.view
+            v != null && v.identity == visit.identity && activePid == v.profileId &&
+                consent.first.required == null && consent.first.firstLook == null &&
+                login != null && access?.sameAccess(login, v.profileId) == true &&
+                v.canListenHere(list.firstOrNull { it.profileId == v.profileId }, login)
+        }
+        listeningWatch = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            collectionLimits.awaitListeningBlock(current.profileId, current.cache.owner, allowed)
+            endListening(visit)
+        }
+        listeningWatch?.start()
+    }
+
+    private var listeningWatch: kotlinx.coroutines.Job? = null
+
+    internal fun endListening(visit: ListeningVisit? = _listening.value) {
+        if (visit == null || !_listening.compareAndSet(visit, null)) return
+        listeningWatch?.cancel()
+        listeningWatch = null
+        com.yangxia.app.service.RelaxationPreview.stop()
+    }
     private val dayWrite = Mutex()
     // 有重试入口的用原编号；普通按钮每次点选都会生成新编号，按同一档案日和同一操作认领错误。
     private data class DayWriteKey(val identity: List<String>, val id: String? = null, val action: DayEvent? = null)
     private val writing = mutableSetOf<DayWriteKey>()
     private var failedDayWrite: Pair<DayWriteKey, String>? = null
+
+    private fun clearDayFailure(key: DayWriteKey) {
+        failedDayWrite?.takeIf { it.first == key }?.let { (_, previous) ->
+            _error.compareAndSet(previous, null)
+            failedDayWrite = null
+        }
+    }
+
+    internal suspend fun activityAction(view: DayView, slot: Assignment, action: String): DayView {
+        if (activePid == view.profileId && _creds.value?.ownerOrNull(view.profileId) == view.cache.owner)
+            beginUploadFeedback()
+        return repo.activityAction(view, slot, action)
+    }
 
     private fun record(v: DayView, key: DayWriteKey, saved: () -> Unit = {}, report: PendingSafetyReport? = null, make: suspend () -> DayEvent) {
         if (activePid != v.profileId) return
@@ -343,17 +402,18 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 }
                 if (held != null) dayWrites.safetyReports.remove(held.id, held)
                 saved()
-                failedDayWrite?.takeIf { it.first == key }?.let { (_, previous) ->
-                    _error.compareAndSet(previous, null)
-                    failedDayWrite = null
-                }
-                if (turn == uploadTurn && activePid == v.profileId) _message.value = "已经记在本机，联网后同步。"
+                clearDayFailure(key)
+                if (turn == uploadTurn && activePid == v.profileId) _message.value = DAY_QUEUED
             } catch (e: Exception) {
                 if (e is com.yangxia.app.data.SportSafetySaved) {
                     dayWrites.sportStops.remove(held?.original?.identity ?: v.identity, e.report)
                     if (held != null) dayWrites.safetyReports.remove(held.id, held)
                 }
                 if (activePid == v.profileId) {
+                    key.action?.takeIf { it.recoveryAssignmentId != null && eventId != null &&
+                        _creds.value?.sameAccess(expected, v.profileId) == true }?.let {
+                        dayWrites.failedCompletions[v.identity + checkNotNull(it.recoveryAssignmentId)] = it.copy(id = checkNotNull(eventId))
+                    }
                     val reason = readable(e) ?: "没有记好，请核对后重试"
                     failedDayWrite = key to reason
                     _error.value = reason
@@ -373,8 +433,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                         !it.practice && eventId != null && it.eventId == eventId
                 }
                 _uploadCount.value = report.ordinaryCount(v.profileId, v.cache.owner, separateEvent = eventId)
-                if (ack != null) _message.compareAndSet("已经记在本机，联网后同步。",
-                    if (ack.restricted || ack.safetyOnly || ack.recheckRequired) null else "已保存并同步")
+                if (ack != null) _message.compareAndSet(DAY_QUEUED,
+                    if (ack.restricted || ack.safetyOnly || ack.recheckRequired) null else DAY_SYNCED)
             }
         }
     }
@@ -425,7 +485,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         record(v, report?.let { DayWriteKey(it.original.identity, it.id) } ?: key, saved, report) { event }
     }
 
-    fun saveDay(v: DayView, event: DayEvent) = record(v, DayWriteKey(v.identity, action = event.copy(id = ""))) { event }
+    fun saveDay(v: DayView, event: DayEvent) = record(v, DayWriteKey(v.identity, action = event.copy(id = "")),
+        saved = { event.recoveryAssignmentId?.let { dayWrites.failedCompletions.remove(v.identity + it) } }) { event }
 
     fun answerDay(v: DayView, choice: DaySelection, saved: () -> Unit) {
         val report = dayWrites.safetyReports[choice.id] ?: PendingSafetyReport.capture(v, choice)
@@ -601,6 +662,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     private fun clearPrivateViews(keepConsentPage: Boolean = false) {
+        endListening()
         invalidateVisit(keepConsentPage)
         if (_creds.value == null) dayWrites.clear()
         if (!keepConsentPage || _consentView.value?.profileId != activePid) _consentView.value = null
@@ -1523,6 +1585,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun logout() {
+        endListening()
         if (_screen.value == AppScreen.CHECKING || _screen.value.isWorkout()) return
         val attempt = ++loginVisit
         RelaxTimerService.stop(getApplication())
@@ -1554,6 +1617,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun switchProfile(profileId: String) {
+        endListening()
         viewModelScope.launch {
             if (selectProfile(profileId)) refreshAll()
         }
@@ -1589,6 +1653,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         if (storageLocked) return
         val token = _creds.value?.token ?: return
         val attempt = loginVisit
+        val toRecheck = dayWrites.awaitingReadback()
         fun current() = attempt == loginVisit && !storageLocked && _creds.value?.token == token
         viewModelScope.launch {
             _busy.value = true
@@ -1599,6 +1664,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 // 撤回可能已核实，取课才超时。补传也可能收到更新的撤回，按最后状态提示。
                 val sync = runCatching {
                     repo.refreshAllProfilesAndToday(feedback)
+                    if (current()) feedback.verifiedDay?.let { dayWrites.acceptReadback(toRecheck, it) }
                     if (current()) repo.flushPendingSessions() else null
                 }
                 if (!current() || sync.getOrNull()?.authLost == true) return@runCatching
@@ -1677,6 +1743,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     fun startCourse(courseEntity: CachedCourseEntity, answers: DayAnswers? = null) {
+        endListening()
         stopVoiceSample()
         if (storageLocked || _creds.value == null) return
         if (!com.yangxia.app.ui.screens.stopBreathingLesson()) {
@@ -2140,6 +2207,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     }
 
     override fun onCleared() {
+        endListening()
         if (sampleEngineInitialized) runCatching { sampleAudioEngine.close() }
         repo.quickJsProvider.close()
         super.onCleared()

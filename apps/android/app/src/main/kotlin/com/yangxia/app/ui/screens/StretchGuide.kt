@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 internal fun StretchGuide(
     v: DayView, sequence: StretchSequence, label: String, a: DayActions,
     relaxId: String? = null, policy: SeniorPolicy? = null, assignmentId: String? = null,
-    warmup: Boolean = false, checkedSupervision: String? = null, product: String? = null, onFinish: (() -> Unit)? = null,
+    warmup: Boolean = false, checkedSupervision: String? = null, product: String? = null, canStart: Boolean = true, onFinish: (() -> Unit)? = null,
 ) {
     val positions = remember(sequence) { runCatching { sequence.ordered() }.getOrNull() } ?: return
     val otherTimer by RelaxTimerService.timer.collectAsState()
@@ -49,7 +49,7 @@ internal fun StretchGuide(
     if (otherTimer != null || !permits(v)) return
     val slot = assignmentId?.let { id -> v.state.appointments.singleOrNull { it.id == id } }
     if (slot != null && v.state.calendar?.pilot == true) {
-        ScheduledTimer(v, slot, a, label, true, Modifier.testTag("stretch-open")) { open = true }
+        ScheduledTimer(v, slot, a, label, canStart, Modifier.testTag("stretch-open")) { open = true }
     } else OutlinedButton({ open = true }, Modifier.testTag(if (warmup) "warmup-open" else "stretch-open")) { Text(label) }
     if (!open) return
     // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。

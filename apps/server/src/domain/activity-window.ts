@@ -45,7 +45,8 @@ export function activityLocks(db: DatabaseSync, state: LoadedProfileState, t: Te
   // 仅允许在本次同步窗口内保留原活动、调整其余项目。正式课开练锁不由此解除。
   if (today.length) {
     locked.add(date);
-    if (pilot && !missing && !movingTodayBlocked && today.some(a=>a.completed || a.activityState==="skipped") &&
+    const remaining = rows.some(a => a.date === date && !a.completed && !a.activityState);
+    if (pilot && remaining && !missing && !movingTodayBlocked && today.some(a=>a.completed || a.activityState==="skipped") &&
         today.every(a=>a.activityState!=="started") && check?.date===date && check.version===state.meta.version &&
         check.template===t.templateHash && check.at <= +now && +now-check.at < 10*60_000 &&
         !state.bundle.sessions.some(s=>dateInZone(new Date(s.raw.startedAt),state.meta.timezone)===date) &&
@@ -53,7 +54,9 @@ export function activityLocks(db: DatabaseSync, state: LoadedProfileState, t: Te
         db.prepare("SELECT 1 FROM auth_sessions WHERE id=? AND revoked_at IS NULL AND expires_at>? AND absolute_expires_at>?")
           .get(check.session,now.toISOString(),now.toISOString())) locked.delete(date);
   }
-  return {allowInitialHalfToday:allowInitialHalfToday && !locked.has(date), protectedActivities:protectedActivities.map(a=>a.id), movingTodayBlocked};
+  // 网页在原机核对窗口结束时重读。该提示不延长有效期，提交时仍须在事务里重验。
+  const refreshAfter = today.length && check && !locked.has(date) ? check.at + 10 * 60_000 - +now : undefined;
+  return {allowInitialHalfToday:allowInitialHalfToday && !locked.has(date), protectedActivities:protectedActivities.map(a=>a.id), movingTodayBlocked, refreshAfter};
 }
 
 export function recordActivityAction(db: DatabaseSync, t: TemplatesSnapshot, actor:AuthActor, id:string,

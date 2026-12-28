@@ -74,6 +74,44 @@ describe("手机今日详情只向独立成年本人提示原周", () => {
     return { ...f, session, userId, today, headers, save };
   }
 
+  it("独立听稿不要求完成培训，但扫码、代管管理员和成员没有本人资格", async () => {
+    const f = await mobile();
+    const own = await f.today();
+    expect(own.dayState.calendar.listeningOn).toBe(start);
+    expect(own.dayState.calendar.stretchReadingOn).toBeUndefined();
+    expect((await f.today(f.session(f.userId,true).token)).dayState.calendar.listeningOn).toBeUndefined();
+    f.db.exec("INSERT INTO users(id, username, role, password_hash,created_at) VALUES('listener','listener','member','x','2026')");
+    f.db.prepare("UPDATE profiles SET is_managed=1, member_user_id='listener' WHERE id=?").run(f.id);
+    const managed = await f.today();
+    expect(managed.dayState.calendar.canManage).toBe(true);
+    expect(managed.dayState.calendar.listeningOn).toBeUndefined();
+    expect((await f.today(f.session("listener").token)).dayState.calendar.listeningOn).toBeUndefined();
+  });
+
+  it("静音辨认仅给本人已掌握的居家起始第二周非主课日，不扩大到扫码端或开练", async () => {
+    const f=await mobile();
+    expect((await f.today()).dayState.calendar.stretchReadingOn).toBeUndefined();
+    await f.move("2026-11-08");
+    await passTrainingWeek(f.s,f.cookie(),f.id,start);
+    await f.save(0,1,"advance");
+    await f.move("2026-11-11");
+    const schedule=await f.schedule();
+    const update=async(entries:object[])=>{
+      const current=await f.schedule();
+      return f.request(f.path+"/calendar",{date:current.date,expectedVersion:current.version,templateHash:current.templateHash,
+        action:"publish",entries,pilotRevision:1,confirmReplace:true});
+    };
+    const lunch={date:schedule.date,kind:"recovery",relaxId:"lunch",start:"12:40",end:"12:55"};
+    await update([lunch]);
+    const r=await f.today();
+    expect(r.dayState.calendar.stretchReadingOn).toBe("2026-11-11");
+    expect(r.dayState.calendar.assignments.map((a:any)=>a.relaxId)).toEqual(["lunch"]);
+    expect(r.dayState.starts).toHaveLength(0);
+    expect((await f.today(f.session(f.userId,true).token)).dayState.calendar.stretchReadingOn).toBeUndefined();
+    await update([lunch,{date:schedule.date,kind:"formal",day:"A",start:"17:00",end:"20:00"}]);
+    expect((await f.today()).dayState.calendar.stretchReadingOn).toBeUndefined();
+  });
+
   it("按当地第七天显示，不受已有课程影响。未做和已做评估都只提示核对原周，单存复盘才提示决定下一周", async () => {
     const f = await mobile();
     await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 201);

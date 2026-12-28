@@ -1092,7 +1092,7 @@ describe("当地时间线和分次发布",()=>{
       expect(response.status).toBe(200);
       return response.json();
     };
-    return Object.assign(act,{submit,today});
+    return Object.assign(act,{submit,today,token});
   }
 
   it.each([true,false])("试点 %s · 只替换未开始课，午间编号与事实保留，旧端、超时及错误时段不放行",async bw=>{
@@ -1124,11 +1124,13 @@ describe("当地时间线和分次发布",()=>{
     const ready=(await read()).calendar;
     expect(ready.protectedActivities).toContain(noon.id);
     expect(ready.locked).not.toContain(date);
+    expect(ready.millisecondsUntilRefresh).toBe(600000);
     await edit("publish",[lunch,changed,later],422,{confirmReplace:true});
     await edit("publish",[changed,later],422,replace);
     await edit("publish",[lunch,walk,later],422,replace);
     expect((await read()).calendar.published[1].id).toBe(lesson.id);
     f.s.setNow(new Date(date+"T06:11:00Z"));
+    expect((await read()).calendar.locked).toContain(date);
     await edit("publish",[lunch,changed,later],422,replace);
     await act(lesson.id,"handoff");
     await edit("publish",[lunch,changed,later],200,replace);
@@ -1160,6 +1162,143 @@ describe("当地时间线和分次发布",()=>{
     await act(day.published[1].id,"skip");
     f.s.setNow(new Date("2026-11-07T10:00:00Z"));
     expect((await read()).calendar.currentWeekActivities).toEqual([lunch]);
+  });
+
+  it("复盘分列午晚原安排，不把草稿、开始或中止算作完成，补传同号只算一次", async () => {
+    const f=await fixture(false,true), act=await mobilePilot(f);
+    const {read,edit}=calendar(f);
+    const evening={...walk,end:"20:20",relaxId:"mindful"};
+    const review=async()=> (await f.request(f.path+"/reviews/form",{})).calendar;
+    await edit("save",[lunch,evening]);
+    expect((await review()).activities).toBeUndefined();
+    await edit("publish",[lunch,evening]);
+    const [noon,late]=(await read()).calendar.published;
+    const expected=[lunch,evening].map(({kind,...e})=>({...e,status:"scheduled"}));
+    expect((await review()).activities).toEqual(expected);
+    const mobileForm=await f.s.req(f.path+"/reviews/form",{method:"POST",token:act.token,
+      headers:{"Content-Type":"application/json"},body:"{}"});
+    expect(mobileForm.status).toBe(200);
+    const mobileCalendar = (await mobileForm.json()).calendar;
+    expect(mobileCalendar.managed).toBe(true);
+    expect(mobileCalendar).not.toHaveProperty("activities");
+    const done={...event,id:"once-only",recoveryAssignmentId:noon.id};
+    await act.submit(done);
+    await act.submit(done,200);
+    await act(late.id,"start");
+    expected[0].status="completed";expected[1].status="started";
+    expect((await review()).activities).toEqual(expected);
+    await act(late.id,"skip");
+    expected[1].status="skipped";
+    const after=await review();
+    expect(after.activities).toEqual(expected);
+    expect(after).toMatchObject({recoveryCompleted:1,completed:0});
+    expect((await read()).calendar.locked).toContain(date);
+    await act(late.id,"handoff",409);
+  });
+
+  async function replay(f: Awaited<ReturnType<typeof fixture>>, token:string, event:object, status=201) {
+    const response=await f.s.req("/api/mobile/day-events",{method:"POST",token,
+      headers:{"Content-Type":"application/json","X-YangXia-Calendar":"1","X-YangXia-Activities":"1"},
+      body:JSON.stringify({profileId:f.id,event,offline:true})});
+    const body=await response.json();
+    expect(response.status,JSON.stringify(body).slice(0,120)).toBe(status);
+    return body;
+  }
+
+  it("午间开始回执丢失，原机补传晚间完成只计一次，午间仍须本人结束",async()=>{
+    const f=await fixture(false,true), act=await mobilePilot(f);
+    const {read,edit}=calendar(f);
+    const evening={...walk,end:"20:20",relaxId:"mindful"};
+    const review=async()=> (await f.request(f.path+"/reviews/form",{startDate:date})).calendar;
+    await edit("publish",[lunch,evening]);
+    const [noon,late]=(await read()).calendar.published;
+    // 手机没拿到午间开始回执，晚间用原课表离线完成。在线仍须先处理午间。
+    await act(noon.id,"start");
+    f.s.setNow(new Date(date+"T12:25Z"));
+    const done={...event,id:"evening-saved",recoveryAssignmentId:late.id};
+    await act(late.id,"start",409);
+    await act.submit(done,409);
+    const assignments=[{id:noon.id,activityState:"started",completed:false},{id:late.id,completed:true}];
+    const received=await replay(f,act.token,done);
+    expect(received).toMatchObject({status:"accepted",dayState:{calendar:{assignments}}});
+    expect(await replay(f,act.token,done,200)).toMatchObject({
+      status:"duplicate",profileVersion:received.profileVersion,dayState:{calendar:{assignments}},
+    });
+    const current=(await read()).calendar;
+    expect(current).toMatchObject({published:assignments,recoveryCompleted:1,completed:0});
+    expect(current.locked).toContain(date);
+    const activities=[{relaxId:"lunch",status:"started"},{relaxId:"mindful",status:"completed"}];
+    expect(await review()).toMatchObject({activities,recoveryCompleted:1,completed:0});
+    await act(noon.id,"skip");
+    expect((await replay(f,act.token,done,200)).status).toBe("duplicate");
+    await act(late.id,"start",409);
+    await act(late.id,"skip",409);
+    await act.submit({...done,id:"repeat-evening"},409);
+    await edit("publish",[lunch,{...evening,start:"19:30"}],422,{pilotRevision:1,confirmReplace:true});
+    activities[0].status="skipped";
+    expect(await review()).toMatchObject({activities,recoveryCompleted:1,completed:0});
+  });
+
+  it.each(["另一登录","绑定机","当天停练","已跳过","重发前旧编号"])("午间仍在进行，%s 的晚间补传留存但不计完成",async mode=>{
+    const f=await fixture(false,true), act=await mobilePilot(f);
+    const {read,edit}=calendar(f);
+    const evening={...walk,end:"20:20",relaxId:"mindful"};
+    await edit("publish",[lunch,evening]);
+    const [noon,late]=(await read()).calendar.published;
+    let token=act.token;
+    if(mode==="另一登录") token=(await mobilePilot(f)).token;
+    if(mode==="绑定机") {
+      const {code}=await f.request(f.path+"/pairing-code",{},201);
+      token=(await f.request("/api/auth/pair",{code},201)).token;
+    }
+    if(mode==="重发前旧编号") {
+      await edit("publish",[lunch,{...evening,start:"19:30"}],200,{pilotRevision:1,confirmReplace:true});
+      expect((await read()).calendar.published[1].id).not.toBe(late.id);
+    }
+    await act(noon.id,"start");
+    if(mode==="当天停练") await act.submit(stop);
+    if(mode==="已跳过") await act(late.id,"skip");
+    f.s.setNow(new Date(date+"T12:25Z"));
+    const done={...event,id:"late-unmatched",recoveryAssignmentId:late.id};
+    expect((await replay(f,token,done)).status).toBe("accepted");
+    expect((await replay(f,token,done,200)).status).toBe("duplicate");
+    expect((await f.request(f.path+"/reviews/form",{})).calendar).toMatchObject({
+      activities:[{relaxId:"lunch",status:"started"},{relaxId:"mindful",status:mode==="已跳过"?"skipped":"scheduled"}],
+      recoveryCompleted:0,completed:0,
+    });
+  });
+
+  it("午间未结束时原机不能在线开正式课，离线补传开练仍需核对冲突",async()=>{
+    const f=await fixture(false,true), act=await mobilePilot(f);
+    const {read,edit}=calendar(f);
+    await edit("publish",[lunch,formal(date,"A")]);
+    const [noon]=(await read()).calendar.published;
+    const row=(await act.today()).activeCourses.find((r:any)=>!r.variant && r.part===1);
+    await act(noon.id,"start");
+    const start=f.start(row,"formal-start");
+    await act.submit(start,409);
+    expect((await replay(f,act.token,start)).dayState).toMatchObject({
+      conflict:true,conflictIds:[start.id],blocked:true,
+    });
+    expect((await read()).calendar).toMatchObject({recoveryCompleted:0,completed:0});
+  });
+
+  it("改剩余项的窗口按原机这次同步计时，刷新不续期",async()=>{
+    const f=await fixture(false,true), act=await mobilePilot(f);
+    const {read,edit}=calendar(f);
+    await edit("publish",[lunch,{...walk,end:"20:20"}]);
+    const [first,last]=(await read()).calendar.published;
+    await act(first.id,"skip");
+    await act(last.id,"handoff");
+    const start=f.s.getNow().getTime();
+    f.s.setNow(new Date(start+599999));
+    const before=(await read()).calendar;
+    expect(before.locked).not.toContain(date);
+    expect(before.millisecondsUntilRefresh).toBe(1);
+    f.s.setNow(new Date(start+600000));
+    expect((await read()).calendar.locked).toContain(date);
+    await edit("publish",[lunch,{...walk,start:"20:15",end:"20:35"}],422,{pilotRevision:1,confirmReplace:true});
+    expect((await read()).calendar.published.map((e:any)=>e.id)).toEqual([first.id,last.id]);
   });
 
   it("试点病后首课可先存整周时段，发布前必须明确选择半量",async()=>{

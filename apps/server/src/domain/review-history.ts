@@ -3,7 +3,8 @@ import {
   addDays, buildAssessContext, cleanText, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
   week1Decision, weekDaySummary, type AssessContext, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
-import { calendarTotals } from "../db/calendar.ts";
+import { calendarTotals, intents, performed, pilotProduct } from "../db/calendar.ts";
+import { trainingReadiness } from "../templates/readiness.ts";
 import { isStart } from "../db/day-data.ts";
 import type { LoadedProfileState } from "../db/bundle.ts";
 import { AppError } from "../db/lock.ts";
@@ -148,8 +149,28 @@ export function pendingEndRepair(db: DatabaseSync, state: LoadedProfileState, t:
     message:repair.state === "update" ? "原周更正已保存。请核对更新后的段末结论，不用重填复盘。" : repair.message };
 }
 
+/** 只为有管理权的网页核对原周已发布的各项。汇总另算，不能用同名、同日或草稿替代完成编号。 */
+function reviewActivities(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, week: SegmentEntry) {
+  const { meta, bundle } = state;
+  const spec = trainingReadiness(t, week.product);
+  if (!spec?.schedule || !pilotProduct(spec) || spec.age !== meta.age) return;
+  const choices = new Set([...spec.schedule.recoveries, ...spec.schedule.trainingOptions.map(item => item.id)]);
+  const rows = intents(db, meta.id, "published", week.start, addDays(week.start, 6)).filter(row => row.entry.kind === "recovery");
+  if (!rows.length) return;
+  const completed = performed(db, meta.id, bundle).recoveries;
+  const result = [];
+  for (const row of rows) {
+    const { date, relaxId, start, end } = row.entry;
+    if (row.product !== week.product || row.weekStart !== week.start || row.templateHash !== t.templateHash ||
+        !relaxId || !choices.has(relaxId) || date < week.start || date > addDays(week.start, 6)) return;
+    result.push({ date, relaxId, start, end,
+      status: completed.has(row.id) ? "completed" as const : row.activityState ?? "scheduled" as const });
+  }
+  return result;
+}
+
 export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, now: Date,
-  opts: { symptoms?: boolean; startDate?: string; focusConflict?: boolean; actorId?:string; receiptOperationId?:string }) {
+  opts: { symptoms?: boolean; startDate?: string; focusConflict?: boolean; actorId?:string; receiptOperationId?:string; webActivities?:boolean }) {
   const { bundle, meta } = state;
   const ss: SegmentEntry[] = bundle.profile.segments ?? [];
   const focus = conflictStart(db, state);
@@ -195,7 +216,10 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
   const end = pilotEnd(bundle, t);
   const endRepair = pendingEndRepair(db,state,t,now);
-  return { form, calendar:calendarTotals(db,meta.id,bundle,s.start), version: meta.version, saved, history, weeks, historical, focus, issues,
+  const activities = opts.webActivities && opts.actorId && !meta.withdraw_requested_at && !meta.adult_pending
+    ? reviewActivities(db, state, t, s) : undefined;
+  const calendar = { ...calendarTotals(db,meta.id,bundle,s.start), ...(activities ? {activities} : {}) };
+  return { form, calendar, version: meta.version, saved, history, weeks, historical, focus, issues,
     hasEndAssessment: !!end && s.n === end.n, endRepair,
     crossSegment: historical ? crossSegmentReview(db, meta, bundle, t, now, s, focus) : undefined,
     endReceipt:bundle.extraIssues?.length ? undefined : endReceipt(db, meta, s.start, opts.actorId, opts.receiptOperationId),

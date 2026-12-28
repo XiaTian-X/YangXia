@@ -4,6 +4,7 @@
 import type { ComponentChildren } from "preact";
 import "./review-handoff.css";
 import { ReviewReceipt, type SavedWeek } from "./ReviewReceipt.tsx";
+import { reviewActivities } from "./review-activities.ts";
 import { reviewMatch, type ReviewHandoff, type ReviewSubmission } from "./review-handoff.ts";
 import { confirmationLabel, validEndRevision, validWithdrawal, type EndRevision, type Withdrawal } from "./end-revision.ts";
 import { CrossSegmentReview } from "./CrossSegmentReview.tsx";
@@ -11,7 +12,7 @@ import { emergencyFor } from "../lib/emergency.ts";
 import { focusWeekTarget } from "./week-planning.ts";
 import { masteryMismatch, reviewIssue, ReviewHistory } from "./ReviewHistory.tsx";
 import { DayPanel } from "./DayPanel.tsx";
-import { addDays, fieldVisible, dateInZone, advanceBlockedBy, buildReviewRecord, partialMoveFields, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
+import { addDays, fieldVisible, dateInZone, advanceBlockedBy, buildReviewRecord, isCalendarDate, partialMoveFields, scheduleWindow, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { editedReview, needsReviewCorrection, originalReview, resumeReview, type ReviewDraft, type ReviewTransfer } from "./review-draft.ts";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
@@ -107,6 +108,11 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
 
   const awaitingAssessment = transfer?.pending;
   const [data, setData] = useState<ReviewFormResponse | null>(null);
+  // undefined 表示尚未核实日期，null 表示最近一次核对失败，仍显示上次的汇总。
+  const [activityDay, setActivityDay] = useState<string | null>();
+  const [activityVersion, setActivityVersion] = useState(0);
+  const activityCheck = useRef(0);
+  const [crossedAtLoad, setCrossedAtLoad] = useState(0);
   const previous = useRef(transfer?.draft);
   const [comparison, setComparison] = useState<ReviewDraft>();
   const sourceWeek = useRef(previous.current?.data.form.start ??
@@ -185,15 +191,19 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const [pending, setPending] = useState<{ key: string; preview: Preview; unaffected?: boolean } | null>(null);
   const [reviewVersion,setReviewVersion] = useState<number>();
   const request=useRef(0);
+  // 跨龄与档案版本无关。保留本人填写，但不能让午夜前的同周重算恢复旧培训入口。
+  const beforeSeniorSwitch = useRef(0);
   const loadForm = async (sym?: boolean, startDate = data?.form.start, reset = false, savedVersion?: number, keep?: ReviewDraft) => {
     const token = ++request.current;
+    const checkAtStart = activityCheck.current;
+    const localAtStart = dateInZone(new Date(), profile.timezone);
     setReviewVersion(undefined);
     setPending(null);
     try {
       const r = await apiRequest<ReviewFormResponse>(`/api/profiles/${profile.id}/reviews/form`, {
         method: "POST", grantId: profile.grantId, signal: AbortSignal.timeout(20000), body: { symptoms: sym, startDate: startDate || undefined, focusConflict: !startDate },
       });
-      if (token !== request.current) return;
+      if (token !== request.current || !reset && token <= beforeSeniorSwitch.current) return;
       if (!r?.form || !Array.isArray(r.weeks) || !Array.isArray(r.form.sections) || !Array.isArray(r.form.next) ||
           !Array.isArray(r.form.sessions) || !Number.isInteger(r.version) || startDate && r.form.start !== startDate ||
           !r.weeks.some(w => w.start === r.form.start && w.week === r.form.week && w.n === r.form.segment))
@@ -242,10 +252,18 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       }
       setReviewVersion(r.version);
       setData(r);
+      // 答题重算可能先发后到。同一周的旧答卷不能把午夜核对结果改回昨天。
+      if (checkAtStart === activityCheck.current || r.version !== data?.version ||
+          r.templateHash !== data.templateHash || r.form.start !== data.form.start) {
+        // 初次读取期间还没装上午夜定时器。跨日返回的首份表单先保留填写，再用原周核对日期。
+        const crossed = localAtStart !== dateInZone(new Date(), profile.timezone);
+        setActivityDay(crossed ? undefined : r.today);
+        if (crossed) setCrossedAtLoad(token);
+      }
       setForm(r.form);
       setFormError(null);
     } catch (e) {
-      if (token !== request.current) return;
+      if (token !== request.current || !reset && token <= beforeSeniorSwitch.current) return;
       setFormError(formatApiError(e));
     }
   };
@@ -265,8 +283,82 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     return () => { ++request.current; };
   }, [profile.id]);
 
-  // 手机补传、其他页面变更都不能让旧草稿无声取得新版本。
-  const stale = !!data && profile.version > data.version;
+  // 前台跨日时档案摘要可能还没刷新。发现补传先停用旧汇总，直到原周表单读到同版或更新版本。
+  const stale = !!data && Math.max(profile.version, activityVersion) > data.version;
+
+  // 同周同版重算会替换 data 对象。按原周和版本订阅，避免取消已经发出的午夜核对。
+  const masteryWeek = !!data?.form.training && !("afterMax" in data.form.training);
+  const watchDate = (!!data?.calendar?.activities?.length || masteryWeek) && !stale && !formError && !receipt;
+  const checkedLoad = useRef(0);
+  useLayoutEffect(() => {
+    if (!watchDate || !data) return;
+    const { form: original, version: originalVersion, templateHash } = data;
+    let timer: ReturnType<typeof setTimeout>;
+    let retry: ReturnType<typeof setTimeout>;
+    let retryDay = "";
+    const checkSkew = (day?: string | null) => {
+      const local = dateInZone(new Date(), profile.timezone);
+      // 刚过零点，浏览器可能快几秒。首次进入和切回也检查，独立的一次补核不随重新获焦取消。
+      if (day && isCalendarDate(day) && addDays(day, 1) === local && retryDay !== local) {
+        retryDay = local;
+        retry = setTimeout(refreshDay, 10000);
+      }
+    };
+    // 浏览器仅用于唤醒。今天是哪一天仍以服务端核实的原周为准。
+    const wake = () => {
+      clearTimeout(timer);
+      timer = setTimeout(refreshDay, scheduleWindow(new Date(), profile.timezone).millisecondsUntilRefresh + 150);
+    };
+    async function refreshDay() {
+      const current = ++activityCheck.current;
+      setActivityDay(day => day === null ? null : undefined);
+      if (document.hidden || document.querySelector(".app-shell[hidden]")) return;
+      wake();
+      try {
+        const read = await apiRequest<ReviewFormResponse>(`/api/profiles/${profile.id}/reviews/form`, {
+          method: "POST", grantId: profile.grantId, signal: AbortSignal.timeout(15000), body: { startDate: original.start },
+        });
+        if (current !== activityCheck.current) return;
+        if (Number.isSafeInteger(read?.version) && read.version > originalVersion) {
+          setActivityVersion(read.version);
+          return;
+        }
+        const matched = read?.version === originalVersion && read.templateHash === templateHash &&
+            read.form?.start === original.start && read.form.segment === original.segment &&
+            read.form.week === original.week && read.form.product === original.product &&
+            typeof read.today === "string" && isCalendarDate(read.today);
+        setActivityDay(matched ? read.today : null);
+        if (!matched) return;
+        checkSkew(read.today);
+        if (read.form.seniorSwitch && !original.seniorSwitch) {
+          beforeSeniorSwitch.current = request.current;
+          setReviewVersion(read.version);
+          setData(read);
+          setForm(read.form);
+          setNext(value => value === "save" ? value : "");
+          setRepeatInstead(false);
+          setPending(null);
+        }
+      } catch {
+        if (current === activityCheck.current) setActivityDay(null);
+      }
+    }
+    if (crossedAtLoad !== checkedLoad.current) {
+      checkedLoad.current = crossedAtLoad;
+      void refreshDay();
+    } else {
+      wake();
+      checkSkew(activityDay);
+    }
+    window.addEventListener("yangxia-schedule-refresh", refreshDay);
+    return () => {
+      activityCheck.current++;
+      clearTimeout(timer);
+      clearTimeout(retry);
+      window.removeEventListener("yangxia-schedule-refresh", refreshDay);
+    };
+  }, [profile.id, profile.grantId, profile.timezone, watchDate, crossedAtLoad, data?.version, data?.templateHash,
+    data?.form.start, data?.form.segment, data?.form.week, data?.form.product, data?.form.seniorSwitch]);
 
   // 自己勾了有没有不适、65 岁以上填了摔倒头晕：下一周能怎么走跟着变（培训期第 1 周有不适一律能重来，表单照这个给）
   useEffect(() => {
@@ -307,7 +399,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     if (!endOnly && (!next || next !== "save" && (paused || !form.next.some(o => o.value === next && o.allowed) ||
         next === "advance" && noAdvance))) missing.push({ key: "next", label: "下一步" });
   }
-  const tooEarly = !!form?.training && !("afterMax" in form.training) && !!data?.today && data.today < form.end;
+  const tooEarly = !!form?.training && !("afterMax" in form.training) && (!activityDay || activityDay < form.end);
   const countChanged = !!data?.saved && data.saved.record.trainings < data.form.minTrainings;
   const correctionDue = !!data && (needsReviewCorrection(data) || countChanged);
   const originalSaved = !!data?.saved && !dirty && !correctionDue;
@@ -596,6 +688,14 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
 
   // 代管人也能更正原周。是否可以直接跳转排课，不应决定是否要翻完整份动作选填表。
   const compact = !!cross || (simple || endOnly && !data?.historical) && !paused;
+  const activities = reviewActivities(form, calendar, activityDay ?? undefined);
+  const activityStarts = activities?.filter(a => a.status === "started") ?? [];
+  const startedToday = activityStarts.filter(a => a.today).length;
+  const startedEarlier = activityStarts.filter(a => a.past).length;
+  const activityEnds = activities?.filter(a => a.status === "skipped").length ?? 0;
+  const canKeepReview = (pilotReview || endOnly) && dirty && !uncertain && !awaitingAssessment && !comparison && !differences.length;
+  const syncActivities = "请在原手机「今天 → 刷新」同步已有记录，再回到这个标签核对原周。" +
+    (canKeepReview ? "如果提示档案有新记录，点「核对原周并保留填写」。" : "");
   const renderFields = (sections: typeof form.sections) =>
     <FormRenderer markFields task={cardio ? target : undefined} sections={sections}
       values={values} onChange={(k, v) => setValues((cur) => ({ ...cur, [k]: v }))} />;
@@ -656,7 +756,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
           {awaitingAssessment ? <button class="btn" disabled={busy} onClick={() =>
             void loadForm(undefined, String(awaitingAssessment.record.start), true)}>重新读取原周记录</button> :
           comparison ? <span>请先对照原周草稿。</span> : <div class="row">
-            {(pilotReview || endOnly) && dirty && !uncertain && !differences.length && <button class="btn" disabled={busy} onClick={async () => {
+            {canKeepReview && <button class="btn" disabled={busy} onClick={async () => {
               const keep = captureDraft();
               if (!keep) return;
               setBusy(true);
@@ -712,8 +812,10 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
         <span>请保留当前页，联网后再查评估记录。已保存的内容不会重复提交。</span>
         <button type="button" class="btn" onClick={() => onGoAssess("培训")}>继续核对评估</button>
       </div>}
+      {masteryWeek && activityDay === null && !stale && !formError && !activities?.length &&
+        <div class="notice warn" role="status">未能核对档案日期，联网后切回这个标签页重试。已填写的内容仍在。</div>}
       {gate && !awaitingAssessment && <section class="section stack">
-        {tooEarly ? <span>{form.end} 起可以评估。今天可先查看原周记录。</span> : <>
+        {tooEarly ? <span>{form.end} 起再核对能否评估。可先查看原周记录。</span> : <>
           <div class="row">
             <button type="button" class="btn primary" disabled={busy || uncertain || stale || !!differences.length}
               onClick={() => onGoAssess("培训")}>{tr.mastery === "没掌握" ? "重新做掌握评估" : "去做掌握评估"}</button>
@@ -759,11 +861,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       <div class="two-col">
         <div class="main">
           <section class="section">
-            <h2>{compact && form.sessions.length ? "按记录核得 " + form.minTrainings + " 次训练" : "这一周的练习记录"} <span class="muted">手机回传 {form.sessions.length} 条</span></h2>
+            <h2>{!activities && compact && form.sessions.length ? "按记录核得 " + form.minTrainings + " 次训练" : "这一周的练习记录"} <span class="muted">{activities ? "主课记录" : "手机回传"} {form.sessions.length} 条</span></h2>
             {compact && <div class="sub">{form.sessions.length
               ? "同日同课的拆分记录合计一次。部分练习也可能计入训练次数，全部跳过不计。"
+              : activities && calendar?.recoveryCompleted ? "还没收到主课记录。独立活动单独核对，没带手机练的主课可补充实际次数。"
               : "尚未取到这周的练习记录。用过手机请先同步，没带手机练的可补充实际次数。"}</div>}
-            {compact && <div class="review-days" aria-label="这七天收到的记录">
+            {compact && <div class="review-days" aria-label={activities ? "这七天收到的主课记录" : "这七天收到的记录"}>
               {Array.from({length: 7}, (_, i) => {
                 const d = addDays(form.start, i);
                 const records = form.sessions.filter(session => session.date === d);
@@ -771,14 +874,39 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
                   {records.some(row => row.symptoms.length) ? "有不适" : records.length ? records.length + " 条" : "—"}</span>;
               })}
             </div>}
-            {calendar?.managed && <div class="banner info">
+            {calendar?.managed && activities && !stale && !formError && <div class="banner info" role="region" aria-label="主课与独立活动">
+              {activityDay === null && <div class="notice warn" role="status">
+                未能核对最新记录{masteryWeek ? "和档案日期" : ""}，以下是上次读取的结果。联网后切回这个标签页重试。
+              </div>}
+              <strong>主课安排 {calendar.formal} 节 · 按记录核得 {form.minTrainings} 次训练</strong>
+              <span>独立活动安排 {calendar.recovery} 项 · 已收到完成记录 {calendar.recoveryCompleted} 项
+                {activityEnds > 0 && <> · 已结束未计 {activityEnds} 项</>}</span>
+              {startedToday > 0 && <strong>今天有 {startedToday} 项已开始，结果待核对。请回原手机「今天」查看这次活动。</strong>}
+              {startedEarlier > 0 && <strong>往日有 {startedEarlier} 项已开始，结果待核对。{syncActivities}仍无法核实的活动暂不记完成。不用重做，也不要记到今天。</strong>}
+              {activityStarts.length > startedToday + startedEarlier &&
+                <span>请按原日期核对已开始活动的结果。</span>}
+              {!activities.length && calendar.recovery > 0 && <span>本次只核到合计，具体时段请在原手机核对。</span>}
+              {!!activities.length &&
+                <details class="review-activities" key={form.start}>
+                  <summary>按日期核对已发布的活动</summary>
+                  {activities.map(item => <div class="row-between" key={item.key}>
+                    <span>{item.when}　{item.name}</span>
+                    <span class={item.status === "started" ? "tag warn" : "tag"}>{item.state}</span>
+                  </div>)}
+                  <p>只列原周已发布的安排。{!startedEarlier && <>若已做过但尚未核实，{syncActivities}不用重做。</>}</p>
+                </details>}
+              <span>独立活动、热身和整理不算主课。只设提醒或试听不算完成。</span>
+              <span>习惯按天填。只走午间不算晚餐后散步。晚餐后正念散步可兼顾散步和冥想，每项同日最多算一天。</span>
+              {!paused && !data?.historical && trainings === 0 && <span>本周没有正式训练时，建议先保留当前进度，再按复盘结果选择下一步。</span>}
+            </div>}
+            {calendar?.managed && !activities && <div class="banner info">
               <strong>这个训练周的安排和记录</strong>
               <span>正式课安排 {calendar.formal} 次，有正式训练记录 {calendar.completed} 天</span>
               <span>独立恢复安排 {calendar.recovery} 次，记录完成 {calendar.recoveryCompleted} 次。次数不能直接折算为习惯达标天数。</span>
               <span>下面只填实际正式训练。单做热身、拉伸或恢复不计训练，没有正式训练就填 0。</span>
               {!paused && !data?.historical && trainings === 0 && <span>本周没有正式训练时，建议先保留当前进度，再按复盘结果选择下一步。</span>}
             </div>}
-            {!compact && form.sessions.length === 0 && <div class="notice plain">这一周手机没有传回练习记录。没带手机练的，下面照实填次数。</div>}
+            {!compact && form.sessions.length === 0 && <div class="notice plain">这一周手机没有传回{activities ? "主课" : "练习"}记录。没带手机练的，下面照实填次数。</div>}
             <OptionalSection label={compact ? countLabel + " · 看记录或补充实际次数" : undefined}>
             {form.sessions.map((s, i) => (
               <div key={i} class={`rec ${s.symptoms.length ? "hurt" : ""}`}>

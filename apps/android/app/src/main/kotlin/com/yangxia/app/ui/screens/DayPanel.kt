@@ -28,6 +28,9 @@ import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
+import com.yangxia.app.storage.DayCache
+import com.yangxia.app.ui.ListeningSlot
+import com.yangxia.app.ui.ListeningVisit
 import com.yangxia.app.ui.SavedPractice
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors as C
@@ -40,8 +43,67 @@ import java.util.concurrent.atomic.AtomicLong
 internal val DayView.guideIdentity get() = listOf(cache.owner, profileId)
 
 /** 只有待写入的报告随当前登录留在内存，换页不能绕过重试。问卷还要按原题隔离。 */
-class DayWrites {
+class DayWrites(private val endedUnsaved: (DayView, DayEvent) -> Unit = { _, _ -> }) {
     internal data class Supplement(val question: String, val event: DayEvent)
+    internal class ActivityCheck(val text: String, val verifiedAt: Long? = null, val starting: Boolean = false)
+    private val activityChecks = mutableStateMapOf<List<String>, ActivityCheck>()
+    private fun activityKey(v: DayView, slot: Assignment) = listOf(v.cache.owner, v.profileId, v.date, slot.id)
+    internal fun awaitingReadback() = activityChecks.filterValues { it.verifiedAt == null }
+
+    // 只承认失败后发起、同一身份同一天且已入库的完整读取。等页面也看到该版本再放开。
+    internal fun acceptReadback(pending: Map<List<String>, ActivityCheck>, cache: DayCache) {
+        if (pending.isEmpty() || cache.blocked != null) return
+        val state = runCatching { dayJson.decodeFromString<DayState>(cache.state) }.getOrNull() ?: return
+        for (slot in state.appointments) {
+            val key = listOf(cache.owner, cache.profileId, state.date, slot.id)
+            val old = pending[key] ?: continue
+            if (activityChecks[key] === old) activityChecks[key] = ActivityCheck(old.text, cache.elapsedAtSync, old.starting)
+        }
+    }
+    private val activeRequests = mutableStateMapOf<List<String>, ActivityCheck>()
+
+    internal fun sending(v: DayView, slot: Assignment) = activeRequests.containsKey(activityKey(v, slot))
+
+    // 开始可能已在原机生效，须先核实这一项。单纯跳过未核不影响其他时段。
+    internal fun pendingStart(v: DayView) = v.state.appointments.firstOrNull {
+        it.kind == "recovery" && !it.completed && it.activityState != "skipped" &&
+            (activeRequests[activityKey(v, it)]?.starting == true || checkFor(v, it)?.starting == true)
+    }
+
+    internal suspend fun request(v: DayView, slot: Assignment, uncertain: String,
+        endUnrecorded: DayEvent? = null, starting: Boolean = false, send: suspend () -> Unit) {
+        val key = activityKey(v, slot)
+        if (sending(v, slot) || checkFor(v, slot) != null || failedFor(v, slot) !== endUnrecorded) return
+        if (endUnrecorded != null && canRetry(v, slot, endUnrecorded)) return
+        if (pendingStart(v) != null) return
+        val turn = ActivityCheck(uncertain, starting = starting)
+        activeRequests[key] = turn
+        var verified = false
+        try {
+            send()
+            verified = true
+            // 只有用户确认放弃且已经核实服务端结束，才移除这一次未入库的填写。
+            if (endUnrecorded != null && activeRequests[key] === turn &&
+                failedCompletions[v.identity + slot.id] === endUnrecorded) {
+                failedCompletions.remove(v.identity + slot.id)
+                endedUnsaved(v, endUnrecorded)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 收件不确定时在原时段提供只读核对，不能自动重发。
+        } finally {
+            if (activeRequests[key] === turn) {
+                if (!verified) activityChecks[key] = turn
+                activeRequests.remove(key)
+            }
+        }
+    }
+
+    internal fun checkFor(v: DayView, slot: Assignment) = activityChecks[activityKey(v, slot)]
+        ?.takeIf { !slot.completed && slot.activityState != "skipped" &&
+            (it.verifiedAt == null || v.cache.elapsedAtSync < it.verifiedAt) }
+        ?: if (!sending(v, slot) && v.state.pendingActivityStart == slot) ActivityCheck("", starting = true) else null
     internal val selections = mutableStateMapOf<List<String>, DaySelection>()
     internal val supplements = mutableStateMapOf<List<String>, Supplement>()
     // 只在本次主动点击后打开一次。进程重启、切换身份或改日后只保留手动入口。
@@ -49,6 +111,16 @@ class DayWrites {
     internal var justSaved by mutableStateOf<SavedPractice?>(null)
     // 本机离线引导没有服务器开始回执。仅区分结束和跳过，不生成练习或完成记录。
     internal val localStarts = mutableStateMapOf<List<String>, Set<String>>()
+    internal val failedCompletions = mutableStateMapOf<List<String>, DayEvent>()
+    // 保存失败与别处的同步可能交错。服务已核实完成或结束时，旧失败不能再挡住本日其他时段。
+    internal fun failedFor(v: DayView, slot: Assignment): DayEvent? =
+        if (slot.completed || slot.activityState == "skipped") null else failedCompletions[v.identity + slot.id]
+    internal fun canRetry(v: DayView, slot: Assignment, event: DayEvent) =
+        event.date == v.date && event.recoveryAssignmentId == slot.id && event.decision == v.state.decision &&
+            v.recoveryLesson(slot.id) != null
+    // 改按非训练日后，短时段可有单独的临时选项。已有未存填写或待核操作时，同项不能绕过原时段重做。
+    internal fun permitsTemporary(v: DayView, id: String) = pendingStart(v) == null && v.permitsTemporary(id) &&
+        v.state.appointments.none { it.relaxId == id && (sending(v, it) || failedFor(v, it) != null || checkFor(v, it) != null) }
     internal val sportStops = mutableStateMapOf<List<String>, DayEvent>()
     internal val safetyReports = mutableStateMapOf<String, PendingSafetyReport>()
     internal val guideStops = mutableStateMapOf<List<String>, GuideStop>()
@@ -62,10 +134,13 @@ class DayWrites {
         openCalendarFor = null
         justSaved = null
         localStarts.clear()
+        failedCompletions.clear()
+        activityChecks.clear()
+        activeRequests.clear()
     }
 }
 
-class DayActions(
+class DayActions internal constructor(
     val screen: DayScreen,
     val rules: DayRules,
     val save: (DayView, DayEvent) -> Unit,
@@ -87,6 +162,10 @@ class DayActions(
     val reviewWeek: ReviewWeek? = null,
     val webAccount: String = "",
     val scheduleNotice: com.yangxia.app.data.ScheduleNotice? = null,
+    internal val preview: ((ListeningSlot?) -> Unit)? = null,
+    internal val listening: ListeningVisit? = null,
+    val lessonReading: () -> Boolean = { com.yangxia.app.audio.LessonReader.active },
+    val stopLessonReading: () -> Boolean = ::stopBreathingLesson,
 )
 
 @Composable
@@ -250,7 +329,7 @@ internal fun DayPanel(
     val emptyPilotDay = calendar != null && (calendar.pilot || calendar.beforeStart(v.date) || calendar.unverifiedStart || calendar.awaitingStart) &&
         slots.isEmpty() && rows.isEmpty() && s.starts.isEmpty()
     val localStarts = writes.localStarts[identity].orEmpty()
-    val active = slots.firstOrNull { !it.completed && it.kind == "recovery" && it.activityState != "skipped" &&
+    val active = writes.pendingStart(v) ?: slots.firstOrNull { !it.completed && it.kind == "recovery" && it.activityState != "skipped" &&
         (it.id == timer?.assignmentId || it.activityState == "started" || it.id in localStarts) }
     val pilot = calendar?.pilot == true && calendar.managed
     val focusable = if (heldByReceipt || v.hasConsumedUnclosedStart || v.restoreReview || held != null || guideStop != null) emptyList()
@@ -263,7 +342,15 @@ internal fun DayPanel(
     // 普通刷新、其他未开始活动的跳过，不应重置本次判断。更换身份、时段或实收课程则重新核对。
     val layout = slots.map { it.copy(activityState = null, completed = false) }
     val snapshots = rows.map { it.courseRecordId to it.snapshotHash }.sortedBy { it.first }
-    val focus = remember(identity, layout, snapshots, calendar?.pendingChange) { DayFocus() }
+    val focus = remember(identity, layout, snapshots, calendar?.pendingChange) {
+        // 仅在试听覆盖着今天页且页面重建时恢复。退出试听本身不重建，也不转移本人填写。
+        DayFocus().apply {
+            val original = actions.listening?.takeIf { it.identity == identity }?.selection
+            if (original != null && actions.preview != null && calendar?.pendingChange == false &&
+                original.slots == slots && original.courses == snapshots && focusable.any { it.id == original.id })
+                keep(original.id)
+        }
+    }
     // 新限制可以收起其他入口，但不能把本次回答挪给另一项或强迫本人再答。
     val selected = slots.firstOrNull { it.id == focus.selected && !it.completed && it.activityState != "skipped" &&
         (active == null || active.id == it.id) }
@@ -296,6 +383,11 @@ internal fun DayPanel(
                 }
             }
             SlotSwitchNotice(focus, focusable, locked)
+            val canRead = !locked && entryAction == null && !heldByReceipt && !profile.hasConflict && active == null && timer == null &&
+                !s.needsSync && !v.reviewRestricted && !focus.dirty && slots.none {
+                    writes.sending(v, it) || writes.failedFor(v, it) != null || writes.checkFor(v, it) != null
+                }
+            StretchReading(v, profile.product, canRead)
         } else {
             PersonalAgenda(v, locked, recordSport)
             // 没启用周课表的原发布仍可照常跟练。
@@ -320,7 +412,9 @@ internal fun DayPanel(
             color = C.WarnInk)
         Text(if (actions.offline) "离线时看不到其他设备的新限制。今天只用这台手机，换设备前先联网同步。"
             else "今天只用这一台，换设备前先联网同步。", color = C.WarnInk, fontSize = 13.sp, lineHeight = 18.sp)
-        SyncDays(v.queued, busy, actions.sync)
+        PendingActivityNotice(v, allowDetails = !profile.hasConflict && entryAction == null &&
+            !heldByReceipt && held == null && guideStop == null)
+        SyncDays(v.queued, busy, actions.sync, v.hasPriorPending)
     }
     sport?.let { (kind, saved) ->
         key(v.identity, kind, saved) {
@@ -435,12 +529,34 @@ internal fun DayPanel(
         if (sport == null) OutlinedButton({ other = !other }, enabled = !busy && held == null && guideStop == null, modifier = Modifier.fillMaxWidth().testTag("day-other")) { Text(if (other) "收起其他运动" else "记其他运动") }
         if (other) OtherSport(v, actions, busy, writes)
     }
+    if (actions.preview != null && !heldByReceipt && !profile.hasConflict && !v.reviewRestricted &&
+        slots.none { writes.sending(v, it) || writes.checkFor(v, it) != null || writes.failedFor(v, it) != null } &&
+        !s.cannotRelax && !focus.dirty && entryAction == null && !s.halfReminder && !v.hasConsumedUnclosedStart) {
+        val reading = actions.lessonReading()
+        OutlinedButton(
+            onClick = { actions.preview(target?.let { ListeningSlot(it.id, slots, snapshots) }) },
+            enabled = !locked && active == null && timer == null && !reading,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("today-listening"),
+        ) { Text("冥想与放松试听 · 不记录完成") }
+        if (reading) {
+            // 讲解卡可能已收起。停止失败时仍由原朗读占用，重试不代替本人开始试听。
+            var stopFailed by remember(identity) { mutableStateOf(false) }
+            if (stopFailed) Text("还不能确认朗读已停止。请重试，或等朗读结束。", color = C.WarnInk)
+            else Text("课前讲解正在朗读。请先停止朗读，再点试听。", color = C.Ink2)
+            TextButton(
+                onClick = { stopFailed = !actions.stopLessonReading() },
+                modifier = Modifier.testTag("listening-stop-reading"),
+            ) { Text(if (stopFailed) "重试停止朗读" else "停止朗读") }
+        } else if (active != null || timer != null) Text("请先处理当前活动，再试听。", color = C.Ink2)
+    }
     Text("未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。", color = C.Ink2, modifier = Modifier.testTag("today-disclaimer"))
 }
 
 @Composable
-private fun SyncDays(count: Int, busy: Boolean, sync: () -> Unit) {
-    if (count > 0) OutlinedButton(sync, enabled = !busy) { Text("还有 ${count} 条当天记录待传，点此同步") }
+private fun SyncDays(count: Int, busy: Boolean, sync: () -> Unit, includesEarlier: Boolean = false) {
+    if (count > 0) OutlinedButton(sync, enabled = !busy) {
+        Text(if (includesEarlier) "还有 ${count} 条记录待传，点此同步" else "还有 ${count} 条当天记录待传，点此同步")
+    }
 }
 
 @Composable
@@ -544,8 +660,11 @@ private fun Questions(
     val separateActivity = finished && target?.kind == "recovery" && v.recoveryLesson(target.id) != null
     val waiting = (after?.problem != null && !separateActivity) || (!stable && continuation && after?.next != null &&
         !links.immediate && links.next.request == 0 && focus.locate == 0)
-    val canAssess = !waiting && !heldByReceipt && !emptyPilotDay && !unavailableActivity && !pickSlot && !unclosedStart && !endedEarly && !remainingBlocked && when {
-        hasStop -> rest && !s.cannotRelax && s.starts.isEmpty() && (yes.isNotEmpty() || eligibleActivity || spec.relax.any { v.permitsTemporary(it.id) })
+    // 发送时保留原计时按钮及其协程。回执不明时只留核对和补报，不再选择另一项。
+    val pendingStart = a.writes.pendingStart(v)
+    val mustCheckStart = pendingStart != null && !a.writes.sending(v, pendingStart)
+    val canAssess = !mustCheckStart && !waiting && !heldByReceipt && !emptyPilotDay && !unavailableActivity && !pickSlot && !unclosedStart && !endedEarly && !remainingBlocked && when {
+        hasStop -> rest && !s.cannotRelax && s.starts.isEmpty() && (yes.isNotEmpty() || eligibleActivity || spec.relax.any { a.writes.permitsTemporary(v, it.id) })
         else -> formal || textOnly || eligibleActivity && !s.cannotRelax
     }
     var recovery by remember(s.recoveries) { mutableStateOf(emptySet<String>()) }
@@ -608,8 +727,9 @@ private fun Questions(
     val localPending = s.appointments.any { !it.completed && it.activityState != "skipped" &&
         it.id in a.writes.localStarts[v.identity].orEmpty() }
     if (localPending && !startedActivity && !hasStop)
-        Text("改期前，请先核对离线开始的活动。做完后确认完成，未做完可在上方选“结束这次，不记完成”。", color = C.Ink2)
-    if (!heldByReceipt && s.calendar?.pilot == true && !v.restoreReview && !startedActivity && !localPending && !hasStop && !rest &&
+        Text("改期前，请先核对离线开始的活动。做完后确认完成，未做完请联网后在上方选“结束这次，不记完成”。", color = C.Ink2)
+    val awaitingActivity = s.appointments.any { a.writes.sending(v, it) || a.writes.checkFor(v, it) != null || a.writes.failedFor(v, it) != null }
+    if (!heldByReceipt && !awaitingActivity && s.calendar?.pilot == true && !v.restoreReview && !startedActivity && !localPending && !hasStop && !rest &&
         s.starts.isEmpty() && s.recoveries.isEmpty() && yes.isEmpty() && s.allowedVariants?.isEmpty() != true &&
         (earlyMain || s.training == null && activity)) {
         ScheduleAdjustment(v, a, lesson, busy, false, moving, request = { moving = true }, cancel = { moving = false })
@@ -633,7 +753,7 @@ private fun Questions(
                 if (s.appointments.any { it.activityState == "skipped" }) "今天没有待做的独立活动。" else "今天的独立活动已完成。")
         }
     }
-    if (target?.kind != "recovery" && s.completedStartIds.isNotEmpty() && yes.isEmpty() && !reporting && !heldByReceipt && after?.problem == null) {
+    if (pendingStart == null && target?.kind != "recovery" && s.completedStartIds.isNotEmpty() && yes.isEmpty() && !reporting && !heldByReceipt && after?.problem == null) {
         PracticeAnchor(links.guide) { CompletedPart(v, rows, a, busy) }
     }
     if (!canAssess) {
@@ -644,7 +764,7 @@ private fun Questions(
         )
         if (unavailableActivity) Text("今天已保留减量限制，不能继续已排的独立活动。已完成的记录保留。" +
             if (hasLesson && !localPending && !startedActivity) "要核对主课，请点上方主课时段。" else "", color = C.WarnInk)
-        if (!pickSlot && rest && !s.cannotRelax && !eligibleActivity && spec.relax.none { v.permitsTemporary(it.id) })
+        if (!pickSlot && rest && !s.cannotRelax && !eligibleActivity && spec.relax.none { a.writes.permitsTemporary(v, it.id) })
             Text("今天没有共同允许的放松项目，暂停引导。")
         OutlinedButton({ reporting = !reporting }, Modifier.fillMaxWidth().testTag("day-report"), enabled = !busy) {
             Text(if (reporting) "收起补报" else "补报今天的情况")
@@ -726,7 +846,7 @@ private fun Questions(
                 applied = true
             }
             if (startedActivity) Text("先结束正在进行的活动并同步，再调整或开始主课。", color = C.WarnInk)
-            else if (!localPending && s.recoveries.isEmpty() && v.availableParts(rows, result, next).isNotEmpty()) {
+            else if (!awaitingActivity && !localPending && s.recoveries.isEmpty() && v.availableParts(rows, result, next).isNotEmpty()) {
                 ScheduleAdjustment(v,a,lesson,busy,pending,moving,request = {
                     keepLimits()
                     moving = true
@@ -779,15 +899,18 @@ private fun Questions(
                     slot.kind == "recovery" && !slot.completed && slot.activityState != "skipped" -> {
                         val option = v.recoveryLesson(slot.id)
                         when {
+                            a.writes.checkFor(v, slot) != null -> Text("本次结果还没核实，请在上方时段处刷新。", color = C.WarnInk)
+                            option == null && a.writes.failedFor(v, slot) != null ->
+                                Text("这次完成未保存，请先核对上方原时段，不要重做。", color = C.WarnInk)
                             option != null && (result.decision == "照常" ||
                                 rest && option.id in result.relax) ->
                                 RelaxPanel(v, listOf(option), spec.week ?: p.trainingWeek, true, a, busy, p.product, slot.id)
                             v.needsMoreTime(slot) -> Text(
-                                "${slot.period}当前做法需要更长时间。请重新核对安排，不压缩时长。可按下方允许的临时放松单独记录。",
+                                "${slot.period}${v.durationMismatch(slot)}请重新核对安排，不压缩时长。临时放松另记。",
                                 color = C.WarnInk, modifier = Modifier.testTag("calendar-recheck-duration"),
                             )
                             s.starts.any { it.id !in s.closedStartIds } -> Text("正式课进行中，请先结束并保存。")
-                            else -> Text("本次独立恢复不符合当前安排或限制，先不进行。", color = C.WarnInk)
+                            else -> Text("本次独立活动不符合当前安排或限制，先不进行。", color = C.WarnInk)
                         }
                     }
                 }
@@ -812,7 +935,7 @@ private fun Questions(
         }
         if (rest) {
             if (spec.moveDay.isNotBlank()) Text(spec.moveDayGuide(p.product))
-            val unscheduled = permitted.filter { v.permitsTemporary(it.id) }
+            val unscheduled = permitted.filter { a.writes.permitsTemporary(v, it.id) }
             if (unscheduled.isNotEmpty()) RelaxPanel(v, unscheduled, rows.firstOrNull()?.week ?: spec.week ?: p.trainingWeek, true, a, busy, p.product)
         } else if (!s.blocked && yes.isEmpty() && s.calendar?.managed != true) {
             var show by remember { mutableStateOf(false) }
@@ -1084,6 +1207,15 @@ internal fun RelaxTimerCard(tm: RelaxTimerService.Timer, onStop: () -> Unit) {
     }
 }
 
+internal fun PlanCalendar?.timerHint(offline: Boolean): String {
+    val first = "先停计时，再按实际情况确认。"
+    return first + when {
+        this == null || !pilot || pendingChange -> "没做完不要记为完成。"
+        offline -> "没做完请联网后在本次时段下选择「结束这次，不记完成」。"
+        else -> "没做完可在本次时段下选择「结束这次，不记完成」。"
+    }
+}
+
 @Composable
 private fun RelaxPanel(
     v: DayView, choices: List<Relax>, week: Int?, record: Boolean, a: DayActions, busy: Boolean,
@@ -1093,13 +1225,20 @@ private fun RelaxPanel(
     val timer by RelaxTimerService.timer.collectAsState()
     var done by remember(choices, v.state.decision) { mutableStateOf(emptySet<String>()) }
     val slot = v.state.appointments.firstOrNull { it.id == assignmentId }
-    Panel(if (slot != null) slot.period + "独立恢复课" else if (record) "按非训练日过" else "放松说明") {
-        Text(if (record) "只勾选实际做过的项目。计时不自动记录，放松不算训练。" else "这里只查看和计时，不记为放松日。")
+    val failed = slot?.let { a.writes.failedFor(v, it) }
+    Panel(if (slot != null) slot.period + "独立活动" else if (record) "按非训练日过" else "放松说明") {
+        Text(when {
+            slot != null -> "只在实际做完后确认。计时结束不打卡，独立活动不计主课。"
+            record -> "只勾选实际做过的项目。计时不自动记录，放松不算训练。"
+            else -> "这里只查看和计时，不记为放松日。"
+        })
         timer?.takeIf { it.assignmentId == assignmentId }?.let { RelaxTimerCard(it) { RelaxTimerService.stop(context) } }
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)
-            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id, assignmentId = assignmentId, product = product) }
+            // 这次已经做过，保留说明、停止和原编号重试，不能再次启动计时或拉伸引导。
+            if (failed != null) continue
+            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id, assignmentId = assignmentId, product = product, canStart = !busy) }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)
@@ -1109,14 +1248,32 @@ private fun RelaxPanel(
                         RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id, assignmentId)
                 }
             }
-            if (record) Pick("做了${r.label}", r.id in done, !busy && timer == null, if (assignmentId != null) "calendar-recovery-done" else "") {
+            if (record && assignmentId == null) Pick("做了${r.label}", r.id in done, !busy && timer == null) {
                 done = if (r.id in done) done - r.id else done + r.id
             }
         }
         if (assignmentId != null) {
-            Action("确认完成本次恢复", done.isNotEmpty() && !busy && timer == null, "calendar-recovery-save") {
-                a.save(v, DayEvent(v.date, decision = v.state.decision, recoveryAssignmentId = assignmentId))
-                done = emptySet()
+            val choice = choices.singleOrNull()
+            val event = remember(v.identity, assignmentId, v.state.decision) {
+                DayEvent(v.date, decision = v.state.decision, recoveryAssignmentId = assignmentId)
+            }
+            if (timer?.assignmentId == assignmentId)
+                Text(v.state.calendar.timerHint(a.offline), color = C.Ink2)
+            val retryAllowed = failed == null || slot != null && a.writes.canRetry(v, slot, failed)
+            if (failed != null) Text(
+                if (retryAllowed)
+                    "本机还没保存成功。退出登录或关闭应用可能丢失这次填写。请在原手机重试保存，不要重做活动。"
+                else if (v.state.calendar?.pilot == true) "当天状态已变，不能按原选择保存。请在上方这个时段核对如何结束，不要重做。"
+                else "当天状态已变，不能按原选择保存。请在原手机刷新核对，不要重做。",
+                color = C.WarnInk,
+            )
+            val label = if (failed != null) "重试保存本次完成" else "我已完成这次${choice?.label.orEmpty()}"
+            Action(label, !busy && timer == null && slot != null && choice != null &&
+                retryAllowed &&
+                !a.writes.sending(v, slot) && slot.id !in v.pendingActivityIds &&
+                v.recoveryLesson(slot.id)?.id == choice.id, "calendar-recovery-done") {
+                if (slot != null && !a.writes.sending(v, slot) && a.writes.checkFor(v, slot) == null)
+                    a.save(v, failed ?: event)
             }
             StopGuide(v, a)
         } else if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy, "day-relax-save") {

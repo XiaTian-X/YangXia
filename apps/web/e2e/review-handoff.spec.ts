@@ -265,8 +265,10 @@ test("周历改动未保存先询问，取消后仍在原日，复盘后已过�
   } finally { await srv.close(); }
 });
 
-for (const abandon of [false, true]) {
-  test(abandon ? "缺件重读可明确结束核对，不撤回或再次发布" : "前两次缺件仍保留原发布回执，第三次齐全才给同步入口", async ({ page }) => {
+for (const result of ["retry", "stillMissing", "matchedOnExit"] as const) {
+  const abandon = result !== "retry";
+  test(result === "matchedOnExit" ? "结束核对最后一次读取已齐全，按真实回执显示已发布" :
+    abandon ? "缺件重读可明确结束核对，不撤回或再次发布" : "前两次缺件仍保留原发布回执，第三次齐全才给同步入口", async ({ page }) => {
     const srv = await startLiveTestServer();
     try {
       const { path, read } = await fixture(page, srv);
@@ -285,7 +287,7 @@ for (const abandon of [false, true]) {
       await page.route("**" + path + "/schedule", async route => {
         const response = await route.fetch();
         const data = await response.json();
-        if (writes && ++reads <= 2) data.activeCourses = [];
+        if (writes && (++reads <= 2 || result === "stillMissing")) data.activeCourses = [];
         await route.fulfill({ response, json: data });
       });
       await button(page, "确认发布 12/24").click();
@@ -305,7 +307,14 @@ for (const abandon of [false, true]) {
         page.once("dialog", dialog => dialog.accept());
         await button(page, "结束本次核对").click();
         await expect(retry).toHaveCount(0);
-        await expect(page.getByText("已发布日期安排", { exact: true })).toHaveCount(0);
+        if (result === "stillMissing") {
+          await expect(page.getByText("已发布日期安排", { exact: true })).toHaveCount(0);
+          await expect(page.getByText(/已结束本次核对，仍未确认/)).toBeVisible();
+        } else {
+          await expect(page.getByText("已发布日期安排", { exact: true })).toBeVisible();
+          await expect(page.getByText(/手机是否已取到课程/)).toBeVisible();
+        }
+        expect(reads).toBe(3);
         await expect(button(page, "暂停计划")).toBeEnabled();
       } else {
         await retry.click();

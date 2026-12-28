@@ -848,7 +848,7 @@ export function registerProfileRoutes(
     const grant = c.req.header("X-YangXia-Grant");
     if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
     const now = ctx.now(), t = ctx.templates.current();
-    const result = reviewWorkspace(db, state, t, now, { ...body, actorId:actor.userId });
+    const result = reviewWorkspace(db, state, t, now, { ...body, actorId:actor.userId, webActivities:actor.sessionKind === "web" });
     return c.json({ declaration: DECLARATION, ...result,
       today: dateInZone(now, state.meta.timezone), templateHash: t.templateHash } satisfies ReviewFormResponse);
   });

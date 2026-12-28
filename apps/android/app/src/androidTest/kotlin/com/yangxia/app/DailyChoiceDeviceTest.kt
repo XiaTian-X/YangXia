@@ -76,6 +76,7 @@ class DailyChoiceDeviceTest {
     private val launchUrls = mutableListOf<String>()
     private val activityActions = mutableListOf<Pair<String, String>>()
     private var todayVisible by mutableStateOf(true)
+    private var connectionLost by mutableStateOf(false)
     private var reviewWeek by mutableStateOf<ReviewWeek?>(null)
     private var notice by mutableStateOf<com.yangxia.app.data.ScheduleNotice?>(null)
 
@@ -111,6 +112,8 @@ class DailyChoiceDeviceTest {
     private fun show(
         initial: Sample = sample(), failFirstHit: Boolean = false, failFirstAppend: Boolean = false,
         offline: Boolean = false, withReceipt: Boolean = false,
+        holdActivity: Boolean = false,
+        activityReply: (suspend (DayView, Assignment, String) -> DayView)? = null,
     ) {
         current = initial
         rule.setContent {
@@ -131,11 +134,13 @@ class DailyChoiceDeviceTest {
             val actions = DayActions(DayScreen(view), rules,
                 save = { _, event -> record(event) },
                 writes = writes,
-                offline = offline,
+                offline = offline || connectionLost,
                 freshDay = { id -> current?.view?.takeIf { it.profileId == id } },
-                activity = { original, item, action ->
+                activity = handle@{ original, item, action ->
                     activityActions += item.id to action
                     check(item in original.state.appointments)
+                    if (activityReply != null) return@handle activityReply(original, item, action)
+                    if (holdActivity) kotlinx.coroutines.awaitCancellation()
                     if (action == "skip") throw java.io.IOException("模拟结束回执丢失")
                     check(action == "handoff")
                     val waiting = original.state.copy(calendar = checkNotNull(original.state.calendar).copy(pendingChange = true))
@@ -617,11 +622,39 @@ class DailyChoiceDeviceTest {
         absent("day-safe")
         rule.runOnIdle { current = sample(state = today.copy(calendar = plan.copy(assignments = listOf(lunch.copy(completed = true), night)))) }
         rule.onNodeWithTag("day-safe").assertIsEnabled()
-        absent("day-result", "day-arrange", "calendar-recovery-save", "calendar-recovery-done")
+        absent("day-result", "day-arrange", "calendar-recovery-done")
         tap("day-safe")
         tap("day-arrange")
         rule.onNodeWithTag("calendar-recovery-done").assertExists()
         assertTrue(attempts.isEmpty() && starts.isEmpty())
+    }
+
+    @Test fun oneTapOpensStretchWhenTheStartedDayReachesTheScreenAfterTheReceipt() {
+        val stretch = Assignment("stretch", today.date, "recovery", relaxId = "stretch", start = "12:00", end = "13:00")
+        val plan = pilot.copy(assignments = listOf(stretch))
+        val waiting = sample(state = today.copy(calendar = plan.copy(pendingStartId = stretch.id)))
+        val started = sample(state = today.copy(calendar = plan.copy(assignments = listOf(stretch.copy(activityState = "started")))))
+        val receipt = kotlinx.coroutines.CompletableDeferred<DayView>()
+        show(sample(state = today.copy(calendar = plan)), activityReply = { _, item, action ->
+            check(item == stretch && action == "start")
+            current = waiting
+            receipt.await()
+        })
+        tap("day-safe")
+        tap("day-arrange")
+        tap("stretch-open")
+        rule.onNodeWithTag("stretch-open").assertIsNotEnabled()
+        // 仓库已返回开始回执，页面还停在待核缓存，不能丢掉原来这次点击。
+        rule.runOnIdle { receipt.complete(started.view) }
+        rule.waitForIdle()
+        absent("stretch-timer", "stretch-next")
+        rule.runOnIdle { current = started }
+        rule.waitUntil(10_000) {
+            rule.onAllNodes((hasTestTag("stretch-timer") or hasTestTag("stretch-next")) and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        tap(hasText("提前结束"))
+        assertEquals(listOf(stretch.id to "start"), activityActions)
+        assertTrue(checkNotNull(current).events.isEmpty() && starts.isEmpty())
     }
 
     @Test fun offlineGuideOnlyResetsAnswersAfterItsOwnEndIsConfirmed() {
@@ -773,7 +806,7 @@ class DailyChoiceDeviceTest {
         tap("day-sleep")
         rule.waitUntil(10_000) { current?.view?.state?.decision == "按非训练日过" && !busy }
         rule.onNodeWithTag("day-sleep").assertIsNotEnabled()
-        absent("day-safe", "day-start", "day-slot-pm", "calendar-recovery-save", "warmup-confirm")
+        absent("day-safe", "day-start", "day-slot-pm", "calendar-recovery-done", "warmup-confirm")
         tap("day-apply")
         rule.onNodeWithTag("day-result").assertTextContains("按非训练日过", substring = true)
         assertEquals(listOf("walk30"), checkNotNull(current).view.state.allowedRelax)
@@ -792,6 +825,57 @@ class DailyChoiceDeviceTest {
         absent("warmup-confirm", "day-start", "day-slot-original", "day-move")
         rule.onNodeWithTag("skip-mid").assertTextContains("结束这次，不记完成")
         assertTrue(starts.isEmpty())
+    }
+
+    private fun failedCompletionRetryOnly(kind: String, guide: String) {
+        val slot = Assignment("mid", today.date, "recovery", relaxId = kind, start = "12:00", end = "12:30")
+        val plan = PlanCalendar(true, false, listOf(slot), pilot = true)
+        val original = sample(state = today.copy(calendar = plan))
+        show(original)
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithText(guide).assertExists()
+        val event = DayEvent(today.date, decision = original.view.state.decision, recoveryAssignmentId = slot.id)
+        rule.runOnIdle { writes.failedCompletions[original.view.identity + slot.id] = event }
+        rule.onNodeWithText(guide).assertDoesNotExist()
+        rule.onNodeWithText("退出登录或关闭应用可能丢失这次填写", substring = true).assertExists()
+        absent("skip-mid")
+        rule.onNodeWithTag("calendar-recovery-done").assertTextContains("重试保存本次完成")
+        tap("calendar-recovery-done")
+        rule.waitUntil(10_000) { current?.events?.size == 1 && !busy }
+        assertEquals(event.id, checkNotNull(current).events.single().id)
+        assertTrue(activityActions.isEmpty() && starts.isEmpty())
+    }
+
+    @Test fun failedWalkOnlyRetriesOriginalSave() = failedCompletionRetryOnly("lunch", "计时 15 分钟")
+
+    @Test fun failedStretchOnlyRetriesOriginalSave() = failedCompletionRetryOnly("stretch", "跟做非训练日拉伸")
+
+    @Test fun threeTimesOnWednesdayOneExplicitConfirmationDoesNotFinishTheEveningOrStartALesson() {
+        val noon = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:40", end = "12:55")
+        val walk = noon.copy(id = "walk", relaxId = "mindful", start = "20:00", end = "20:20")
+        val stretch = noon.copy(id = "stretch", relaxId = "stretch", start = "20:35", end = "20:47")
+        val plan = PlanCalendar(true, false, listOf(noon,walk,stretch), pilot = true)
+        show(sample(state = today.copy(calendar = plan)))
+        rule.onNodeWithText("今天没有主课", substring = true).assertExists()
+        absent("day-safe", "calendar-recovery-done")
+        tap("day-slot-noon")
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("calendar-recovery-done").assertTextContains("我已完成这次午餐后散步")
+        tap("calendar-recovery-done")
+        rule.waitUntil(10_000) { current?.events?.size == 1 && !busy }
+        val model = checkNotNull(current)
+        assertEquals("noon", model.events.single().recoveryAssignmentId)
+        assertEquals(setOf("noon"), model.view.pendingActivityIds)
+        assertTrue(model.view.state.starts.isEmpty() && starts.isEmpty())
+        rule.onNodeWithText("已存本机，待传", substring = true).assertExists()
+        absent("day-slot-noon", "skip-noon", "calendar-recovery-done")
+        tap("day-slot-walk")
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        absent("calendar-recovery-done")
+        rule.onNodeWithTag("day-slot-stretch").assertIsEnabled()
+        assertEquals(1, checkNotNull(current).events.size)
     }
 
     @Test fun targetChangeAsksAboutUnappliedChoicesAndOnlyOpensTheSelectedActivity() {
@@ -822,7 +906,6 @@ class DailyChoiceDeviceTest {
         tap("day-safe")
         tap("day-arrange")
         tap("calendar-recovery-done")
-        tap("calendar-recovery-save")
         rule.waitUntil(10_000) { current?.events?.size == 1 }
         assertEquals("pm", checkNotNull(current).events.single().recoveryAssignmentId)
         assertTrue(starts.isEmpty() && attempts.isEmpty())
@@ -960,6 +1043,232 @@ class DailyChoiceDeviceTest {
         absent("day-safe", "day-start", "sport-retry")
     }
 
+    private fun waitingForOwnActivity(action: String, kind: String) {
+        val item = Assignment("wait", today.date, "recovery", relaxId = kind, start = "12:00", end = "12:30")
+        val model = sample(state = today.copy(calendar = PlanCalendar(true, false, listOf(item), pilot = true)))
+        show(model, holdActivity = true)
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("calendar-recovery-done").assertIsEnabled()
+        if (action == "skip") {
+            tap("skip-wait")
+            tap("skip-confirm")
+        } else tap(hasText("计时 15 分钟"))
+        rule.onNodeWithTag("skip-wait").assertIsNotEnabled()
+        rule.onNodeWithTag("calendar-recovery-done").assertIsNotEnabled()
+        rule.onNodeWithText("正在核对这一次…").assertIsNotEnabled()
+        if (kind == "stretch") rule.onNodeWithTag("stretch-open").assertIsNotEnabled()
+        rule.onNodeWithTag("day-other").assertIsEnabled()
+        assertEquals(listOf("wait" to action), activityActions)
+        rule.runOnIdle { todayVisible = false }
+        rule.waitForIdle()
+        rule.runOnIdle { todayVisible = true }
+        rule.onNodeWithTag("check-activity-wait").assertIsEnabled()
+        absent("skip-wait", "calendar-recovery-done", "stretch-open")
+        assertTrue(checkNotNull(current).events.isEmpty() && starts.isEmpty())
+    }
+
+    @Test fun pendingStartBlocksSkipAndCompletionThenRequiresReadback() = waitingForOwnActivity("start", "lunch")
+
+    @Test fun pendingSkipBlocksGuidanceAndCompletionThenRequiresReadback() = waitingForOwnActivity("skip", "stretch")
+
+    private fun walksAndMain(noonStatus: String? = null): Sample {
+        val noon = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30",
+            activityState = noonStatus)
+        val night = Assignment("night", today.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
+        return sample(state = today.copy(calendar = pilot.copy(assignments = listOf(noon, main, night))))
+    }
+
+    private fun startNoonWalk() {
+        rule.onNodeWithTag("day-slot-original").assertIsEnabled()
+        rule.onNodeWithTag("day-slot-night").assertIsEnabled()
+        tap("day-slot-noon")
+        tap("day-safe")
+        tap("day-arrange")
+        tap(hasText("计时 ", substring = true) and hasClickAction())
+        assertEquals(listOf("noon" to "start"), activityActions)
+    }
+
+    private fun noOtherActivityWhileStarting() {
+        for (tag in listOf("day-slot-original", "day-slot-night", "calendar-recovery-done", "warmup-confirm", "day-start"))
+            rule.onAllNodes(hasTestTag(tag) and isEnabled()).assertCountEquals(0)
+        rule.onAllNodes(hasText("计时 ", substring = true) and hasClickAction() and isEnabled()).assertCountEquals(0)
+        assertEquals(listOf("noon" to "start"), activityActions)
+        assertTrue(starts.isEmpty() && checkNotNull(current).events.isEmpty())
+    }
+
+    private fun pendingNoonStart() {
+        noOtherActivityWhileStarting()
+        rule.onNodeWithTag("pending-activity-start").assertTextContains("12:00", substring = true)
+        rule.onNodeWithTag("check-activity-noon").assertIsEnabled().assertTextContains("刷新核对原安排")
+        absent("skip-noon", "day-move")
+    }
+
+    @Test fun startingLunchBlocksOtherSlotsEvenAfterLeavingAndReturningOfflineButAllowsReporting() {
+        show(walksAndMain(), holdActivity = true)
+        startNoonWalk()
+        rule.onNodeWithText("正在核对这一次…").assertIsNotEnabled()
+        noOtherActivityWhileStarting()
+        rule.runOnIdle { todayVisible = false }
+        rule.waitForIdle()
+        rule.runOnIdle { connectionLost = true; todayVisible = true }
+        pendingNoonStart()
+        tap("check-activity-noon")
+        assertEquals(1, readBacks)
+        pendingNoonStart()
+        tap("day-report")
+        tap("day-topic-pain")
+        tap("day-pain")
+        val recorded = checkNotNull(current)
+        assertTrue(recorded.view.state.symptoms.pain && recorded.view.state.cannotStart)
+        assertNull(recorded.events.single().recoveryAssignmentId)
+        assertEquals(listOf("noon" to "start"), activityActions)
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun lostLunchStartOnlyUnlocksEveningAfterTheMatchingFullDayReachesTheScreen() {
+        val original = walksAndMain()
+        val earlier = writes.awaitingReadback()
+        show(original, activityReply = { _, _, _ -> throw java.io.IOException("午间开始回执丢失") })
+        startNoonWalk()
+        pendingNoonStart()
+        tap("check-activity-noon")
+        val cache = original.view.cache
+        val fresh = cache.copy(elapsedAtSync = cache.elapsedAtSync + 100, version = cache.version + 1)
+        val tomorrow = LocalDate.parse(today.date).plusDays(1).toString()
+        val state = original.view.state
+        val later = state.copy(date = tomorrow, calendar = pilot.copy(assignments = state.appointments.map { it.copy(date = tomorrow) }))
+        rule.runOnIdle {
+            val pending = writes.awaitingReadback()
+            writes.acceptReadback(earlier, fresh)
+            writes.acceptReadback(pending, fresh.copy(owner = "another-owner"))
+            writes.acceptReadback(pending, fresh.copy(profileId = "another-profile"))
+            writes.acceptReadback(pending, fresh.copy(state = dayJson.encodeToString(later)))
+            // 即使别的同步推进了页面版本，也不能据此认定午间未开始。
+            current = original.copy(view = original.view.copy(cache = fresh))
+        }
+        pendingNoonStart()
+        tap("check-activity-noon")
+        val checked = fresh.copy(elapsedAtSync = fresh.elapsedAtSync + 100)
+        rule.runOnIdle { writes.acceptReadback(writes.awaitingReadback(), checked) }
+        pendingNoonStart()
+        rule.runOnIdle { current = original.copy(view = original.view.copy(cache = checked)) }
+        absent("check-activity-noon", "pending-activity-start")
+        assertEquals(2, readBacks)
+        tap("day-slot-night")
+        tap("day-safe")
+        tap("day-arrange")
+        tap("calendar-recovery-done")
+        assertEquals("night", checkNotNull(current).events.single().recoveryAssignmentId)
+        assertEquals(listOf("noon" to "start"), activityActions)
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun whenReadbackFindsLunchStartedEndThatWalkBeforeSelectingTheEvening() {
+        show(walksAndMain(), activityReply = { _, slot, action ->
+            if (action == "start") throw java.io.IOException("开始已登记，回执丢失")
+            check(action == "skip" && slot.id == "noon" && slot.activityState == "started")
+            walksAndMain("skipped").also { current = it }.view
+        })
+        startNoonWalk()
+        pendingNoonStart()
+        tap("check-activity-noon")
+        val active = walksAndMain("started")
+        rule.runOnIdle {
+            writes.acceptReadback(writes.awaitingReadback(), active.view.cache)
+            current = active
+        }
+        absent("check-activity-noon", "pending-activity-start", "day-slot-night", "day-slot-original", "day-start")
+        rule.onNodeWithTag("skip-noon").assertTextContains("结束这次，不记完成")
+        tap("skip-noon")
+        tap(hasText("确认结束"))
+        tap("day-slot-night")
+        rule.onNodeWithTag("day-selected-slot").assertTextContains("20:00", substring = true)
+        rule.onNodeWithTag("day-safe").assertIsEnabled()
+        assertEquals(listOf("noon" to "start", "noon" to "skip"), activityActions)
+        assertTrue(starts.isEmpty() && checkNotNull(current).events.isEmpty())
+    }
+
+    @Test fun losingOnlyASkipReceiptStillAllowsTheMainLessonAndEveningWalk() {
+        show(walksAndMain())
+        tap("skip-noon")
+        tap("skip-confirm")
+        rule.onNodeWithTag("check-activity-noon").assertIsEnabled()
+        absent("pending-activity-start")
+        tap("day-slot-original")
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("warmup-confirm").assertIsEnabled()
+        tap("day-slot-night")
+        tap("day-safe")
+        tap("day-arrange")
+        tap("calendar-recovery-done")
+        assertEquals("night", checkNotNull(current).events.single().recoveryAssignmentId)
+        assertEquals(listOf("noon" to "skip"), activityActions)
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun earlierUploadDuringSkipCannotReplaceTheReadbackAfterFailure() {
+        val lunch = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30", completed = true)
+        val night = lunch.copy(id = "night", relaxId = "walk", start = "20:00", end = "20:30", completed = false)
+        val model = sample(state = today.copy(calendar = PlanCalendar(true, false, listOf(lunch, night), pilot = true)))
+        val cache = model.view.cache
+        val newer = cache.copy(elapsedAtSync = cache.elapsedAtSync + 100, version = cache.version + 1)
+        show(model, activityReply = { original, _, _ ->
+            current = model.copy(view = original.copy(cache = newer))
+            throw java.io.IOException("午餐后已补传，但晚间跳过的回执没有到")
+        })
+        val earlier = writes.awaitingReadback()
+        tap("skip-night")
+        tap("skip-confirm")
+        rule.onNodeWithTag("check-activity-night").assertIsEnabled()
+        absent("skip-night", "calendar-recovery-done", "day-move")
+        val fresh = newer.copy(elapsedAtSync = newer.elapsedAtSync + 100, state = dayJson.encodeToString(model.view.state))
+        rule.runOnIdle { writes.acceptReadback(earlier, fresh) }
+        tap("check-activity-night")
+        rule.onNodeWithTag("check-activity-night").assertIsEnabled()
+        rule.runOnIdle {
+            writes.acceptReadback(writes.awaitingReadback(), fresh)
+            current = model.copy(view = model.view.copy(cache = fresh))
+        }
+        rule.onNodeWithTag("skip-night").assertIsEnabled()
+        absent("check-activity-night", "skip-noon")
+        assertEquals(listOf("night" to "skip"), activityActions)
+        assertTrue(checkNotNull(current).events.isEmpty())
+    }
+
+    @Test fun afterRestrictionsChangeAbandonOnlyThisUnsavedCompletionAndKeepLimits() {
+        val first = Assignment("lunch", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30", completed = true)
+        val slot = first.copy(id = "last", relaxId = "walk", start = "19:00", end = "19:20", completed = false, activityState = "started")
+        val plan = PlanCalendar(true, false, listOf(first, slot), pilot = true)
+        val original = sample(state = today.copy(calendar = plan))
+        val pending = DayEvent(today.date, decision = original.view.state.decision, recoveryAssignmentId = slot.id)
+        writes.failedCompletions[original.view.identity + slot.id] = pending
+        val restricted = today.copy(calendar = plan, decision = "按非训练日过", blocked = true, allowedRelax = listOf("stretch"))
+        val after = restricted.copy(calendar = plan.copy(assignments = listOf(first, slot.copy(activityState = "skipped"))))
+        show(original, activityReply = { _, _, action ->
+            check(action == "skip")
+            sample(state = after).also { current = it }.view
+        })
+        absent("skip-last")
+        rule.runOnIdle { current = sample(state = restricted) }
+        rule.onNodeWithTag("verify-unsaved-last").assertIsEnabled()
+        tap("skip-last")
+        rule.onNodeWithText("结束19:00–19:20 · 晚餐后散步？").assertExists()
+        rule.onNodeWithText("确认后放弃这次未保存的完成填写", substring = true).assertExists()
+        tap(hasText("返回"))
+        assertSame(pending, writes.failedFor(checkNotNull(current).view, slot))
+        assertTrue(activityActions.isEmpty())
+        tap("skip-last")
+        tap("skip-confirm")
+        rule.onNodeWithText("已结束，未记完成", substring = true).assertExists()
+        absent("skip-last", "skip-lunch", "calendar-recovery-done")
+        assertEquals(listOf("last" to "skip"), activityActions)
+        assertTrue(writes.failedCompletions.isEmpty())
+        assertEquals(after, checkNotNull(current).view.state)
+        assertTrue(checkNotNull(current).events.isEmpty())
+    }
+
     @Test fun singleSkipAndStopUseDifferentConfirmationsAndKeepTheOriginalOnFailure() {
         val lunch = Assignment("lunch", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
         val evening = lunch.copy(id = "night", relaxId = "stretch", start = "20:00", end = "20:30", activityState = "started")
@@ -970,13 +1279,35 @@ class DailyChoiceDeviceTest {
         tap(hasText("返回"))
         assertTrue(activityActions.isEmpty())
         tap("skip-night")
-        rule.onNodeWithText("结束这次活动？").assertExists()
+        rule.onNodeWithText("结束20:00–20:30 · 全身拉伸？").assertExists()
         tap(hasText("确认结束"))
         assertEquals(listOf("night" to "skip"), activityActions)
         rule.onNodeWithText("未能确认结束", substring = true).assertExists()
+        absent("skip-night", "skip-confirm", "day-move", "calendar-recovery-done")
+        tap("check-activity-night")
+        assertEquals(1,readBacks)
+        assertEquals(listOf("night" to "skip"), activityActions)
         rule.onNodeWithTag("skip-lunch").assertIsEnabled()
         assertTrue(checkNotNull(current).events.isEmpty())
         assertTrue(starts.isEmpty())
+    }
+
+    @Test fun originalSlotResolvedDuringFailedSaveDoesNotKeepRemainingActivityLocked() {
+        val lunch = Assignment("mid", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:15")
+        val night = lunch.copy(id = "night", relaxId = "walk", start = "20:00", end = "20:30")
+        fun read(first: Assignment) = sample(state = today.copy(calendar =
+            PlanCalendar(true, false, listOf(first, night), pilot = true, canManage = true)))
+        val original = read(lunch)
+        writes.failedCompletions[original.view.identity + lunch.id] =
+            DayEvent(today.date, decision = original.view.state.decision, recoveryAssignmentId = lunch.id)
+        show(original)
+        absent("day-move")
+        for (settled in listOf(lunch.copy(completed = true), lunch.copy(activityState = "skipped"))) {
+            rule.runOnIdle { current = read(settled) }
+            rule.onNodeWithTag("day-move").assertIsEnabled().assertTextContains("调整未开始活动的时段")
+            absent("skip-mid", "calendar-recovery-done")
+            assertTrue(activityActions.isEmpty() && checkNotNull(current).events.isEmpty())
+        }
     }
 
     @Test fun changeRemainingActivityWithoutAMainLessonOrExtraAnswers() {
@@ -1187,16 +1518,17 @@ class DailyChoiceDeviceTest {
         tap("day-edit")
         adjust("按非训练日过", "tired")
         rule.onNodeWithText("今天不练正式课。只保留符合所有条件的活动。").assertExists()
-        rule.onNodeWithText("只勾选实际做过的项目。计时不自动记录，放松不算训练。").assertExists()
+        rule.onNodeWithText("只在实际做完后确认。计时结束不打卡，独立活动不计主课。").assertExists()
+        rule.onNodeWithTag("calendar-recovery-done").assertTextContains("我已完成这次全身拉伸").assertIsEnabled()
+        rule.onNodeWithText("做了全身拉伸").assertDoesNotExist()
         assertEquals(listOf("stretch"), checkNotNull(current).view.state.allowedRelax)
         absent("day-start", "day-relax-save")
         rule.onNodeWithTag("stretch-open").assertIsEnabled()
         tap("calendar-recovery-done")
-        tap("calendar-recovery-save")
         val done = checkNotNull(current)
         assertEquals(slot.id, done.events.last().recoveryAssignmentId)
         assertTrue(done.view.state.appointments.single().completed)
-        absent("day-start", "calendar-recovery-save")
+        absent("day-start", "calendar-recovery-done")
     }
 
     @Test fun tiredAndShortOnTimeCanOnlyOpenShortLesson() {
@@ -1274,6 +1606,8 @@ class DailyChoiceDeviceTest {
     @Test fun tiredAtGymUsesNonTrainingDay() {
         show(sample("18-39岁-健身房版"))
         adjust("按非训练日过", "tired")
+        rule.onNodeWithText("只勾选实际做过的项目。计时不自动记录，放松不算训练。").assertExists()
+        absent("calendar-recovery-done")
         assertEquals("按非训练日过", checkNotNull(current).view.state.decision)
         absent("day-start", "warmup-confirm", "day-version-short")
         rule.onNodeWithTag("day-relax-save").assertTextEquals("保存实际完成的项目").assertIsNotEnabled()
@@ -1581,7 +1915,7 @@ class DailyChoiceDeviceTest {
         val plan = pilot.copy(assignments = listOf(noon, night))
         val state = today.copy(calendar = plan, halfReminder = true)
         show(sample(state = state).copy(rows = emptyList()))
-        rule.onNodeWithText("今天只有独立活动", substring = true).assertExists()
+        rule.onNodeWithText("今天没有主课。独立活动", substring = true).assertExists()
         rule.onNodeWithText("首次恢复正式训练，只做一半的量", substring = true)
             .assertTextContains("独立活动按各自时段核对", substring = true)
         absent("day-start")

@@ -9,7 +9,7 @@ import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { trainingReadiness } from "../templates/readiness.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { activityOwner, sameActivityDevice } from "./activity-device.ts";
-import { actualAssignments, finishedActivities, planState } from "../db/calendar.ts";
+import { actualAssignments, finishedActivities, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, storedLessonTitle, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
 import { earlyCourseStart, isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
@@ -150,8 +150,15 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
         const plan=planState(db,profileId);
         const assignments=actualAssignments(db,profileId,bundle,t.templateHash,e.date,e.date);
         const events=(bundle.dayEvents??[]).filter(x=>x.schema==="yangxia.day/1" && x.date===e.date);
-        if(assignments.some(a=>a.activityState==="started" && a.id!==e.recoveryAssignmentId))
-          reason="请先结束正在进行的活动。";
+        const active = assignments.filter(a => a.activityState === "started" && a.id !== e.recoveryAssignmentId);
+        if (active.length) {
+          // 原手机可能未收到上一项的开始回执。只核对已发生的另一次离线完成，
+          // 不代为结束上一项，也不改变在线开练、正式课或下方的原时段检查。
+          const lateCompletion = offline && e.recoveryAssignmentId && !e.courseRecordId && !e.guide && !symptoms &&
+            client.singleActivity && actor.sessionKind !== "web" && plan.managed && pilotProduct(spec) &&
+            active.length === 1 && sameActivityDevice(db, profileId, e.date, active[0].id, actor);
+          if (!lateCompletion) reason="请先结束正在进行的活动。";
+        }
         if(plan.paused || meta.has_conflict || bundle.extraIssues?.length) reason="计划暂停或有冲突，请先同步并核对";
         if(e.guide || e.recoveryAssignmentId) {
           if(!offline) assertConsent(db,t,meta,"出课");

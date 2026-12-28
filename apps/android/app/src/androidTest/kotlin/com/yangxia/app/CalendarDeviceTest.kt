@@ -180,7 +180,7 @@ class CalendarDeviceTest {
         rule.onNodeWithTag("calendar-readback-result").assertDoesNotExist()
         updateToday(revised)
         rule.onNodeWithTag("calendar-readback-result").assertIsDisplayed()
-            .assertTextEquals("已刷新安排\n今天  12:45–13:00 · 独立恢复 · 午餐后散步")
+            .assertTextEquals("已刷新安排\n今天  12:45–13:00 · 独立活动 · 午餐后散步")
         assertTrue(saved.isEmpty())
     }
 
@@ -205,7 +205,7 @@ class CalendarDeviceTest {
             .assertTextContains("今天还有 1 项变动，请在下方核对。", substring = true)
         assertFalse(hasText("查看后续安排", substring = true).matches(result.fetchSemanticsNode()))
         rule.onNodeWithTag("calendar-preview").assertDoesNotExist()
-        rule.onNodeWithText("19:45–20:15 · 独立恢复 · 晚餐后散步").assertExists()
+        rule.onNodeWithText("19:45–20:15 · 独立活动 · 晚餐后散步").assertExists()
         updateToday(revised.copy(pendingChange = true))
         updateToday(original.copy(assignments = original.assignments + later))
         result.assertTextContains("今天还有 1 项变动", substring = true)
@@ -254,13 +254,12 @@ class CalendarDeviceTest {
         rule.onNodeWithText("正式课 · B 日", substring = true).assertExists()
         rule.answerSafety()
         click("calendar-recovery-done")
-        click("calendar-recovery-save")
         rule.runOnIdle {
             assertEquals(lunch.id, saved.single().recoveryAssignmentId)
             assertNull(saved.single().courseRecordId)
             current = current.copy(state = current.state.copy(calendar = plan.withPending(saved)))
         }
-        rule.onNodeWithTag("calendar-recovery-save").assertDoesNotExist()
+        rule.onNodeWithTag("calendar-recovery-done").assertDoesNotExist()
         rule.onNodeWithTag("day-start").assertIsNotEnabled()
         rule.onNodeWithText("只热身不算正式训练。请另留时间做手动项目，做过的不用重复。").assertExists()
         click("warmup-open")
@@ -289,7 +288,7 @@ class CalendarDeviceTest {
         rule.onNodeWithTag("guide-stop-retry").assertIsEnabled()
         rule.onNodeWithText("先别开练", substring = true).assertExists()
         for (tag in listOf("day-start", "day-safe", "warmup-open", "warmup-confirm", "stretch-open",
-            "stretch-next", "guide-manual-complete", "calendar-recovery-save")) {
+            "stretch-next", "guide-manual-complete", "calendar-recovery-done")) {
             rule.onNodeWithTag(tag).assertDoesNotExist()
         }
         assertNull(opened)

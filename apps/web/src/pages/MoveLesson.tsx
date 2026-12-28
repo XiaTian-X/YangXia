@@ -1,6 +1,6 @@
 import { clockMinutes, weekday } from "@yangxia/course-core";
 import type { Ref } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { CalendarEntry } from "../types.ts";
 import { ModelSchedule } from "./ModelSchedule.tsx";
 import {
@@ -11,7 +11,7 @@ import {
 const label = (d: string) => d.slice(5).replace("-", "/") + " 周" + "一二三四五六日"[weekday(d) - 1];
 
 /** 移动的是一节已发主课。两天的调整只留在此预览，返回或失效时不改任一天的草稿。 */
-export function MoveLesson({ data, from, dates, edits, holds, disabled, describe, review, cancel, halfOption }: {
+export function MoveLesson({ data, from, dates, edits, holds, disabled, describe, review, cancel, halfOption, markDirty }: {
   data: Schedule;
   from: string;
   dates: string[];
@@ -22,11 +22,16 @@ export function MoveLesson({ data, from, dates, edits, holds, disabled, describe
   review: (items: CalendarEntry[]) => void;
   cancel: () => void;
   halfOption: Ref<HTMLInputElement>;
+  markDirty: (dirty: boolean) => void;
 }) {
   const { calendar: cal } = data;
   const lesson = formalOf(on(cal.published, from));
   const box = useRef<HTMLDivElement>(null);
   const [choice, setChoice] = useState<{ to: string; items: CalendarEntry[] }>();
+  useLayoutEffect(() => {
+    markDirty(!!choice);
+    return () => markDirty(false);
+  }, [!!choice, markDirty]);
   useEffect(() => {
     if (box.current) focusWeekTarget(box.current);
   }, []);

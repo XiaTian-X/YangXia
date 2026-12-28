@@ -5,8 +5,8 @@ import { activityBlock, allCalendarDays, gapReason, publicationDays, publishedDa
 import { weekSuggestion } from "../src/pages/WeekComposer.tsx";
 import { matchesDestination, reviewDestination } from "../src/pages/review-handoff.ts";
 import {
-  activityChange, addWalkPair, canPairWalks, cardioNotice, editableDrafts, formalConflict, lockedReason, moveOptions, normalize, on, plannedLesson, preserveActivities, reuseActivities, savedDraft,
-  skipMainToday, timeIssues, verifiedDates,
+  activityChange, activityReplacement, addWalkPair, canPairWalks, cardioNotice, conflictsWithRecord, editableDrafts, formalConflict, lockedReason, moveOptions, normalize, on, plannedLesson, preserveActivities, reuseActivities, savedDraft,
+  pickupRows, skipMainToday, timeIssues, verifiedDates,
   type CalendarReceipt, type Schedule,
 } from "../src/pages/week-planning.ts";
 
@@ -83,6 +83,48 @@ describe("换版后重新发布", () => {
 });
 
 describe("成人周预览", () => {
+  it("取课先核本次变化，原编号和已办项留作对照，不列未提交的日期", () => {
+    const original = schedule([lunch, walk]).calendar;
+    const later = { ...walk, start: "19:55" };
+    const sent: CalendarReceipt = {
+      profileId: "p", date: day(4), version: 2, templateHash: "h", product: "18-39岁-居家版",
+      calendar: original, action: "publish", entries: [lunch, later],
+    };
+    const current = schedule([lunch, later, formal(5, "A")]).calendar;
+    current.published[1].id = "new";
+    for (const fact of [{}, { completed: true }, { activityState: "skipped" as const }, { activityState: "started" as const }]) {
+      const noon = { ...current.published[0], ...fact };
+      expect(pickupRows(sent, { ...current, published: [noon, ...current.published.slice(1)] }))
+        .toMatchObject({ changed: [later], kept: [noon], removed: [original.published[1]] });
+    }
+    expect(pickupRows({ ...sent, entries: [lunch, walk] }, original)).toMatchObject({ changed: [], removed: [] });
+    current.published[0].id = "new-noon";
+    expect(pickupRows(sent, current).changed).toMatchObject([lunch, later]);
+  });
+
+  it("混合发布逐日列撤下、改时和留空，原本就空和未提交的日期不列撤下", () => {
+    const evening = activity(4, "walk", "20:00", "20:20");
+    const original = schedule([lunch, evening, ...[5, 6, 7].map(n => ({ ...evening, date: day(n) }))]).calendar;
+    original.clearedDates = [day(3)];
+    const [kept, removed, previous, cleared, untouched] = original.published;
+    const earlier = activity(5, "walk", "19:55", "20:20");
+    const sent: CalendarReceipt = {
+      profileId: "p", date: day(3), version: 2, templateHash: "h", product: "18-39岁-居家版",
+      calendar: original, action: "publish",
+      entries: [{ date: day(3), kind: "empty" }, lunch, earlier, { date: day(6), kind: "empty" }],
+    };
+    const read = { ...schedule([]), profileId: "p", date: day(3), version: 2, templateHash: "h" };
+    const changed = { ...earlier, id: "earlier" };
+    read.calendar.published = [kept, changed, untouched];
+    read.calendar.clearedDates = [day(3), day(6)];
+    expect(verifiedDates(sent, read)).toEqual(new Set([3, 4, 5, 6].map(day)));
+    expect(pickupRows(sent, read.calendar)).toMatchObject({
+      rows: [kept, changed], kept: [kept], changed: [changed], removed: [removed, previous, cleared],
+    });
+    read.calendar.published.push(removed);
+    expect(verifiedDates(sent, read).size).toBe(0);
+  });
+
   it("提前开段不把起日前的空白或独立活动日自动补成正式课，也不填入独立恢复", () => {
     const cal = schedule([]).calendar;
     cal.weekStart = day(5);
@@ -179,12 +221,21 @@ describe("成人周预览", () => {
     const data = schedule([lunch, walk]);
     const cal = data.calendar;
     cal.published[0].completed = true;
-    expect(lockedReason(data, lunch.date)).toContain("查看可改日期");
+    expect(lockedReason(data, lunch.date)).toContain("今天 → 调整未开始活动的时段");
+    expect(lockedReason(data, lunch.date)).toContain("怎么调整活动时段？");
+    expect(lockedReason(data, lunch.date)).not.toContain("主课");
+    const withLesson = schedule([lunch, source]);
+    withLesson.calendar.published[0].completed = true;
+    expect(lockedReason(withLesson, lunch.date)).toContain("今天 → 主课 · 查看可改日期");
+    expect(lockedReason(withLesson, lunch.date)).toContain("主课怎么调整日期？");
+    expect(lockedReason(schedule([source]), lunch.date)).toContain("今天 → 查看可改日期");
     cal.published[1].activityState = "started";
     expect(lockedReason(data, lunch.date)).toContain("结束计时");
     cal.published[1].activityState = "skipped";
-    expect(lockedReason(data, lunch.date)).not.toContain("查看可改日期");
+    expect(lockedReason(data, lunch.date)).toContain("没有可改的未开始项目");
+    expect(lockedReason(data, lunch.date)).not.toContain("调整未开始活动的时段");
     cal.movingTodayBlocked = true;
+    expect(lockedReason(data, lunch.date)).toContain("暂不允许调整活动");
     expect(skipMainToday(cal)).toBe(true);
     cal.allowInitialHalfToday = true;
     expect(skipMainToday(cal)).toBe(false);
@@ -566,6 +617,35 @@ describe("日期覆盖和仅补空日", () => {
       { published:[{...lunch,id:"unexpected"},{...added,id:"new"}] },
       { published:[{...lunch,id:"item-0",start:"12:10"},{...added,id:"new"}] },
     ]) expect(verifiedDates(pending,{...read,calendar:{...read.calendar,...patch}}).size).toBe(0);
+  });
+});
+
+describe("按日换选和保护已处理项", () => {
+  it("只替换互斥的活动，午间时段、主课和原始输入保持不变", () => {
+    const rows = [source,lunch,walk];
+    const cal = schedule(rows).calendar;
+    expect(activityReplacement(cal,rows,"mindful")).toBe(walk);
+    const choice = activityChange(cal, day(4), rows, [], "replace", "mindful", { start:"20:00",end:"20:15" });
+    expect(choice.reason).toBe("");
+    expect(choice.items).toEqual([lunch,source,{...walk,relaxId:"mindful"}]);
+    expect(rows[2].relaxId).toBe("walk");
+    expect(activityChange(cal,day(4),rows,[],"add","mindful",{start:"20:30",end:"21:00"}).reason).toContain("替代");
+    expect(activityChange(cal,day(4),rows,[],"replace","mindful",{start:"12:30",end:"12:45"}).reason).toContain("重叠");
+    expect(activityChange(cal,day(4),[source,lunch],[],"replace","mindful",{start:"20:00",end:"20:15"}).items).toEqual([]);
+  });
+
+  it.each(["started","skipped","done"] as const)("原安排已处理 %s，不接受更改原时段、移除或换选的旧意向", state => {
+    const rows = [source,lunch,walk];
+    const cal = schedule(rows).calendar;
+    const last = cal.published[2];
+    if (state === "done") last.completed = true;
+    else last.activityState = state;
+    expect(conflictsWithRecord(cal,day(4),rows)).toBe(false);
+    expect(conflictsWithRecord(cal,day(4),[lunch,source])).toBe(true);
+    expect(conflictsWithRecord(cal,day(4),[{...walk,end:"20:30"}])).toBe(true);
+    expect(conflictsWithRecord(cal,day(4),[{...walk,relaxId:"mindful"}])).toBe(true);
+    expect(conflictsWithRecord(cal,day(4),[{date:day(4),kind:"empty"}])).toBe(true);
+    expect(activityChange(cal, day(4), rows, [], "replace", "mindful", { start:"20:00",end:"20:15" }).items).toEqual([]);
   });
 });
 

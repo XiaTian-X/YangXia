@@ -10,6 +10,8 @@ import com.yangxia.app.ui.screens.emptyMessage
 import com.yangxia.app.ui.screens.focusableSlots
 import com.yangxia.app.ui.screens.pickupMessage
 import com.yangxia.app.ui.screens.showScheduleNotice
+import com.yangxia.app.ui.screens.timerHint
+import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.data.ScheduleNotice
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -21,6 +23,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CalendarRulesTest {
+    @Test fun unfinishedTimerOnlyMentionsAnAvailableEndButton() {
+        val plan = PlanCalendar(true, false, emptyList(), pilot = true)
+        assertTrue(plan.timerHint(false).contains("结束这次，不记完成"))
+        assertTrue(plan.timerHint(true).contains("联网后"))
+        for (closed in listOf(plan.copy(pilot = false), plan.copy(pendingChange = true))) {
+            assertFalse(closed.timerHint(false).contains("结束这次"))
+            assertTrue(closed.timerHint(false).contains("没做完不要记为完成"))
+        }
+    }
+
     private val today = "2026-12-19"
     private val tomorrow = "2026-12-20"
     private val course = Assignment("today", today, "formal", "A", "batch", start = "07:15", end = "08:10")
@@ -46,6 +58,82 @@ class CalendarRulesTest {
     private val cache = DayCache("p", "owner", "Asia/Shanghai", 0, 0, 4,
         dayJson.encodeToString(spec), dayJson.encodeToString(state), null)
     private val day = DayView(cache, spec, state, 0)
+    @Test fun unconfirmedLunchStartSurvivesRestartAndUnrelatedUploadButDoesNotFollowTomorrow() {
+        val pending = calendar.copy(pilot = true, pendingStartId = lunch.id)
+        val stored = dayJson.decodeFromString<DayState>(dayJson.encodeToString(state.copy(calendar = pending)))
+        val view = day.copy(state = stored)
+        val writes = DayWrites()
+        assertEquals(lunch, writes.pendingStart(view))
+        assertFalse(writes.permitsTemporary(view, "walk"))
+        assertNull(writes.pendingStart(view.copy(state = stored.copy(date = tomorrow))))
+        val reply = pending.copy(pendingStartId = dinner.id)
+        assertEquals(lunch.id, reply.withReceipt(pending, emptyList(), false).pendingStartId)
+        assertEquals(lunch.id, reply.withReceipt(null, emptyList(), true, lunch.id).pendingStartId)
+        assertNull(reply.withReceipt(pending, emptyList(), true).pendingStartId)
+        assertNull(reply.withReceipt(null, emptyList(), false).pendingStartId)
+        for (slot in listOf(lunch.copy(activityState = "started"), lunch.copy(activityState = "skipped"), lunch.copy(completed = true))) {
+            val confirmed = reply.copy(assignments = listOf(slot, dinner)).withReceipt(pending, emptyList(), false)
+            assertNull(confirmed.pendingStartId)
+            assertNull(confirmed.withReceipt(null, emptyList(), true, lunch.id).pendingStartId)
+        }
+    }
+
+    @Test fun earlierNoonUploadCannotReleaseALostEveningRequest() = runBlocking {
+        val writes = DayWrites()
+        val before = day.copy(state = state.copy(calendar = calendar.copy(pilot = true,
+            assignments = listOf(lunch.copy(completed = true), dinner))))
+        var shown = before
+        val olderRead = writes.awaitingReadback()
+        writes.request(before, dinner, "待核实") {
+            // 真正发晚间请求前，先补传了午间完成。入库的时间晚于点击。
+            shown = before.copy(cache = cache.copy(elapsedAtSync = 150, version = 5))
+            throw java.io.IOException()
+        }
+        val current = writes.awaitingReadback()
+        val fresh = shown.cache.copy(elapsedAtSync = 180, state = dayJson.encodeToString(shown.state))
+        writes.acceptReadback(olderRead, fresh)
+        writes.acceptReadback(current, fresh.copy(owner = "other"))
+        writes.acceptReadback(current, fresh.copy(blocked = "blocked"))
+        writes.acceptReadback(current, fresh.copy(state = dayJson.encodeToString(shown.state.copy(date = tomorrow))))
+        assertNotNull(writes.checkFor(shown, dinner))
+        var submitted = 0
+        writes.request(shown, dinner, "另一操作") { submitted++ }
+        assertEquals(0, submitted)
+        writes.acceptReadback(current, fresh)
+        assertNotNull(writes.checkFor(shown, dinner))
+        shown = shown.copy(cache = fresh)
+        assertNull(writes.checkFor(shown, dinner))
+        writes.request(shown, dinner, "又一次失联") { submitted++; throw java.io.IOException() }
+        writes.acceptReadback(current, fresh)
+        assertNotNull(writes.checkFor(shown, dinner))
+        assertEquals(1, submitted)
+    }
+
+    @Test fun incompatibleEarlierCompletionNeedsExplicitEndAndRetainsOriginalUntilVerified() = runBlocking {
+        val slot = dinner.copy(activityState = "started")
+        val before = day.copy(state = state.copy(calendar = calendar.copy(pilot = true, assignments = listOf(slot))))
+        val cleared = mutableListOf<String>()
+        val writes = DayWrites { _, ended -> cleared += ended.id }
+        val event = DayEvent(today, decision = before.state.decision, recoveryAssignmentId = slot.id)
+        writes.failedCompletions[before.identity + slot.id] = event
+        var sent = 0
+        writes.request(before, slot, "不应覆盖可重试原件", event) { sent++ }
+        val after = before.copy(state = before.state.copy(decision = "按非训练日过", blocked = true, allowedRelax = listOf("stretch")))
+        assertFalse(writes.canRetry(after, slot, event))
+        writes.request(after, slot, "普通操作") { sent++ }
+        writes.request(after, slot, "旧事件", event.copy()) { sent++ }
+        assertEquals(0, sent)
+        writes.request(after, slot, "结束未确认", event) { sent++; throw java.io.IOException() }
+        assertSame(event, writes.failedFor(after, slot))
+        assertTrue(cleared.isEmpty())
+        assertNotNull(writes.checkFor(after, slot))
+        writes.acceptReadback(writes.awaitingReadback(), cache.copy(state = dayJson.encodeToString(after.state)))
+        writes.request(after, slot, "主动结束", event) { sent++ }
+        assertNull(writes.failedFor(after, slot))
+        assertEquals(listOf(event.id), cleared)
+        assertEquals(2, sent)
+        assertEquals("按非训练日过", after.state.decision)
+    }
     private val start = Start("opened", "record", "batch", "", false, 1, 1)
     private val env = DeliveryEnvelopeDto(course = CourseDto(id = "lesson", source = CourseSourceDto(day = "A")),
         checks = listOf(PreSessionCheckDto(kind = "readiness")))
@@ -285,6 +373,10 @@ class CalendarRulesTest {
             assertTrue(e.wire().keys.none { it in setOf("relax", "relaxIds", "courseRecordId", "batchId", "part", "parts") })
         }
         val now = view(cache, today,listOf(pending(warmup),pending(recovery)), emptyList())
+        assertEquals(setOf(lunch.id), now.pendingActivityIds)
+        val other = pending(recovery).copy(owner = "other")
+        val tomorrowOnly = pending(recovery.copy(date = tomorrow))
+        assertTrue(view(cache, today, listOf(other, tomorrowOnly), emptyList()).pendingActivityIds.isEmpty())
         assertTrue(now.state.starts.isEmpty())
         assertTrue(now.state.done.isEmpty())
         assertNull(now.recoveryLesson(lunch.id))
@@ -352,12 +444,25 @@ class CalendarRulesTest {
         val fallback = view(narrow, today, listOf(pending(answered)), emptyList())
         assertEquals(900, fallback.scheduledOption(later)?.seconds)
         assertTrue(fallback.needsMoreTime(short))
+        assertEquals("原来留了 15 分钟，现在需要 20 分钟。", fallback.durationMismatch(short))
         assertNull(fallback.recoveryLesson(short.id))
         assertFalse(fallback.permitsTimer("walk", short.id, 900))
         assertFalse(fallback.permitsTimer("walk", short.id, 1200))
         assertFalse(fallback.permitsTimer("walk", null, 900))
         assertTrue(fallback.permitsTimer("walk", null, 1200))
         assertTrue(fallback.permitsTemporary("stretch"))
+        val writes = DayWrites()
+        assertTrue(writes.permitsTemporary(fallback, "walk"))
+        writes.failedCompletions[fallback.identity + short.id] = done.copy(decision = "照常")
+        assertFalse(writes.permitsTemporary(fallback, "walk"))
+        assertTrue(writes.permitsTemporary(fallback, "stretch"))
+        writes.failedCompletions.clear()
+        writes.request(fallback, short, "操作待核") {
+            assertFalse(writes.permitsTemporary(fallback, "walk"))
+            throw java.io.IOException()
+        }
+        assertFalse(writes.permitsTemporary(fallback, "walk"))
+        assertTrue(writes.permitsTemporary(fallback, "stretch"))
         assertTrue(runCatching { fallback.verifyPhase(done, emptyList()) }.isFailure)
         val completed = view(narrow, today, listOf(pending(done.copy(decision = "照常")),pending(answered)), emptyList())
         assertFalse(completed.permitsTemporary("walk"))

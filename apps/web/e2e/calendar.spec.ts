@@ -220,7 +220,8 @@ for (const saved of [true, false]) test("草稿结果待核 · " + (saved ? "缺
   } finally { await srv.close(); }
 });
 
-test("换版重发 · 长者周三逐日核对，丢回执只重读，不用缺件回读换取课提示", async ({ page }) => {
+for (const upcoming of [false, true]) test("换版重发 · 长者周三逐日核对，丢回执只重读，不用缺件回读换取课提示 · " +
+  (upcoming ? "提前一天" : "当天"), async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
     await init(page, srv);
@@ -249,7 +250,7 @@ test("换版重发 · 长者周三逐日核对，丢回执只重读，不用缺�
       date: startDate, templateHash: before.templateHash, confirmedNoFall: true,
       entries: [{ kind: "formal", date: wed, day: "A", start: "08:00", end: "11:30" }] });
     srv.earlierTeenReadiness();
-    srv.setNow(new Date(wed + "T00:00Z"));
+    srv.setNow(new Date((upcoming ? "2026-11-03" : wed) + "T00:00Z"));
     await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });
     await page.reload();
     await button(page, "核对 11 月 4 日").click();
@@ -276,6 +277,11 @@ test("换版重发 · 长者周三逐日核对，丢回执只重读，不用缺�
     await button(page, "重新读取并检查").click();
     await expect(page.getByText(/目前已发布的安排/)).toBeVisible();
     await expect(page.getByText(/网页已发布，还要在原手机取回/)).toBeVisible();
+    const receipt = page.getByRole("status").filter({ hasText: "已发布日期安排" });
+    await expect(receipt).toContainText("还要核对陪护要求");
+    await expect(receipt).not.toContainText("手机绑定入口");
+    if (upcoming) await expect(receipt).toContainText(/查看后续安排.*到当天再刷新/);
+    else await expect(receipt).not.toContainText("查看后续安排");
     expect(writes).toBe(1);
   } finally { await srv.close(); }
 });
@@ -470,7 +476,8 @@ for (const managed of [false, true]) test((managed ? "代管人" : "本人") + "
     await button(page, "按日发布").click();
     await button(page, "确认发布").click();
     const result = page.getByRole("status").filter({hasText:"本次仅发布留空"});
-    await expect(result).toContainText("核对留空日期");
+    await expect(result).toContainText("在网页周课表核对留空日期");
+    await expect(result).not.toContainText("查看后续安排");
     await expect(result).not.toContainText("撤回");
     await expect(result).not.toContainText("开练前");
   } finally { await srv.close(); }
@@ -507,6 +514,13 @@ test("缺训练周边界时，留空不承诺保存或撤回，保留锁定和�
     await expect(calendar(page)).toContainText("当前无法保存或发布");
     await expect(calendar(page)).not.toContainText("离开前请先保存");
     await expect(calendar(page)).not.toContainText(/可留空撤回旧安排|发布留空后才撤回/);
+    let warning = "";
+    page.once("dialog", dialog => { warning = dialog.message(); return dialog.dismiss(); });
+    await button(page, "核对档案与成品").click();
+    expect(warning).toContain("周课表有未保存的修改");
+    expect(warning).not.toContain("先保存草稿");
+    await expect(preview).toContainText("暂时无法核对训练周");
+    page.once("dialog", dialog => dialog.accept());
     await button(page, "核对档案与成品").click();
     await expect(page.getByRole("heading", { name: "家庭与档案", exact: true })).toBeVisible();
   } finally { await srv.close(); }

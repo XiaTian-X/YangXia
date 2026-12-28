@@ -2,7 +2,7 @@ import { weekday } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CalendarEntry } from "../types.ts";
 import { Times, type Slot } from "./WeekComposer.tsx";
-import { activityChange, focusWeekTarget, formalOf, type Hold, type Schedule } from "./week-planning.ts";
+import { activityChange, activityReplacement, focusWeekTarget, formalOf, plannedLesson, protectedActivity, type Hold, type Schedule } from "./week-planning.ts";
 import { activityBlock, gapReason, repeatedDraftTimes } from "./week-planning-view.ts";
 
 export type ActivityTime = { id: string; slot: Slot };
@@ -16,11 +16,16 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
 }) {
   const cal = data.calendar;
   const current = day ? choices(day) : [];
-  const options = (formalOf(current) ? cal.trainingOptions : cal.recoveryOptions)
-    .filter(o => !current.some(e => e.relaxId === o.id));
+  const allowed = formalOf(current) ? cal.trainingOptions : cal.recoveryOptions;
+  const options = allowed.filter(o => !current.some(e => e.relaxId === o.id))
+    .filter(o => {
+      const old = activityReplacement(cal, current, o.id);
+      return !old || !protectedActivity(cal, old);
+    });
   const repeated = repeatedDraftTimes(data, days, choices, holds, blocked);
   const [id, choose] = useState(() => options.find(o => o.id === prior?.id)?.id ??
-    options.find(o => repeated.has(o.id))?.id ?? options[0]?.id ?? "");
+    options.find(o => repeated.has(o.id) && !activityReplacement(cal,current,o.id))?.id ??
+    options.find(o => !activityReplacement(cal,current,o.id))?.id ?? options[0]?.id ?? "");
   const [selected, select] = useState<string[]>([]);
   // 本人刚填的时段按活动分别保留。切换项目时不能带走另一项的时间。
   const [edited, setEdited] = useState<Record<string, Slot>>({});
@@ -29,14 +34,18 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
   const targets = day ? [day] : selected.length ? selected : days.filter(d => !gapReason(data, d, choices(d), blocked));
   const reusable = draft && targets.length && targets.every(d => !activityBlock(data, d, blocked) &&
     !activityChange(cal, d, choices(d), holds, "add", id, draft).reason) ? draft : undefined;
-  const slot = edited[id] ?? recent ?? reusable ?? { start: "", end: "" };
+  const replace = day ? activityReplacement(cal, current, id) : undefined;
+  const oldTime = replace && { start: replace.start ?? "", end: replace.end ?? "" };
+  const slot = edited[id] ?? oldTime ?? recent ?? reusable ?? { start: "", end: "" };
+  const describe = (entry: CalendarEntry) => entry.kind === "formal" ? plannedLesson(data,entry).title :
+    allowed.find(o => o.id === entry.relaxId)?.label ?? "待核对的活动";
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => { if (panel.current) focusWeekTarget(panel.current); }, []);
   const option = options.find(o => o.id === id);
   const candidates = (day ? [day] : days).map(date => {
     const rows = choices(date);
     const skip = day ? activityBlock(data,date,blocked) : gapReason(data,date,rows,blocked);
-    const result = !skip && option && activityChange(cal, date, rows, holds, "add", id, slot);
+    const result = !skip && option && activityChange(cal, date, rows, holds, replace ? "replace" : "add", id, slot);
     const problem = skip || (!result ? "请重新选择活动" : result.reason);
     return { date, skip, rows: result ? result.items : [], problem, chosen: !!day || selected.includes(date) };
   });
@@ -47,12 +56,22 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
   return <div class="week-setup stack" ref={panel} tabIndex={-1} role="group" aria-label={title}>
     <div class="row-between"><h3 class="h3">{title}</h3>
       <button class="btn small" onClick={cancel}>取消选择</button></div>
+    {day && !!current.length && <div class="activity-kept">
+      <strong>当天已有</strong>
+      {current.map(item => <span key={item.day ?? item.relaxId}>
+        {item.start || "待填"}–{item.end || "待填"}　{describe(item)}
+        <b>{item === replace ? "将换下" : "保留"}</b>
+      </span>)}
+    </div>}
     {options.length > 0 ? <>
       <label class="field">独立活动
         <select value={id} aria-label="要加入的活动" disabled={disabled} onChange={e => choose(e.currentTarget.value)}>
-          {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+          {options.map(o => <option key={o.id} value={o.id}>{o.label}{activityReplacement(cal,current,o.id) ? " · 换选" : ""}</option>)}
         </select>
       </label>
+      {replace && option && <div class="banner warn" role="status">
+        「{describe(replace)}」和「{option.label}」只能选一个。确认换选后只改这项，取消则保留原选择。
+      </div>}
       <Times label="补活动" slot={slot} disabled={disabled} set={update => setEdited(old => ({
         ...old, [id]: typeof update === "function" ? update(old[id] ?? slot) : update,
       }))}/>
@@ -73,7 +92,7 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
       <div class="row">
         <button class="btn primary" disabled={disabled || !chosen.length || !!first} onClick={() => {
           if (!disabled && chosen.length && !first) apply(chosen.flatMap(c => c.rows), { id, slot });
-        }}>加入预览{!day && chosen.length > 0 && "（" + chosen.length + " 天）"}</button>
+        }}>{replace ? "确认换选，加入预览" : "加入预览"}{!day && chosen.length > 0 && "（" + chosen.length + " 天）"}</button>
         {day && !current.length && !first?.skip && <button class="btn" disabled={disabled} onClick={() => leave(day)}>当天留空</button>}
       </div>
     </> : <span>没有可再添加的活动。</span>}
