@@ -6,6 +6,7 @@ import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.storage.*
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import kotlin.math.abs
@@ -218,6 +219,23 @@ internal fun PendingDay.hasEarlierReport(today: String): Boolean = runCatching {
     report.symptoms.any && (report.priorDate ?: report.date) < today
 }.getOrDefault(false)
 
+/** 跨日只供本人核对原记录。服务端重取的日历可能已经不含原安排。 */
+data class PendingActivity(val date: String, val label: String?)
+
+private fun DayEvent.originalActivityLabel(spec: Readiness, plan: PlanCalendar?): String? {
+    val rules = spec.schedule ?: return null
+    if (plan == null || !plan.managed || plan.paused || plan.awaitingWeek || plan.pendingChange) return null
+    val original = plan.on(date)
+    val slot = original.singleOrNull {
+        it.kind == "recovery" && it.id == recoveryAssignmentId && it.activityState != "skipped"
+    } ?: return null
+    // 完成时可能改为按非训练日过。不能用今天的结论或有无主课来代替原日依据。
+    val training = decision == "照常" && original.any { it.kind == "formal" }
+    if (slot.relaxId !in (if (training) rules.onTrainingDays else rules.recoveries)) return null
+    return (if (training) rules.trainingOptions else spec.relax)
+        .singleOrNull { it.id == slot.relaxId }?.label?.takeIf { it.isNotBlank() }
+}
+
 data class DayView(
     val cache: DayCache,
     val spec: Readiness,
@@ -228,6 +246,10 @@ data class DayView(
     val localActivities: List<PersonalActivity> = emptyList(),
     /** 只显示当前身份已存本机、尚未核实收件的不适日期，不以此推断原周是否能撤回。 */
     val pendingReportDates: List<String> = emptyList(),
+    /** 同一身份、日期和安排在本机保存的完成，不能当作服务已收件。 */
+    val pendingActivityIds: Set<String> = emptySet(),
+    val priorActivities: List<PendingActivity> = emptyList(),
+    val hasPriorPending: Boolean = false,
 ) {
     val profileId get() = cache.profileId
     val date get() = state.date
@@ -414,6 +436,19 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         )
         val reportDates = reports.mapNotNull { if (it.symptoms.any) it.priorDate ?: it.date else null }
         return DayView(cache, spec, state, rows.size, review,
+            pendingActivityIds = reports.mapNotNullTo(mutableSetOf()) { e ->
+                e.recoveryAssignmentId?.takeIf { e.date == date }
+            },
+            hasPriorPending = reports.any { (it.priorDate ?: it.date) < date },
+            priorActivities = reports.mapIndexedNotNull { index, e ->
+                val row = rows[index]
+                if (!row.offline || row.owner.isBlank() || row.id.isBlank() || e.id != row.id ||
+                    e.date >= date || e.recoveryAssignmentId.isNullOrBlank() ||
+                    e.decision !in setOf("照常", "按非训练日过") ||
+                    e != DayEvent(e.date, id = row.id, decision = e.decision, recoveryAssignmentId = e.recoveryAssignmentId) ||
+                    runCatching { LocalDate.parse(e.date).toString() }.getOrNull() != e.date) return@mapIndexedNotNull null
+                PendingActivity(e.date, e.originalActivityLabel(spec, base.calendar))
+            }.sortedBy { it.date },
             pendingReportDates = (reportDates + safety.map { it.getValue("date").jsonPrimitive.content }).distinct().sorted(),
             localActivities =
             if (spec.age in setOf("a18", "a40") && spec.venue in setOf("home", "bw"))

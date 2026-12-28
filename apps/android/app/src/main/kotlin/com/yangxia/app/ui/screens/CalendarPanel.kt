@@ -156,7 +156,7 @@ internal fun SchedulePreview(
     }
     fun title(a: Assignment): String {
         val label = if (a.kind == "formal") lessons[a.id] ?: UNKNOWN_LESSON else
-            "独立恢复 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
+            "独立活动 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
         if (!a.hasValidPeriod()) return "$label · 时段不完整，请联网刷新"
         val opened = v.state.starts.filter { it.batchId == a.batchId }
         val status = when {
@@ -167,9 +167,11 @@ internal fun SchedulePreview(
                     " · 已记录 ${opened.size}／${opened.first().parts} 部分"
                 else -> " · 已开练"
             }
+            a.date == v.date && a.id in v.pendingActivityIds -> " · 已存本机，待传"
             a.completed -> " · 已完成"
-            a.activityState == "skipped" -> " · 已跳过"
-            a.activityState == "started" -> " · 待结束"
+            // skipped 同时表示跳过和中止，不能据此推断实际做过多少。
+            a.activityState == "skipped" -> " · 已结束，未记完成"
+            a.activityState == "started" || a.date == v.date && a.id in actions.writes.localStarts[v.identity].orEmpty() -> " · 待核对结果"
             else -> ""
         }
         return a.period + label + status
@@ -206,7 +208,7 @@ internal fun SchedulePreview(
             Text(plan.emptyMessage(v.date, actions.offline, v.state.needsSync),
                 modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
     } else if (today.all { it.kind == "recovery" } && today.any { !it.completed && it.activityState != "skipped" }) {
-        Text("今天只有独立活动，按时段分别记录。", color = C.Ink2)
+        Text("今天没有主课。独立活动按时段分别记录，过了时间不会自动跳过。", color = C.Ink2)
     }
     if (slots.size > 1) Text("点要做的那一项，按当时的状态核对。", color = C.Ink2)
     var now by remember(v.identity) { mutableStateOf("") }
@@ -220,6 +222,7 @@ internal fun SchedulePreview(
         }
     }
     val upcoming = slots.firstOrNull { now.isNotEmpty() && it.end > now }
+    val pendingStart = actions.writes.pendingStart(v)
     PersonalAgenda(v,busy,onRecordSport) { a ->
         if (a in slots) {
             val chosen = a == target
@@ -240,7 +243,7 @@ internal fun SchedulePreview(
         } else Text(title(a), fontWeight = FontWeight.Bold,
             color = if (a.completed || a.activityState == "skipped") C.Muted else C.AccentStrong)
         if (plan.pilot && !plan.pendingChange && a.kind == "recovery" && !a.completed && a.activityState != "skipped")
-            SkipActivity(v, a, actions, busy, pendingAdjustment = a == target && focus.dirty)
+            SkipActivity(v, a, actions, busy || pendingStart != null && a != pendingStart, pendingAdjustment = a == target && focus.dirty)
     }
     if (today.isNotEmpty()) Text(if (today.any { it.kind == "formal" }) "预留时段 · 热身 → 正式训练 → 练后整理"
         else "时间为预留时段，不会自动开练。", color = C.Ink2, fontSize = 14.sp)

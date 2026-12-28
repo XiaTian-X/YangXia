@@ -120,7 +120,11 @@ test("培训期：没掌握只能重来、第 3 遍照 afterMax、拆成几部�
     const title = await splitDay.locator(".d").innerText();
     expect(title).toMatch(/^(腿臀训练|胸肩与核心|背部与手臂|全身循环)$/);
     await page.getByRole("button", { name: `发布第 3 周 ${title}课程（${n} 部分）`, exact: true }).click();
-    await expect(page.getByText(new RegExp(`拆成 ${n} 部分：手机上按顺序练`))).toBeVisible();
+    const published = page.getByRole("status").filter({ hasText: `已发布第 3 周「${title}」，拆成 ${n} 部分` });
+    await expect(published).toBeVisible();
+    await expect(published).toContainText("请在手机上刷新并核对当天状态");
+    await expect(published).toContainText("网页无法确认手机已收到");
+    await expect(published).toContainText(`共 ${n} 部分，请取齐后在同一天按顺序练完`);
     const group = page.locator(".part-group");
     await expect(group.getByText(`拆成 ${n} 部分 · 要当天练完`)).toBeVisible();
     await expect(group.locator(".part-row .part-n")).toHaveCount(n);

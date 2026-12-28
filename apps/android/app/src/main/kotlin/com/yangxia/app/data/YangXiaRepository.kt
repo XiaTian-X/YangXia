@@ -140,6 +140,7 @@ internal class LoginRefreshException(val credentials: AuthCredentials, cause: Ex
 
 /** 只随本次登录或刷新使用。取课失败时仍能区分已核实的撤回状态，不把名单、补传等错误当成取课失败。 */
 class TodayRefresh internal constructor() {
+    internal var verifiedDay: com.yangxia.app.storage.DayCache? = null
     internal var notWithdrawn: Pair<String, String>? = null
     internal var courseFailure: Throwable? = null
 }
@@ -237,6 +238,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
 
     val dayRules = DayRules(quickJsProvider)
     private val ledger = DayLedger(db, dayRules)
+    // 由 stateLock 保护。计时开始尚在途中时发出的完整读取也可能早于服务器登记。
+    private val sendingStarts = mutableMapOf<Pair<String, String>, String>()
     private val days get() = db.dayDao()
 
     private val entryHints = MutableStateFlow<Map<String, EntryGuidance>>(emptyMap())
@@ -906,7 +909,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         val current = stateLock.withLock {
             val latest = checkedDay(id, login)
             check(latest.identity == view.identity && latest.state.calendar?.pilot == true &&
-                !latest.state.calendar.pendingChange &&
+                !latest.state.calendar.pendingChange && latest.state.pendingActivityStart == null &&
                 latest.state.appointments.any { it == slot && !it.completed } &&
                 (action != "start" || latest.recoveryLesson(slot.id) != null) &&
                 (action != "handoff" || !latest.state.cannotStart && latest.state.starts.isEmpty() &&
@@ -914,11 +917,25 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     latest.state.allowedVariants?.isEmpty() != true)) { "本次安排或状态有变，请刷新后核对。" }
             check(latest.queued == 0 && days.ticket(id, view.cache.owner) == null &&
                 db.pendingSessionDao().listAll().none { it.profileId == id }) { "原设备还有记录待同步，请先联网同步。" }
+            // 收到开始回执前进程也可能退出。只存时段编号，不能混入本机合并的记录和回答。
+            if (action == "start" && slot.activityState == null) {
+                val base = dayJson.decodeFromString<DayState>(latest.cache.state)
+                val waiting = base.copy(calendar = checkNotNull(base.calendar).copy(pendingStartId = slot.id))
+                order(id).invalidate()
+                days.store(latest.cache.copy(state = dayJson.encodeToString(DayState.serializer(), waiting)))
+                sendingStarts[id to latest.cache.owner] = slot.id
+            }
             latest
         }
-        val receipt = profileCall(login, id) {
-            api.activityAction(login.serverUrl, login.token, id, login.grants.getValue(id),
-                current.date, current.cache.version, slot.id, action)
+        val receipt = try {
+            profileCall(login, id) {
+                api.activityAction(login.serverUrl, login.token, id, login.grants.getValue(id),
+                    current.date, current.cache.version, slot.id, action)
+            }
+        } finally {
+            if (action == "start" && slot.activityState == null) withContext(NonCancellable) {
+                stateLock.withLock { sendingStarts.remove(id to current.cache.owner, slot.id) }
+            }
         }
         return stateLock.withLock {
             check(currentAccess(login, id) != null && receipt.ok && ledger.ack(id, view.cache.owner, receipt)) { REFRESH_DAY }
@@ -952,6 +969,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         if (!event.checkedIds.isNullOrEmpty() && now.spec.age == "a13")
             check(event.teenSafetyChecked == true) { "请按新版练前问题逐项核对" }
         if (event.guide != null || event.recoveryAssignmentId != null) {
+            check(now.state.pendingActivityStart == null) { "请先联网刷新，核对这次独立活动是否已开始。" }
             check(view.state == now.state) { "当天安排或限制已变，请重新核对" }
             now.verifyPhase(event, db.courseDao().listByProfile(view.profileId))
         }
@@ -1334,6 +1352,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
         val beforeRead = stateLock.withLock { playbackWrites[profileId] }
         val request = begin(profileId, today = true)
+        val concurrentStart = stateLock.withLock { sendingStarts[profileId to creds.owner(profileId)] }
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val today = try {
             profileCall(creds, profileId, readsProfile = true) { api.fetchToday(creds.serverUrl, creds.token, profileId) }.also { if (currentAccess(creds, profileId) != null) offline(profileId, false) }
@@ -1377,7 +1396,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (collection?.withdrawRequestedAt == null && !verifyRecovery) {
                 rememberCollection(profileId, collection?.collectionHold(prof.age), canRelease = true)
             }
-            if (ledger.today(profileId, creds.owner(profileId), today, request.canRebase())) request.rebase()
+            val stored = ledger.today(profileId, creds.owner(profileId), today, request.canRebase(),
+                feedback?.let { result -> { cache -> result.verifiedDay = cache } }, concurrentStart)
+            if (stored) request.rebase()
             val keep = request.acceptCourses(prof.version, today.activeCourses.map { it.id }.toSet()) ?: return
             val hint = EntryGuidance.from(today, creds, profileId, startedAt)
             entryHints.update { if (hint == null) it - profileId else it + (profileId to hint) }

@@ -62,7 +62,8 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
   const locks = performed(db, id, bundle).locked;
   const published = actualAssignments(db, id, bundle, t.templateHash, today, through);
   const pilot = pilotProduct(available?.spec);
-  const protections = activityLocks(db,state,t,today,now,published,locks,pilot);
+  const { refreshAfter, ...protections } = activityLocks(db,state,t,today,now,published,locks,pilot);
+  if (refreshAfter !== undefined) window.millisecondsUntilRefresh = Math.min(window.millisecondsUntilRefresh, refreshAfter);
   // 仅供用户主动预填下周。给出本周已过去的活动及时段，不携带执行结果或私人提醒。
   let currentWeekActivities: CalendarEntry[] | undefined;
   if (pilot && available && window.nextStart) {

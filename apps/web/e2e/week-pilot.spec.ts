@@ -17,12 +17,13 @@ async function init(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServ
   await expect(page.getByRole("heading", { name: "尚未建立或选择档案" })).toBeVisible();
 }
 
-async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>, startDate = "2026-11-02") {
+async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>, startDate = "2026-11-02", isManaged = false) {
   await init(page, srv);
   const answers = { stage: "18–39 岁", venue: "home", product: "18-39岁-居家版" };
   const intake = await api(page, "/api/intake/form", answers);
   const screening = Object.fromEntries((intake.form.screening.items as string[]).map(key => [key, "否"]));
   const created = await createByApi(page, api, "/api/profiles/from-intake", {
+    isManaged,
     input: { answers: { ...answers, screening, conditions: { 高血压: false } }, startDate, timezone: "Asia/Shanghai",
       wake: "07:00", code: "周历样例", birth: "1995-05", body: "不记", choices: ["table-row"] },
     initialAssessment: { schema: ASSESS_FORMAT, date: startDate, kind: "入门", base: 0,
@@ -32,6 +33,513 @@ async function fixture(page: Page, srv: Awaited<ReturnType<typeof startLiveTestS
   const read = () => api<ScheduleResponse>(page, path + "/schedule");
   return { path, read };
 }
+
+test("周三只加活动 · 保留午间，换选晚间，保留时段冲突，按日仅存草稿再发布", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const {path,read} = await fixture(page,srv);
+    const start = await read(), date = "2026-11-04";
+    await api(page,path+"/calendar",{action:"publish",date:start.date,expectedVersion:start.version,
+      templateHash:start.templateHash,pilotRevision:1,entries:[
+        {date,kind:"recovery",relaxId:"lunch",start:"12:40",end:"12:55"},
+        {date,kind:"recovery",relaxId:"walk",start:"20:00",end:"20:20"},
+      ]});
+    const published=(await read()).calendar!.published;
+    await page.setViewportSize({width:320,height:750});
+    await page.reload();
+    await day(page,4).click();
+    const detail=page.getByRole("region",{name:"当天安排"});
+    await expect(detail).toContainText("没有主课");
+    await expect(detail).toContainText("再加时段");
+    await expect(button(page,"添加午餐后散步")).toHaveCount(0);
+    await button(page,"换选正念散步").click();
+    const picker=page.getByRole("group",{name:/周三 · 选活动/});
+    await expect(picker).toContainText("午餐后散步保留");
+    await expect(picker).toContainText("晚餐后散步将换下");
+    await expect(page.getByLabel("补活动开始时间")).toHaveValue("20:00");
+    await button(page,"取消选择").click();
+    await expect(day(page,4)).not.toContainText("正念");
+    await day(page,4).click();
+    await button(page,"换选正念散步").click();
+    await button(page,"确认换选，加入预览").click();
+    await day(page,4).click();
+    await button(page,"添加全身拉伸").click();
+    await page.getByLabel("补活动开始时间").fill("20:15");
+    await page.getByLabel("补活动结束时间").fill("20:29");
+    await expect(picker).toContainText("正念散步和全身拉伸时间重叠");
+    await expect(button(page,"加入预览")).toBeDisabled();
+    await page.getByLabel("补活动开始时间").fill("20:35");
+    await page.getByLabel("补活动结束时间").fill("20:47");
+    await button(page,"加入预览").click();
+    await day(page,4).click();
+    await button(page,"换选慢骑").click();
+    await expect(picker).toContainText("至少预留 20 分钟");
+    await button(page,"取消选择").click();
+    await day(page,4).click();
+    await button(page,"全身拉伸改时").click();
+    await expect(page.getByLabel("全身拉伸开始时间",{exact:true})).toBeFocused();
+    await button(page,"只保存当天草稿").click();
+    await button(page,"确认保存草稿").click();
+    await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
+    expect((await read()).calendar!.published).toEqual(published);
+    await day(page,4).click();
+    await expect(detail).toContainText("已存草稿 · 尚未发布");
+    await button(page,"按日发布").click();
+    const confirm=page.getByRole("region",{name:"核对调整"});
+    await expect(confirm).toContainText("原样保留 · 12:40–12:55 午餐后散步");
+    await expect(confirm).toContainText("撤下原时段 · 20:00–20:20 晚餐后散步");
+    await expect(confirm).toContainText("本次新增 · 20:00–20:20 正念散步、20:35–20:47 全身拉伸");
+    await button(page,"确认发布").click();
+    await expect(page.getByText("已发布日期安排")).toBeVisible();
+    const pickup=page.getByRole("status").filter({hasText:"已发布日期安排"});
+    await expect(pickup).toContainText("本次撤下 · 2026-11-04 20:00–20:20 晚餐后散步");
+    await expect(pickup).toContainText(/本次调整 · 2026-11-04 20:00–20:20 .*正念散步/);
+    await expect(pickup).toContainText("本次调整 · 2026-11-04 20:35–20:47 全身拉伸");
+    await expect(pickup).toContainText("原样保留 · 2026-11-04 12:40–12:55 午餐后散步");
+    const result=(await read()).calendar!;
+    expect(result.published).toContainEqual(published.find(e=>e.relaxId==="lunch"));
+    expect(result.published.map(e=>e.relaxId).sort()).toEqual(["lunch","mindful","stretch"]);
+    expect(result.drafts).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1)).toBe(true);
+  } finally { await srv.close(); }
+});
+
+for (const mode of ["发布成功", "丢回执后只读核对", "代管发布"]) test("只撤下周三晚间散步，保留午间 · " + mode, async ({ page }) => {
+  const managed = mode === "代管发布", lost = mode === "丢回执后只读核对";
+  const srv = await startLiveTestServer();
+  try {
+    const { path, read } = await fixture(page, srv, undefined, managed);
+    const start = await read(), date = "2026-11-04";
+    const lunch = { date, kind: "recovery", relaxId: "lunch", start: "12:40", end: "12:55" };
+    const evening = { date, kind: "recovery", relaxId: "walk", start: "20:00", end: "20:20" };
+    await api(page, path + "/calendar", { action: "publish", date: start.date, expectedVersion: start.version,
+      templateHash: start.templateHash, pilotRevision: 1, entries: [lunch, evening, { ...evening, date: "2026-11-05" }] });
+    const before = await read();
+    await page.reload();
+    await day(page, 4).click();
+    const detail = page.getByRole("region", { name: "当天安排" });
+    await detail.getByRole("checkbox", { name: "晚餐后散步", exact: true }).uncheck();
+    await expect(detail.getByRole("checkbox", { name: "午餐后散步", exact: true })).toBeChecked();
+    await button(page, "按日发布").click();
+    const confirm = page.getByRole("region", { name: "核对调整" });
+    await expect(confirm).toContainText("撤下原时段 · 20:00–20:20 晚餐后散步");
+    await expect(confirm).toContainText("原样保留 · 12:40–12:55 午餐后散步");
+    let requests = 0;
+    await page.route("**" + path + "/calendar", async route => {
+      requests++;
+      if (!lost) return route.continue();
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await button(page, "确认发布").click();
+    const pickup = page.getByRole("status").filter({ hasText: "已发布日期安排" });
+    if (lost) {
+      await expect(page.getByText(/发布待核对 · 2026-11-04/)).toBeVisible();
+      await expect(pickup).toHaveCount(0);
+      await button(page, "重新读取并检查").click();
+      await expect(pickup).toContainText("不能确认是否由上次提交产生");
+    }
+    await expect(pickup.getByText("本次撤下 · 2026-11-04 20:00–20:20 晚餐后散步", { exact: true })).toBeVisible();
+    await expect(pickup).toContainText("原样保留 · 2026-11-04 12:40–12:55 午餐后散步");
+    await expect(pickup).not.toContainText(/本次调整 ·|本次撤下 · 2026-11-04 12:40|2026-11-05 20:00/);
+    await expect(pickup).toContainText(/查看后续安排.*到当天再刷新/);
+    if (managed) {
+      await expect(pickup).toContainText("还要在原手机取回");
+      await expect(pickup).not.toContainText("手机还没连接");
+      await expect(pickup.getByRole("button", { name: "去本档案的手机绑定入口" })).toHaveCount(0);
+    }
+    expect(requests).toBe(1);
+    const after = await read();
+    expect(after.version).toBe(before.version + 1);
+    expect(after.calendar!.published).toEqual(before.calendar!.published.filter(item => item.date !== date || item.relaxId !== "walk"));
+  } finally { await srv.close(); }
+});
+
+test("代管只发布今天或只撤下未来安排，回执不引导查看不存在的后续", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, read } = await fixture(page, srv, undefined, true);
+    const start = await read(), date = "2026-11-04";
+    await api(page, path + "/calendar", { action: "publish", date: start.date, expectedVersion: start.version,
+      templateHash: start.templateHash, pilotRevision: 1, entries: [
+        { date, kind: "recovery", relaxId: "walk", start: "20:00", end: "20:20" },
+      ] });
+    await page.reload();
+    const pickup = page.getByRole("status").filter({ hasText: "已发布日期安排" });
+    await day(page, 2).click();
+    await button(page, "添加午餐后散步").click();
+    await page.getByLabel("补活动开始时间").fill("12:40");
+    await page.getByLabel("补活动结束时间").fill("12:55");
+    await button(page, "加入预览").click();
+    await day(page, 2).click();
+    await button(page, "按日发布").click();
+    await button(page, "确认发布").click();
+    await expect(pickup).toContainText("2026-11-02 12:40–12:55 午餐后散步");
+    await expect(pickup).not.toContainText(/查看后续安排|到当天再刷新|手机还没连接|手机绑定入口/);
+    await day(page, 4).click();
+    await button(page, "当天留空").click();
+    await button(page, "按日发布").click();
+    await button(page, "确认发布").click();
+    await expect(pickup).toContainText("本次撤下 · 2026-11-04 20:00–20:20 晚餐后散步");
+    await expect(pickup).not.toContainText(/查看后续安排|到当天再刷新|手机还没连接|手机绑定入口/);
+    expect((await read()).calendar!.published.map(item => item.date)).toEqual([start.date]);
+  } finally { await srv.close(); }
+});
+
+test("按日发布失联 · 切日只读，断网结束核对仍保留原请求，主动结束不自动重发",async({page})=>{
+  const srv=await startLiveTestServer();
+  try {
+    const {path,read}=await fixture(page,srv);
+    await page.reload();
+    await day(page,4).click();
+    await button(page,"添加午餐后散步").click();
+    await page.getByLabel("补活动开始时间").fill("12:40");
+    await page.getByLabel("补活动结束时间").fill("12:55");
+    await button(page,"加入预览").click();
+    await day(page,4).click();
+    let requests=0;
+    await page.route("**"+path+"/calendar",route=>{requests++;return route.abort();});
+    await button(page,"按日发布").click();
+    await button(page,"确认发布").click();
+    await expect(page.getByText(/发布待核对 · 2026-11-04/)).toBeVisible();
+    let warning="";
+    page.once("dialog",dlg=>{warning=dlg.message();return dlg.dismiss();});
+    await button(page,"家庭与档案").click();
+    expect(warning).toContain("离开会丢失本页核对信息");
+    page.once("dialog",dlg=>{warning=dlg.message();return dlg.dismiss();});
+    await button(page,"退出").click();
+    expect(warning).toContain("退出登录");
+    await expect(page.getByText(/发布待核对 · 2026-11-04/)).toBeVisible();
+    const wouldWarn=()=>page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
+    expect(await wouldWarn()).toBe(true);
+    await day(page,5).click();
+    const pending=page.getByRole("group",{name:"核对原请求"});
+    await expect(pending).toContainText("还有其他日期待核对 · 2026-11-04");
+    await expect(button(page,"按日发布")).toBeDisabled();
+    await day(page,4).click();
+    await expect(pending).toContainText("原请求 · 12:40–12:55 午餐后散步");
+    await button(page,"只核对原请求").click();
+    await expect(page.getByText(/重读后仍不能核实上一次发布/)).toBeVisible();
+    await page.route("**"+path+"/schedule",route=>route.abort(),{times:1});
+    page.once("dialog",dlg=>dlg.accept());
+    await button(page,"结束本次核对").click();
+    await expect(page.getByText(/本周课程未能读取/)).toBeVisible();
+    await expect(page.getByText(/发布待核对 · 2026-11-04/)).toBeVisible();
+    page.once("dialog",dlg=>dlg.accept());
+    await button(page,"结束本次核对").click();
+    await expect(page.getByText(/已结束本次核对，仍未确认/)).toBeVisible();
+    // 结束核对仍有未保存预览，离开或关页前要再次提醒。切日查看不丢失时间。
+    expect(await wouldWarn()).toBe(true);
+    page.once("dialog",dlg=>{warning=dlg.message();return dlg.dismiss();});
+    await button(page,"家庭与档案").click();
+    expect(warning).toContain("周课表有未保存的修改");
+    await day(page,5).click();
+    await day(page,4).click();
+    await expect(page.getByLabel("午餐后散步开始时间",{exact:true})).toHaveValue("12:40");
+    expect(requests).toBe(1);
+    expect((await read()).calendar!.published).toEqual([]);
+    await page.unroute("**"+path+"/calendar");
+    await button(page,"只保存当天草稿").click();
+    await button(page,"确认保存草稿").click();
+    await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
+    expect((await read()).calendar!.drafts).toEqual([
+      {date:"2026-11-04",kind:"recovery",relaxId:"lunch",start:"12:40",end:"12:55"},
+    ]);
+    expect(await wouldWarn()).toBe(false);
+    await button(page,"家庭与档案").click();
+    await expect(button(page,"家庭与档案")).toHaveAttribute("aria-current","page");
+  } finally {await srv.close();}
+});
+
+for (const outcome of ["原发布未到", "草稿已存", "失去权限", "授权更新", "登录失效", "等待超时", "服务不可达"]) {
+  test("周课表丢回执后切回原标签 · " + outcome + "，重新核权不重发", async ({page}) => {
+    const srv = await startLiveTestServer();
+    try {
+      if (outcome === "等待超时") await page.clock.install();
+      const {path} = await fixture(page, srv);
+      await page.reload();
+      const stored = () => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+      const before = await stored();
+      await day(page, 5).click();
+      await button(page, "当天留空").click();
+      await day(page, 4).click();
+      await button(page, "添加午餐后散步").click();
+      await page.getByLabel("补活动开始时间").fill("12:40");
+      await page.getByLabel("补活动结束时间").fill("12:55");
+      await button(page, "加入预览").click();
+      await day(page, 4).click();
+      const save = outcome === "草稿已存" || outcome === "服务不可达";
+      let writes = 0;
+      await page.route("**" + path + "/calendar", async route => {
+        writes++;
+        if (save) expect((await route.fetch()).ok()).toBe(true);
+        await route.abort("internetdisconnected");
+      });
+      await button(page, save ? "只保存当天草稿" : "按日发布").click();
+      await button(page, save ? "确认保存草稿" : "确认发布").click();
+      await expect(page.getByText(/(草稿|发布)待核对 · 2026-11-04/)).toBeVisible();
+      const shell = page.locator(".app-shell");
+      const blockedReads: string[] = [];
+      let checked = false;
+      page.on("request", req => {
+        if (!checked && req.url().includes(path + "/")) blockedReads.push(req.url());
+      });
+      if (outcome !== "服务不可达") await page.context().setOffline(true);
+      else await page.route("**/api/profiles", route => route.abort("connectionfailed"), {times: 1});
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      if (outcome !== "服务不可达") {
+        await expect(page.getByText(/页面已遮挡/)).toBeVisible();
+        await expect(shell).toBeHidden();
+        await expect(button(page, "重新读取并检查")).toBeHidden();
+        expect(await page.locator("body").innerText()).not.toMatch(/周历样例|2026-11-04|12:40/);
+        expect(await stored()).toBe(before);
+        if (outcome === "失去权限") srv.retainHistory(path.split("/").at(-1)!);
+        if (outcome === "授权更新") await page.route("**/api/profiles", async route => {
+          const response = await route.fetch(), json = await response.json();
+          json.profiles[0].grantId = "new-grant";
+          await route.fulfill({ response, json });
+        }, { times: 1 });
+        if (outcome === "登录失效") await page.context().clearCookies();
+        if (outcome === "等待超时") await page.clock.fastForward(31000);
+        else {
+          page.on("response", res => {
+            if (res.url().endsWith("/api/profiles") && res.ok()) checked = true;
+          });
+          await page.context().setOffline(false);
+        }
+      }
+      if (outcome === "草稿已存" || outcome === "原发布未到") {
+        await expect(shell).toBeVisible();
+        await expect(day(page, 5)).toContainText("未保存");
+        if (save) {
+          await expect(page.getByText("已核对草稿，未发布到手机。")).toBeVisible();
+          await expect(day(page, 4)).toContainText("已存草稿");
+        } else {
+          await expect(page.getByText(/重读后仍不能核实上一次发布/)).toBeVisible();
+          await day(page, 4).click();
+          await expect(page.getByRole("group", {name:"核对原请求"})).toContainText("原请求 · 12:40–12:55 午餐后散步");
+          await expect(button(page, "按日发布")).toBeDisabled();
+        }
+      } else {
+        await expect(button(page, "重新进入")).toBeVisible();
+        await expect(shell).toHaveCount(0);
+        const alert = page.getByRole("alert");
+        await expect(alert).toContainText(/未保存的修改.*可能丢失.*排课中心 → 周课表.*已发布的安排和已存草稿.*请勿重复提交/);
+        if (outcome === "授权更新") {
+          // 同一次换权可经广播和存储事件再次通知，不能冲掉原页关闭时的通用核对路径。
+          await page.evaluate(() => {
+            window.dispatchEvent(new StorageEvent("storage", { key: "yangxia-identity-change" }));
+            window.dispatchEvent(new Event("yangxia-identity-change"));
+          });
+          await expect(alert).toContainText("登录状态已变，请重新核实。");
+          await expect(alert).toContainText(/未保存的修改.*可能丢失.*排课中心 → 周课表.*请勿重复提交/);
+          await expect(shell).toHaveCount(0);
+        }
+        await expect(alert).not.toContainText(/周历样例|2026-11-04|12:40/);
+        if (outcome === "服务不可达") {
+          checked = true;
+          await button(page, "重新进入").click();
+          await expect(day(page, 4)).toContainText("已存草稿");
+          await expect(day(page, 5)).not.toContainText("未保存");
+        }
+      }
+      expect(blockedReads).toEqual([]);
+      expect(writes).toBe(1);
+      expect(await stored()).toBe(before);
+    } finally { await srv.close(); }
+  });
+}
+
+test("跨自然周再次点正念散步 · 保留显式选择，不带上周时段",async({page})=>{
+  const srv=await startLiveTestServer();
+  try {
+    // 周二开周。周六、周日和下周一都在同一已放行的训练周。
+    srv.setNow(new Date("2026-11-03T03:00:00Z"));
+    const {read}=await fixture(page,srv,"2026-11-03");
+    srv.setNow(new Date("2026-11-07T10:15:00Z"));
+    await page.reload();
+    const option=page.getByLabel("要加入的活动");
+    const start=page.getByLabel("补活动开始时间"),end=page.getByLabel("补活动结束时间");
+    await day(page,7).click();
+    await button(page,"添加正念散步").click();
+    await expect(option).toHaveValue("mindful");
+    await start.fill("20:00");
+    await end.fill("20:20");
+    await button(page,"加入预览").click();
+    await day(page,8).click();
+    await button(page,"添加正念散步").click();
+    await expect(option).toHaveValue("mindful");
+    await expect(start).toHaveValue("20:00");
+    await expect(end).toHaveValue("20:20");
+    await button(page,"取消选择").click();
+    await day(page,9).click();
+    await button(page,"添加正念散步").click();
+    await expect(option).toHaveValue("mindful");
+    await expect(start).toHaveValue("");
+    await expect(end).toHaveValue("");
+    await expect(button(page,"加入预览")).toBeDisabled();
+    await start.fill("19:30");
+    await end.fill("19:50");
+    await button(page,"加入预览").click();
+    await expect(day(page,9)).toContainText("正念散步");
+    expect((await read()).calendar!.published).toEqual([]);
+  } finally {await srv.close();}
+});
+
+for (const action of ["存草稿","发布","改期"]) test("跨日核对原请求 · "+action+"失联后仍展示原时段，不移到今天",async({page})=>{
+  const srv=await startLiveTestServer();
+  try {
+    srv.setNow(new Date("2026-11-02T15:30:00Z"));
+    const {path,read}=await fixture(page,srv);
+    const first=await read(),date="2026-11-02";
+    if (action==="改期") {
+      await api(page,path+"/calendar",{action:"publish",expectedVersion:first.version,date,
+        templateHash:first.templateHash,pilotRevision:1,entries:[
+          {date,kind:"recovery",relaxId:"lunch",start:"12:40",end:"12:55"},
+          {date,kind:"formal",day:"C",start:"15:00",end:"18:00"},
+        ]});
+    }
+    await page.reload();
+    let requests=0;
+    await page.route("**"+path+"/calendar",route=>{requests++;return route.abort();});
+    if (action==="改期") {
+      await button(page,"今天的课改日期").click();
+      await button(page,"11/03 周二").click();
+      let warning="";
+      page.once("dialog",dlg=>{warning=dlg.message();return dlg.dismiss();});
+      await button(page,"家庭与档案").click();
+      expect(warning).toContain("周课表有未保存的修改");
+      await button(page,"核对两天的安排").click();
+      await button(page,"确认改这两天并发布").click();
+    } else {
+      await day(page,2).click();
+      await button(page,"添加午餐后散步").click();
+      await page.getByLabel("补活动开始时间").fill("12:40");
+      await page.getByLabel("补活动结束时间").fill("12:55");
+      await button(page,"加入预览").click();
+      await day(page,2).click();
+      await button(page,action==="存草稿" ? "只保存当天草稿" : "按日发布").click();
+      await button(page,action==="存草稿" ? "确认保存草稿" : "确认发布").click();
+    }
+    await expect(page.getByText("尚未确认操作结果")).toBeVisible();
+    await day(page,2).click();
+    await expect(page.getByRole("group",{name:"核对原请求"})).toContainText("12:40–12:55 午餐后散步");
+    srv.setNow(new Date("2026-11-02T16:05:00Z"));
+    await button(page,"重新读取并检查").click();
+    const original=page.getByRole("group",{name:"原日期与请求内容"});
+    await expect(original).toContainText("2026-11-02 · 12:40–12:55 午餐后散步");
+    await expect(original).toContainText("旧日安排不会自动改到今天");
+    await expect(day(page,2)).toHaveCount(0);
+    await expect(page.getByText(/可点日期查看/)).toHaveCount(0);
+    if (action==="改期") await expect(original).toContainText("2026-11-03 · 15:00–18:00 背部与手臂");
+    if (action==="存草稿") {
+      await expect(original).toContainText("草稿不会发到手机，请在本页点「重新读取并检查」");
+      await expect(original).not.toContainText("请在原手机核对");
+    } else await expect(original).toContainText("请在原手机核对已取回的安排或历史记录");
+    page.once("dialog",dlg=>dlg.accept());
+    await button(page,"结束本次核对").click();
+    await expect(page.getByText(/已结束本次核对，仍未确认/)).toBeVisible();
+    await expect(original).toHaveCount(0);
+    await expect(day(page,3)).not.toContainText("午餐后散步");
+    expect(requests).toBe(1);
+    const after=(await read()).calendar!;
+    expect(after.drafts).toEqual([]);
+    expect(after.published.filter(e=>e.date==="2026-11-03")).toEqual([]);
+  } finally {await srv.close();}
+});
+
+test("原机已办午间活动 · 保留原时段，旧草稿不覆盖，限时只改剩余项",async({page,request})=>{
+  const srv=await startLiveTestServer();
+  try {
+    const {path,read}=await fixture(page,srv);
+    const first=await read(),date=first.date!,profileId=first.profileId;
+    const lunch={date,kind:"recovery",relaxId:"lunch",start:"12:40",end:"12:55"};
+    const walk={date,kind:"recovery",relaxId:"walk",start:"20:00",end:"20:20"};
+    await api(page,path+"/calendar",{action:"publish",expectedVersion:first.version,date,
+      templateHash:first.templateHash,pilotRevision:1,entries:[lunch,walk]});
+    const before=await read();
+    await api(page,path+"/calendar",{action:"save",expectedVersion:before.version,date,
+      templateHash:before.templateHash,pilotRevision:1,entries:[{...walk,start:"19:45"}]});
+    const [noon,later]=before.calendar!.published;
+    await page.reload();
+    await day(page,2).click();
+    await expect(page.getByRole("region",{name:"当天安排"})).toContainText("已存草稿 · 尚未发布");
+    const headers={"X-YangXia-Identity":"1","X-YangXia-Calendar":"1","X-YangXia-Course":"4","X-YangXia-Activities":"1",
+      "X-YangXia-Client":"android/3","Content-Type":"application/json"};
+    const login=await request.post(srv.baseUrl+"/api/auth/login",
+      {headers,data:{username:"admin",password:"AdminPass123!",kind:"mobile_account"}});
+    expect(login.ok()).toBe(true);
+    const {profiles}=await api(page,"/api/profiles");
+    const grant=profiles.find((p:{id:string})=>p.id===profileId).grantId;
+    const phone={...headers,"X-YangXia-Grant":grant,Authorization:"Bearer "+(await login.json()).token};
+    async function action(assignmentId:string,action:string){
+      const res=await request.post(srv.baseUrl+"/api/mobile/day-events",{ headers:phone,
+        data:{profileId,activityAction:{date,assignmentId,action,expectedVersion:(await read()).version}} });
+      expect(res.status()).toBe(200);
+    }
+    await action(noon.id,"skip");
+    await action(later.id,"handoff");
+    await button(page,"刷新").click();
+    await expect(day(page,2)).toContainText("原时段已有记录，旧选择未采用");
+    await day(page,2).click();
+    await expect(button(page,"按日发布")).toBeDisabled();
+    await expect(button(page,"发布本周安排")).toBeDisabled();
+    const conflict=page.getByRole("group",{name:"已处理项目与旧选择冲突"});
+    await expect(conflict).toContainText("12:40–12:55 午餐后散步");
+    await expect(conflict).toContainText("19:45–20:20 晚餐后散步");
+    await button(page,"保留原发布，重新核对剩余项").click();
+    await expect(page.getByLabel("午餐后散步开始时间",{exact:true})).toBeDisabled();
+    await expect(page.getByLabel("晚餐后散步开始时间",{exact:true})).toHaveValue("20:00");
+    await page.getByLabel("晚餐后散步开始时间",{exact:true}).fill("19:55");
+    await button(page,"按日发布").click();
+    const confirm=page.getByRole("region",{name:"核对调整"});
+    await expect(confirm).toContainText("原样保留 · 12:40–12:55 午餐后散步");
+    await expect(button(page,"确认发布")).toBeDisabled();
+    await confirm.getByRole("checkbox",{name:/放弃以上旧草稿/}).check();
+    srv.setNow(new Date(date+"T03:10:00Z"));
+    await button(page,"确认发布").click();
+    await expect(day(page,2)).toContainText("已锁定");
+    await day(page,2).click();
+    await expect(button(page,"按日发布")).toBeDisabled();
+    await expect(page.getByLabel("午餐后散步开始时间",{exact:true})).toHaveValue("12:40");
+    const after=(await read()).calendar!;
+    expect(after.published).toEqual([{...noon,activityState:"skipped"},later]);
+    expect(after.drafts).toEqual([{...walk,start:"19:45"}]);
+    // 重新从原手机交给网页。写入成功但响应丢失，即使再次超时也要能只读核对。
+    await action(later.id,"handoff");
+    await button(page,"刷新").click();
+    await day(page,2).click();
+    await expect(page.getByLabel("晚餐后散步开始时间",{exact:true})).toHaveValue("19:55");
+    await button(page,"按日发布").click();
+    await confirm.getByRole("checkbox",{name:/放弃以上旧草稿/}).check();
+    let requests=0;
+    await page.route("**"+path+"/calendar",async route=>{
+      requests++;
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await button(page,"确认发布").click();
+    await expect(page.getByText(/发布待核对 · 2026-11-02/)).toBeVisible();
+    srv.setNow(new Date(date+"T03:20:00Z"));
+    await button(page,"重新读取并检查").click();
+    await expect(page.getByText(/已核对目前已发布的安排，不能确认是否由上次提交产生/)).toBeVisible();
+    const pickup = page.getByRole("status").filter({hasText:"已发布日期安排"});
+    await expect(pickup).toContainText("本次撤下 · 2026-11-02 20:00–20:20 晚餐后散步");
+    await expect(pickup).toContainText("本次调整 · 2026-11-02 19:55–20:20 晚餐后散步");
+    await expect(pickup).toContainText("原样保留 · 2026-11-02 12:40–12:55 午餐后散步 · 已结束，未记完成");
+    await expect(pickup).not.toContainText(/首项 · .*午餐后散步/);
+    expect(requests).toBe(1);
+    const current=(await read()).calendar!;
+    expect(current.published[0]).toEqual({...noon,activityState:"skipped"});
+    expect(current.published[1]).toMatchObject({...walk,start:"19:55"});
+    expect(current.published[1].id).not.toBe(later.id);
+    expect(current.drafts).toEqual([]);
+    expect(current.locked).toContain(date);
+  } finally {await srv.close();}
+});
 
 test("升级后批量添加散步只有活动，原课和另存草稿须先点当天核对", async ({page}) => {
   const srv = await startLiveTestServer();
@@ -189,6 +697,9 @@ test("青少年正式课预览及已发版本标出天热少一组，网页没�
     await button(page, "按日发布").click();
     await button(page, "确认发布").click();
     await expect(page.locator(".card-soft .tag").filter({ hasText: /A 日.*天热少一组/ })).toBeVisible();
+    const pickup = page.getByRole("status").filter({ hasText: "已发布日期安排" });
+    await expect(pickup).toContainText(/查看后续安排.*到当天再刷新/);
+    await expect(pickup).toContainText("请登记监护人取码");
     await expect(page.getByRole("checkbox", { name: /撞过头|撞头后|今天天热/ })).toHaveCount(0);
   } finally { await srv.close(); }
 });
@@ -233,6 +744,7 @@ test("首周只排第一练，丢失回执重读核对后才指向本档绑定�
     await button(page,"重新读取并检查").click();
     await expect(page.getByText("已发布日期安排")).toBeVisible();
     await expect(page.getByText(/核对代号「周历样例」和时段 · 2026-11-02 15:00–17:00 腿臀训练/)).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "已发布日期安排" })).not.toContainText(/查看后续安排|到当天再刷新/);
     expect(writes).toBe(1);
     expect((await read()).calendar!.published).toHaveLength(1);
     await page.getByText("手机还没连接").click();

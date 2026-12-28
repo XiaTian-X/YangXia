@@ -16,7 +16,9 @@ import com.yangxia.app.network.serverBase
 import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.ui.theme.YangXiaColors as C
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun changeBrowserUrl(address: String): String? =
     serverBase(address)?.takeIf { it.startsWith("https://") }?.let { "$it/#/reschedule" }
@@ -100,42 +102,66 @@ internal fun ScheduleAdjustment(
 internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, busy: Boolean, pendingAdjustment: Boolean) {
     val timer by RelaxTimerService.timer.collectAsState()
     val scope = rememberCoroutineScope()
-    var asking by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
     val started = slot.activityState == "started" || slot.id in actions.writes.localStarts[view.identity].orEmpty()
-    TextButton({ asking = true }, enabled = !busy && !saving && timer?.assignmentId != slot.id,
+    val failed = actions.writes.failedFor(view, slot)
+    val resolve = failed != null && !actions.writes.canRetry(view, slot, failed)
+    val ending = started || resolve
+    var asking by remember(view.identity, slot, started, actions.offline, failed, resolve, view.state.decision) { mutableStateOf(false) }
+    val saving = actions.writes.sending(view, slot)
+    val check = actions.writes.checkFor(view, slot)
+    if (check != null) {
+        if (check.starting) Text("${slot.period} 这次是否已开始还没核实。请先联网刷新原安排，再选其他活动或主课。",
+            color = C.WarnInk, modifier = Modifier.testTag("pending-activity-start"))
+        else Text(check.text, color = C.WarnInk)
+        TextButton(actions.reload, enabled = !busy, modifier = Modifier.testTag("check-activity-${slot.id}")) {
+            Text("刷新核对原安排")
+        }
+        return
+    }
+    if (failed != null && !resolve) {
+        Text("这次完成还没有保存好。退出后可能丢失，请在原手机核对本次活动，不重复做。", color = C.WarnInk)
+        return
+    }
+    if (resolve) {
+        Text("这次完成未保存。当前限制不允许按原选择重试，不要重做。可先刷新核对，或结束这次，不记完成。", color = C.WarnInk)
+        TextButton(actions.reload, enabled = !busy && !saving, modifier = Modifier.testTag("verify-unsaved-${slot.id}")) {
+            Text("刷新核对原安排")
+        }
+    }
+    TextButton({ asking = true }, enabled = !busy && !saving && !actions.offline && timer?.assignmentId != slot.id,
         modifier = Modifier.testTag("skip-${slot.id}")) {
-        Text(if (started) "结束这次，不记完成" else "只跳过这次")
+        Text(if (ending) "结束这次，不记完成" else "只跳过这次")
     }
     if (asking) AlertDialog(
         onDismissRequest = { asking = false },
-        title = { Text(if (started) "结束这次活动？" else "跳过${slot.period}${view.scheduledOption(slot)?.label ?: "这次活动"}？") },
-        text = { Text((if (pendingAdjustment) "将放弃这次未采用的调整，已保存的限制保留。" else "") +
+        title = { Text((if (ending) "结束" else "跳过") + slot.period + (view.scheduledOption(slot)?.label ?: "这次活动") + "？") },
+        text = { Text((if (resolve) "确认后放弃这次未保存的完成填写。已保存的限制和不适记录会保留。" else "") +
+            (if (pendingAdjustment) "将放弃这次未采用的调整，已保存的限制保留。" else "") +
             "不记完成，不改变其他时段和主课。若有不适，请在今天页报告。") },
         dismissButton = { TextButton({ asking = false }) { Text("返回") } },
         confirmButton = { TextButton({
             asking = false
-            saving = true
-            scope.launch {
-                try { actions.activity(view, slot, "skip") }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { failed = true }
-                finally { saving = false }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                val message = if (ending) "未能确认结束，请在原手机联网刷新核对。"
+                    else "未能确认跳过。可以不做这一次，请在原手机联网刷新核对。"
+                actions.writes.request(view, slot, message, endUnrecorded = failed) {
+                    val actual = actions.activity(view, slot, "skip")
+                    if (resolve) check(actual.identity == view.identity &&
+                        actual.state.appointments.any { it.id == slot.id && it.activityState == "skipped" })
+                }
             }
-        }, enabled = !busy && !saving && timer?.assignmentId != slot.id, modifier = Modifier.testTag("skip-confirm")) { Text(if (started) "确认结束" else "确认跳过") } }
+        }, enabled = !busy && !saving && timer?.assignmentId != slot.id, modifier = Modifier.testTag("skip-confirm")) { Text(if (ending) "确认结束" else "确认跳过") } }
     )
-    if (failed) Text(if (started) "未能确认结束，请回到开始计时的原设备联网核对。"
-        else "未能确认跳过。可以不做这一次，联网刷新后再核对。", color = C.WarnInk)
+    if (actions.offline) Text(if (ending) "要结束且不记完成，请先联网核对原安排。" else "离线时可以不做。要标为跳过，请先联网。", color = C.Ink2)
 }
 
 /** 登记原编号后再启动该次计时。离线只沿用原有准入与计时，不生成完成事实。 */
 @Composable
 internal fun ScheduledTimer(view: DayView, slot: Assignment?, actions: DayActions, label: String, enabled: Boolean, modifier: Modifier = Modifier, start: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var sending by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    val sending = slot != null && actions.writes.sending(view, slot)
     val currentStart by rememberUpdatedState(start)
+    val displayed by rememberUpdatedState(view)
     OutlinedButton({
         if (slot == null || view.state.calendar?.pilot != true) start()
         else if (actions.offline) {
@@ -143,18 +169,25 @@ internal fun ScheduledTimer(view: DayView, slot: Assignment?, actions: DayAction
             val starts = actions.writes.localStarts
             starts[view.identity] = starts[view.identity].orEmpty() + slot.id
         } else if (!sending) {
-            sending = true
-            scope.launch {
-                try {
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                actions.writes.request(view, slot, "还没核实是否开始。计时未启动，请先联网刷新原安排。", starting = true) {
                     val updated = actions.activity(view, slot, "start")
-                    if (updated.recoveryLesson(slot.id) != null && RelaxTimerService.timer.value == null) currentStart()
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { failed = true }
-                finally { sending = false }
+                    // 回执写入与今天页重组有先后。引导必须从页面实际看到的已开始状态进入。
+                    check(updated.identity == view.identity && updated.state.appointments.any {
+                        it.id == slot.id && it.activityState == "started" && !it.completed
+                    })
+                    val shown = withTimeoutOrNull(8_000L) {
+                        snapshotFlow { displayed }.first {
+                            it.identity == updated.identity && it.cache.version >= updated.cache.version &&
+                                it.state == updated.state
+                        }
+                    }
+                    check(shown != null)
+                    if (shown.recoveryLesson(slot.id) != null && RelaxTimerService.timer.value == null) currentStart()
+                }
             }
         }
     }, enabled = enabled && !sending, modifier = modifier) { Text(if (sending) "正在核对这一次…" else label) }
-    if (failed) Text("本次计时未启动，请刷新核对后再试。", color = C.WarnInk)
 }
 
 /** 手工办理、浏览器返回或进程重启均不能从旧日历直接开练。 */

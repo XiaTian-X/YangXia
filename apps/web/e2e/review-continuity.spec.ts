@@ -243,7 +243,7 @@ test("不做掌握评估也能直接重练，下一遍另起一周且没有自�
     await expect(week).toHaveValue("2026-11-09");
     await expect(walk(page)).toHaveValue("");
     await expect(button(page, "去做掌握评估")).toHaveCount(0);
-    await expect(page.getByText(/2026-11-15 起可以评估/)).toBeVisible();
+    await expect(page.getByText(/2026-11-15 起再核对能否评估/)).toBeVisible();
     expect(writes).toEqual(["/reviews"]);
   } finally { await srv.close(); }
 });
@@ -490,7 +490,7 @@ test("培训周第六天显示档案当地的评估开放日，没有提前办�
   try {
     // 只改建档后的测试时钟，上海当地 11 月 7 日 23:59。
     const { writes } = await open(page, { ...srv, setNow: () => srv.setNow(new Date("2026-11-07T15:59:00Z")) });
-    await expect(page.getByText(/2026-11-08 起可以评估/)).toBeVisible();
+    await expect(page.getByText(/2026-11-08 起再核对能否评估/)).toBeVisible();
     await expect(button(page, "去做掌握评估")).toHaveCount(0);
     expect(writes).toEqual([]);
   } finally { await srv.close(); }

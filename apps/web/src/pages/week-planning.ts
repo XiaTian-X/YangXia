@@ -72,6 +72,34 @@ export type CalendarReceipt = {
   publication?: CalendarPublication;
 };
 
+/** 仅在 verifiedDates 已核完整批发布后使用。保留项按原编号核对，已有记录的项目不再列作新时段。 */
+export function pickupRows(receipt: CalendarReceipt, current: ScheduleCalendar) {
+  const dates = byDate(receipt.entries);
+  const inScope = (calendar: ScheduleCalendar) => calendar.published
+    .filter(row => row.kind !== "empty" && dates.includes(row.date))
+    .sort((a, b) => a.date.localeCompare(b.date) || sortTime(a, b));
+  const rows = inScope(current);
+  const original = inScope(receipt.calendar);
+  const kept = rows.filter(row => row.completed || row.activityState || current.protectedActivities?.includes(row.id) ||
+    original.some(old => old.id === row.id && sameEntries([old], [row])));
+  const removed = original.filter(old => !rows.some(row => row.id === old.id));
+  return { rows, kept, removed, changed: rows.filter(row => !kept.includes(row)) };
+}
+
+/** 失联后只描述原请求，不用新周的成品、时段或活动选项改写旧日。 */
+export function requestedDay(receipt: CalendarReceipt, date: string) {
+  const { calendar, product } = receipt;
+  const options = [...calendar.trainingOptions, ...calendar.recoveryOptions];
+  return on(receipt.entries, date).map(row => {
+    if (row.kind === "empty") return "留空";
+    const time = row.start && row.end ? row.start + "–" + row.end : "时间待填";
+    if (row.kind === "recovery")
+      return time + " " + (options.find(item => item.id === row.relaxId)?.label ?? "原独立活动");
+    const title = lessonLabel(product, row.day)?.title ?? (!calendar.pilot && row.day ? row.day + " 日" : "原成品主课");
+    return [time + " " + title, row.half && "半量", ...Object.values(row.picks ?? {})].filter(Boolean).join(" · ");
+  }).join("、");
+}
+
 /** 只见到周历时段还不够。同批正式课的原版应已完整交付，派生版本不替代缺少的原版部分。 */
 export function hasPublishedCourse(read: ScheduleResponse, row: CalendarEntry & { batchId?: string }) {
   const segment = read.currentSegment;
@@ -302,6 +330,11 @@ export function protectedActivity(cal: ScheduleCalendar, row: CalendarEntry) {
   return row.kind === "recovery" ? protectedOn(cal, row.date).find(e => e.relaxId === row.relaxId) : undefined;
 }
 
+/** 先比较原意向和刚取回的真实项目，不能自动补回已处理项后把旧意向当作本人核过。 */
+export function conflictsWithRecord(cal: ScheduleCalendar, date: string, rows: CalendarEntry[]) {
+  return protectedOn(cal, date).some(old => !rows.some(row => sameEntries([old], [row])));
+}
+
 /** 原草稿比刚同步的事实旧时，必须保留实际发生项。其他冲突在预览中明确处理。 */
 export function preserveActivities(cal: ScheduleCalendar, date: string, rows: CalendarEntry[]) {
   const kept = protectedOn(cal, date);
@@ -316,7 +349,7 @@ export function overlaps(a: Pick<CalendarEntry, "start"|"end"|"date">, b: Hold) 
 export function timeIssues(rows: CalendarEntry[], cal: ScheduleCalendar, holds: Hold[] = []) {
   if (rows.some(row => row.kind === "formal" && !row.day)) return ["原安排来自其他成品，请先重新选择正式课。"];
   const kept = protectedOn(cal, rows[0]?.date);
-  if (kept.some(e => !rows.some(r => r.kind === "recovery" && r.relaxId === e.relaxId && r.start === e.start && r.end === e.end)))
+  if (kept.length && conflictsWithRecord(cal, kept[0].date, rows))
     return ["请保留已记录的活动与原预留时段。"];
   const issue = timelineIssue(rows, formalOf(rows) ? cal.trainingOptions : cal.recoveryOptions, cal.exclusiveGroups,
     new Set(kept.map(e => e.relaxId!)));
@@ -339,13 +372,20 @@ export function timeIssues(rows: CalendarEntry[], cal: ScheduleCalendar, holds: 
 export function lockedReason(data: Schedule, date: string) {
   const cal = data.calendar;
   const items = on(cal.published, date);
+  const main = !!formalOf(items);
   if (items.some(e => e.activityState === "started"))
-    return "这一天还有进行中的活动。请先在原手机“今天”结束计时并联网同步。";
+    return "这一天还有进行中的活动。请先在原手机“今天”结束计时，按实际情况确认完成或结束这次，再联网同步。";
   if (date === data.date && cal.movingTodayBlocked)
-    return "当天已有开练记录或其他限制，不能改主课。请在原手机“今天”联网刷新并核对。";
+    return main ? "当天已有开练记录或其他限制，不能改主课。请在原手机“今天”联网刷新并核对。" :
+      "当天的记录或限制暂不允许调整活动。请在原手机“今天”联网刷新并核对。";
   if (date !== data.date || !items.some(e => !e.completed && !e.activityState && !protectedActivity(cal, e)))
     return "这一天已锁定，没有可改的未开始项目。已记录的安排会保留。";
-  return "这一天已锁定。请在原手机“今天 → 查看可改日期”（代管档案选“怎么调整日期？”）同步，10 分钟内刷新网页再核对。已开练的主课不能移动。";
+  // 与 Android「今天」保持一致，活动日没有主课改期按钮。
+  const [entry, help] = !main ? ["调整未开始活动的时段", "怎么调整活动时段？"] :
+    items.some(e => e.kind === "recovery") ? ["主课 · 查看可改日期", "主课怎么调整日期？"] :
+    ["查看可改日期", "怎么调整日期？"];
+  return `这一天已锁定。请在原手机“今天 → ${entry}”（手机无管理权时选“${help}”）同步，10 分钟内刷新网页再核对。` +
+    (main ? "已开练的主课不能移动。" : "");
 }
 
 export function skipMainToday(cal: ScheduleCalendar) {
@@ -394,10 +434,18 @@ export function needsDateReview(cal: ScheduleCalendar, date: string) {
 }
 
 export type DailyAction = "add" | "reserve" | "change" | "remove";
+/** 只有本人按日明确换选时才允许替换，整周填入和模型建议仍须保留原项。 */
+export function activityReplacement(cal: ScheduleCalendar, rows: CalendarEntry[], id: string) {
+  const matches = recoveryOf(rows).filter(r => r.relaxId && r.relaxId !== id &&
+    cal.exclusiveGroups.some(group => group.includes(id) && group.includes(r.relaxId!)));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function activityChange(cal: ScheduleCalendar, date: string, rows: CalendarEntry[], holds: Hold[],
-  action: DailyAction, id: string, slot: Pick<Hold,"start"|"end">) {
+  action: DailyAction | "replace", id: string, slot: Pick<Hold,"start"|"end">) {
   const hold = { date, ...slot };
-  const old = rows.find(e => e.relaxId === id && e.kind === "recovery");
+  const old = action === "replace" ? activityReplacement(cal,rows,id) :
+    rows.find(e => e.relaxId === id && e.kind === "recovery");
   const refuse = (reason: string) => ({ reason, items: [] as CalendarEntry[] });
   if (cal.locked.includes(date)) return refuse("已锁定");
   if (action !== "reserve" && needsDateReview(cal, date)) return refuse("原安排或草稿待重核，请先点日期选择");
@@ -408,6 +456,7 @@ export function activityChange(cal: ScheduleCalendar, date: string, rows: Calend
     return { items: [], reason: "" };
   }
   if (old && protectedActivity(cal, old)) return refuse("已开始或已记录");
+  if (action === "replace" && (!cal.pilot || rows.some(e => e.date !== date))) return refuse("请重新选择当天的活动");
   if (action === "add") {
     if (old) return refuse("已有这项活动");
     if (rows[0]?.kind === "empty" || cal.clearedDates?.includes(date)) return refuse("已明确留空");

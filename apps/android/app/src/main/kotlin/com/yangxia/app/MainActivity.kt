@@ -46,6 +46,8 @@ import com.yangxia.app.day.seniorPolicy
 import com.yangxia.app.ui.AppScreen
 import com.yangxia.app.data.voiceScope
 import com.yangxia.app.ui.AppViewModel
+import com.yangxia.app.ui.canListenHere
+import com.yangxia.app.ui.screens.RelaxationPreviewScreen
 import com.yangxia.app.ui.practiceTime
 import com.yangxia.app.ui.screens.ConnectScreen
 import com.yangxia.app.ui.screens.CheckingLoginScreen
@@ -98,7 +100,7 @@ class MainActivity : ComponentActivity() {
                 val uploadCount by vm.uploadCount.collectAsState()
                 val scheduleNotice by vm.repo.scheduleNotice.collectAsState()
                 val access by vm.repo.access.collectAsState()
-                val limits by vm.repo.prefsStore.collectionLimits.collectAsState(initial = null)
+                val limits by vm.collectionLimits.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
                 val voiceSetting by vm.voiceSetting.collectAsState()
@@ -188,6 +190,24 @@ class MainActivity : ComponentActivity() {
                 val details = authorizedId?.takeUnless { collectionHeld }?.let { receiptText(receipts, it, activeOwner) }
                 val localDay = day.view?.takeIf { it.profileId == authorizedId && it.cache.owner == activeOwner }
                 val isOffline = activeProfile?.profileId in offline || creds?.let { !httpTrust.allows(it.serverUrl) } == true
+                val listening by vm.listening.collectAsState()
+                val mayListen = screen == AppScreen.TODAY && !collectionHeld && review == null &&
+                    dlDialog == null && withdrawLeft == null && !storageLocked && activeConsent.first.required == null &&
+                    activeConsent.first.firstLook == null && localDay?.canListenHere(activeProfile, creds) == true
+                listening?.let { visit ->
+                    if (mayListen && visit.identity == localDay?.identity) {
+                        val exit = { vm.endListening(visit) }
+                        // 仅覆盖今天页，保留原选中时段及未采用的输入。进程重建时不会自动进入。
+                        androidx.compose.ui.window.Dialog(
+                            onDismissRequest = exit,
+                            properties = androidx.compose.ui.window.DialogProperties(
+                                dismissOnClickOutside = false, usePlatformDefaultWidth = false,
+                            ),
+                        ) {
+                            RelaxationPreviewScreen(visit.key, null, exit)
+                        }
+                    } else LaunchedEffect(visit) { vm.endListening(visit) }
+                }
 
                 // 补传失败不隐藏已核实归属的队列。切档、过期、失权或待确认时不显示原档数量。
                 val entryForActive = activeProfile?.takeIf { !collectionHeld && activeConsent.first.firstLook == null }?.let {
@@ -255,16 +275,20 @@ class MainActivity : ComponentActivity() {
                             focusCourseId = focusCourseId,
                             entryAction = entryForActive.takeUnless { busy || error != null },
                             dayActions = com.yangxia.app.ui.screens.DayActions(
-                                if (entryForActive != null) day else day.copy(pendingDayCount = 0),
+                                day.copy(view = localDay, pendingDayCount = if (entryForActive != null) day.pendingDayCount else 0),
                                 vm.repo.dayRules, vm::saveDay, vm::answerDay, vm::startCourse, vm::syncPendingNow, vm::prepareCourse,
                                 isOffline,
                                 vm::appendSafety, vm.repo::requireDay, vm.repo::watchCalendar, writes = vm.dayWrites,
-                                activity = vm.repo::activityAction, webAddress = creds?.serverUrl.orEmpty(),
+                                activity = vm::activityAction, webAddress = creds?.serverUrl.orEmpty(),
                                 reload = { vm.refreshAll() },
                                 reviewWeek = if (busy || error != null || activeConsent.first.firstLook != null ||
                                     activeConsent.first.required != null || entryForActive != null) null
                                     else weekGuide?.forProfile(creds, activeProfile, day.view, android.os.SystemClock.elapsedRealtime()),
                                 webAccount = creds?.username.orEmpty(),
+                                preview = if (mayListen && localDay != null && applicationInfo.flags and
+                                    android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+                                    ({ slot -> vm.beginListening(localDay, slot) }) else null,
+                                listening = listening.takeIf { mayListen },
                                 lessonVolume = devicePrefs.voiceVol, forceOfflineVoice = devicePrefs.forceOfflineVoice,
                                 scheduleNotice = scheduleNotice?.takeIf {
                                     !busy && error == null && localDay?.showScheduleNotice(it, isOffline) == true
@@ -522,6 +546,7 @@ class MainActivity : ComponentActivity() {
         intent.data = null
         setIntent(intent)
         if (!raw.isNullOrBlank()) {
+            vm.endListening()
             vm.handleDeepLink(raw)
         }
     }

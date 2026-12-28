@@ -30,6 +30,7 @@ const CHOOSE_ORIGINAL = "#/open/choose";
 const MOVE_ORIGINAL = "#/reschedule";
 const CHOOSE_MOVE = "#/reschedule/choose";
 const originalRoute = () => [OPEN_ORIGINAL, CHOOSE_ORIGINAL, MOVE_ORIGINAL, CHOOSE_MOVE].includes(window.location.hash);
+const calendarRecovery = "如刚在排课，未保存的修改和本页核对信息可能丢失。已发出的请求不会撤销或重发。联网后请用原账号回到「排课中心 → 周课表」，按原日期逐项核对已发布的安排和已存草稿，请勿重复提交。";
 
 export function App() {
   const [rescheduling] = useState(() => [MOVE_ORIGINAL, CHOOSE_MOVE].includes(window.location.hash));
@@ -47,7 +48,10 @@ export function App() {
   const [docHint, setDocHint] = useState<DocumentHint | null>(null);
   // 处理入口只存在当前网页内，切换档案或授权后不沿用另一人的待办。
   const [reviewReturn, setReviewReturn] = useState<{ scope: string; value: ReviewHandoff }>();
-  const [calendarDirty, setCalendarDirty] = useState(false);
+  const [calendarDirty, setCalendarDirty] = useState<boolean | "checking" | "draft">(false);
+  const [waitingNetwork, setWaitingNetwork] = useState(false);
+  const calendarOpen = useRef(false);
+  useLayoutEffect(() => { calendarOpen.current = tab === "schedule" && !!calendarDirty; }, [tab, calendarDirty]);
   const [reviewDirty, setReviewDirty] = useState(false);
   useLayoutEffect(() => { setReviewDirty(false); }, [selectedProfileId, tab]);
   const [task, setTask] = useState<{scope:string; item:ScheduleCheckItem}>();
@@ -59,6 +63,8 @@ export function App() {
   const [sendsTo, setSendsTo] = useState<string | null | undefined>(undefined);
 
   const [lock, setLock] = useState("");
+  // 身份变化可能被多个通道通知。后续通知更新登录提示，保留原页关闭时的通用核对指路。
+  const [recoverCalendar, setRecoverCalendar] = useState(false);
   const [exiting, setExiting] = useState(false);
   const closed = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
@@ -67,16 +73,18 @@ export function App() {
   const recipientRequest = useRef(0);
   const latest = useRef<ProfileSummary[]>([]);
   const hide = () => { if (shell.current) shell.current.hidden = true; };
-  const close = (message: string) => {
+  const close = (message: string, lostCalendar = false) => {
     hide();
     closed.current = true;
     abandonPage();
+    latest.current = [];
     setMe(null);
     setProfiles([]);
+    if (lostCalendar) setRecoverCalendar(true);
     setLock(message);
   };
   const changed = () => {
-    if (!closed.current) close("登录或档案权限已变化，旧页面已关闭。请重新进入并核对账号。");
+    if (!closed.current) close("登录或档案权限已变化，旧页面已关闭。请重新进入并核对账号。", calendarOpen.current);
   };
   function showProfiles(list: ProfileSummary[]) {
     latest.current = list;
@@ -89,7 +97,7 @@ export function App() {
       const res = await apiRequest<{ profiles: ProfileSummary[] }>("/api/profiles", { signal });
       if (!closed.current && ticket === requests.current) showProfiles(res.profiles);
     } catch {
-      if (!closed.current && ticket === requests.current) close("无法核实档案权限，请联网后重试。");
+      if (!closed.current && ticket === requests.current) close("无法核实档案权限，请联网后重试。", calendarOpen.current);
     }
   };
 
@@ -178,6 +186,10 @@ export function App() {
   useLayoutEffect(() => {
     if (!me) return;
     let round = 0;
+    let wait: { timeout: ReturnType<typeof setTimeout>; grantId: string } | undefined;
+    const failed = () => {
+      if (!closed.current) close("无法核实登录和档案权限，请联网后重试。", calendarOpen.current || wait !== undefined);
+    };
     const suspend = () => { round++; suspended.current=true; hide(); };
     const verify = async () => {
       suspend();
@@ -188,16 +200,31 @@ export function App() {
       // 回到页面先核对权限。没有变化时保留正在填写的内容。
       const rights = (list: ProfileSummary[]) => JSON.stringify(list.map(p =>
         [p.id, p.grantId, p.identityState, p.canManage, p.ownerUserId, p.memberUserId, p.adultPending]).sort());
+      const ownCalendar = (p?: ProfileSummary) => p?.id === selectedProfileId && p.canManage && !p.isManaged &&
+        p.ownerUserId === me.user.id && p.identityState === "active" && !p.adultPending && !healthPaused(p);
       try {
+        // 本人原标签明确离线时，遮挡着等网络片刻。只延后核权，不允许旧页操作，核权失败仍永久关闭。
+        const selected = latest.current.find(ownCalendar);
+        if (navigator.onLine === false && calendarOpen.current && !pendingLogout() && selected?.grantId) {
+          if (!wait) {
+            setWaitingNetwork(true);
+            wait = { timeout: setTimeout(failed, 30000), grantId: selected.grantId };
+          }
+          return;
+        }
         const [who, result] = await Promise.all([
           apiRequest<AuthMe>("/api/auth/me"),
           opening === "account" || opening === "loading" ? null : apiRequest<{profiles:ProfileSummary[]}>("/api/profiles"),
         ]);
         if (ticket !== round || closed.current || reopening()) return;
         if (pendingLogout() || who.session.id !== me.session.id || who.user.id !== me.user.id ||
+            (wait && result?.profiles.find(ownCalendar)?.grantId !== wait.grantId) ||
             who.user.role !== me.user.role || who.isTeen !== me.isTeen || (result && rights(result.profiles) !== rights(latest.current))) {
           changed();
         } else if (shell.current) {
+          clearTimeout(wait?.timeout);
+          wait = undefined;
+          setWaitingNetwork(false);
           // 相同权限下仍可能有异地补答、确认或撤回。使用新摘要，保留正在填写的表单。
           if (result && JSON.stringify(result.profiles)!==JSON.stringify(latest.current)) showProfiles(result.profiles);
           if (result) void loadSendsTo();
@@ -209,22 +236,26 @@ export function App() {
           }
         }
       } catch {
-        if (ticket === round && !closed.current) close("无法核实登录和档案权限，请联网后重试。");
+        if (ticket === round) failed();
       }
     };
+    const online = () => { if (wait !== undefined) void verify(); };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) void verify(); };
     window.addEventListener("pagehide", suspend);
     window.addEventListener("pageshow", restore);
     window.addEventListener("focus", verify);
+    window.addEventListener("online", online);
     document.addEventListener("visibilitychange", verify);
     if (document.hidden) suspend();
     // 选档列表与身份核验可能交错完成。旧核验在 effect 清理时失效，新页面须重新核实再解除遮挡。
     else if (suspended.current) void verify();
     return () => {
       round++;
+      clearTimeout(wait?.timeout);
       window.removeEventListener("pagehide", suspend);
       window.removeEventListener("pageshow", restore);
       window.removeEventListener("focus", verify);
+      window.removeEventListener("online", online);
       document.removeEventListener("visibilitychange", verify);
     };
   }, [me, opening, fromPending, selectedProfileId]);
@@ -234,7 +265,7 @@ export function App() {
   const goal = useScheduleTask(scope && scope === task?.scope ? task.item : undefined);
 
   if (lock) return <div key="locked" class="auth-wrap"><div class="card auth-card">
-    <p role="alert">{lock}</p>
+    <p role="alert">{lock}{recoverCalendar && calendarRecovery}</p>
     {!exiting && (pendingLogout()
       ? <button class="btn primary" onClick={() => void logout(pendingLogout())}>重试退出</button>
       : <button class="btn primary" onClick={() => window.location.reload()}>重新进入</button>)}
@@ -313,11 +344,13 @@ export function App() {
   const leaveReview = () => tab !== "assess" || !reviewDirty ||
     window.confirm("离开会丢失本页未保存的复盘填写或评估。取消可留在原周，确定离开？");
   const leaveCalendar = (action: string) => tab !== "schedule" || !calendarDirty ||
-    window.confirm(`周课表有未保存的修改。取消可留在这里，先保存草稿。确定放弃这些修改${action}？`);
+    window.confirm(calendarDirty === "checking" ?
+      `周课表还在提交或核对。离开会丢失本页核对信息和未保存的修改，不会撤销已发出的请求。确定离开${action}？` :
+      `周课表有未保存的修改。取消可留在这里核对${calendarDirty === "draft" ? "，如可保存请先保存草稿" : ""}。确定放弃这些修改${action}？`);
   const handleNavigate = (nextTab: TabId, nextDocHint?: DocumentHint) => {
     if (tab !== nextTab && !leaveReview()) return false;
     if(tab!==nextTab && tab==="profiles" && !leaveWizard()) return false;
-    if (nextTab === "assess" && !leaveCalendar("去评估与复盘")) return false;
+    if (nextTab !== tab && !leaveCalendar(nextTab === "assess" ? "去评估与复盘" : "")) return false;
     setReviewReturn(undefined);
     if (tab === "agent" && nextTab !== tab) {
       setSendsTo(undefined);
@@ -355,7 +388,11 @@ export function App() {
     setMoreOpen(false);
   };
 
-  return (
+  return (<>
+    {waitingNetwork && <div class="auth-wrap"><div class="card auth-card" role="status">
+      页面已遮挡。请在 30 秒内联网，重新核实登录和档案权限后再核对周课表。
+      关闭或超时可能丢失本页修改，已发出的请求不会重发。
+    </div></div>}
     <div class={"app-shell"+(wizardActive?" preparing":"")} ref={shell}>
       <header class="appbar">
         <div class="appbar-in">
@@ -392,7 +429,7 @@ export function App() {
               wizardActive ? null : <span class="tag warn">暂无可用档案</span>
             )}
             <span class="who muted">{me.user.username}{me.user.role === "admin" ? " · 管理员" : me.isTeen ? " · 只能看" : ""}</span>
-            <button class="btn small logout" onClick={() => void logout()}>退出</button>
+            <button class="btn small logout" onClick={() => { if (leaveCalendar("并退出登录")) void logout(); }}>退出</button>
           </div>
         </div>
         <div class="declbar" role="note">
@@ -509,10 +546,10 @@ export function App() {
             {moreItems.map((m) => (
               <button key={m.id} class="sheet-item" onClick={() => go(m.id)}>{m.label}</button>
             ))}
-            <button class="sheet-item danger" onClick={() => void logout()}>退出登录</button>
+            <button class="sheet-item danger" onClick={() => { if (leaveCalendar("并退出登录")) void logout(); }}>退出登录</button>
           </div>
         </div>
       )}
     </div>
-  );
+  </>);
 }

@@ -29,6 +29,9 @@
   border-radius: 10px;
 }
 .review-days .has-record { background: var(--seg); color: var(--ink); }
+.review-activities summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+.review-activities .row-between { font-variant-numeric: tabular-nums; padding: 5px 0; gap: 5px; }
+.review-activities p { margin: 6px 0; }
 .review-extra > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .review-extra[open] > summary { margin-bottom: 12px; }
 .review-extra > .stack > .section { padding: 12px 0 0; border: 0; }

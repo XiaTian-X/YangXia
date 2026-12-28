@@ -1,5 +1,6 @@
 // 移动端同步专用端点（同时支持账号登录态与扫码绑定 mobile_bound 严格白名单）。
 import { registerMobileVoices } from "./mobile-voices.ts";
+import { trainingHistory, preExportErrors } from "@yangxia/course-core";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { addDays, courseLabel, recordedTitle, type Course, type ReadinessEvent, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, revertibleItems, scheduleWindow } from "@yangxia/course-core";
@@ -136,7 +137,25 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
     else if (inWeek) todayHint=old.length ? (locked ? "locked" : "expired") :
       intents(db,id,"draft",today,today).length ? "draft" : undefined;
   }
+  // 能管理代管档案不等于本人。仅返回本档今天的入口资格，不返回身份原因或任何试听记录。
+  const seg = currentSegment(bundle.profile);
+  const listeningOn = readiness && inWeek && pilot && canManage && !plan.paused && !meta.has_conflict && !meta.review_incomplete &&
+      !meta.adult_pending && actor.sessionKind === "mobile_account" && actor.boundProfileId === null &&
+      meta.owner_user_id === actor.userId && meta.is_managed === 0 && meta.member_user_id === null && meta.identity_state === "active" &&
+      seg?.product === "18-39岁-居家版" && seg.phase === "起始" ? today : undefined;
+  // 仅限本人已通过培训的居家起始标准第二周。只读辨认不改变 readiness、开练资格或原训练单。
+  let stretchReadingOn: string | undefined;
+  if (listeningOn && plan.managed && seg?.type === "标准" && seg.week === 2 &&
+      !assignments.some(a => a.date === today && a.kind === "formal") &&
+      !intents(db,id,"published",today,today).some(a=>a.entry.kind === "formal")) {
+    try {
+      if (trainingHistory(buildAssessContext(bundle, t, { now })).some(h => h.n === seg.n && h.outcome === "mastered") &&
+          !preExportErrors(bundle, t, { now }).length) stretchReadingOn = today;
+    } catch { /* 阅读证据不全不影响原课和补传。 */ }
+  }
   const calendar={...plan,templateHash:t.templateHash,assignments,stretched:facts?.stretched ?? [],
+    ...(listeningOn ? { listeningOn } : {}),
+    ...(stretchReadingOn ? { stretchReadingOn } : {}),
     ...(weekStart ? {weekStart,weekEnd} : {}),
     ...(pilot ? {pilot,canManage,todayHint,hintDate:today,...window} : {}),
     ...(canManage && weekStart && held && available.length ? {awaitingStart:true} : {})};

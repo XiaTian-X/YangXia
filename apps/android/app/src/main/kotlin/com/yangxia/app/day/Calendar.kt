@@ -30,6 +30,11 @@ data class Assignment(
     val half: Boolean = false,
 )
 
+internal val DayState.pendingActivityStart: Assignment?
+    get() = calendar?.pendingStartId?.let { id ->
+        appointments.firstOrNull { it.id == id && it.kind == "recovery" && !it.completed && it.activityState == null }
+    }
+
 @Serializable
 data class PlanCalendar(
     val managed: Boolean,
@@ -55,6 +60,12 @@ data class PlanCalendar(
     val through: String? = null,
     val nextStart: String? = null,
     val awaitingStart: Boolean = false,
+    // 原文静音辨认提示，不能用于放行、计时或写入事实。
+    val stretchReadingOn: String? = null,
+    // 有管理权的人也可能是在代管。独立试听仅在服务器已核验本人的当天开放。
+    val listeningOn: String? = null,
+    // 仅保存在本机原档案的当天缓存，不能据此判定已开始或已完成。
+    val pendingStartId: String? = null,
 ) {
     internal fun beforeStart(date: String) = weekStart != null && date < weekStart
     internal val unverifiedStart get() = !managed && weekStart == null && expectedRows.isNotEmpty()
@@ -76,12 +87,17 @@ data class PlanCalendar(
         }
     }
 
-    internal fun withReceipt(previous: PlanCalendar?, ids: List<String>, fresh: Boolean): PlanCalendar {
+    internal fun withReceipt(previous: PlanCalendar?, ids: List<String>, fresh: Boolean,
+        concurrentStart: String? = null): PlanCalendar {
         val needWeek = !fresh && !paused && (previous == null || previous.awaitingWeek ||
             previous.templateHash != templateHash ||
             assignments.any { slot -> previous.assignments.none { it.id == slot.id } } &&
             assignments.none { slot -> slot.kind == "formal" && previous.assignments.any { it.id == slot.id } })
-        return copy(expectedRows = ids, awaitingWeek = needWeek, pendingChange = !fresh && previous?.pendingChange == true)
+        val pending = (if (fresh) concurrentStart else previous?.pendingStartId)?.takeIf { id ->
+            assignments.any { it.id == id && it.activityState == null && !it.completed }
+        }
+        return copy(expectedRows = ids, awaitingWeek = needWeek, pendingChange = !fresh && previous?.pendingChange == true,
+            pendingStartId = pending)
     }
 
     internal fun checkSupported() {
@@ -188,6 +204,13 @@ internal fun DayView.recoveryLesson(id: String): Relax? {
 /** 晚归等条件可能改变同名活动的用时。时段过短时不得截短动作或确认原排课。 */
 internal fun DayView.needsMoreTime(slot: Assignment): Boolean =
     permittedRecovery(slot)?.let { !slot.fits(it, spec.week ?: 1) } == true
+
+internal fun DayView.durationMismatch(slot: Assignment): String {
+    val seconds = permittedRecovery(slot)?.duration(spec.week ?: 1) ?: return "请核对这次活动所需时间。"
+    val minutes = (LocalTime.parse(slot.end).toSecondOfDay() - LocalTime.parse(slot.start).toSecondOfDay()) / 60
+    val needed = if (seconds % 60 == 0) "${seconds / 60} 分钟" else "$seconds 秒"
+    return "原来留了 $minutes 分钟，现在需要 $needed。"
+}
 
 internal fun DayView.permitsTemporary(id: String): Boolean {
     if (state.decision != "按非训练日过" || !permitsRelax(id)) return false
