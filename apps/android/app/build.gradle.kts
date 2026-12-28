@@ -14,6 +14,31 @@ val copyLessonCatalog = tasks.register<Sync>("copyLessonCatalog") {
   into(lessonResources)
 }
 
+// 仅显式提供的本机试听目录进入 Debug。白名单外的录音单、干声、工程文件等一律不复制。
+val previewDir = providers.gradleProperty("relaxationDir").orNull
+val previewAssets = layout.buildDirectory.dir("generated/previewAssets")
+if (previewDir != null) {
+  val root = file(previewDir)
+  require(root.isDirectory) { "找不到本机试听目录" }
+  val tracks = listOf("睡前三行日记", "睡前身体扫描", "晨间呼吸锚定")
+  val allowed = tracks.flatMap { listOf("$it.mp3", "$it.srt") } +
+      listOf("试听甲.mp3", "试听乙.mp3", "SHA256SUMS")
+  val prepare = tasks.register<Sync>("prepareRelaxationPreview") {
+    from(root) {
+      include(allowed)
+      into("relaxation")
+    }
+    includeEmptyDirs = false
+    into(previewAssets)
+  }
+  tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(prepare) }
+  tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    inputs.dir(previewAssets)
+    dependsOn(prepare)
+    systemProperty("previewAssets", previewAssets.get().dir("relaxation").asFile.absolutePath)
+  }
+}
+
 android {
   namespace = "com.yangxia.app"
   compileSdk = 36
@@ -48,6 +73,7 @@ android {
 
   // 真机界面核对（androidTest）用的样例：黄金课程和动作示意动图，取自 contracts/fixtures，只进测试包
   sourceSets {
+    if (previewDir != null) getByName("debug").assets.directories.add(previewAssets.get().asFile.path)
     getByName("main").resources.directories.add(lessonResources.path)
     getByName("androidTest") {
       assets.srcDir("../../../contracts/fixtures")

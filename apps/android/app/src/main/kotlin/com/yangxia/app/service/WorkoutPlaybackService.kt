@@ -317,6 +317,7 @@ object WorkoutPlaybackBus {
             )
         }
         pendingStartPayload = payload
+        RelaxationPreview.stop()
         try {
             val intent = Intent(context, WorkoutPlaybackService::class.java).apply { action = ACTION_START }
             checkNotNull(context.startForegroundService(intent)) { "跟练服务暂时无法启动，请重试。" }

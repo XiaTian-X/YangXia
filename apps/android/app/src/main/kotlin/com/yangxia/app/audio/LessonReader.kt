@@ -7,6 +7,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.yangxia.app.service.WorkoutPlaybackBus
+import com.yangxia.app.service.RelaxationPreview
 import java.util.Locale
 import java.util.UUID
 
@@ -24,6 +25,7 @@ internal class LessonReader(private val context: Context, private var update: (S
     fun start(text: String, volume: Int) {
         if (volume <= 0 || text.isBlank() || workoutPending()) return
         if (!slot.begin(this) { stop() }) return update(State.ERROR)
+        RelaxationPreview.stop()
         update(State.PREPARING)
         // 即使引擎在构造期间就返回失败，也等赋值完成再处理。
         val engine = runCatching {
@@ -114,6 +116,7 @@ internal class LessonReader(private val context: Context, private var update: (S
 
     companion object {
         private val slot = LessonSlot()
+        val active get() = slot.occupied
         fun stopCurrent() = slot.stopCurrent()
     }
 }
