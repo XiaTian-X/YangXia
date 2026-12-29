@@ -1,7 +1,5 @@
 package com.yangxia.app.ui.screens
 
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,11 +33,11 @@ import kotlinx.coroutines.delay
 internal fun StretchGuide(
     v: DayView, sequence: StretchSequence, label: String, a: DayActions,
     relaxId: String? = null, policy: SeniorPolicy? = null, assignmentId: String? = null,
-    warmup: Boolean = false, checkedSupervision: String? = null, product: String? = null, canStart: Boolean = true, onFinish: (() -> Unit)? = null,
+    warmup: Boolean = false, checkedSupervision: String? = null, product: String? = null, canStart: Boolean = true,
+    guideKey: String? = null, breathFloor: Boolean = false, onFinish: (() -> Unit)? = null,
 ) {
     val positions = remember(sequence) { runCatching { sequence.ordered() }.getOrNull() } ?: return
     val otherTimer by RelaxTimerService.timer.collectAsState()
-    var open by remember(v.identity,sequence) { mutableStateOf(false) }
     fun permits(day: DayView): Boolean {
         if (day.guideIdentity in a.writes.guideStops) return false
         if (warmup) return !day.state.cannotStart && day.state.pendingIds.isEmpty() && sequence in day.spec.warmups.values
@@ -47,13 +45,27 @@ internal fun StretchGuide(
         return relaxId == null || day.permitsTimer(relaxId, assignmentId)
     }
     if (otherTimer != null || !permits(v)) return
+    var open by remember(v.identity, sequence, guideKey, assignmentId) { mutableStateOf(false) }
     val slot = assignmentId?.let { id -> v.state.appointments.singleOrNull { it.id == id } }
+    var seen by remember(v.identity, sequence, guideKey, assignmentId) {
+        mutableStateOf(slot != null && (slot.activityState == "started" || slot.id in a.writes.localStarts[v.identity].orEmpty()))
+    }
     if (slot != null && v.state.calendar?.pilot == true) {
         ScheduledTimer(v, slot, a, label, canStart, Modifier.testTag("stretch-open")) { open = true }
     } else OutlinedButton({ open = true }, Modifier.testTag(if (warmup) "warmup-open" else "stretch-open")) { Text(label) }
     if (!open) return
     // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。
     if (v.spec.age == "a65" && policy == null && !warmup && checkedSupervision == null) return
+    val chapters = remember(v.spec, guideKey, product, sequence, warmup, relaxId, slot?.relaxId) {
+        when {
+            warmup || guideKey == null -> emptyList()
+            guideKey == "rest" && (slot?.relaxId != "stretch" || relaxId != "stretch") -> emptyList()
+            guideKey != "rest" && (assignmentId != null || relaxId != null) -> emptyList()
+            else -> stretchChapters(product, v.spec, sequence, guideKey)
+        }
+    }
+    val chaptered = chapters.isNotEmpty()
+    val rest = chaptered && guideKey == "rest"
     val check = rememberSeniorCheck(policy)
     val openingState = remember { v.state }
     var index by remember { mutableIntStateOf(0) }
@@ -66,11 +78,26 @@ internal fun StretchGuide(
     var stopped by remember { mutableStateOf(false) }
     val finished = duration != null && elapsed >= duration * 1000L
     val latest by rememberUpdatedState(a)
-    val tone = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC,65) }.getOrNull() }
-    DisposableEffect(tone) { onDispose { tone?.release() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { running = false; valid = false }
-    var resume by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resume++ }
+    val chapter = chapters.firstOrNull { index in it }
+    val levels = StretchVolumes.select(chaptered, a.speechDevice, breathFloor)
+    val sound = remember(index, levels) { StretchGuideSound(levels) }
+    var audioFailed by remember(sound) { mutableStateOf(false) }
+    var foreground by remember { mutableStateOf(false) }
+    fun closeGuide() {
+        sound.close()
+        running = false
+        valid = false
+        seen = true
+        open = false
+    }
+    DisposableEffect(sound) { onDispose { sound.close() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        sound.pause()
+        running = false
+        valid = false
+        foreground = false
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { foreground = true }
     suspend fun allowed(): Boolean {
         val current = try { latest.freshDay(v.profileId) }
             catch (e: CancellationException) { throw e }
@@ -78,43 +105,67 @@ internal fun StretchGuide(
         return current != null && current.identity == v.identity && current.state == openingState &&
             permits(current)
     }
-    LaunchedEffect(index,running,resume,v.state,check.ready) {
-        if (!check.ready) { running = false; valid = false; return@LaunchedEffect }
-        if (stopped) return@LaunchedEffect
+    LaunchedEffect(sound, running, foreground, v.state, check.ready) {
+        if (!check.ready || !foreground || stopped || v.state != openingState) {
+            sound.pause()
+            running = false
+            valid = false
+            if (v.state != openingState) stopped = true
+            return@LaunchedEffect
+        }
         val base = SystemClock.elapsedRealtime() - elapsed
-        var lastPhase = ""
+        val turn = if (running) sound.begin() else null
         var checked = -1L
         while (true) {
-            val now = SystemClock.elapsedRealtime()
-            val end = running && duration != null && now - base >= duration * 1000L
-            if (checked < 0 || now - checked >= 1000 || end) {
-                if (!allowed()) { stopped = true; running = false; valid = false; break }
-                checked = now
-                valid = true
+            val moment = stretchMoment(step, base, checked, turn != null, SystemClock::elapsedRealtime, ::allowed)
+            if (!open || !foreground || !check.ready || stopped || (turn != null && !sound.current(turn))) break
+            if (moment == null) {
+                sound.close()
+                stopped = true
+                running = false
+                valid = false
+                break
             }
-            if (running && duration != null) {
-                elapsed = (now - base).coerceAtMost(duration * 1000L)
-                if (end) {
-                    tone?.startTone(ToneGenerator.TONE_PROP_ACK,450)
+            checked = moment.checked
+            valid = true
+            if (running && duration != null && turn != null) {
+                elapsed = moment.elapsed
+                if (!sound.tick(turn, moment.phase, moment.end)) audioFailed = true
+                if (moment.end) {
                     running = false
                     break
                 }
-                val phase = step.phase((elapsed / 1000).toInt())
-                if (phase != lastPhase) tone?.startTone(if (phase == "吸气") ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_BEEP2,140)
-                lastPhase = phase
             }
             delay(if (running) 100 else 1000)
         }
     }
     AlertDialog(
-        onDismissRequest = { open = false },
+        onDismissRequest = ::closeGuide,
         containerColor = YangXiaColors.Surface,
         title = {
-            Text(
-                text = if (stopped) "已停止" else "${index + 1} / ${positions.size}  ${position.title}",
-                fontWeight = FontWeight.Bold,
-                color = YangXiaColors.Ink,
-            )
+            Column {
+                if (!stopped && chapter != null) {
+                    // 原说明较长时，首屏和滚动后都能看到时间与换气文字。
+                    val clock = when {
+                        finished -> " · 计时结束"
+                        running && duration != null -> {
+                            val phase = step.phase((elapsed / 1000).toInt())
+                            " · " + (duration - elapsed / 1000) + " 秒" + if (phase.isBlank()) "" else " · $phase"
+                        }
+                        else -> ""
+                    }
+                    Text(
+                        text = chapter.title + " · " + (chapters.indexOf(chapter) + 1) + "/" + chapters.size + " 章" + clock,
+                        color = YangXiaColors.AccentStrong, fontSize = 14.sp, lineHeight = 18.sp,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.testTag("stretch-chapter"),
+                    )
+                }
+                Text(
+                    text = if (stopped) "已停止" else "${index + 1} / ${positions.size}  ${position.title}",
+                    fontWeight = FontWeight.Bold,
+                    color = YangXiaColors.Ink,
+                )
+            }
         },
         text = {
             val view = LocalView.current
@@ -127,7 +178,13 @@ internal fun StretchGuide(
             else if (!check.ready) {
                 Column(Modifier.verticalScroll(rememberScrollState())) { SeniorFields(check) }
             } else key(index) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val scroll = rememberScrollState()
+                // 阅读过下方注意事项再点开始时，回到当前动作。计时中不抢滚动或换项。
+                LaunchedEffect(running) {
+                    if (chaptered && running) scroll.scrollTo(0)
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(if (chaptered) 6.dp else 10.dp)) {
                     Text(
                         text = "不适就停。回到安全姿势再操作手机。不会自动打卡。",
                         fontSize = 13.sp,
@@ -139,11 +196,20 @@ internal fun StretchGuide(
                             .background(YangXiaColors.WarnSoft)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
-                    if (index == 0) {
-                        sequence.notes.forEach {
-                            Text(originalGuide(product, it), fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
-                        }
+                    if (showStretchRiseNote(chaptered, index, position)) {
+                        Text(STRETCH_RISE_NOTE, fontSize = 13.sp, lineHeight = 19.sp,
+                            color = YangXiaColors.WarnInk, modifier = Modifier.testTag("stretch-rise-note"))
                     }
+                    if (chaptered && finished) {
+                        Text(stretchReturnHint(position, index == positions.lastIndex, rest),
+                            fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold,
+                            color = YangXiaColors.AccentStrong, modifier = Modifier.testTag("stretch-return-hint"))
+                    }
+                    if (chaptered && position.side == 2 && !finished) {
+                        Text("这次换到另一侧。原文如有左右示例，请对调左右。", fontSize = 13.sp,
+                            lineHeight = 19.sp, color = YangXiaColors.AccentStrong)
+                    }
+                    if (index == 0 && !chaptered) StretchGuideNotes(product, sequence)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -167,6 +233,15 @@ internal fun StretchGuide(
                         Text(if (warmup) v.spec.warmupText(step) else step.text,
                             fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp, color = YangXiaColors.Ink)
                         Text(step.breathing, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+                        if (chaptered && !rest && step.perSide && duration != null) {
+                            Text("本次按每侧 $duration 秒计时。", fontSize = 13.sp, lineHeight = 19.sp,
+                                fontWeight = FontWeight.Medium, color = YangXiaColors.AccentStrong)
+                        }
+                    }
+                    if (duration != null && chaptered && (audioFailed || levels.end == 0)) {
+                        Text(if (audioFailed) "提示音暂不可用，请看屏幕。" else "到时不响铃，请看屏幕。",
+                            fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2,
+                            modifier = Modifier.testTag("stretch-silent"))
                     }
                     if (duration == null) {
                         Text(
@@ -189,7 +264,7 @@ internal fun StretchGuide(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (finished) {
-                                Text("到时间了，慢慢回位", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.AccentStrong)
+                                Text(if (chaptered) "计时结束" else "到时间了，慢慢回位", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = YangXiaColors.AccentStrong)
                             } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -248,31 +323,59 @@ internal fun StretchGuide(
                                     )
                                 }
                                 if (phase.isNotEmpty()) {
-                                    Text("单声吸气，双声呼气。", fontSize = 12.sp, color = YangXiaColors.Ink2)
+                                    Text(when {
+                                        !chaptered -> "单声吸气，双声呼气。"
+                                        levels.breath == 0 || audioFailed -> "请看屏幕上的吸气、呼气提示。"
+                                        else -> "跟随屏幕换气。有声时，单声吸气，双声呼气。"
+                                    }, fontSize = 12.sp, color = YangXiaColors.Ink2)
                                 }
                             }
                         }
                     }
+                    if (chaptered) StopGuide(v, a, ::closeGuide)
+                    if (chaptered && index == 0) {
+                        Text(
+                            if (seen) "引导从头显示，已做过的不用重做。可退出引导，按实际情况核对。"
+                            else if (rest) "退出引导后回到原时段，按实际情况核对。"
+                            else "这次整理随原课记录，退出引导不会改变主课记录。",
+                            fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2,
+                            modifier = Modifier.testTag("stretch-return-note"),
+                        )
+                        Text("本次拉伸注意事项", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink,
+                            modifier = Modifier.testTag("stretch-notes-title"))
+                        StretchGuideNotes(product, sequence)
+                    }
                     Text(sequence.source, style = MaterialTheme.typography.bodySmall, color = YangXiaColors.Muted)
-                    StopGuide(v, a) { running = false; open = false }
+                    if (!chaptered) StopGuide(v, a, ::closeGuide)
                 }
             }
         },
         confirmButton = {
-            if (!stopped && check.ready) {
+            if (!stopped && check.ready && v.state == openingState) {
                 if (policy != null && !running) TextButton({ check.choose(null) }) { Text("重核陪护") }
                 if (duration != null && !finished) {
-                    Button({ if (running) check.choose(null); running = !running }, enabled = valid, modifier = Modifier.testTag("stretch-timer")) {
+                    Button({
+                        if (running) {
+                            sound.pause()
+                            check.choose(null)
+                            running = false
+                        } else if (valid && foreground && open) running = true
+                    }, enabled = valid, modifier = Modifier.testTag("stretch-timer")) {
                         Text(if (running) "暂停" else if (elapsed > 0) "继续" else "就位后开始")
                     }
                 } else {
                     Button({
+                        if (!open || !foreground || !valid || stopped) return@Button
+                        valid = false
+                        sound.close()
                         if (index == positions.lastIndex) {
-                            open = false
-                            if (v.state == openingState) onFinish?.invoke()
+                            closeGuide()
+                            if (!rest && v.state == openingState) onFinish?.invoke()
                         } else index++
                     }, enabled = valid, modifier = Modifier.testTag("stretch-next")) {
                         Text(when {
+                            index == positions.lastIndex && rest -> "返回核对"
+                            index == positions.lastIndex && chaptered && onFinish != null -> "我已完成整理"
                             index == positions.lastIndex && onFinish != null -> "已完成"
                             index == positions.lastIndex -> "结束"
                             position.side == 1 -> "换侧"
@@ -282,6 +385,21 @@ internal fun StretchGuide(
                 }
             }
         },
-        dismissButton = { TextButton({ open = false }) { Text(if (stopped) "返回" else "提前结束") } },
+        dismissButton = {
+            TextButton(::closeGuide, modifier = if (chaptered) Modifier.testTag("stretch-exit") else Modifier) {
+                Text(when {
+                    stopped -> "返回"
+                    chaptered -> "退出引导"
+                    else -> "提前结束"
+                })
+            }
+        },
     )
+}
+
+@Composable
+private fun StretchGuideNotes(product: String?, sequence: StretchSequence) {
+    sequence.notes.forEach {
+        Text(originalGuide(product, it), fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+    }
 }
