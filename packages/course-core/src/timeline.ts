@@ -2,6 +2,7 @@
 // 计时规则照原版编排器的 buildTimeline 移植（开头倒数、组间休息、换项、最后三次、计时动作的 4 秒呼吸循环），
 // 不读页面，只吃课程数据和播放设置。新增：每侧、循环、按人群的提示语、以秒为单位的节奏。
 import type { MotionSpan } from "./figure-motion.ts";
+import { separateGroupEndings, speechMode, type SpeechMode } from "./speech.ts";
 import { settingsOf } from "./settings.ts";
 import { explainSeconds, explainText } from "./explain.ts";
 import { repBeats } from "./tempo.ts";
@@ -71,6 +72,10 @@ export interface TimelineEvent {
   voice: string | null;
   voiceVolScale: number;
   voiceOffset: number;
+  /** 组间完成词与末次数字同属一个事件，delay 从第一声起点算秒。 */
+  voice2?: { text: string; tokens: string[]; delay: number };
+  /** 领呼时的原计数拍，只显示所属次数，不念数字。 */
+  screenCount?: number;
   breathPluck: { direction: "inhale" | "exhale"; isRestPhase: boolean } | null;
   isLastThree: boolean;
   isSetFinalRep: boolean;
@@ -111,6 +116,10 @@ export interface Timeline {
 
 export interface TimelineOptions {
   settings?: Partial<PlaybackSettings>;
+  /** 只允许在带新版标记的普通课上切换，培训仍锁定。 */
+  speech?: SpeechMode;
+  /** 分开播时本机各独立片段的实际时长。与原时钟、旧合读的估长分开。 */
+  speechDuration?: (text: string) => number;
   /** 一句语音的真实时长（秒）；编排器传合成波形的长度，不传就估算。 */
   voiceDuration?: (text: string) => number;
   /** 只给和原版比对的测试用：保留旧结束词，报数那一拍不拼呼吸口令。 */
@@ -172,6 +181,7 @@ function segmentsOf(course: Course): { segments: Segment[]; items: CourseItem[] 
 
 export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timeline {
   const st = settingsOf(course, opts.settings);
+  const speech = speechMode(course, opts);
   const voiceDur = opts.voiceDuration ?? estimateVoiceSeconds;
   const age: Age = course.age;
   const { segments, items } = segmentsOf(course);
@@ -183,10 +193,13 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
   const bVol = st.breathVolume / 100;
   const leadAll = st.breathLead === "all";
   const leadN = st.breathLead === "all" ? Infinity : st.breathLead;
+  // 交替做完时报的是刚收回的那一侧，领呼与否以实际报数归属判断。
+  const screenOnly = (n: number) => speech === "separate" && n > 0 &&
+    (course.coaching?.training === true || n <= leadN);
   const afterPluck = st.breathAfter === "pluck";
   /** 报数和呼吸口令落在同一拍：拼成"十二，吸"；兼容开关、不是纯数字、这一拍放不下就不拼。 */
   const compose = (main: string, word: string, dur: number): string | null => {
-    if (opts.legacy || !/^\d+$/.test(main)) return null;
+    if (opts.legacy || speech || !/^\d+$/.test(main)) return null;
     const text = `${main}，${word}`;
     return voiceDur(text) <= dur - 0.05 ? text : null;
   };
@@ -373,7 +386,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
             else if (both) {
               mainVoice = both;
               breathVoice = word;
-            } else if (spoken || afterPluck || timedFloor) pluck = dir; // 按秒数的动作逐项下限（HOLD_FLOOR）
+            } else if (spoken || afterPluck || timedFloor || (speech && isLastFive)) pluck = dir; // 按秒数的动作逐项下限（HOLD_FLOOR）
           }
           const voice = mainVoice ?? breathVoice;
           let srt: string;
@@ -452,18 +465,27 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
               display = `${r - 1} / ${reps}`;
               shown = r - 1;
             }
+            // 只有原计数拍带 screenCount。最后一次若与组末词同拍，保留组末词和对应方向音。
+            const hideNumber = isCountJumpBeat && screenOnly(shown);
+            if (hideNumber) {
+              mainVoice = isSetFinalRep && beat.type === "rep" ? (isVeryLast ? "全部完成" : "本组完成") : null;
+            } else if (speech && mainVoice === "最后三次") {
+              mainVoice = String(shown);
+            }
             let breathVoice: string | null = null;
             let pluck: "inhale" | "exhale" | null = null;
             if (beat.breath !== "none") {
               // 每组前 N 次在换气的拍说"呼、吸"；拍子太短、或者报数那一拍拼不下，就响提示音
-              const spoken = r <= leadN;
+              // 普通按次默认把前两次领呼改成方向音。计时、休息和本人明确的领读次数不受影响。
+              const digitCue = speech === "digits" && r <= 2;
+              const spoken = speech !== "digits" && r <= leadN;
               const word = beat.breath === "exhale" ? "呼" : "吸";
               const both = spoken && mainVoice ? compose(mainVoice, word, beat.dur) : null;
               if (spoken && !mainVoice && beat.dur >= 0.72) breathVoice = word;
               else if (both) {
                 mainVoice = both;
                 breathVoice = word;
-              } else if (spoken || afterPluck) pluck = beat.breath;
+              } else if (spoken || afterPluck || digitCue) pluck = beat.breath;
             }
             const voice = mainVoice ?? breathVoice;
             // 普通计次的末拍刚开始，须走完 beat.dur 才计组。保留方向和原来的报数位置。
@@ -490,6 +512,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
               breathText: breathVoice ? `🗣️ 领呼"${breathVoice}"` : breathText, srtText: srt, voice,
               voiceVolScale: mainVoice ? 1 : Math.min(0.85, bVol * 0.95), voiceOffset: -0.015,
               breathPluck: pluck ? { direction: pluck, isRestPhase: false } : null, isLastThree, isSetFinalRep, isCountJumpBeat,
+              ...(hideNumber ? { screenCount: shown } : {}),
               dotIdx: idx, totalDots: beats.length, barProgress: beat.progress, actionBeatIdx: actionBeatCounter++, phaseGroup: stageId, itemIndex,
               view: { rep: { n: shown, of: reps }, tempo: !alternate && beat.type === "rep" ? null : beat.phase,
                 side: currentSide, lead: !!breathVoice } });
@@ -502,13 +525,16 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
         }
         if (alternate) {
           const label = isVeryLast ? "全部完成" : "本组完成";
-          const voice = st.countTiming === "on-rep" ? `${reps}，${label}` : label;
-          const dur = Math.max(1.95, voiceDur(voice));
+          const original = st.countTiming === "on-rep" ? `${reps}，${label}` : label;
+          const hideNumber = st.countTiming === "on-rep" && screenOnly(reps);
+          const voice = hideNumber ? label : original;
+          const dur = Math.max(1.95, voiceDur(original));
           push({ time: t, beatDur: dur, cueType: "rep", state: "action", display: `${reps} / ${reps}`,
             tag: setPrefix, label: playbackEnd ? `两侧各 ${item.reps} 次` : label, breathText: "自然呼吸",
             srtText: playbackEnd ? `${setPrefix}两侧各 ${item.reps} 次（共 ${reps} 次）` : `${setPrefix}两侧各 ${item.reps} 次，${label}`,
             voice, voiceVolScale: 1, voiceOffset: 0, breathPluck: null, isLastThree: false, isSetFinalRep: true,
             isCountJumpBeat: true, dotIdx: 0, totalDots: 1, barProgress: 100, phaseGroup: stageId, itemIndex,
+            ...(hideNumber ? { screenCount: reps } : {}),
             view: { rep: { n: reps, of: reps }, done: true } });
           addMotion({ kind: "pose", pose: "last", itemIndex, start: t, end: t + dur, note: "doing" });
           t += dur;
@@ -619,6 +645,7 @@ export function buildTimeline(course: Course, opts: TimelineOptions = {}): Timel
     if (end.voice === "全部完成") end.voice = null;
     else if (end.voice) end.voice = end.voice.replace(/^(\d+)，全部完成$/, "$1");
   }
+  if (speech) separateGroupEndings(events, opts.speechDuration ?? voiceDur);
   for (const ev of events) ev.setProgress = Math.min(100, Math.round((ev.time / t) * 100));
   if (motion.length) {
     const first = motion[0];

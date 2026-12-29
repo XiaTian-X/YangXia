@@ -1,6 +1,7 @@
 // 设置：按设计稿分组。呼吸提示、报数各配一张小图，直接画出"一组里哪几次说口令""每次在哪一拍报数"。
 // 选项和默认值见 course-core 的 settings.ts；改了的项记在本机（App 里的 savePrefs），不低于这节课的下限。
 import type { PlaybackSettings } from "@yangxia/course-core";
+import type { Speech } from "../audio/utterances.ts";
 import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { chineseVoices, ttsAvailable, ttsChinese } from "../audio/tts.ts";
@@ -8,7 +9,10 @@ import { Chevron, Lock } from "./icons.tsx";
 
 interface Props {
   settings: PlaybackSettings;
-  onChange: (s: PlaybackSettings) => void;
+  onChange: (s: PlaybackSettings, lead?: "choose" | "reset") => void;
+  speech?: Speech;
+  canFollow?: boolean;
+  training?: boolean;
   ttsVoice: string | null;
   onTtsVoice: (uri: string | null) => void;
   musicName: string | null;
@@ -30,8 +34,8 @@ function leadOptions(cur: PlaybackSettings["breathLead"]): [string, string][] {
   return base.some(([v]) => v === String(cur)) ? base : [...base.slice(0, -1), [String(cur), String(cur)], base[base.length - 1]];
 }
 
-export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicName, onMusicFile, floor, fromProfile }: Props) {
-  const set = <T extends K>(k: T, v: PlaybackSettings[T]) => onChange({ ...s, [k]: v });
+export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicName, onMusicFile, floor, fromProfile, speech, canFollow, training }: Props) {
+  const set = <T extends K>(k: T, v: PlaybackSettings[T]) => onChange({ ...s, [k]: v }, k === "breathLead" && canFollow ? "choose" : undefined);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [zh, setZh] = useState(ttsChinese);
   useEffect(() => {
@@ -44,9 +48,12 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
 
   /** 分段按钮：外层写设置项名，每个按钮写取值，aria-pressed 表示选中。 */
   const seg = <T extends K>(k: T, options: [string, string, boolean?][], parse: (v: string) => PlaybackSettings[T], label: string) => (
-    <div class="seg" role="group" aria-label={label} data-setting={k}>
+    <div class="seg" role="group" aria-label={label} data-setting={k}
+      style={k === "breathLead" && canFollow ? { gridAutoFlow: "row", gridTemplateColumns: "repeat(auto-fit, minmax(56px, 1fr))" } : undefined}>
+      {k === "breathLead" && canFollow && <button type="button" data-value="course" aria-pressed={speech === "digits"}
+        onClick={() => onChange(s, "reset")}>随课</button>}
       {options.map(([v, t, disabled]) => (
-        <button key={v} type="button" data-value={v} aria-pressed={String(s[k]) === v} disabled={disabled} onClick={() => set(k, parse(v))}>
+        <button key={v} type="button" data-value={v} aria-pressed={!(k === "breathLead" && speech === "digits") && String(s[k]) === v} disabled={disabled} onClick={() => set(k, parse(v))}>
           {disabled && <Lock size={14} />}{t}
         </button>
       ))}
@@ -63,7 +70,8 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
   );
 
   // 一组 15 次里哪几次说口令：领的那几次说，之后按"领完以后"响提示音或安静
-  const lead = s.breathLead === "all" ? 15 : s.breathLead;
+  const digits = speech === "digits";
+  const lead = digits ? 0 : s.breathLead === "all" ? 15 : s.breathLead;
   const quietLocked = floor && s.breathLead !== "all";
   const bars = Array.from({ length: 15 }, (_, i) => (i < lead ? "voice" : s.breathAfter === "pluck" ? "pluck" : "quiet"));
 
@@ -74,10 +82,12 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
       <section class="card group" aria-labelledby="g-breath">
         <h2 class="h2" id="g-breath">呼吸提示</h2>
         <div class="sub-label">每组领几次"呼、吸"</div>
-        {seg("breathLead", leadOptions(s.breathLead).map(([v, t]) => [v, t, floor && !s.voiceBake] as [string, string, boolean]), (v) => (v === "all" ? "all" : Number(v)) as never, "每组领几次")}
-        <div class="sub-label">领完以后</div>
-        {seg("breathAfter", [["pluck", "换气时响提示音"], ["quiet", "安静", quietLocked]], str, "领完以后")}
-        {s.voiceBake && <div class="viz">
+        {seg("breathLead", leadOptions(s.breathLead).map(([v, t]) => [v, t, (floor && !s.voiceBake) || training] as [string, string, boolean]), (v) => (v === "all" ? "all" : Number(v)) as never, "每组领几次")}
+        {digits && <p class="note">随课时，开启语音的按次动作只念数字，前两次换气用提示音。计时和休息按原安排。</p>}
+        {training && <p class="note">这节课保留教学，换气提示随课程锁定。报数时机可以单独选。</p>}
+        <div class="sub-label">{digits ? "前两次以后" : "领完以后"}</div>
+        {seg("breathAfter", [["pluck", "换气时响提示音", training], ["quiet", "安静", quietLocked || training]], str, "领完以后")}
+        {s.voiceBake && !speech && <div class="viz">
           <div class="note">一组 15 次，会这样提示</div>
           <div class="reps-viz" aria-label={`前 ${Math.min(lead, 15)} 次说口令，之后${s.breathAfter === "pluck" ? "响提示音" : "安静"}`}>
             {bars.map((b, i) => <span key={i} class={b} />)}
@@ -98,16 +108,21 @@ export function Settings({ settings: s, onChange, ttsVoice, onTtsVoice, musicNam
         <h2 class="h2" id="g-count">报数</h2>
         {seg("countTiming", [["on-up", "每次开始时"], ["on-rep", "每次做完时"]], str, "什么时候报数")}
         {s.voiceBake && <div class="viz">
+          {speech && <div class="note">以徒手深蹲为例</div>}
           <div class="timing-viz" aria-hidden="true">
             <div style={{ flex: 2, background: "var(--inhale-soft)", color: "var(--inhale-ink)", borderRadius: "8px 4px 4px 8px" }}>下放 2 秒 · 吸</div>
             <div style={{ flex: 1, background: "var(--exhale-soft)", color: "var(--exhale-ink)", borderRadius: "4px 8px 8px 4px" }}>起 1 秒 · 呼</div>
           </div>
           <div class="note" style={{ color: "var(--ink)" }}>
-            {s.countTiming === "on-up"
+            {speech ? (s.countTiming === "on-up" ? "开始时显示次数。" : "做完时显示次数。") +
+              (digits || lead === 0 ? "按次只念数字。" : s.breathLead === "all" ? "全程领呼吸，次数看屏幕。" :
+                `每组前 ${lead} 次领呼吸，不报数。之后按实际次数报数。`)
+              : s.countTiming === "on-up"
               ? `一开始就报"${lead >= 3 ? "三，吸" : "三"}"：这是第 3 次，跟着往下放`
               : `站起来时报"${lead >= 3 ? "三，呼" : "三"}"：第 3 次快做完了`}
           </div>
         </div>}
+        {speech && <p class="note">领呼吸时不报次数，按秒动作仍完整倒数。</p>}
         {check("preCountdown", "开头 3、2、1 倒数")}
         {check("lastThreeBoost", "最后三次加强提示")}
       </section>

@@ -73,6 +73,12 @@ export class VoiceBank {
     return wave && wave.length / SAMPLE_RATE > maxSeconds ? this.builtIn(text) : wave;
   }
 
+  private readonly lengths = new Map<string, number>();
+  builtinSeconds = (text: string): number => {
+    if (!this.lengths.has(text)) this.lengths.set(text, (this.builtIn(text)?.length ?? 0) / SAMPLE_RATE);
+    return this.lengths.get(text)!;
+  };
+
   /** 一句话有多长（秒），给时间轴算总时长、给背景音乐算压低时间。 */
   seconds = (text: string): number => (this.phrase(text)?.length ?? 0) / SAMPLE_RATE;
 

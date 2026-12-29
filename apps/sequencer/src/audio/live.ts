@@ -1,8 +1,9 @@
 // 实时跟练播放：每 16ms 往前看一小段，把打点、换气、鼓点、压低、语音排进 AudioContext；
 // 画面按事件刷新。照原版 startLivePlayback 的调度移植（去掉了实时录制：导出视频改用离线高速合成）。
 import { PlayedSets, duckVoiceSeconds, isPrimaryCue, isSubCue, type TimelineEvent } from "@yangxia/course-core";
-import { cloneBuffer, effectiveMusic, type RenderInput, scheduleEventSounds } from "./render.ts";
+import { cloneBuffer, effectiveMusic, eventWaveform, type RenderInput, scheduleEventSounds } from "./render.ts";
 import { createMasterChain, scheduleSingleBeatGroove } from "./sounds.ts";
+import { SAMPLE_RATE } from "./voice-synth.ts";
 import { pickVoice, speak, stopSpeaking, ttsAvailable, ttsChinese } from "./tts.ts";
 
 /** 部分安卓设备用默认输出时音频时钟会在第一拍前停住。只在构造参数不受支持时回退，已创建的音轨不重开。 */
@@ -46,6 +47,17 @@ export class LivePlayer {
   }
 
   private pausedFlag = false;
+  // 子口令与动作同步排入 WebAudio，能单独撤销。挂起音频时钟本身并不会撤销已排的声音。
+  private readonly voices = new Map<GainNode, { end: number; secondary: boolean }>();
+
+  private silence(all: boolean) {
+    for (const [node, entry] of this.voices) {
+      if (all || entry.secondary) {
+        node.disconnect();
+        this.voices.delete(node);
+      }
+    }
+  }
 
   get running(): boolean {
     return this.ctx !== null;
@@ -59,6 +71,7 @@ export class LivePlayer {
   async pause(): Promise<void> {
     if (!this.ctx || this.pausedFlag) return;
     this.pausedFlag = true;
+    this.silence(false);
     // 安卓上系统语音的 pause 不可靠：直接取消，继续时不补念
     stopSpeaking();
     await this.ctx.suspend().catch(() => undefined);
@@ -81,6 +94,7 @@ export class LivePlayer {
     const ctx = liveAudioContext();
     this.ctx = ctx;
     if (ctx.state === "suspended") await ctx.resume().catch(() => undefined);
+    if (ctx !== this.ctx) return;
     const master = createMasterChain(ctx);
     this.startOffset = ctx.currentTime + 0.12;
     const voiceTrim = ctx.createGain();
@@ -112,6 +126,10 @@ export class LivePlayer {
     const useTts = settings.voiceEngine === "tts" && ttsAvailable() && ttsChinese() !== "no";
     const voice = useTts ? pickVoice(this.ttsVoiceUri) : null;
     const events = timeline.events;
+    // 系统朗读没有确定的音长。分声、限时和与换气相邻的拍子使用核过时长的本机片段。
+    const bounded = (e: TimelineEvent) => !!(e.voice2 || e.screenCount ||
+      (this.input.speech && e.state === "action" &&
+        (this.input.speech === "separate" || e.isTimedMode || e.isSetFinalRep)));
     let fadedOut = false;
 
     this.timer = setInterval(() => {
@@ -128,15 +146,28 @@ export class LivePlayer {
           const ev = events[this.ttsCursor++];
           // 自己录过的句子放录音（下面和打点一起排），没录的才用系统语音
           // 系统语音念"3，吸""3，全部完成"时逗号会停顿，下一拍可能把它切掉，所以去掉逗号
-          if (ev.voice && !this.input.bank.own(ev.voice)) speak(ev.voice.replace(/，/g, ""), { rate: ev.bpm > 78 ? 1.42 : 1.28, volScale: ev.voiceVolScale || 1, settings, voice });
+          if (ev.voice && !bounded(ev) && !this.input.bank.own(ev.voice)) speak(ev.voice.replace(/，/g, ""), { rate: ev.bpm > 78 ? 1.42 : 1.28, volScale: ev.voiceVolScale || 1, settings, voice });
         }
       }
       while (this.audioCursor < events.length && t >= events[this.audioCursor].time - 0.08) {
         const ev = events[this.audioCursor++];
         const at = Math.max(now + 0.005, now + (ev.time - t));
         const recorded = !!ev.voice && !!this.input.bank.own(ev.voice);
-        scheduleEventSounds(ctx, master, at, ev, this.input, { voice: settings.voiceBake && (!useTts || recorded), breathDest: breathTrim,
-          voiceDest: voiceTrim, breathGain: 1, voiceGain: 1 });
+        for (const [node, entry] of this.voices) if (entry.end <= now) this.voices.delete(node);
+        const local = bounded(ev);
+        scheduleEventSounds(ctx, master, at, ev, this.input, {
+          voice: settings.voiceBake && (!useTts || recorded || local), breathDest: breathTrim,
+          voiceDest: voiceTrim, breathGain: 1, voiceGain: 1,
+          voiceBus: (this.input.speech && ev.state === "action") || ev.voice2 ? (end, secondary) => {
+            const node = ctx.createGain();
+            // 过期组末词不挤占新拍。第一声和下一拍仍各按自己的事件处理。
+            if (!secondary || t - ev.time <= .15) {
+              node.connect(voiceTrim);
+              this.voices.set(node, { end, secondary });
+            }
+            return node;
+          } : undefined,
+        });
         if (mode !== "none") {
           scheduleSingleBeatGroove(ctx, kickBus, duckable, at, ev, ev.beatDur || 1, mode, ev.actionBeatIdx || 0);
           this.duckAt(ev, at);
@@ -155,14 +186,20 @@ export class LivePlayer {
     const depth = settings.duckDepth / 100;
     const hasVoice = settings.voiceBake && !!ev.voice;
     if (depth <= 0 || !(isPrimaryCue(ev) || hasVoice || (settings.duckSubBeats && isSubCue(ev)))) return;
-    const hold = Math.max(ev.isSetFinalRep ? 0.48 : 0.08,
-      settings.voiceBake ? duckVoiceSeconds(this.input.timeline.events, ev, bank.seconds) : 0);
+    const seconds = (second: boolean) => (eventWaveform(this.input, ev, second)?.length ?? 0) / SAMPLE_RATE;
+    const hold = Math.max(ev.isSetFinalRep ? 0.48 : 0.08, !settings.voiceBake ? 0 :
+      this.input.speech && ev.state === "action" ? seconds(false) : duckVoiceSeconds(this.input.timeline.events, ev, bank.seconds));
     const eff = isSubCue(ev) && !hasVoice ? depth * 0.55 : depth;
     for (const [node, ratio] of [[this.duck, Math.max(0.02, 1 - eff)], [this.kickDuck, Math.max(0.76, 1 - eff * 0.2)]] as const) {
       if (!node) continue;
       node.gain.cancelScheduledValues(at);
       node.gain.setTargetAtTime(ratio, at, 0.008);
       node.gain.setTargetAtTime(1.0, at + hold, 0.065);
+      if (hasVoice && ev.voice2) {
+        const second = at + ev.voice2.delay;
+        node.gain.setTargetAtTime(ratio, second, 0.008);
+        node.gain.setTargetAtTime(1.0, second + seconds(true), 0.065);
+      }
     }
   }
 
@@ -172,6 +209,7 @@ export class LivePlayer {
     const idx = events.findIndex((e) => e.phaseGroup === stageId);
     if (!this.ctx || idx < 0) return;
     stopSpeaking();
+    this.silence(true);
     const now = this.ctx.currentTime;
     for (const n of [this.duck, this.kickDuck]) {
       n?.gain.cancelScheduledValues(now);
@@ -188,6 +226,7 @@ export class LivePlayer {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     if (!completed) stopSpeaking();
+    this.silence(true);
     const ctx = this.ctx;
     const earned = this.sets.finish(this.elapsed());
     this.ctx = null;
