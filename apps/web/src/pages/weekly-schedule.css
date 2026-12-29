@@ -90,3 +90,12 @@
   .activity-choice .check { flex-basis: 100%; }
   .activity-choice button { margin-left: auto; }
 }
+
+.weekly .stretch-details { width: 100%; }
+.weekly :is(.stretch-details, .stretch-chapter) > summary {
+  padding-block: 6px; cursor: pointer; font-weight: 600; color: var(--accent-strong);
+}
+.stretch-chapters { display: grid; gap: 8px; margin-block: 6px; line-height: 1.55; }
+.stretch-chapter { border-top: 1px solid var(--line); }
+.stretch-chapter small { display: block; font-weight: 400; }
+.stretch-chapter > div { padding-block: 6px; }

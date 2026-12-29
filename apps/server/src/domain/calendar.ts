@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { activityLocks, moveBlocked } from "./activity-window.ts";
@@ -40,6 +41,23 @@ type Input = z.infer<typeof CalendarSchema>;
 const refuse = (message: string): never => { throw new AppError(422, "CALENDAR_BLOCKED", message) };
 const entryNotice = "请先按排课页的提示办理入门评估，再安排本周或更改计划状态。";
 const upgradeNotice = "请先更新配套模板并联网刷新，补齐青少年练前规则。目前只能暂停计划或撤回原安排。";
+
+// 仅供网页按已核过的原件标章节。摘要覆盖发布物的完整 JSON（安卓校验其解码后的表示）。
+// 即便总时长相同，动作、回位或保护说明变了也不能套旧章节。不同用途独立回退。
+const guideDigests = {
+  rest: "1e3ef831d03575cf38d95628495eb71f00af0d9354b91b7e0cf008ef547bd562",
+  A: "5987cfefd66918d96c2b57d634fe4f1bd73557726af2a2f6606f14307a738ac6",
+};
+
+export function verifiedStretchGuides(original: ScheduleCalendar["stretchGuides"], recovery: boolean) {
+  const result: NonNullable<ScheduleCalendar["stretchGuides"]> = {};
+  for (const key of ["rest", "A"] as const) {
+    const guide = original?.[key];
+    if (!guide || (key === "rest" && !recovery)) continue;
+    if (createHash("sha256").update(JSON.stringify(guide)).digest("hex") === guideDigests[key]) result[key] = guide;
+  }
+  return result.rest || result.A ? result : undefined;
+}
 
 /** 有实际开练或发布历史时仍须能暂停。此处只管排课入口，不替代补办时对设备、归属等的核对。 */
 export function entryRequiredForCalendar(db: DatabaseSync, { meta, bundle }: LoadedProfileState) {

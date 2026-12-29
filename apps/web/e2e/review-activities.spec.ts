@@ -173,6 +173,16 @@ for (const scenario of ["切回标签", "午夜补传", "午夜断网", "重算�
     }
     if (!foreground) {
       await page.reload();
+      const currentDay = page.getByRole("button", { name: /^2026-11-04 / });
+      await expect(currentDay).toContainText("已开始，待核对结果");
+      await expect(currentDay).toHaveAccessibleName(/全身拉伸 · 已开始，待核对结果.*已锁定/);
+      await currentDay.click();
+      const schedule = page.getByRole("region", { name: "按日期安排课程" });
+      await expect(schedule.getByLabel("全身拉伸开始时间", { exact: true })).toBeDisabled();
+      await expect(schedule.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+      await expect(schedule.getByRole("button", { name: "按日发布" })).toBeDisabled();
+      await schedule.getByRole("group", { name: "预览哪一项" }).getByRole("button", { name: "全身拉伸" }).click();
+      await expect(schedule.getByRole("region", { name: "手机跟练预览" })).toContainText("已开始，待核对结果。请回原手机「今天」核对这次活动，不用重做。");
       await page.getByRole("button", { name: "评估与复盘", exact: true }).click();
       await expect(summary).toContainText("今天有 1 项已开始");
       await expect(summary).toContainText("请回原手机「今天」查看这次活动");

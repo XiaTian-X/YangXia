@@ -3,6 +3,7 @@ import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildReviewRec
 import { createTestServer, extractSessionCookie, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
 import { putEntry } from "../src/db/calendar.ts";
+import { verifiedStretchGuides } from "../src/domain/calendar.ts";
 import type { TemplatesSnapshot } from "../src/templates/manager.ts";
 import { fixtureRules } from "../../../packages/course-core/test/helpers.ts";
 
@@ -1317,12 +1318,59 @@ describe("当地时间线和分次发布",()=>{
     return Object.assign(act,{submit,today,token});
   }
 
+  it("网页只读展示原居家拉伸，两套用量不串用，不在手机或其他成品的管理预览里借用", async () => {
+    const f = await fixture(false, true);
+    const { read } = calendar(f);
+    const before = await read();
+    const spec = f.s.ctx.templates.current().rules!.readiness!.byProduct["18-39岁-居家版"];
+    expect(before.calendar.stretchGuides).toEqual({ rest: spec.stretches!.rest, A: spec.stretches!.A });
+    const { rest, A } = structuredClone(spec.stretches!);
+    expect(verifiedStretchGuides({rest, A}, false)).toEqual({ A });
+    rest.steps[2].breathing = "同名、同一时长，回位指引已变";
+    expect(verifiedStretchGuides({rest, A}, true)).toEqual({ A });
+    A.notes.pop();
+    expect(verifiedStretchGuides({rest, A}, true)).toBeUndefined();
+    expect((await read()).version).toBe(before.version);
+    expect((await read()).calendar.published).toEqual([]);
+    const act = await mobilePilot(f);
+    const schedule = await f.s.req(f.path + "/schedule", { token: act.token });
+    expect(schedule.status).toBe(200);
+    expect(await schedule.json()).not.toHaveProperty("calendar.stretchGuides");
+    expect((await act.today()).dayState.calendar).not.toHaveProperty("stretchGuides");
+  });
+
+  it.each(["skip", "complete"])("拉伸重新打开 · 同设备原编号只开始一次，退出后按实际结果 %s", async action => {
+    const f = await fixture(false, true), act = await mobilePilot(f), other = await mobilePilot(f);
+    const { read, edit } = calendar(f);
+    await edit("publish", [lunch, { ...walk, end:"20:20", relaxId:"stretch" }]);
+    const [noon, slot] = (await read()).calendar.published;
+    await act(slot.id, "start");
+    const started = await read();
+    await act(slot.id, "start");
+    await other(slot.id, "start", 409);
+    await other(slot.id, "skip", 409);
+    const reopened = await read();
+    expect(reopened.version).toBe(started.version);
+    expect(reopened.calendar).toMatchObject({ completed:0, recoveryCompleted:0,
+      published:[noon, {id:slot.id, activityState:"started"}] });
+    if (action === "skip") await act(slot.id, "skip");
+    else {
+      const done = { ...event, id:"only-stretch", recoveryAssignmentId:slot.id };
+      await act.submit(done);
+      await act.submit(done, 200);
+    }
+    await act(slot.id, "start", 409);
+    expect((await read()).calendar).toMatchObject({ completed:0, recoveryCompleted:action === "skip" ? 0 : 1,
+      published:[noon, { id:slot.id, ...(action === "skip" ? {activityState:"skipped"} : {completed:true}) }] });
+  });
+
   it.each([true,false])("试点 %s · 只替换未开始课，午间编号与事实保留，旧端、超时及错误时段不放行",async bw=>{
     const f=await fixture(bw,true), act=await mobilePilot(f);
     const {read,edit}=calendar(f);
     const a=formal(date,"A");
     const replace={pilotRevision:1,confirmReplace:true};
     await edit("publish",[a,lunch,walk],200,replace);
+    if (bw) expect((await read()).calendar).not.toHaveProperty("stretchGuides");
     const [noon,lesson,late]=(await read()).calendar.published;
     const changed={...walk,start:"19:00",end:"19:30"};
     await edit("publish",[a,lunch,changed],200,replace);
@@ -1426,6 +1474,23 @@ describe("当地时间线和分次发布",()=>{
     expect(response.status,JSON.stringify(body).slice(0,120)).toBe(status);
     return body;
   }
+
+  it("跨日后不再办理昨天的退出，原机补传全身拉伸不核销今天的同名活动", async () => {
+    const f = await fixture(false, true), act = await mobilePilot(f);
+    const { read, edit } = calendar(f);
+    const rest = { ...walk, end:"20:20", relaxId:"stretch" };
+    const tomorrow = "2026-11-03";
+    await edit("publish", [rest, { ...rest, date:tomorrow }]);
+    const [original, next] = (await read()).calendar.published;
+    await act(original.id, "start");
+    f.s.setNow(new Date(tomorrow + "T01:00Z"));
+    await act(original.id, "start", 409);
+    await act(original.id, "skip", 409);
+    const done = { ...event, id:"previous-stretch", recoveryAssignmentId:original.id };
+    await replay(f, act.token, done);
+    await replay(f, act.token, done, 200);
+    expect((await read()).calendar).toMatchObject({ published:[next], completed:0, recoveryCompleted:1 });
+  });
 
   it("午间开始回执丢失，原机补传晚间完成只计一次，午间仍须本人结束",async()=>{
     const f=await fixture(false,true), act=await mobilePilot(f);

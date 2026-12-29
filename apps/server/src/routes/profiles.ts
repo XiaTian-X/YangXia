@@ -60,7 +60,7 @@ import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
 import { ChangeDraft, ChangeSubmit, ChangeTarget, changeQuestions, changeNotice, confirmChange, changeForm, changePlan } from "../domain/change-plan.ts";
 import { reviewWorkspace } from "../domain/review-history.ts";
-import { CalendarSchema, changeCalendar, scheduleCalendar } from "../domain/calendar.ts";
+import { CalendarSchema, changeCalendar, scheduleCalendar, verifiedStretchGuides } from "../domain/calendar.ts";
 import { checkSchedule } from "../domain/schedule-check.ts";
 import { management, managementPatch, ManagementChange } from "../domain/management.ts";
 import { dayConflicts, productOf, resolveDayConflict, pendingMedical, recordMedicalDate } from "../domain/day-ops.ts";
@@ -1131,6 +1131,16 @@ export function registerProfileRoutes(
     // 带日期的课程只交给管理端或按日期核对的手机接口。
     const showCourses = manager || (!mobileConsent(db, snap, actor, meta).blocked && !courseRows.some(r=>r.status==="active" && r.assignment_id));
     const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
+    const calendar = manager && meta.age !== "a06" ? scheduleCalendar(db, snap, id, now) : undefined;
+    const dayPreview = !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now);
+    // 只随可预览的本周管理页下发成品原文，不加入模型候选、手机协议或保存请求。
+    if (calendar?.pilot && !calendar.paused && !calendar.entryRequired && !meta.has_conflict &&
+        calendar.policy?.product === "18-39岁-居家版" && seg?.phase === "起始" &&
+        (seg.type === "标准" || seg.type === "减量") && calendar.policy.reduced === (seg.type === "减量") && dayPreview.A &&
+        !mobileConsent(db, snap, actor, meta).blocked) {
+      calendar.stretchGuides = verifiedStretchGuides(readinessFor(snap, calendar.policy.product)?.stretches,
+        calendar.recoveryOptions.some(r => r.id === "stretch" && r.seconds === 720));
+    }
     const recentSessions = db
       .prepare(
         "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path, session_json FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
@@ -1144,7 +1154,7 @@ export function registerProfileRoutes(
       age: meta.age,
       version: meta.version,
       ...(clock ? { date:clock.today, millisecondsUntilDayChange:clock.millisecondsUntilDayChange, templateHash: snap.templateHash } : {}),
-      calendar:manager && meta.age!=="a06" ? scheduleCalendar(db,snap,id,now) : undefined,
+      calendar,
       coursesHidden: !showCourses,
       hasConflict: manager && meta.has_conflict === 1,
       conflict: manager && meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
@@ -1152,7 +1162,7 @@ export function registerProfileRoutes(
       supportedForWorkout: meta.age !== "a06",
       days: manager ? days : [],
       pickGroupsByDay: manager ? pickGroupsByDay : {},
-      dayPreview: !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now),
+      dayPreview,
       // 排课页给管的人看，课照列；别的人、手机上，缺确认的和取课一样不给
       activeCourses: showCourses ? courseRows.filter((r) => r.status === "active").map(courseRowToEnvelope) : [],
       invalidatedCourses: manager ? courseRows

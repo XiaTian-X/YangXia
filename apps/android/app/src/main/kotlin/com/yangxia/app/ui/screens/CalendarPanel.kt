@@ -400,8 +400,16 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
             if (guide == null) {
                 Text("本版本缺少对应整理。请核对《${env.course.source.product}》与本次实际动作，按适用原文整理，无法确定时先不做。", color = C.WarnInk)
             } else {
-                Text(guide.durationHint())
-                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision, product = env.course.source.product) {
+                val product = env.course.source.product
+                val chapters = remember(product, v.spec, guide, row.day) {
+                    stretchChapters(product, v.spec, guide, row.day)
+                }
+                if (chapters.isEmpty()) Text(guide.durationHint())
+                else if (!busy) key(v.identity, v.state, row.courseRecordId) {
+                    StretchPreview(guide, chapters, afterPractice = true)
+                }
+                if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision, product = product,
+                    guideKey = row.day, breathFloor = env.course.coaching?.floor == "pluck") {
                     if (s.calendar != null) a.save(v, v.guideEvent(row, "stretch"))
                 }
             }
