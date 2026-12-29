@@ -10,7 +10,7 @@ import { SAMPLE_RATE } from "../audio/voice-synth.ts";
 /** 一段最长录几毫秒：最长的一句"休息 120 秒"慢慢说也够。 */
 const MAX_MS = 4000;
 
-export function Recorder({ bank, phrases, onChanged }: { bank: VoiceBank; phrases: (string | null)[]; onChanged: () => void }) {
+export function Recorder({ bank, phrases, onChanged, bounded }: { bounded?: boolean; bank: VoiceBank; phrases: (string | null)[]; onChanged: () => void }) {
   const [recording, setRecording] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [, force] = useState(0);
@@ -98,7 +98,8 @@ export function Recorder({ bank, phrases, onChanged }: { bank: VoiceBank; phrase
       <p class="note">
         点「录」说一整句，说完点「停」。每句最长 4 秒，自动去掉前后的空白。跟练和导出优先用你的录音。
         没录的句子，跟练时用你选的语音，导出时用内置语音。
-        选「每次做完时」报数后，如果自动跟练的最后一拍只报数字，录音太长播不完，就用内置语音报这个数。原录音保留。
+        {bounded ? "每一声都按实际时长核对。录音放不下时，这一声用内置语音，原录音保留。" :
+          "选「每次做完时」报数后，如果自动跟练的最后一拍只报数字，录音太长播不完，就用内置语音报这个数。原录音保留。"}
         录音只留在这个页面里，不保存、不上传。
       </p>
       <p class="note">{fromCourse ? "下面是这节课要说的话。" : "还没载入课程，先列出数字和常用口令；载入课程后列这节课要说的话。"}</p>

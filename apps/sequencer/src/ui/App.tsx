@@ -1,13 +1,15 @@
 // 养夏 · 跟练：导入课程 → 今天的课 → 跟练（全屏，可暂停）→ 练完填练习记录；设置；更多里是导出、编辑、方案库、录报数声。
 // 界面照设计画布"养夏跟练界面设计"（v4 阶段 8b）。手机导航在底部，平板在顶部，电脑在左边；跟练页盖住整个屏幕。
 import {
-  breathFloor, buildTimeline, courseClips, DEFAULT_SETTINGS, lessonLabel, mergeSettings, normalizeSettings, requiresEquipmentCheck, setsDoneFromPlayed, settingsOf, validateCourse,
+  breathFloor, courseClips, DEFAULT_SETTINGS, lessonLabel, mergeSettings, normalizeSettings, requiresEquipmentCheck, setsDoneFromPlayed, settingsOf, validateCourse,
   type Course, type Issue, type MotionClip, type PlaybackSettings, type Timeline, type TimelineEvent,
 } from "@yangxia/course-core";
 import { notices } from "virtual:yangxia-figures";
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import sample from "../../../../contracts/fixtures/courses/ok-a18-home-w1-a.json";
+import { audibleTimeline, courseSpeech } from "../audio/utterances.ts";
+import { SpeechNotice } from "./SpeechNotice.tsx";
 import { LivePlayer } from "../audio/live.ts";
 import { missingBreathCue } from "../audio/render.ts";
 import { decodeAndResampleTo44100 } from "../audio/sounds.ts";
@@ -61,6 +63,7 @@ export function App() {
   const [company, setCompany] = useState<Supervision | null>(null);
   const [check, setCheck] = useState<"start" | "resume" | null>(null);
   // 用户选的设置（没载入课程时：默认值加本机偏好）；实际怎么播还要套这节课的下限，见下面的 eff
+  const [explicitLead, setExplicitLead] = useState(false);
   const [settings, setSettings] = useState<PlaybackSettings>(() => ({ ...DEFAULT_SETTINGS, ...loadPrefs() }));
   const [view, setView] = useState<View>("today");
   const [moreSub, setMoreSub] = useState<MoreSub | null>(null);
@@ -154,22 +157,24 @@ export function App() {
   // 实际生效的设置：套上这节课呼吸提示的下限（65 岁以上、高血压或没确认的）
   const eff = useMemo(() => (course ? settingsOf(course, settings) : settings), [course, settings]);
   const bank = useMemo(() => new VoiceBank(eff.voiceTimbre, eff.bpm), [eff.voiceTimbre, eff.bpm]);
+  const suppliedSpeech = courseSpeech(course);
+  const speech = suppliedSpeech === "digits" && explicitLead ? "separate" : suppliedSpeech;
   const timeline = useMemo(
-    () => (course ? buildTimeline(course, { settings: eff, voiceDuration: bank.seconds }) : null),
-    [course, eff, bank, voiceVersion],
+    () => (course ? audibleTimeline(course, eff, bank, speech) : null),
+    [course, eff, bank, voiceVersion, speech],
   );
   const floor = !!course && breathFloor(course) === "pluck";
   const timedPluckOnly = !floor && course?.coaching?.timedFloor === "pluck";
   // 跟练、导出和页面提示共用本次输入。异步渲染开始后，换课或改设置只影响下一次。
-  const input = useMemo(() => timeline && { timeline, settings: eff, timedPluckOnly, bank, music: music?.buffer ?? null },
-    [timeline, eff, timedPluckOnly, bank, music]);
+  const input = useMemo(() => timeline && { timeline, settings: eff, timedPluckOnly, speech, bank, music: music?.buffer ?? null },
+    [timeline, eff, timedPluckOnly, speech, bank, music]);
   const currentInput = useRef(input);
   currentInput.current = input;
   const breathWarning = useMemo(() => {
     if (!input || !input.timeline.events.some(e => missingBreathCue(e, input, floor))) return "";
     return "当前跟练和导出媒体可能缺少换气提示。请先到「设置 → 语音」开启语音报数并调高语音音量，核对「呼吸提示」的提示音音量。";
   }, [input, floor]);
-  const spoken = useMemo(() => timeline?.events.map((e) => e.voice) ?? [], [timeline]);   // 录报数声列这节课要说的话
+  const spoken = useMemo(() => timeline?.events.flatMap(e => e.voice2 ? [e.voice, e.voice2.text] : [e.voice]) ?? [], [timeline]);   // 录报数声列这节课要说的话
   const figureState = useRef({ course, clips, on: true });
   figureState.current = { course, clips, on: eff.motionFigure !== false };
 
@@ -306,7 +311,11 @@ export function App() {
     setIssues(is);
     setCourse(c);
     // 默认 ← 课程的 presentation ← 本机偏好 ← 档案里的播放偏好（档案优先于本机，方案第十节第 14 条）；下限在 eff 里套
-    setSettings(mergeSettings(c, { ...loadPrefs(), ...normalizeSettings(c.coaching?.prefs) }));
+    const local = loadPrefs();
+    const lead = local.breathLead ?? normalizeSettings(c.presentation?.sequencer).breathLead;
+    const picked = courseSpeech(c) === "digits" && lead !== undefined;
+    setExplicitLead(picked);
+    setSettings(mergeSettings(c, { ...local, ...normalizeSettings(c.coaching?.prefs), ...(picked ? { breathLead: lead } : {}) }));
     figureAnchor.current = { kind: "start" };
     setActiveStage(null);
     setPackaged(null);
@@ -643,7 +652,11 @@ export function App() {
   const run = liveRun.current;
   const frame = playing && run ? liveFrame(run.course, run.timeline, liveIdx, liveT) : null;
 
-  const alternateVoiceHint = eff.voiceBake ? "语音报总数，不念左右。" : "";
+  const alternateVoiceHint = !eff.voiceBake ? "" : speech ? "按左右合计，语音不念左右。" : "语音报总数，不念左右。";
+  const speechNotice = course && timeline && speech &&
+    <SpeechNotice timeline={timeline} settings={eff} speech={speech} />;
+  // 随课值不可写成用户显式领读。保留本人明确选择的 0 或 2。
+  const savedSettings = suppliedSpeech === "digits" && !explicitLead ? { ...settings, breathLead: undefined } : settings;
   const scope = course ? mediaScope(course) : [];
   const exportPanel = course && timeline && display && (
     <div class="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -666,6 +679,7 @@ export function App() {
           {scope.map(line => <div key={line}>{line}</div>)}
         </div> : null}
       {breathWarning && <p class="issue warning" data-breath-warning>{breathWarning}</p>}
+      {speechNotice}
       <div class="export-menu">
         <button class="btn" disabled={!!busy} onClick={() => void runExport("webm")} data-export="webm">导出视频 WebM（带画面和声音）</button>
         <button class="btn" disabled={!!busy} onClick={() => void runExport("wav")} data-export="wav">导出音频 WAV</button>
@@ -709,24 +723,28 @@ export function App() {
       );
       case "library": return (
         <div class="card">
-          <Library course={course} settings={settings}
+          <Library course={course} settings={settings} explicitLead={suppliedSpeech === "digits" ? explicitLead : undefined}
             onLoad={(s: Scheme, onRejected) => {
               // 载入成功才换设置；方案里存的整份设置之上，档案里的播放偏好仍然优先
               if (load(s.course, "本机方案", onRejected)) {
-                setSettings(mergeSettings(s.course, { ...normalizeSettings(s.settings), ...normalizeSettings(s.course.coaching?.prefs) }));
+                const saved = normalizeSettings(s.settings);
+                const picked = courseSpeech(s.course) === "digits" && s.explicitLead === true && saved.breathLead !== undefined;
+                setExplicitLead(picked);
+                setSettings(mergeSettings(s.course, { ...saved, ...normalizeSettings(s.course.coaching?.prefs),
+                  ...(picked ? { breathLead: saved.breathLead } : {}) }));
                 go("today");
               }
             }}
-            onExportCourse={() => course && download(new Blob([JSON.stringify({ ...course, presentation: { ...course.presentation, sequencer: settings } }, null, 2) + "\n"],
+            onExportCourse={() => course && download(new Blob([JSON.stringify({ ...course, presentation: { ...course.presentation, sequencer: savedSettings } }, null, 2) + "\n"],
               { type: "application/json" }), exportName(course, "json"))} />
         </div>
       );
       case "studio": return busy
         ? <p class="card">正在导出，结束后可以试听和录音。</p>
-        : <VoiceStudio parts={trial} onChange={setTrial} />;
+        : <VoiceStudio parts={trial} onChange={setTrial} course={course} input={input} />;
       case "voice": return <div class="card">
         {display && <h2 class="h2" style={{ overflowWrap: "anywhere" }}>{display.label}</h2>}
-        <Recorder bank={bank} phrases={spoken} onChanged={() => setVoiceVersion((v) => v + 1)} />
+        <Recorder bank={bank} bounded={!!speech} phrases={spoken} onChanged={() => setVoiceVersion((v) => v + 1)} />
       </div>;
       case "notices": return (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }} data-notices>
@@ -762,7 +780,7 @@ export function App() {
               delivery={delivery} loadBlocked={loadBlocked} onDone={closeRecord} />
           : <Today course={course} timeline={timeline} clips={clips} figures={figures.current} figuresReady={figuresReady}
               issues={issues} notice={notice} breathWarning={breathWarning} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
-              alternateVoiceHint={alternateVoiceHint} packagedOn={packaged ? packaged.exported ?? "" : null}
+              speechNotice={speechNotice} alternateVoiceHint={alternateVoiceHint} packagedOn={packaged ? packaged.exported ?? "" : null}
               onStart={() => void start()} onExport={() => openMore("export")} onReadFile={(f) => void readFile(f)}
               onSample={() => load({ ...sample, name: sampleName }, "样例")} onLibrary={() => openMore("library")} />)}
         {view === "settings" && (
@@ -770,11 +788,18 @@ export function App() {
             <h1 class="h1" style={{ fontSize: 30 }}>设置</h1>
             {breathWarning && <p class="issue warning" role="status" data-breath-warning>{breathWarning}</p>}
             <Settings settings={eff} ttsVoice={ttsVoice} onTtsVoice={setTtsVoice}
-              floor={floor} fromProfile={!!course?.coaching?.prefs}
-              onChange={(next) => {
+              floor={floor} fromProfile={!speech && !!course?.coaching?.prefs}
+              speech={speech} canFollow={suppliedSpeech === "digits"} training={!!course?.coaching?.training}
+              onChange={(next, lead) => {
                 // 只记这次改了的项（和界面上显示的比），记进本机偏好；实际怎么播再套下限
                 const changed = (Object.keys(next) as (keyof PlaybackSettings)[]).filter((k) => next[k] !== eff[k]);
-                savePrefs(eff, next);
+                savePrefs(eff, next, lead);
+                if (lead) setExplicitLead(lead === "choose");
+                if (lead === "reset" && course) {
+                  const original = normalizeSettings(course.coaching?.prefs).breathLead ?? DEFAULT_SETTINGS.breathLead;
+                  setSettings(cur => ({ ...cur, breathLead: original }));
+                  return;
+                }
                 setSettings((cur) => ({ ...cur, ...Object.fromEntries(changed.map((k) => [k, next[k]])) }));
               }}
               musicName={music?.name ?? null} onMusicFile={(f) => void onMusicFile(f)} />

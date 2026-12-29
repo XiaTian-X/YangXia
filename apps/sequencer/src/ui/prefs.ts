@@ -14,12 +14,14 @@ export function loadPrefs(): Partial<PlaybackSettings> {
 }
 
 /** 记下这次和上一份设置不同的项。 */
-export function savePrefs(before: PlaybackSettings, after: PlaybackSettings): void {
+export function savePrefs(before: PlaybackSettings, after: PlaybackSettings, lead?: "choose" | "reset"): void {
   const changed = (Object.keys(after) as (keyof PlaybackSettings)[]).filter((k) => after[k] !== before[k]);
-  if (!changed.length) return;
+  if (!changed.length && !lead) return;
   try {
     const cur = loadPrefs() as Record<string, unknown>;
     for (const k of changed) cur[k] = after[k];
+    if (lead === "choose") cur.breathLead = after.breathLead;
+    if (lead === "reset") delete cur.breathLead;
     localStorage.setItem(KEY, JSON.stringify(cur));
   } catch {
     // 存不了就不记

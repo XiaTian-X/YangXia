@@ -1,4 +1,5 @@
 // 今天的课：这节课的概要、"这节课怎么走"、每个动作（点开看原文）、开始按钮；没课程时是导入页。
+import type { ComponentChildren } from "preact";
 import { FollowItems } from "./FollowItems.tsx";
 import { itemSpec, usableClip, type Course, type CourseItem, type Issue, type MotionClip, type Timeline } from "@yangxia/course-core";
 import { useEffect, useRef } from "preact/hooks";
@@ -23,6 +24,7 @@ interface Props {
   notice: string;
   alternateVoiceHint: string;
   breathWarning: string;
+  speechNotice?: ComponentChildren;
   figureIssue: string;
   edited: boolean;
   dragOver: boolean;
@@ -137,6 +139,7 @@ export function Today(p: Props) {
 
 
           <section class="today-order" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {p.speechNotice}
             <div class="eyebrow">自动跟练顺序</div>
             <div class="compbar" aria-label="开头准备、每组和中间的休息，按时长排开">
               {comp.map((c) => <div key={c.id} class={c.cls} style={{ flex: c.w }} />)}

@@ -3,6 +3,7 @@
 import { buildSession, buildSrt, type Course, type SessionInput, type Timeline } from "@yangxia/course-core";
 import { AudioBufferSource, BufferTarget, canEncodeAudio, canEncodeVideo, CanvasSource, Output, WebMOutputFormat } from "mediabunny";
 import { eventWaveform, renderOffline, type RenderInput } from "../audio/render.ts";
+import { voiceCaption } from "../audio/utterances.ts";
 import { SAMPLE_RATE as VOICE_RATE } from "../audio/voice-synth.ts";
 import { audioBufferToWav } from "../audio/sounds.ts";
 import { courseDisplay } from "../live/course-display.ts";
@@ -93,7 +94,9 @@ export async function exportWebm(input: RenderInput, opts: WebmOptions): Promise
         }
         last = cursor++;
       }
-      if (hud.voiceText && t >= voiceClear) hud.voiceText = "";
+      if (input.speech && input.settings.voiceBake && events[last]?.state === "action") {
+        hud.voiceText = voiceCaption(input, last, t);
+      } else if (hud.voiceText && t >= voiceClear) hud.voiceText = "";
       stepHud(hud, last >= 0 ? events[last] : undefined, events[last + 1], t);
       drawHud(ctx, hud, HUD_WIDTH, HUD_HEIGHT, opts.figure?.(t));
       await video.add(t, 1 / FPS);

@@ -10,6 +10,7 @@ export interface Scheme {
   savedAt: string;
   course: Course;
   settings: PlaybackSettings;
+  explicitLead?: boolean;
 }
 
 interface LibraryState {
@@ -39,11 +40,12 @@ function load(): LibraryState {
 interface Props {
   course: Course | null;
   settings: PlaybackSettings;
+  explicitLead?: boolean;
   onLoad: (s: Scheme, onRejected: (reason: string) => void) => void;
   onExportCourse: () => void;
 }
 
-export function Library({ course, settings, onLoad, onExportCourse }: Props) {
+export function Library({ course, settings, explicitLead, onLoad, onExportCourse }: Props) {
   const [library, setLibrary] = useState(load);
   const [msg, setMsg] = useState<{ text: string; warning?: boolean; rejected?: Scheme }>();
   const failure = useRef<HTMLDivElement>(null);
@@ -65,12 +67,12 @@ export function Library({ course, settings, onLoad, onExportCourse }: Props) {
       } else {
         if (!course) return;
         // 同名、同编号的课仍可能来自不同批次。只有课程原件与设置完全相同才无需另存。
-        const content = JSON.stringify([course, settings]);
-        if (list.some(s => JSON.stringify([s.course, s.settings]) === content)) {
+        const content = JSON.stringify([course, settings, explicitLead]);
+        if (list.some(s => JSON.stringify([s.course, s.settings, s.explicitLead]) === content)) {
           setMsg({ text: "这份课程和设置已保存在本机。" });
           return;
         }
-        next = [{ name: course.name, savedAt: new Date().toISOString(), course, settings }, ...list];
+        next = [{ name: course.name, savedAt: new Date().toISOString(), course, settings, explicitLead }, ...list];
       }
       const raw = JSON.stringify(next);
       localStorage.setItem(KEY, raw);

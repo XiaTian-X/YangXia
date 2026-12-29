@@ -4,6 +4,8 @@ import { duckWindows, type PlaybackSettings, type Timeline, type TimelineEvent }
 import {
   createMasterChain, scheduleBreathRhythmPluck, scheduleCueSound, scheduleSingleBeatGroove, scheduleVoiceWaveform,
 } from "./sounds.ts";
+import { eventWaveform, type Speech } from "./utterances.ts";
+export { eventWaveform } from "./utterances.ts";
 import type { VoiceBank } from "./voice-bank.ts";
 import { SAMPLE_RATE } from "./voice-synth.ts";
 
@@ -15,6 +17,7 @@ interface BreathInput {
 export interface RenderInput extends BreathInput {
   timeline: Timeline;
   bank: VoiceBank;
+  speech?: Speech;
   /** 导入的背景音乐（已重采样到 44.1kHz）；没有时"导入音乐"模式退回鼓点。 */
   music?: AudioBuffer | null;
 }
@@ -50,8 +53,19 @@ export function scheduleMusic(ctx: BaseAudioContext, dest: AudioNode, start: num
   duck.gain.setValueAtTime(1.0, start);
   kickDuck.gain.setValueAtTime(1.0, start);
 
-  for (const w of duckWindows(events, { depth: settings.duckDepth / 100, includeSub: settings.duckSubBeats, voice: settings.voiceBake,
-    voiceDuration: bank.seconds })) {
+  // 仅供伴奏压低，组末完成词没有自己的打点、计数或动作。使用实际将播出的片段长度。
+  const durations = new Map<string, number>();
+  const duckEvents = input.speech ? events.flatMap((ev, i) => {
+    if (ev.state !== "action" || !ev.voice || i === events.length - 1) return [ev];
+    const part = (second: boolean): TimelineEvent => {
+      const id = `@${i}.${Number(second)}`;
+      durations.set(id, (eventWaveform(input, ev, second)?.length ?? 0) / SAMPLE_RATE);
+      return { ...ev, time: ev.time + (second ? ev.voice2!.delay : 0), voice: id };
+    };
+    return ev.voice2 ? [part(false), part(true)] : [part(false)];
+  }) : events;
+  for (const w of duckWindows(duckEvents, { depth: settings.duckDepth / 100, includeSub: settings.duckSubBeats, voice: settings.voiceBake,
+    voiceDuration: text => durations.get(text) ?? bank.seconds(text) })) {
     const t = start + w.start;
     const pre = Math.max(start + 0.01, t - 0.005);
     const ducked = Math.max(0.02, 1.0 - w.depth);
@@ -106,18 +120,9 @@ export function missingBreathCue(ev: TimelineEvent, input: BreathInput, floor: b
   return !settings.voiceBake || !settings.voiceVolume || !ev.voice || !ev.voiceVolScale;
 }
 
-/** 实时、导出音轨与视频人声文字使用同一段声音。不能因末次数字的录音过长而截句或挤掉尾部留白。 */
-export function eventWaveform(input: Pick<RenderInput, "timeline" | "bank">, ev: TimelineEvent): Float32Array | null {
-  if (!ev.voice) return null;
-  const { events, totalDuration } = input.timeline;
-  const limit = ev === events[events.length - 1] && ev.isSetFinalRep && ev.cueType === "rep" && /^\d+$/.test(ev.voice)
-    ? totalDuration - ev.time - 0.9 : Infinity;
-  return input.bank.phrase(ev.voice, limit);
-}
-
 /** 一个事件的打点、换气提示音、语音（离线渲染和实时播放共用）。 */
 export function scheduleEventSounds(ctx: BaseAudioContext, dest: AudioNode, at: number, ev: TimelineEvent, input: RenderInput,
-  opts: { voice: boolean; breathDest?: AudioNode; voiceDest?: AudioNode; breathGain?: number; voiceGain?: number }): void {
+  opts: { voice: boolean; breathDest?: AudioNode; voiceDest?: AudioNode; breathGain?: number; voiceGain?: number; voiceBus?: (end: number, secondary: boolean) => AudioNode }): void {
   const { settings } = input;
   scheduleCueSound(ctx, dest, at, ev.cueType, settings.sound, ev.isLastThree, ev.isSetFinalRep);
   const pluck = effectivePluck(ev, input);
@@ -126,8 +131,15 @@ export function scheduleEventSounds(ctx: BaseAudioContext, dest: AudioNode, at: 
       opts.breathGain ?? settings.breathVolume / 100, pluck.isRestPhase);
   }
   if (opts.voice && ev.voice) {
-    scheduleVoiceWaveform(ctx, opts.voiceDest ?? dest, Math.max(0.005, at + (ev.voiceOffset || 0)), eventWaveform(input, ev),
-      (opts.voiceGain ?? settings.voiceVolume / 100) * (ev.voiceVolScale || 1));
+    const first = eventWaveform(input, ev);
+    const second = ev.voice2 && eventWaveform(input, ev, true);
+    if (!first || (ev.voice2 && !second)) return;
+    const start = Math.max(0.005, at + ev.voiceOffset);
+    const volume = opts.voiceGain ?? settings.voiceVolume / 100;
+    const send = (wave: Float32Array, t: number, gain: number, secondary: boolean) =>
+      scheduleVoiceWaveform(ctx, opts.voiceBus?.(t + wave.length / SAMPLE_RATE, secondary) ?? opts.voiceDest ?? dest, t, wave, gain);
+    send(first, start, volume * ev.voiceVolScale, false);
+    if (ev.voice2 && second) send(second, start + ev.voice2.delay, volume, true);
   }
 }
 
