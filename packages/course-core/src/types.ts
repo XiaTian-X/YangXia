@@ -126,6 +126,8 @@ export interface ManualStand {
 }
 
 export interface Coaching {
+  /** 缺省沿用当时的合读。新课按次默认只报数字，显式领读及培训在领呼期间只显示次数。 */
+  speech?: "digits" | "separate";
   manualStand?: ManualStand;
   seniorGuide?: { soloAllowed: boolean; balance?: string[] };
   /** 本人掌握停顿和换侧。单独提示，不进入播放时间轴或自动完成组数。 */

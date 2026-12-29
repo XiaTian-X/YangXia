@@ -58,6 +58,15 @@ it("已发课后单独发布声音，不重新发课。下载复核修订、授�
     snapshotHash: published.parts[0].snapshotHash, digest: sha256Hex(Buffer.from(syntheticVoice())) });
   expect(allowedPermissions).toContain(v.permission);
   expect(v.until - serverNow).toBe(7 * 86400000);
+  if (published.envelope.course.coaching?.speech) {
+    // 即便原授权仍有效也不能凭旧的声音包能力领取使用新版播报的私有讲解。
+    const legacy = await s.req(list, {token,headers,legacySpeech:true});
+    expect(await legacy.json()).toMatchObject({ voices:[], allowedPermissions:[] });
+    expect((await s.req(`/api/mobile/courses/${v.courseRecordId}/voice`, {token,legacySpeech:true,headers:{
+      ...headers, "X-YangXia-Voice-Revision":v.revision, "X-YangXia-Voice-Permission":v.permission,
+      "X-YangXia-Voice-Snapshot":v.snapshotHash,
+    }})).status).toBe(404);
+  }
   expect((await s.req(list, { cookie, headers })).ok).toBe(false);
   for (const key of ["X-YangXia-Grant", "X-YangXia-Voice"])
     expect((await s.req(list, { token, headers: { ...headers, [key]: "" } })).ok).toBe(false);

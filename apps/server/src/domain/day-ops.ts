@@ -7,6 +7,7 @@ import {
 } from "@yangxia/course-core";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { trainingReadiness } from "../templates/readiness.ts";
+import { speechUpgrade } from "../auth/client-version.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { activityOwner, sameActivityDevice } from "./activity-device.ts";
 import { actualAssignments, finishedActivities, pilotProduct, planState } from "../db/calendar.ts";
@@ -103,7 +104,7 @@ function invalid(message: string): never {
 }
 
 export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
-  raw: unknown, offline: boolean, now: Date, client: { singleActivity: boolean; teenSafety: boolean }) {
+  raw: unknown, offline: boolean, now: Date, client: { singleActivity: boolean; teenSafety: boolean; speech: boolean }) {
   assertProfileAccess(db, actor, profileId, "submit_session");
   return withProfileLock(db, profileId, undefined, meta => {
     assertConsent(db, t, meta, "收记录");
@@ -113,6 +114,12 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     const e = raw as DayEvent;
     if (/^(session|safety)-/.test(e.id)) invalid("记录编号使用了保留前缀");
     const { bundle, activeCourseRows } = loadProfileState(db, profileId);
+    // 取课和开练都要核对手机能力。已发生的练习、离线事实、原课整理和不适报告仍按原规则接收。
+    if (!offline && !client.speech && e.schema === "yangxia.day/1" && (e.courseRecordId || e.guide === "warmup")) {
+      const row = activeCourseRows.find(r => r.id === (e.courseRecordId ?? e.guideCourseRecordId));
+      if (row && JSON.parse(row.course_json).coaching?.speech !== undefined)
+        throw new AppError(426, "UPGRADE_REQUIRED", speechUpgrade);
+    }
     const spec = trainingReadiness(t, productOf(bundle));
     // 升级后的手机也可能补传旧题的答复。只有填答时和传送时都支持新题，才可核销原待办。
     let record = e;

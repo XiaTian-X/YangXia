@@ -118,6 +118,13 @@ export function validateCourse(raw: unknown): { course: Course | null; issues: I
       if (co.floor !== undefined && co.floor !== "pluck") err("coaching.floor", 'floor 只能是 "pluck"（领完以后至少响提示音）');
       if (co.timedFloor !== undefined && co.timedFloor !== "pluck") err("coaching.timedFloor", 'timedFloor 只能是 "pluck"（按秒数的动作领完以后至少响提示音）');
       if (co.training !== undefined && co.training !== true) err("coaching.training", "training 只能是 true（这节课带培训期的内容）");
+      if (co.speech !== undefined) {
+        if (co.speech !== "digits" && co.speech !== "separate") err("coaching.speech", "这节课的播报方式无法识别");
+        if (co.training && co.speech !== "separate") err("coaching.speech", "培训和保留教学要分开报数");
+        if (co.training && (!isObj(co.prefs) ||
+          co.prefs.breathLead !== "all" || co.prefs.breathAfter !== "pluck"))
+          err("coaching.prefs", "培训和保留教学要按课程全程领呼吸");
+      }
       if (co.seniorGuide !== undefined && (raw.age !== "a65" || !isObj(co.seniorGuide) ||
           typeof co.seniorGuide.soloAllowed !== "boolean" ||
           Object.keys(co.seniorGuide).some(k => k !== "soloAllowed" && k !== "balance") ||

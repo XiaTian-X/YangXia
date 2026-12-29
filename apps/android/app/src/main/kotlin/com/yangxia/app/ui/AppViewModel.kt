@@ -41,6 +41,7 @@ import com.yangxia.app.deeplink.DeepLinkRuntimeContext
 import com.yangxia.app.deeplink.DeepLinkTarget
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.MotionClipMetaDto
+import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.player.TimelineDto
 import com.yangxia.app.security.*
 import com.yangxia.app.data.PendingWithdrawal
@@ -512,7 +513,8 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
      * "今天"页显示一节课时先在后台把时间轴算好，点"开始跟练"直接用（小米 6 上第一次算要 300ms 左右，之后约 160ms）。
      * 课程、信封、本机设置、播放偏好任何一样变了，键就不一样，开练时照常重算。
      */
-    private data class PlanKey(val owner: String, val courseRecordId: String, val envelopeHash: Int, val prefs: com.yangxia.app.storage.DevicePrefs, val playbackJson: String?)
+    // 同一编号可能换批次或预计算。连课程原件、快照、预计算一起比对，不使用可能碰撞的字符串散列。
+    private data class PlanKey(val owner: String, val course: CachedCourseEntity, val prefs: DevicePrefs, val playbackJson: String?)
     private val preparedPlan = java.util.concurrent.atomic.AtomicReference<Pair<PlanKey, Triple<com.yangxia.app.player.DeliveryEnvelopeDto, String, com.yangxia.app.player.PlayerPlanResultDto>>?>(null)
     private var prepareJob: kotlinx.coroutines.Job? = null
 
@@ -1726,7 +1728,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     private suspend fun planKeyOf(courseEntity: CachedCourseEntity): PlanKey {
         val prof = repo.db.profileDao().getById(courseEntity.profileId)
-        return PlanKey(checkNotNull(_creds.value).owner(courseEntity.profileId), courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), devicePrefs.value, prof?.playbackJson)
+        return PlanKey(checkNotNull(_creds.value).owner(courseEntity.profileId), courseEntity, devicePrefs.value, prof?.playbackJson)
     }
 
     fun prepareCourse(courseEntity: CachedCourseEntity) {
@@ -1737,9 +1739,35 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 val key = planKeyOf(courseEntity)
                 if (preparedPlan.get()?.first == key) return@runCatching
                 val built = repo.buildPlanForCachedCourse(courseEntity, key.prefs, key.playbackJson)
-                if (_creds.value?.ownerOrNull(courseEntity.profileId) == key.owner) preparedPlan.set(key to built)
+                if (isActive && _creds.value?.ownerOrNull(courseEntity.profileId) == key.owner) preparedPlan.set(key to built)
             }
         }
+    }
+
+    /** 只读课前说明和试听。显示一次、点试听再核一次，均不预约开练或补写确认。 */
+    internal suspend fun speechPlan(
+        course: CachedCourseEntity, shown: DayView, prefs: DevicePrefs, playback: String?,
+    ): PlayerPlanResultDto? {
+        val id = course.profileId
+        val owner = shown.cache.owner
+        val request = visit
+        fun selected(): Boolean {
+            val login = _creds.value ?: return false
+            return !storageLocked && !pendingLost && !switchingProfile && !inWorkout() && request == visit &&
+                !_busy.value && _screen.value == AppScreen.TODAY && activePid == id && devicePrefs.value == prefs &&
+                login.ownerOrNull(id) == owner && repo.access.value?.sameAccess(login, id) == true &&
+                repo.consents.value[id]?.let { it.firstLook != null || it.required != null } != true
+        }
+        if (!selected() || course.status != "active" || id != shown.profileId || shown.state.cannotStart) return null
+        prepareJob?.join()
+        val key = PlanKey(owner, course, prefs, playback)
+        val plan = preparedPlan.get()?.takeIf { it.first == key }?.second?.third ?: return null
+        val profile = repo.db.profileDao().getById(id) ?: return null
+        if (!profile.supportedForWorkout || profile.hasConflict || profile.playbackJson != playback ||
+            repo.db.courseDao().getByRecordId(course.courseRecordId) != course || storedPid() != id) return null
+        val fresh = repo.requireDay(id)
+        return plan.takeIf { fresh.identity == shown.identity && fresh.state == shown.state &&
+            !fresh.hasConsumedUnclosedStart && fresh.pendingReportDates.isEmpty() && selected() }
     }
 
     fun startCourse(courseEntity: CachedCourseEntity, answers: DayAnswers? = null) {
@@ -1783,7 +1811,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 checkNotNull(answers) { "请先核对今天的安全情况" }
                 val prof = repo.db.profileDao().getById(courseEntity.profileId)
                 val prefs = devicePrefs.value
-                val key = PlanKey(checkNotNull(_creds.value).owner(courseEntity.profileId), courseEntity.courseRecordId, courseEntity.envelopeJson.hashCode(), prefs, prof?.playbackJson)
+                val key = PlanKey(checkNotNull(_creds.value).owner(courseEntity.profileId), courseEntity, prefs, prof?.playbackJson)
                 // 后台那一次还没算完就等它，不重复算
                 prepareJob?.join()
                 val (envelope, rawCourseJson, plan) = preparedPlan.get()?.takeIf { it.first == key }?.second

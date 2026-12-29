@@ -1628,7 +1628,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         // 即使保存偏好时关闭了服务端预计算，再开启也不能取旧口令。已开练的断点不走这里。
         val cached = courseEntity.precomputedPlanJson?.takeIf { devicePrefs.useServerPrecomputed && it.isNotBlank() }
             ?.let { runCatching { json.decodeFromString(PlayerPlanResultDto.serializer(), it) }.getOrNull() }
-            ?.takeIf { it.course == envelope.course && it.effectiveSettings.matchesPlayback(envelope.course, profilePlaybackJson) }
+            ?.takeIf { it.matchesCoursePlayback(envelope.course, profilePlaybackJson) }
         val provider: TimelineProvider = if (cached != null) ServerPrecomputedTimelineProvider({ cached }, json)
             else quickJsProvider
         val devicePrefsJson = json.encodeToString(PlaybackSettingsDto.serializer(), devicePrefsDto)
@@ -1642,6 +1642,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             if (!devicePrefs.useServerPrecomputed) throw e
             throw IllegalStateException("无法按当前播报设置准备课程。请联网回到「今天」点「刷新」。", e)
         }
+        if (envelope.course.coaching?.speech != null && !plan.matchesCoursePlayback(envelope.course, profilePlaybackJson))
+            error("这节课的报数和换气提示未核对通过。请更新应用，再回到「今天」联网刷新。")
         return Triple(envelope, rawCourseJson, plan.forPlayback())
     }
 

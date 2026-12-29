@@ -4,6 +4,7 @@ import { createTestServer, extractSessionCookie, makeA13Profile, makeA18HomeProf
 import { loadProfileState } from "../src/db/bundle.ts";
 import { putEntry } from "../src/db/calendar.ts";
 import type { TemplatesSnapshot } from "../src/templates/manager.ts";
+import { fixtureRules } from "../../../packages/course-core/test/helpers.ts";
 
 const date = "2026-11-02";
 const symptoms = { pain: false, dizzy: false, chest: false };
@@ -67,6 +68,129 @@ function restorePreTrainingFixture(f: Awaited<ReturnType<typeof fixture>>) {
   f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
   f.db.prepare("UPDATE assessments SET assessment_json=json_remove(assessment_json,'$.entryEvidence') WHERE profile_id=? AND kind='入门'").run(f.id);
 }
+
+// 用同一次登录对照旧课、新课与两种客户端。只更换合成服务端的规则副本，不改发布物或先前发出的课。
+async function speechFixture() {
+  let next: TemplatesSnapshot;
+  const f = await fixture(false, true, async () => next);
+  const base = f.s.ctx.templates.current();
+  const current = (base.rules as any).breathCue;
+  const rule = current.repSpeech ?? (fixtureRules() as any).breathCue.repSpeech;
+  expect(rule?.ordinary).toBe("numbersOnly");
+  async function reload(modern: boolean) {
+    const breathCue = { ...current, repSpeech: rule };
+    if (!modern) delete breathCue.repSpeech;
+    next = { ...base, templateHash: modern ? "speech-test" : "old-test", rules: { ...base.rules!, breathCue } as typeof base.rules };
+    return f.request("/api/admin/templates/reload", {});
+  }
+  await reload(true);
+  const headers = { "Content-Type":"application/json", "X-YangXia-Calendar":"1", "X-YangXia-Activities":"1",
+    "X-YangXia-Receipt":"1" };
+  const login = async () => {
+    const auth = await f.s.req("/api/auth/login", { method:"POST", headers, legacySpeech:true, body: JSON.stringify({
+      username:"admin", password:"AdminPassword123", kind:"mobile_account",
+    }) });
+    const { token } = await auth.json();
+    expect(token).toBeTruthy();
+    return token;
+  };
+  let token = await login();
+  const relogin = async () => {
+    expect((await f.s.req("/api/auth/logout", { method:"POST", headers, token, body:"{}" })).status).toBe(200);
+    token = await login();
+  };
+  const legacy = async (url: string, status = 200, payload?: object, extra?: Record<string,string>) => {
+    const r = await f.s.req("/api/mobile/" + (url === "today" ? url + "?profileId=" + f.id : url), {
+      token, legacySpeech:true, headers:{ ...headers, ...extra },
+      ...(payload && { method:"POST", body:JSON.stringify({ profileId:f.id, ...payload }) }),
+    });
+    const body = await r.json();
+    expect(r.status, url + " " + JSON.stringify(body).slice(0, 140)).toBe(status);
+    return body;
+  };
+  return { ...f, legacy, reload, relogin };
+}
+
+describe("手机按原课的播报版本领取正文和预计算", () => {
+  it("旧端不能领取新版课程或在线开练，补传原开练和练习仍能核实，重试不返回新的开练资格", async () => {
+    const f = await speechFixture();
+    const published = await f.publish();
+    const row = (await f.get()).activeCourses.find((r: any) => r.id === published.id);
+    const url = "courses/" + row.id;
+    const plan = (await f.request("/api/mobile/" + url + "?withTimeline=1")).precomputedPlan;
+    expect(plan).toMatchObject({ speech:"separate", course:{ coaching:{ speech:"separate", training:true } } });
+    for (const path of ["today", url, url + "?withTimeline=1"])
+      expect(await f.legacy(path,426)).toMatchObject({ code:"UPGRADE_REQUIRED", message:expect.stringContaining("报数") });
+    expect((await f.legacy("today",426,undefined,{"X-YangXia-Speech":"2"})).code).toBe("UPGRADE_REQUIRED");
+    const event = f.start(row);
+    const warmup = { schema:DAY_FORMAT, id:"warmup", date, decision:"照常", symptoms,
+      guide:"warmup", guideCourseRecordId:row.id };
+    for (const e of [event,warmup])
+      expect((await f.legacy("day-events",426,{event:e})).code).toBe("UPGRADE_REQUIRED");
+    expect((await f.get()).dayState.starts).toEqual([]);
+    const course: Course = row.envelope.course;
+    const session = buildSession(course, { startedAt: new Date(date + "T03:00Z"), endedAt:new Date(date + "T03:30Z"),
+      feeling:"正好", symptoms, setsDone:Object.fromEntries(course.blocks.flatMap(b=>b.items).map((i,n)=>[n,i.sets!])) });
+    for (const status of [201,200])
+      expect(await f.legacy("day-events",status,{ event, offline:true })).toMatchObject({
+        receiptOnly:true, receiptRequestId:event.id, activeCourseRecordIds:[], canCollectDayEvents:true,
+      });
+    for (const status of [201,200])
+      expect(await f.legacy("sessions",status,{ session, courseRecordId:row.id, courseSnapshotHash:row.snapshotHash,
+        startEventId:event.id, idempotencyKey:"finish", completed:true })).toMatchObject({
+        receiptOnly:true, receiptRequestId:"finish", receiptStartEventId:event.id, activeCourseRecordIds:[],
+      });
+    expect((await f.get()).dayState.completedStartIds).toContain(event.id);
+    // 这次补传本身会撤课。收件先落锁，完整刷新后应回到不适处理入口。
+    const report = { offline:true, event:{...stop, symptoms:{...symptoms,pain:true}} };
+    const reply = await f.legacy("day-events",201,report);
+    expect(reply.dayState.blocked).toBe(true);
+    expect(reply.receiptOnly).toBe(true);
+    expect(await f.legacy("today")).toMatchObject({ activeCourses:[], dayState:{blocked:true} });
+    expect(await f.legacy("day-events",200,report)).toMatchObject({ status:"duplicate", dayState:{blocked:true} });
+  });
+
+  it("同号换模板后旧原件仍照旧播，两种课共存时只下发适用的一批，档案偏好按显式字段计算", async () => {
+    const f = await speechFixture();
+    restorePreTrainingFixture(f);
+    await f.reload(false);
+    const original = await f.publish();
+    expect(original.envelope.course.coaching?.speech).toBeUndefined();
+    const old = "courses/" + original.id + "?withTimeline=1";
+    expect((await f.legacy(old)).precomputedPlan.speech).toBeUndefined();
+    await f.reload(true);
+    const newer = await f.request(f.path + "/courses/publish",{week:1,day:"B"},201);
+    const partial = await f.legacy("today");
+    expect(partial.activeCourses.map((r: any)=>r.id)).toContain(original.id);
+    expect(partial.activeCourses.every((r: any)=>r.batchId===original.batchId)).toBe(true);
+    expect(partial.activeCourseRecordIds).not.toContain(newer.id);
+    const received = await f.legacy("day-events",201,{ event:activity, offline:true });
+    expect(received.receiptOnly).toBeUndefined();
+    expect(received.activeCourseRecordIds).toEqual(partial.activeCourseRecordIds);
+    expect(await f.legacy(old)).toMatchObject({ snapshotHash:original.snapshotHash, envelope:original.envelope });
+    await f.legacy("courses/" + newer.id,426);
+    const current = () => f.request("/api/mobile/courses/" + newer.id + "?withTimeline=1");
+    expect((await current()).precomputedPlan.speech).toBe("digits");
+    const update = (playback:object) => f.request("/api/mobile/playback",{profileId:f.id,playback},200,"PATCH");
+    expect((await update({countTiming:"on-rep"})).playback).toEqual({countTiming:"on-rep"});
+    expect((await current()).precomputedPlan).toMatchObject({ speech:"digits", effectiveSettings:{countTiming:"on-rep"} });
+    await update({breathLead:2});
+    expect(await current()).toMatchObject({ snapshotHash:newer.snapshotHash, envelope:{course:{coaching:{speech:"digits"}}},
+      precomputedPlan:{speech:"separate",effectiveSettings:{breathLead:2,countTiming:"on-rep"}} });
+    expect((await f.legacy(old)).precomputedPlan.speech).toBeUndefined();
+  });
+
+  it("原件遗失播报字段不得当成旧版，重读只撤失配的一批", async () => {
+    const f = await speechFixture();
+    const first = await f.publish();
+    const second = await f.request(f.path + "/courses/publish",{week:1,day:"B"},201);
+    f.db.prepare("UPDATE courses SET course_json=json_remove(course_json, '$.coaching.speech') WHERE id=?").run(first.id);
+    expect((await f.legacy("courses/"+first.id,409)).code).toBe("COURSE_INVALIDATED");
+    const today = await f.get();
+    expect(today.activeCourses.every((r:any)=>r.batchId!==first.batchId)).toBe(true);
+    expect(today.activeCourseRecordIds).toContain(second.id);
+  });
+});
 
 describe("当天状态按档案合并，记录与练习分开", () => {
   it.each([["15:59:59", 1], ["16:00:00", 0], [null, 0]] as const)(
@@ -1064,6 +1188,104 @@ describe("当地时间线和分次发布",()=>{
     };
     return {read,edit};
   }
+
+  it("旧端跨日重登后只有新版主课，无法取得当天缓存时可核实昨天的原件与重传，不能续课", async () => {
+    const f = await speechFixture();
+    const { edit } = calendar(f);
+    const nextDate = "2026-11-03";
+    await f.reload(false);
+    await edit("publish",[formal(date,"A")],200,{pilotRevision:1,confirmReplace:true});
+    const row = (await f.legacy("today")).activeCourses.find((a:any) => !a.variant);
+    const start = f.start(row);
+    await f.legacy("day-events",201,{ event:start });
+    const course: Course = row.envelope.course;
+    const session = buildSession(course, { startedAt:new Date(date+"T07:00Z"), endedAt:new Date(date+"T07:25Z"),
+      feeling:"正好", symptoms, setsDone:Object.fromEntries(course.blocks.flatMap(b=>b.items).map((i,n)=>[n,i.sets!])) });
+    const payload = { session, courseRecordId:row.id, courseSnapshotHash:row.snapshotHash, startEventId:start.id,
+      idempotencyKey:"yesterday", completed:true };
+    // 按档案时区跨日。昨天已开练，另有未传的日事件和练习，重登时没有今天的缓存。
+    f.s.setNow(new Date(date+"T16:05Z"));
+    await f.reload(true);
+    await edit("publish",[formal(nextDate,"B")],200,{pilotRevision:1,confirmReplace:true});
+    await f.relogin();
+    await f.legacy("today",426);
+    for (const [endpoint,body,kind,key] of [
+      ["day-events",{event:activity,offline:true},"day",activity.id],["sessions",payload,"session",payload.idempotencyKey]
+    ] as const) {
+      for (const status of [201,200]) {
+        const reply = await f.legacy(endpoint,status,body);
+        // 旧端 matchesUpload 和 DayLedger.ack 在无缓存时仍逐项核实原请求、时区和当天限制。
+        expect(reply.receiptOnly).toBe(true);
+        expect(reply.profileVersion).toBeGreaterThan(0);
+        expect(reply).toMatchObject({ ok:true, status:status===201?"accepted":"duplicate", serverNow:f.s.getNow().toISOString(),
+          receiptKind:kind, receiptProfileId:f.id, receiptRequestId:key, canCollectDayEvents:true,
+          readiness:null, activeCourseRecordIds:[], screeningRequired:false, timezone:"Asia/Shanghai",
+          dayState:{ date:nextDate, recheckOn:nextDate, halfReminder:false, conflict:false, conflictIds:[], proofIds:[],
+            medicalIds:[], fallIds:[], closedStartIds:[], completedStartIds:[],
+            calendar:{managed:true,paused:false,assignments:[],resumedPauseIds:[]} } });
+        expect(reply.dayState.calendar).not.toHaveProperty("canManage");
+        if (kind==="session") expect(reply.id).toBeTruthy();
+        expect(reply.receiptStartEventId).toBe(kind==="day"?undefined:start.id);
+      }
+      expect((await f.legacy(endpoint,200,body,{"X-YangXia-Receipt":"0"})).receiptOnly).toBeUndefined();
+      expect((await f.legacy(endpoint,409,body,{"X-YangXia-Grant":"old"})).code).toBe("GRANT_CHANGED");
+    }
+    expect((await f.legacy("day-events",409,{event:{...activity,minutes:25},offline:true})).code).toBe("DAY_EVENT_CHANGED");
+    expect((await f.legacy("sessions",409,{...payload,startEventId:"other"})).code).toBe("SESSION_RECEIPT_MISMATCH");
+    expect(f.db.prepare("SELECT count(*) AS n FROM day_events WHERE profile_id=?").get(f.id)?.n).toBe(2);
+    expect(f.db.prepare("SELECT count(*) AS n FROM workout_sessions WHERE profile_id=?").get(f.id)?.n).toBe(1);
+    await f.legacy("today",426);
+  });
+
+  it("新版播报不阻挡本日独立活动。旧端保留训练日原时段和午间原号，单独收下活动完成", async () => {
+    const f = await speechFixture();
+    const { edit } = calendar(f);
+    await edit("publish",[formal(date,"A"),lunch],200,{pilotRevision:1,confirmReplace:true});
+    const assigned = (await f.get()).dayState.calendar.assignments;
+    const noon = assigned.find((a:any)=>a.kind==="recovery");
+    const old = await f.legacy("today");
+    expect(old.dayState.calendar.assignments).toEqual(assigned);
+    expect(old.activeCourses).toEqual([]);
+    expect(old.activeCourseRecordIds).toEqual([]);
+    expect(old.message).toContain("更新");
+    const received = await f.legacy("day-events",201,{ event:activity, offline:true });
+    expect(received.receiptOnly).toBeUndefined();
+    expect(received.dayState.calendar.assignments).toEqual(assigned);
+    expect((await f.legacy("day-events",200,{activityAction:{action:"start",assignmentId:noon.id,
+      date,expectedVersion:received.profileVersion}})).activeCourseRecordIds).toEqual([]);
+    const completed = await f.legacy("day-events",201,{event:{...event,id:"noon",recoveryAssignmentId:noon.id}});
+    expect(completed.activeCourseRecordIds).toEqual([]);
+    expect(completed.dayState.calendar.assignments).toContainEqual(expect.objectContaining({id:noon.id,completed:true}));
+    expect((await f.legacy("today",426)).code).toBe("UPGRADE_REQUIRED");
+    expect((await f.get()).dayState.calendar.assignments).toContainEqual(expect.objectContaining({id:noon.id,completed:true}));
+  });
+
+  it("预排新版课不提前拦住今天。到当天再提醒更新", async () => {
+    const f = await speechFixture();
+    const { edit } = calendar(f);
+    const nextDate = "2026-11-03";
+    await edit("publish",[formal(nextDate,"A")],200,{pilotRevision:1,confirmReplace:true});
+    const appointment = (await f.get()).dayState.calendar.assignments[0];
+    expect(appointment.date).toBe(nextDate);
+    expect(await f.legacy("today")).toMatchObject({ activeCourses:[], dayState:{calendar:{assignments:[appointment]}} });
+    f.s.setNow(new Date(nextDate+"T03:00Z"));
+    expect((await f.legacy("today",426)).code).toBe("UPGRADE_REQUIRED");
+  });
+
+  it("周课表换配套模板仍须核日期安排，不能因沿用旧播报格式而继承失效批次", async () => {
+    const f = await speechFixture();
+    const { edit } = calendar(f);
+    await f.reload(false);
+    await edit("publish",[formal(date,"A")],200,{pilotRevision:1,confirmReplace:true});
+    const old = await f.legacy("today");
+    expect(old.activeCourses.length).toBeGreaterThan(0);
+    expect((await f.reload(true)).coursesInvalidated).toBe(old.activeCourses.length);
+    for (const today of [await f.get(), await f.legacy("today")]) {
+      expect(today.activeCourses).toEqual([]);
+      expect(today.dayState.calendar.assignments).toEqual([]);
+      expect(today.invalidatedCourses).toContainEqual(expect.objectContaining({id:old.activeCourses[0].id}));
+    }
+  });
 
   async function mobilePilot(f: Awaited<ReturnType<typeof fixture>>) {
     const headers={"Content-Type":"application/json","X-YangXia-Calendar":"1","X-YangXia-Activities":"1"};

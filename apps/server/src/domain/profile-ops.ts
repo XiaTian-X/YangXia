@@ -335,14 +335,18 @@ function gymConflictHint(issues: Issue[]) {
   } : {};
 }
 
+// 旧版正文没有分开播报的标记。必须先核对发布时的信封，不能把丢失标记的新版当旧版下发。
+function originalDelivery(row: CourseDbRow) {
+  const { envelope } = courseRowToEnvelope(row);
+  const { id, source } = envelope.course;
+  return id === row.course_id && source?.segment === row.segment && source.week === row.week && source.day === row.day &&
+    row.variant === (source.variant ?? "") && !!row.half === !!source.half &&
+    sha256Hex(JSON.stringify(envelope)) === row.snapshot_hash;
+}
+
 // 旧整课也有通用练前检查，单看检查名不能证明发布时包含新题和同批减组课。
 function currentTeenCourse(row: CourseDbRow, active: CourseDbRow[], templates: TemplatesSnapshot) {
   if (row.template_hash !== templates.templateHash) return false;
-  const { envelope } = courseRowToEnvelope(row);
-  const { id, source } = envelope.course;
-  if (id !== row.course_id || source?.segment !== row.segment || source.week !== row.week || source.day !== row.day ||
-      row.variant !== (source.variant ?? "") || !!row.half !== !!source.half ||
-      sha256Hex(JSON.stringify(envelope)) !== row.snapshot_hash) return false;
   return row.variant !== "hot" || (row.part === 1 && row.parts === 1 && !row.half && active.some(r =>
     r.batch_id === row.batch_id && r.assignment_id === row.assignment_id && r.day === row.day &&
     r.week === row.week && r.segment === row.segment && !r.half && !r.variant));
@@ -384,6 +388,8 @@ export function invalidateAffectedCoursesInTx(
   const ready = trainingReadiness(templates, product);
   const conflicts=recheckFormal(db,state,templates);
   for (const row of state.activeCourseRows) {
+    if (row.batch_id && !originalDelivery(row))
+      invalid.push({ name: row.id, courseId: row.course_id, reason: "这节课与发布原件不一致，请核对后重新发布" });
     if (state.meta.age === "a13" && (ready?.age !== "a13" || !currentTeenCourse(row, state.activeCourseRows, templates)))
       invalid.push({ name: row.id, courseId: row.course_id, reason: "青少年练前规则或课程版本已变化，请核对配套模板后重新发布" });
     if(row.assignment_id) {

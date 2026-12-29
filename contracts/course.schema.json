@@ -221,8 +221,27 @@
     },
     "coaching": {
       "type": "object",
+      "allOf": [
+        {
+          "if": { "required": ["speech", "training"] },
+          "then": {
+            "required": ["prefs"],
+            "properties": {
+              "speech": { "const": "separate" },
+              "prefs": {
+                "required": ["breathLead", "breathAfter"],
+                "properties": { "breathLead": { "const": "all" }, "breathAfter": { "const": "pluck" } }
+              }
+            }
+          }
+        }
+      ],
       "description": "由 course export 写：档案里本人的播放偏好、呼吸提示的下限，阶段 9 培训期的呼吸练习、讲解、第几部分；不写病情",
       "properties": {
+        "speech": {
+          "type": "string", "enum": ["digits", "separate"],
+          "description": "旧课无此字段。digits 为普通按次默认只报数字，separate 为本人已选领读次数或课程要求培训。领呼吸的整次动作只显示次数。计时倒数保留数字。"
+        },
         "seniorGuide": {
           "type": "object", "required": ["soloAllowed"], "additionalProperties": false,
           "properties": {

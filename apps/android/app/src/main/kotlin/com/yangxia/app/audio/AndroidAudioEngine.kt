@@ -121,6 +121,12 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
 
     val loadedClipCount: Int get() = clips.size
 
+    /** 真机核对用。只读本机播放头，不能作为完成动作或听清口令的依据。 */
+    @Synchronized
+    internal fun shortVoiceFrames(): Int? = activeVoiceTrack?.let {
+        if (it.playState == AudioTrack.PLAYSTATE_PLAYING) it.playbackHeadPosition else null
+    }
+
     @Volatile private var tts: TextToSpeech? = null
     @Volatile var ttsChineseAvailable: Boolean = false
         private set
@@ -369,9 +375,31 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     ): Boolean {
         if (voiceExecutor.isShutdown) return false
         val phrase = OfflinePhrase.prepare(clips, tokens, sampleRate, bpm, volumePct) ?: return false
+        return enqueuePrepared(phrase, since, onFailure)
+    }
+
+    /** 同拍的两段口令只申请一次播放。系统朗读没有可靠句长，不能连续两次 FLUSH。 */
+    @Synchronized
+    internal fun speakSeparated(
+        first: List<String>, second: List<String>, bpm: Int,
+        firstVolume: Int, secondVolume: Int, delay: Double, window: Double, lateMs: Long,
+        onFailure: (() -> Unit)?,
+    ): Boolean {
+        val since = SystemClock.elapsedRealtime() - lateMs
+        if (voiceExecutor.isShutdown || lateMs !in 0L..150L) return false
+        val phrase = OfflinePhrase.separated(clips, first, second, sampleRate, bpm,
+            firstVolume, secondVolume, delay, window) ?: return false
+        shortSpeech.clear()
+        val availableMs = ((window - phrase.pcm.size.toDouble() / phrase.rate) * 1000).toLong()
+        return enqueuePrepared(phrase, since, onFailure, deadline = since + min(150L, availableMs))
+    }
+
+    private fun enqueuePrepared(
+        phrase: OfflinePhrase, since: Long, onFailure: (() -> Unit)?, deadline: Long? = null,
+    ): Boolean {
         return try {
             val request = pcmGate.issue(generation, since)
-            playShortPcmAsync(voiceExecutor, phrase.pcm, phrase.rate, phrase.gain, request, onFailure)
+            playShortPcmAsync(voiceExecutor, phrase.pcm, phrase.rate, phrase.gain, request, onFailure, deadline)
             true
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             pcmGate.clear()
@@ -416,6 +444,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         gain: Float,
         voice: ShortPcmGate.Request? = null,
         onFailure: (() -> Unit)? = null,
+        deadline: Long? = null,
     ) {
         if (pcm.isEmpty()) return
         val durationMs = ((pcm.size.toDouble() / playSampleRate.toDouble()) * 1000.0).toLong()
@@ -459,6 +488,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
                             return@execute
                         }
                         if (voice != null) {
+                            // 异步准备超时不能让组末口令侵入下一拍。
+                            check(deadline == null || SystemClock.elapsedRealtime() <= deadline)
                             activeVoiceTrack?.let { releaseTrack(it) }
                             activeVoiceTrack = track
                         }

@@ -41,7 +41,7 @@ export interface TestResponse extends Response {
   json(): Promise<any>;
 }
 
-type ReqInit = RequestInit & { prepareAdultFixture?: boolean; rawIdentity?: boolean; token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string };
+type ReqInit = RequestInit & { prepareAdultFixture?: boolean; rawIdentity?: boolean; token?: string; cookie?: string; csrf?: boolean; origin?: string; remoteIp?: string; rawConsent?: boolean; client?: string; legacySpeech?: boolean };
 
 /** 测试用：照现在的版本把这份档案要的确认直接补进库里（训练、菜单都补）。只给测试用，正经的确认只能走确认接口。 */
 export function confirmAll(srv: Pick<TestServerHandle, "ctx">, profileId: string): void {
@@ -152,6 +152,8 @@ export async function createTestServer(opts: {
     const env = init.remoteIp ? { incoming: { socket: { remoteAddress: init.remoteIp } } } : { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
     if (/^\/api\/(mobile\/|auth\/(pair|login))/.test(path) && init.client !== "") headers.set("X-YangXia-Client", init.client ?? `android/${MIN_ANDROID_VERSION_CODE}`);
     if (!headers.has("X-YangXia-Course")) headers.set("X-YangXia-Course", "4");
+    if (!init.legacySpeech && headers.get("X-YangXia-Course") === "4" && !headers.has("X-YangXia-Speech"))
+      headers.set("X-YangXia-Speech", "1");
     const creating = init.method === "POST" && /^\/api\/profiles(\/from-intake|\/import-v1)?$/.test(path) && !init.rawConsent;
     const body = creating && typeof init.body === "string" && !path.endsWith("import-v1") ? withConsents(init.body, healthVersion(consentChannel(ctx.getDb()))) : init.body;
     // 需要完整成人样例的回归测试也必须逐步取得真实接口凭据。rawConsent 保留原样请求，专测旧入口/伪造输入。

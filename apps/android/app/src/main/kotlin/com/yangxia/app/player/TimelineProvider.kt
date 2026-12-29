@@ -172,12 +172,18 @@ class QuickJsTimelineProvider(
                   + "\t" + (v.explain ? v.explain.itemIndex : "")
                   + "\t" + (v.explain ? v.explain.secLeft : "")
                   + "\t" + (v.explain ? v.explain.total : "")
-                  + "\t" + (e.narration != null ? "1" + esc(e.narration) : "");
+                  + "\t" + (e.narration != null ? "1" + esc(e.narration) : "")
+                  // 第 39–42 列：同一拍的第二声、词元、起点及仅屏显的数字。
+                  + "\t" + (e.voice2 ? esc(e.voice2.text) : "")
+                  + "\t" + (e.voice2 ? esc(e.voice2.tokens.join("|")) : "")
+                  + "\t" + (e.voice2 ? e.voice2.delay : "")
+                  + "\t" + (e.screenCount != null ? e.screenCount : "");
               }
               var head = globalThis.__yxToJniSafeJson({
                 course: plan.course,
                 effectiveSettings: plan.effectiveSettings,
                 floor: plan.floor,
+                speech: plan.speech,
                 units: plan.units,
                 timeline: {
                   events: [],
@@ -233,7 +239,7 @@ class QuickJsTimelineProvider(
         val headJson = packed.substring(0, firstNl)
         val head = json.decodeFromString(PlayerPlanResultDto.serializer(), headJson)
         val events = ArrayList<TimelineEventDto>(1024)
-        val cols = Array(38) { "" }
+        val cols = Array(42) { "" }
         var pos = firstNl + 1
         val len = packed.length
         while (pos < len) {
@@ -252,7 +258,7 @@ class QuickJsTimelineProvider(
         var col = 0
         var cStart = start
         var i = start
-        while (i < end && col < 37) {
+        while (i < end && col < cols.lastIndex) {
             if (src[i] == '\t') {
                 cols[col++] = src.substring(cStart, i)
                 cStart = i + 1
@@ -330,6 +336,12 @@ class QuickJsTimelineProvider(
                 ) else null,
             ),
             narration = if (cols[37].startsWith("1")) unescapeCell(cols[37].substring(1)) else null,
+            voice2 = if (cols[40].isEmpty()) null else SecondVoiceDto(
+                text = unescapeCell(cols[38]),
+                tokens = unescapeCell(cols[39]).split('|'),
+                delay = cols[40].toDouble(),
+            ),
+            screenCount = cols[41].toIntOrNull(),
         )
     }
 

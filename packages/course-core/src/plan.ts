@@ -654,7 +654,17 @@ export function exportCourse(input: ExportInput): ExportResult {
     if (!slot) out.notes.push(...v.evidence);
   }
   // 阶段 9：培训期的内容（模板有 training、breathCue 和这一家族的规则才出）
+  // 老配套没有本项，保持原来的导出。新规则残缺时不能把培训或方向保护降为普通报数。
+  const speechRule = (rules as Obj).breathCue?.repSpeech;
+  if (speechRule !== undefined && !validRepSpeech(rules, p.code, prod.age)) {
+    err("templates.breathCue.repSpeech", "这份成品的报数和换气规则不完整。请核对配套模板后再出课。");
+    return out;
+  }
   const tb = trainingBits(rules, plans, p.code);
+  if (speechRule !== undefined && !tb?.breathCue) {
+    err("templates.breathCue.repSpeech", "这份成品的报数和换气规则不完整。请核对配套模板后再出课。");
+    return out;
+  }
   const keep = !!(input.training?.keep && tb && seg.phase !== "稳定");
   const progress: Obj = profile.progress ?? {};
   const picks: Record<string, string> = {};
@@ -1041,6 +1051,8 @@ export function exportCourse(input: ExportInput): ExportResult {
     conditionValue(rules, profile, "家里没有别人");
   if (p.age === "a65" && !input.half && active.includes("step")) balance.push("10 号上下台阶须家人在旁，没人陪或不确定时跳过。");
   const coaching: Coaching = {
+    // 只看本人原始选择。after 也会写入 2，那是课程默认，不能推断本人要求领读。
+    ...(speechRule ? { speech: keep || pb.breathLead !== undefined ? "separate" as const : "digits" as const } : {}),
     ...(p.age === "a65" ? { seniorGuide: { soloAllowed, balance } } : {}),
     ...(stand ? { manualStand: stand } : {}),
     ...(manual ? { manualAlternate: manual } : {}),
@@ -1080,6 +1092,29 @@ export function exportCourse(input: ExportInput): ExportResult {
   return out;
 }
 
+function validRepSpeech(rules: RulesData, code: string, age: string): boolean {
+  const cue = (rules as Obj).breathCue;
+  const rule = cue.repSpeech, defaults = cue.byProduct?.[code];
+  const pair = (p: Obj | undefined, lead: number | "all", after: string) =>
+    p?.breathLead === lead && p.breathAfter === after && Object.keys(p).length === 2;
+  if (!pair(defaults?.training, "all", "pluck") || !pair(defaults?.after, 2, "quiet") ||
+      !pair(defaults?.untrained, 2, "pluck") || !Array.isArray(cue.floor)) return false;
+  const floors = cue.floor.filter((f: Obj) => f?.floor === "pluck" && Array.isArray(f.products) && f.products.includes(code));
+  if (!floors.some((f: Obj) => f.scope === "item" && f.who === "mode" && f.mode === "timed")) return false;
+  if (age === "a65" && !floors.some((f: Obj) => f.scope === "course" && f.who === "age" && f.age === age)) return false;
+  if (age === "a18" || age === "a40") {
+    const htn = rules.conditions?.["高血压"];
+    if (!Array.isArray(htn?.products) || !htn.products.includes(code) || !floors.some((f: Obj) =>
+      f.scope === "course" && f.who === "condition" && f.condition === "高血压" && f.when === "notFalse")) return false;
+  }
+  return !!rule && Array.isArray(rule.products) && rule.products.includes(code) &&
+    Array.isArray(rule.modes) && rule.modes.length === 2 && rule.modes.includes("reps") && rule.modes.includes("alternating") &&
+    rule.ordinary === "numbersOnly" && rule.directionReps === 2 && rule.lead === "breathOnly" &&
+    rule.countWhileLeading === "displayOnly" && !("noRoom" in rule) && rule.timedCountdown === "numberWithPluck" &&
+    Array.isArray(rule.quotes) && rule.quotes.length > 0 &&
+    rule.quotes.every((q: Obj) => typeof q?.section === "string" && q.section.trim() && typeof q.text === "string" && q.text.trim());
+}
+
 /** 模板这一家族的培训期数据（training、breathCue、plans 的 cues 都有才出）。 */
 function trainingBits(rules: RulesData, plans: PlansData, code: string): {
   breathing: NonNullable<Coaching["breathing"]>;
@@ -1105,7 +1140,7 @@ function trainingBits(rules: RulesData, plans: PlansData, code: string): {
     reminders: pick(bp.explain?.reminders, true) as { id: string; at: "start" | "end"; text: string }[],
     maxMinutes: typeof bp.split?.maxMinutes === "number" ? bp.split.maxMinutes : null,
     breathCue: r.breathCue.byProduct?.[code] ?? null,
-    timedFloor: floors.some((f) => f.scope === "item" && f.mode === "timed" && f.floor === "pluck" && (f.products ?? []).includes(code)),
+    timedFloor: floors.some((f) => f?.scope === "item" && f.mode === "timed" && f.floor === "pluck" && Array.isArray(f.products) && f.products.includes(code)),
   };
 }
 
@@ -1258,6 +1293,12 @@ export function checkPlanCourse(course: Course, plans: PlansData, rules: RulesDa
   // 培训期的内容：有没有、呼吸练习原文、讲解的字速都要和模板、档案对得上
   const wc = target.coaching ?? {};
   const cc = course.coaching ?? {};
+  if (cc.speech !== undefined) {
+    if (!wc.speech || (wc.training && cc.speech !== "separate"))
+      err("coaching.speech", "课程播报方式与配套规则不符，请重新导出");
+    else if (cc.speech !== wc.speech)
+      issues.push({ level: "warning", path: "coaching.speech", message: "本课生成后领读选择有变化，原课保留当时的播报方式。" });
+  }
   for (const key of ["manualStand", "seniorGuide"] as const) {
     if (JSON.stringify(cc[key] ?? null) !== JSON.stringify(wc[key] ?? null))
       err("coaching." + key, "坐站起或陪护条件与当前安排不符，请重新导出");
