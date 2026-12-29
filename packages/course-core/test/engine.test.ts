@@ -147,6 +147,48 @@ describe("engine.ts 存储无关核心引擎", () => {
     expect(eraseEdited.reason).toContain("edited");
   });
 
+  it("目录外项目不能按旧课认领或替换，已收原件仍可核对。合练、半量与拆分仍认原编号", () => {
+    const profile = baseProfile(fixtureManifest());
+    const bundle: ProfileBundle = { profile, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], assessments: [], docs: [] };
+    const now = new Date("2026-11-02T03:00Z");
+    const make = (day: string, type = "标准", half = false, part?: { n: number; of: number }) => ({
+      schema: SESSION_FORMAT,
+      course: { name: "原名称", id: courseIdFor(profile.product, 1, type, 1, day, half, part),
+        source: { plan: "yangxia.plans/1", product: profile.product, templates: "v1.0.0", segment: 1, type, week: 1, day,
+          ...(half ? { half } : {}) } },
+      startedAt: "2026-11-02T01:00:00.000Z", endedAt: "2026-11-02T01:15:00.000Z",
+      items: [{ exercise: "squat", setsPlanned: 2, setsDone: 1 }],
+      feeling: "吃力", symptoms: { pain: true, dizzy: false, chest: false },
+    });
+    const legacy = { legacyOwner: profile.code, now };
+    const raw = make("flexibility");
+    for (const variant of ["hot", "grip", "low-bar", "short", "minimum-push", "minimum-squat"]) {
+      const original = make("A");
+      const course = { ...original.course, source: { ...original.course.source, variant },
+        id:courseIdFor(profile.product, 1, "标准", 1, "A", false, undefined, variant) };
+      const supported = ["short", "minimum-push", "minimum-squat"].includes(variant);
+      expect(prepareSessionImport(bundle, { ...original, course }, legacy).status, variant)
+        .toBe(supported ? "accepted" : "rejected");
+    }
+    const rejection = prepareSessionImport(bundle, raw, legacy);
+    expect(rejection).toMatchObject({ status: "rejected", reason: expect.stringContaining("不适也未同步") });
+    expect(rejection.hurt).toHaveLength(1);
+    const old = { ...bundle, sessions: [{ name: "打卡/原件.json", raw }] };
+    expect(prepareSessionImport(old, raw, { now }).status).toBe("duplicate");
+    expect(prepareSessionImport(old, { ...raw, feeling: "正好" }, { ...legacy, replace: true }).status).toBe("rejected");
+    const claimed = { ...bundle, sessions: [{ name: "打卡/原件.json", raw: { ...raw, edited: true } }] };
+    expect(prepareSessionImport(claimed, raw, legacy).status).toBe("duplicate");
+    expect(prepareSessionImport(claimed, raw, { now }).status).toBe("rejected");
+    expect(prepareSessionImport(claimed, raw, { hosted: true, replace: true, now }).status).toBe("rejected");
+    for (const valid of [make("A", "标准", true), make("C", "标准", false, { n: 1, of: 2 })])
+      expect(prepareSessionImport(bundle, valid, legacy).status).toBe("accepted");
+    expect(prepareSessionImport(bundle, make("B+C"), legacy).status).toBe("rejected");
+    profile.segments[0].type = "减量";
+    expect(prepareSessionImport(bundle, make("B+C", "减量"), legacy).status).toBe("accepted");
+    for (const key of ["B", "C"])
+      expect(prepareSessionImport(bundle, make(key, "减量"), legacy).status).toBe("rejected");
+  });
+
   it("真实模板：exportProfileCourse 输出完整交付信封、detectInvalidatedCourses 覆盖全部作废触发条件、node.ts 防路径穿越", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();
