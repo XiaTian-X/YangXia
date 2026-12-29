@@ -26,6 +26,7 @@ import com.yangxia.app.data.SaveResult
 import com.yangxia.app.data.PendingSafetyReport
 import com.yangxia.app.day.*
 import com.yangxia.app.service.RelaxTimerService
+import com.yangxia.app.service.TimerStartResult
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DayCache
@@ -113,6 +114,48 @@ class DayWrites(private val endedUnsaved: (DayView, DayEvent) -> Unit = { _, _ -
     internal var justSaved by mutableStateOf<SavedPractice?>(null)
     // 本机离线引导没有服务器开始回执。仅区分结束和跳过，不生成练习或完成记录。
     internal val localStarts = mutableStateMapOf<List<String>, Set<String>>()
+    // 只保留当前请求的状态。离开页面或旋转后可在原时段核对，不在本机另记完成。
+    internal class TimerAttempt(val identity: List<String>, val slot: String?, val item: String) {
+        var pending by mutableStateOf(true)
+    }
+    internal var timerAttempt by mutableStateOf<TimerAttempt?>(null)
+        private set
+
+    // 和服务器回执待核分开。等待第一帧时只保留原项，不要求刷新或补记。
+    internal fun startingTimer(view: DayView) = timerAttempt?.takeIf { it.pending && it.identity == view.identity }
+
+    internal fun timerNotice(view: DayView): String? {
+        val attempt = timerAttempt?.takeIf { !it.pending && it.identity == view.identity } ?: return null
+        if (view.guideIdentity in guideStops || view.state.paused || view.state.needsSync ||
+            view.state.calendar?.pendingChange == true || !view.permitsTimer(attempt.item, attempt.slot)) return null
+        val slot = view.state.appointments.firstOrNull { it.id == attempt.slot }
+        if (slot != null) {
+            if (slot.id in view.pendingActivityIds || checkFor(view, slot) != null ||
+                sending(view, slot) || failedFor(view, slot) != null) return null
+            val activity = view.recoveryLesson(slot.id) ?: return null
+            val registered = if (slot.activityState == "started") "已登记开始，" else ""
+            return "${slot.period}${activity.label}${registered}计时未启动。需要计时，请核对原时段后点「重新计时」。"
+        }
+        val name = view.spec.relax.firstOrNull { it.id == attempt.item }?.label ?: return null
+        return "${name}计时未启动。需要计时，请回到原活动点「重新计时」。"
+    }
+
+    internal fun beginTimer(identity: List<String>, slot: String?, item: String, offline: Boolean,
+        dispatch: ((TimerStartResult) -> Unit) -> Boolean) {
+        val attempt = TimerAttempt(identity, slot, item)
+        timerAttempt = attempt
+        val sent = dispatch { result ->
+            if (timerAttempt === attempt && attempt.pending) {
+                if (result == TimerStartResult.DECLINED) attempt.pending = false
+                else {
+                    timerAttempt = null
+                    if (result == TimerStartResult.RUNNING && offline && slot != null)
+                        localStarts[identity] = localStarts[identity].orEmpty() + slot
+                }
+            }
+        }
+        if (!sent) attempt.pending = false
+    }
     internal val failedCompletions = mutableStateMapOf<List<String>, DayEvent>()
     // 保存失败与别处的同步可能交错。服务已核实完成或结束时，旧失败不能再挡住本日其他时段。
     internal fun failedFor(v: DayView, slot: Assignment): DayEvent? =
@@ -136,6 +179,7 @@ class DayWrites(private val endedUnsaved: (DayView, DayEvent) -> Unit = { _, _ -
         openCalendarFor = null
         justSaved = null
         localStarts.clear()
+        timerAttempt = null
         failedCompletions.clear()
         activityChecks.clear()
         activeRequests.clear()
@@ -333,8 +377,9 @@ internal fun DayPanel(
     val emptyPilotDay = calendar != null && (calendar.pilot || calendar.beforeStart(v.date) || calendar.unverifiedStart || calendar.awaitingStart) &&
         slots.isEmpty() && rows.isEmpty() && s.starts.isEmpty()
     val localStarts = writes.localStarts[identity].orEmpty()
+    val starting = writes.startingTimer(v)
     val active = writes.pendingStart(v) ?: slots.firstOrNull { !it.completed && it.kind == "recovery" && it.activityState != "skipped" &&
-        (it.id == timer?.assignmentId || it.activityState == "started" || it.id in localStarts) }
+        (it.id == timer?.assignmentId || it.id == starting?.slot || it.activityState == "started" || it.id in localStarts) }
     val pilot = calendar?.pilot == true && calendar.managed
     val focusable = if (heldByReceipt || v.hasConsumedUnclosedStart || v.restoreReview || held != null || guideStop != null) emptyList()
         else s.focusableSlots().filter {
@@ -374,6 +419,11 @@ internal fun DayPanel(
         PracticeActions(after, links, s.training?.period.orEmpty(), locked, actions.reload)
     }
     Panel("今天 · ${v.date}") {
+        // 锁屏时系统可能重建页面，原计时按钮此时还在当天核对步骤之后。
+        if (timer == null && !heldByReceipt && !profile.hasConflict && guideStop == null && held == null)
+            writes.timerNotice(v)?.let {
+                Text(it, color = C.WarnInk, modifier = Modifier.testTag("day-timer-declined"))
+            }
         val week = actions.reviewWeek?.takeIf {
             !locked && !heldByReceipt && !profile.hasConflict && !actions.offline && !v.hasConsumedUnclosedStart &&
                 it.matches(v) && calendar?.missingRows(courses) == false
@@ -652,7 +702,8 @@ private fun Questions(
     var moving by remember { mutableStateOf(false) }
     var skipMain by remember { mutableStateOf(false) }
     val timer by RelaxTimerService.timer.collectAsState()
-    val startedActivity = s.appointments.any { !it.completed && (it.activityState == "started" || it.id == timer?.assignmentId) }
+    val startedActivity = a.writes.startingTimer(v) != null ||
+        s.appointments.any { !it.completed && (it.activityState == "started" || it.id == timer?.assignmentId) }
     var yes by remember { mutableStateOf(emptySet<String>()) }
     // 主课已结束时按独立活动的准入判断。精简版或最低可行版即使完成，也不能引导剩余活动。
     val remainingBlocked = finished && activity && s.starts.isNotEmpty() && !s.cannotRelax &&
@@ -890,7 +941,7 @@ private fun Questions(
         val answers = DayAnswers(v.identity, yes, true, recovered = recovery,
             teenSafetyChecked = spec.age == "a13" && applied && more.any { it.id == "hot" },
             stillCurrent = {
-                current.get() && v.guideIdentity !in a.writes.guideStops &&
+                current.get() && v.guideIdentity !in a.writes.guideStops && a.writes.startingTimer(v) == null &&
                     s.appointments.none { !it.completed && it.activityState != "skipped" &&
                         it.id in a.writes.localStarts[v.identity].orEmpty() }
             })
@@ -1054,7 +1105,8 @@ private fun CourseChoice(
         if (policy != null && mode != null && env.checks.any { it.condition == "本次上下台阶陪同" })
             Text(if (mode == "family") "做上下台阶时须家人一直在旁。" else "这次没有家人全程在旁，跳过上下台阶。")
         val timer by RelaxTimerService.timer.collectAsState()
-        val readyHere = ok && recovered && here && supervision.ready && !conflict && !s.cannotStart && timer == null
+        val readyHere = ok && recovered && here && supervision.ready && !conflict && !s.cannotStart && timer == null &&
+            a.writes.startingTimer(v) == null
         val needsWarmup = v.spec.schedule != null || s.calendar?.managed == true
         val confirmation = remember(readyHere, conditions.answers, mode, s.training?.id, field.kind, answers.yes) { WarmupConfirmation() }
         DisposableEffect(confirmation) { onDispose { confirmation.clear() } }
@@ -1160,6 +1212,17 @@ private fun WalkReminder(timer: RelaxTimerService.Timer?) {
     }
 }
 
+internal fun relaxEndNotice(device: DevicePrefs?): String {
+    val end = if (device != null && device.cueVol <= 0) "到点提示音已关。" else "到点音量跟随「打点提示音音量」。"
+    return end + "到点振动独立于跟练的「关键节拍震动反馈」，实际提醒取决于手机。"
+}
+
+internal fun relaxBreathNotice(device: DevicePrefs?): String {
+    val direction = if (device != null && device.breathVol <= 0) "换气提示音已关，请保持亮屏看吸气和呼气。"
+        else "请保持亮屏。单声吸气，双声呼气。"
+    return direction + "按自己的节奏，觉得不适就停。"
+}
+
 @Composable
 internal fun RelaxTimerCard(tm: RelaxTimerService.Timer, onStop: () -> Unit) {
     val progress = if (tm.total > 0) (tm.left.toFloat() / tm.total).coerceIn(0f, 1f) else 0f
@@ -1214,6 +1277,10 @@ internal fun RelaxTimerCard(tm: RelaxTimerService.Timer, onStop: () -> Unit) {
                 Text("结束计时", modifier = Modifier.testTag("relax-stop-label"), color = C.Danger, fontWeight = FontWeight.SemiBold)
             }
         }
+        if (tm.soundUnavailable) Text(
+            if (tm.left == 0) "到点提示音未能播放。" else "这次换气提示音未能播放，请看屏幕上的提示。",
+            color = C.WarnInk,
+        )
         Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Line)) {
             Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(C.Accent))
         }
@@ -1238,6 +1305,7 @@ private fun RelaxPanel(
     val timer by RelaxTimerService.timer.collectAsState()
     var done by remember(choices, v.state.decision) { mutableStateOf(emptySet<String>()) }
     val slot = v.state.appointments.firstOrNull { it.id == assignmentId }
+    val timing = timer != null || a.writes.startingTimer(v) != null
     val failed = slot?.let { a.writes.failedFor(v, it) }
     Panel(if (slot != null) slot.period + "独立活动" else if (record) "按非训练日过" else "放松说明") {
         Text(when {
@@ -1246,6 +1314,10 @@ private fun RelaxPanel(
             else -> "这里只查看和计时，不记为放松日。"
         })
         timer?.takeIf { it.assignmentId == assignmentId }?.let { RelaxTimerCard(it) { RelaxTimerService.stop(context) } }
+        if (failed == null && choices.any { it.kind in listOf("walk", "breathe") &&
+                it.seconds != null && (it.week3Seconds == null || week != null) }) {
+            Text(relaxEndNotice(a.speechDevice), color = C.Ink2, modifier = Modifier.testTag("relax-end-notice"))
+        }
         for (r in choices) {
             Text(r.label, fontWeight = FontWeight.Bold)
             Text(r.text)
@@ -1271,19 +1343,17 @@ private fun RelaxPanel(
                     }
                 }
                 StretchGuide(v, guide, if (started) "重新打开引导" else "跟做非训练日拉伸",
-                    a, r.id, assignmentId = assignmentId, product = product, canStart = !busy,
+                    a, r.id, assignmentId = assignmentId, product = product, canStart = !busy && !timing,
                     guideKey = if (scheduled) "rest" else null)
             }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)
-                else Text("请保持亮屏。单声吸气，双声呼气。按自己的节奏，觉得不适就停。")
-                ScheduledTimer(v, slot, a, "计时 ${sec / 60} 分钟", timer == null && !busy) {
-                    if (v.guideIdentity !in a.writes.guideStops)
-                        RelaxTimerService.start(context, v.profileId, v.date, sec, r.inhaleSeconds, r.exhaleSeconds, r.id, assignmentId)
-                }
+                else Text(relaxBreathNotice(a.speechDevice))
+                ScheduledTimer(v, slot, a, "计时 ${sec / 60} 分钟", !timing && !busy,
+                    item = r, seconds = sec)
             }
-            if (record && assignmentId == null) Pick("做了${r.label}", r.id in done, !busy && timer == null) {
+            if (record && assignmentId == null) Pick("做了${r.label}", r.id in done, !busy && !timing) {
                 done = if (r.id in done) done - r.id else done + r.id
             }
         }
@@ -1303,7 +1373,7 @@ private fun RelaxPanel(
                 color = C.WarnInk,
             )
             val label = if (failed != null) "重试保存本次完成" else "我已完成这次${choice?.label.orEmpty()}"
-            Action(label, !busy && timer == null && slot != null && choice != null &&
+            Action(label, !busy && !timing && slot != null && choice != null &&
                 retryAllowed &&
                 !a.writes.sending(v, slot) && slot.id !in v.pendingActivityIds &&
                 v.recoveryLesson(slot.id)?.id == choice.id, "calendar-recovery-done") {
@@ -1311,7 +1381,7 @@ private fun RelaxPanel(
                     a.save(v, failed ?: event)
             }
             StopGuide(v, a)
-        } else if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy, "day-relax-save") {
+        } else if (record) Action("保存实际完成的项目", done.isNotEmpty() && !busy && !timing, "day-relax-save") {
             a.save(v, DayEvent(v.date, decision = "按非训练日过", relaxIds = done.sorted(),
                 relax = choices.filter { it.id in done }.map { it.kind }.distinct().sorted()))
             done = emptySet()
