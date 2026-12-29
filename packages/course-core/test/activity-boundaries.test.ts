@@ -7,7 +7,7 @@ import {
   reviewForm, reviewValues, timelineProblem, validateDayEvent, weekDaySummary,
   type DayEvent, type ProfileBundle, type WeekRules,
 } from "../src/index.ts";
-import { lessonProducts } from "../src/lesson-label.ts";
+import { isLessonDay, lessonProducts } from "../src/lesson-label.ts";
 import { loadTemplates } from "../src/node.ts";
 import { planDays } from "../src/plan.ts";
 import { fixtureManifest, fixturePlans, fixtureReadProduct, fixtureRules } from "./helpers.ts";
@@ -22,6 +22,21 @@ const profile = {
 };
 
 describe("主课目录与独立活动分开核对", () => {
+  it.each(lessonProducts())("%s 旧课导入的日键与每个段型逐周训练单一致，选修无对应日键", name => {
+    const plan = t.plans.products[name];
+    const stable = plan.phase === "稳定";
+    for (const type of Object.keys(plan.segments)) {
+      for (let week = 1; week <= (stable ? 12 : 4); week++) {
+        const days = planDays(plan, type, week);
+        for (const key of ["A", "B", "C", "D", "B+C", "flexibility", "steady-walk", ...days]) {
+          const sourceType = stable ? "标准" : type;
+          expect(isLessonDay(name, key, sourceType, plan.phase)).toBe(days.includes(key));
+          if (sourceType === "标准") expect(isLessonDay(name, key)).toBe(days.includes(key));
+        }
+      }
+    }
+  });
+
   it("旧版整套无目录仍可加载，一份成品擅加第五键则拒载，当前配套版可重新读取", async () => {
     const root = mkdtempSync(join(tmpdir(), "yangxia-catalog-"));
     try {

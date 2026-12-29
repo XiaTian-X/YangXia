@@ -1,7 +1,7 @@
 // 事务级核心业务操作（供 REST API 与阶段 3 Agent 工具共同调用，保证规则 100% 同源）：
 // 全部写入走单档案 BEGIN IMMEDIATE 锁 + 乐观锁 + engine.ts 门禁 + 脱敏审计 + 过重旧课自动作废。
 import { isDeepStrictEqual } from "node:util";
-import { isLessonProduct, normalizeSession } from "@yangxia/course-core";
+import { isLessonProduct, normalizeSession, validateSession } from "@yangxia/course-core";
 import { planState, recheckFormal, requireRunning } from "../db/calendar.ts";
 import { retireIntakeReceipts } from "./prepare-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -67,7 +67,7 @@ import { withInitialMembership } from "./membership.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
-import { loadProfileState, type CourseDbRow } from "../db/bundle.ts";
+import { loadProfileState, sessionFileName, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
 import { retainAssessmentFlags } from "../db/end-history.ts";
 import { planEndCorrection, projectedEnd, recordEndCorrection, witnessEnd } from "./end-revision.ts";
 import { conflictStart, historicalRepeat, reviewChanges, savedReview, weekBundle } from "./review-history.ts";
@@ -2161,22 +2161,38 @@ export interface SubmitMobileSessionResult {
   reason?: string;
 }
 
+// 旧端可省略发布行和快照，补传时明确指定的来源必须与原件相符。
+function conflictsWithSessionSource(saved: SessionDbRow, input: SubmitMobileSessionInput) {
+  return (input.courseRecordId !== undefined && input.courseRecordId !== saved.course_record_id) ||
+    (input.courseSnapshotHash !== undefined && input.courseSnapshotHash !== saved.course_snapshot_hash);
+}
+
+function assertSamePractice(saved: SessionDbRow, input: SubmitMobileSessionInput) {
+  if (saved.start_event_id !== (input.startEventId ?? null) || conflictsWithSessionSource(saved, input))
+    throw new AppError(409, "START_MISMATCH", "更正不能更换原课程或开练记录。请保留本机原件，回原档案核对。");
+}
+
 // 在原事务里核对收件。completed 是服务端判定的结果，旧课或跨日可能按未完成保存。
 // 旧记录没有开练编号，不能用旧格式冒领或覆盖有编号的记录。
-function checkSessionReceipt(db: DatabaseSync, profileId: string, id: string | undefined, input: SubmitMobileSessionInput) {
-  const saved = id && db.prepare(`SELECT start_event_id, course_record_id, course_snapshot_hash,
-    idempotency_key, started_at, ended_at, session_json FROM workout_sessions WHERE profile_id=? AND id=?`)
-    .get(profileId, id);
-  if (!input.startEventId && (!saved || !saved.start_event_id)) return;
-  if (saved && input.startEventId && saved.start_event_id === input.startEventId &&
+function checkSessionReceipt(saved: SessionDbRow | undefined, input: SubmitMobileSessionInput): asserts saved is SessionDbRow {
+  const legacy = saved && !input.startEventId && saved.start_event_id === null && !conflictsWithSessionSource(saved, input);
+  const linked = saved && input.startEventId && saved.start_event_id === input.startEventId &&
       saved.idempotency_key === (input.idempotencyKey ?? null) &&
       saved.course_record_id === input.courseRecordId && saved.course_snapshot_hash === input.courseSnapshotHash &&
-      saved.started_at === input.session.startedAt && saved.ended_at === (input.session.endedAt ?? null)) {
+      saved.started_at === input.session.startedAt && saved.ended_at === (input.session.endedAt ?? null);
+  if (saved && (legacy || linked)) {
     try {
-      if (isDeepStrictEqual(JSON.parse(String(saved.session_json)), normalizeSession(input.session).rec)) return;
+      // 迁移的旧原件可能保留格式外附项。先验证再按与导入相同的规则比较，不改写原文。
+      const original = JSON.parse(saved.session_json);
+      if (!validateSession(input.session).some(i => i.level === "error") &&
+          (!legacy || !validateSession(original).some(i => i.level === "error")) &&
+          isDeepStrictEqual(legacy ? normalizeSession(original).rec : original, normalizeSession(input.session).rec)) return;
     } catch { /* 损坏或缺项的原件不能用编号证明已收。 */ }
   }
-  throw new AppError(409, "SESSION_RECEIPT_MISMATCH", "无法核实是同一次练习。请保留本机记录，核对原档案、课程和练习时间，不要重复填写。");
+  const hurt = ["pain", "dizzy", "chest"].some(k => input.session.symptoms?.[k] === true);
+  throw new AppError(409, "SESSION_RECEIPT_MISMATCH",
+    (hurt ? "本次不适尚未核实。先停止练习，按《安全须知》处理，安全后补报并核对原周。" : "") +
+    "无法核实已收到这份练习记录。请保留本机原件，核对档案、课程和练习时间，不要重复填写。");
 }
 
 export function submitMobileSessionOp(
@@ -2193,21 +2209,19 @@ export function submitMobileSessionOp(
     // 原件能否收取取决于健康信息收集范围。旧手机没有开练编号，同样在查重和替换之前核对。
     assertConsent(db, templates, meta, "收记录");
     // 1. 幂等键命中检查
-    if (input.idempotencyKey) {
-      const byKey = db
-        .prepare("SELECT id, legacy_path, stale_course FROM workout_sessions WHERE profile_id = ? AND idempotency_key = ?")
-        .get(profileId, input.idempotencyKey) as { id: string; legacy_path: string | null; stale_course: number } | undefined;
-      if (byKey && !input.replace) {
-        checkSessionReceipt(db, profileId, byKey.id, input);
-        return {
-          status: "duplicate",
-          id: byKey.id,
-          legacyPath: byKey.legacy_path ?? undefined,
-          staleCourse: byKey.stale_course === 1,
-          hasConflict: meta.has_conflict === 1,
-          invalidatedCourses: [],
-        };
-      }
+    const byKey = input.idempotencyKey ? db
+      .prepare("SELECT * FROM workout_sessions WHERE profile_id=? AND idempotency_key=?")
+      .get(profileId, input.idempotencyKey) as unknown as SessionDbRow | undefined : undefined;
+    if (byKey && !input.replace) {
+      checkSessionReceipt(byKey, input);
+      return {
+        status: "duplicate",
+        id: byKey.id,
+        legacyPath: sessionFileName(byKey),
+        staleCourse: byKey.stale_course === 1,
+        hasConflict: meta.has_conflict === 1,
+        invalidatedCourses: [],
+      };
     }
 
     const state = loadProfileState(db, profileId);
@@ -2247,28 +2261,37 @@ export function submitMobileSessionOp(
       });
     }
 
-    if (prep.status === "duplicate") {
-      const existing = (prep.replaceTarget
-        ? db
-            .prepare("SELECT id, legacy_path, stale_course FROM workout_sessions WHERE profile_id = ? AND legacy_path = ?")
-            .get(profileId, prep.replaceTarget)
-        : db
-            .prepare("SELECT id, legacy_path, stale_course FROM workout_sessions WHERE profile_id = ? AND course_id = ? AND started_at = ?")
-            .get(profileId, String(input.session?.course?.id ?? ""), String(input.session?.startedAt ?? ""))) as
-        | { id: string; legacy_path: string | null; stale_course: number }
-        | undefined;
-      checkSessionReceipt(db, profileId, existing?.id, input);
+    // 更正沿用的编号必须属于同一原件。首次写入和重复收件也要核对，避免误认另一条记录。
+    if (byKey) assertSamePractice(byKey, input);
+    const original = (db.prepare("SELECT * FROM workout_sessions WHERE profile_id=? AND course_id=?")
+      .all(profileId, input.session.course.id) as unknown as SessionDbRow[])
+      .find(row => Date.parse(row.started_at) === Date.parse(input.session.startedAt));
+    if (byKey && byKey.id !== original?.id) {
+      throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "此编号已用于另一条练习记录。请保留本机原件，核对档案和练习时间。");
+    }
+    if (prep.replaceTarget && (!original || sessionFileName(original) !== prep.replaceTarget))
+      throw new AppError(409, "SESSION_NOT_FOUND", "无法核对原练习记录。请保留原件，回原档案核对。");
+    // 已经处理过的冲突可能不参加复盘。原件仍存在，只能核实重复收件，不能另存或改写。
+    if (prep.status === "duplicate" || (original && !prep.replaceTarget)) {
+      checkSessionReceipt(original, input);
       return {
         status: "duplicate",
-        id: existing?.id,
-        legacyPath: existing?.legacy_path ?? prep.replaceTarget,
-        staleCourse: existing?.stale_course === 1,
+        id: original.id,
+        legacyPath: sessionFileName(original),
+        staleCourse: original.stale_course === 1,
         hasConflict: meta.has_conflict === 1,
         invalidatedCourses: [],
       };
     }
 
-    const isReplace = !!prep.replaceTarget;
+    if (original) {
+      assertSamePractice(original, input);
+      // 按原发布核算有效性。重发后课号可以相同，不能给更正换绑或补猜一条活跃的新课。
+      if (!courseRecord && original.course_record_id)
+        courseRecord = db.prepare("SELECT * FROM courses WHERE id=? AND profile_id=?")
+          .get(original.course_record_id, profileId) as CourseDbRow | undefined;
+    }
+    const snapshot = original ? original.course_snapshot_hash : input.courseSnapshotHash;
     const normalized = prep.record!;
     const courseObj = normalized.course as Obj;
     const src = (courseObj?.source ?? {}) as Obj;
@@ -2282,7 +2305,7 @@ export function submitMobileSessionOp(
 
     // 2. 服务端权威比对 course_snapshot_hash 与课程状态（含 invalidated 与 superseded）判定 stale_course
     let ambiguous = false;
-    if (!courseRecord) {
+    if (!courseRecord && !original) {
       // 重练会复用课号。旧总结缺少行号时，不能只凭当前那一遍的起日否定旧记录。
       const rows = db.prepare(
         "SELECT * FROM courses WHERE profile_id = ? AND course_id = ? AND assignment_id='' ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updated_at DESC",
@@ -2296,7 +2319,7 @@ export function submitMobileSessionOp(
       if (!ambiguous) courseRecord = candidates[future.length ? dates.indexOf(future[0]) : 0];
     }
 
-    let staleCourse = ambiguous ? 1 : 0;
+    let staleCourse = ambiguous || original?.stale_course || (original?.course_record_id && !courseRecord) ? 1 : 0;
     if (courseRecord) {
       if (courseRecord.status !== "active") staleCourse = 1;
       const activeSame = db
@@ -2306,13 +2329,11 @@ export function submitMobileSessionOp(
         .get(profileId, src.segment ?? courseRecord.segment, src.week ?? courseRecord.week, src.day ?? courseRecord.day, src.half ? 1 : 0, courseRecord.part, courseRecord.variant, courseRecord.assignment_id) as
         | { snapshot_hash: string }
         | undefined;
-      if (input.courseSnapshotHash) {
-        if (!activeSame || activeSame.snapshot_hash !== input.courseSnapshotHash) staleCourse = 1;
-      }
-    } else if (input.courseSnapshotHash) {
+      if (snapshot && (!activeSame || activeSame.snapshot_hash !== snapshot)) staleCourse = 1;
+    } else if (snapshot) {
       const matched = db
         .prepare("SELECT status FROM courses WHERE profile_id = ? AND snapshot_hash = ? LIMIT 1")
-        .get(profileId, input.courseSnapshotHash) as { status: string } | undefined;
+        .get(profileId, snapshot) as { status: string } | undefined;
       if (matched && matched.status !== "active") staleCourse = 1;
     }
 
@@ -2346,42 +2367,24 @@ export function submitMobileSessionOp(
           return actual.exercise === it.exercise && actual.setsPlanned === it.count &&
             actual.setsDone === it.count && !actual.skipped;
         });
-      const existing = db.prepare("SELECT legacy_path FROM workout_sessions WHERE profile_id=? AND start_event_id=?")
+      const existing = db.prepare("SELECT id FROM workout_sessions WHERE profile_id=? AND start_event_id=?")
         .get(profileId, start.id);
-      if (existing && (!isReplace || existing.legacy_path !== prep.replaceTarget))
+      if (existing && existing.id !== original?.id)
         throw new AppError(409, "START_ALREADY_SAVED", "这一部分已经有练习记录，请先核对");
     }
 
-    if (isReplace) {
-      // 按 prepareSessionImport 匹配到的逻辑路径定位原记录（兼容 Z / .000Z / +08:00 等价时间戳）
-      const existing = db
-        .prepare("SELECT id, legacy_path, session_json, start_event_id FROM workout_sessions WHERE profile_id = ? AND legacy_path = ?")
-        .get(profileId, prep.replaceTarget!) as { id: string; legacy_path: string | null; session_json: string; start_event_id: string | null } | undefined;
-      if (!existing) throw new AppError(404, "SESSION_NOT_FOUND", "要替换的原练习记录不存在");
-      if (existing.start_event_id && existing.start_event_id !== start?.id)
-        throw new AppError(409, "START_MISMATCH", "替换不能改变这条记录的开练关联");
-      const previousSymptoms = JSON.parse(existing.session_json).symptoms;
+    if (original) {
+      const previousSymptoms = JSON.parse(original.session_json).symptoms;
       if (["pain","dizzy","chest"].some(k => previousSymptoms?.[k] && !sym[k]))
         throw new AppError(409, "SYMPTOMS_RETAINED", "替换记录不能抹去已报告的不适，请在复盘时核对");
-      sessionId = existing.id;
-      legacyPath = existing.legacy_path ?? uniqueSessionPath(db, profileId, prep.suggestedName ?? `打卡/${sessionId}.json`);
-      // 防 replace 时 idempotencyKey 与另一条记录碰撞触发 UNIQUE 500
-      if (input.idempotencyKey) {
-        const keyOwner = db
-          .prepare("SELECT id FROM workout_sessions WHERE profile_id = ? AND idempotency_key = ?")
-          .get(profileId, input.idempotencyKey) as { id: string } | undefined;
-        if (keyOwner && keyOwner.id !== sessionId) {
-          throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "幂等键已被其他练习记录占用");
-        }
-      }
+      sessionId = original.id;
+      legacyPath = sessionFileName(original);
       db.prepare(
         `UPDATE workout_sessions
-         SET course_record_id = ?, course_snapshot_hash = ?, idempotency_key = COALESCE(?, idempotency_key),
+         SET idempotency_key = COALESCE(?, idempotency_key),
              ended_at = ?, has_symptoms = ?, edited = ?, stale_course = ?, session_json = ?, updated_at = ?
          WHERE id = ?`,
       ).run(
-        courseRecord?.id ?? null,
-        input.courseSnapshotHash ?? courseRecord?.snapshot_hash ?? null,
         input.idempotencyKey ?? null,
         endedAt,
         hasSymptoms,
@@ -2421,7 +2424,8 @@ export function submitMobileSessionOp(
     // 旧端可以补传。它没有开练占位，如果同日另有新端记录，必须复核。
     db.prepare("UPDATE workout_sessions SET start_event_id=?,completed=? WHERE id=?")
       .run(start?.id ?? null, complete ? 1 : 0, sessionId);
-    if (input.startEventId) checkSessionReceipt(db, profileId, sessionId, input);
+    if (input.startEventId) checkSessionReceipt(db.prepare("SELECT * FROM workout_sessions WHERE profile_id=? AND id=?")
+      .get(profileId, sessionId) as unknown as SessionDbRow | undefined, input);
     if (early || ambiguous) noteDayConflict(db, profileId, start?.date ?? localDay);
     else if (!start && starts.some(e => e.date === localDay)) noteDayConflict(db, profileId, localDay);
     else if (start && db.prepare("SELECT 1 FROM day_conflicts WHERE profile_id=? AND local_day=?").get(profileId, start.date))
@@ -2475,14 +2479,14 @@ export function submitMobileSessionOp(
       actorUserId: actor.userId,
       actorSessionId: actor.sessionId,
       profileId,
-      action: isReplace ? "session.replace" : "session.submit",
+      action: original ? "session.replace" : "session.submit",
       fields: ["workout_sessions", ...(hasSymptoms ? ["symptoms"] : []), ...(staleCourse ? ["stale_course"] : [])],
       ruleOrReason: hasConflict ? "conflict_flagged" : "session_saved",
       now,
     });
 
     return {
-      status: isReplace ? "replaced" : "accepted",
+      status: original ? "replaced" : "accepted",
       id: sessionId,
       legacyPath,
       staleCourse: staleCourse === 1,

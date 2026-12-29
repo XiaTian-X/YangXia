@@ -70,6 +70,11 @@ export interface SessionDbRow {
   updated_at: string;
 }
 
+export function sessionFileName(row: SessionDbRow): string {
+  return row.legacy_path ?? (row.archived_segment != null
+    ? `历史/第${row.archived_segment}段/打卡/${row.id}.json` : `打卡/${row.id}.json`);
+}
+
 export interface ReviewDbRow {
   id: string;
   profile_id: string;
@@ -166,9 +171,8 @@ export function loadProfileState(
   const sessions: SessionFile[] = days.retained.map((r) => {
     const raw = JSON.parse(r.session_json) as Record<string, any>;
     const archived = r.archived_segment != null;
-    const name = r.legacy_path ?? (archived ? `历史/第${r.archived_segment}段/打卡/${r.id}.json` : `打卡/${r.id}.json`);
     return {
-      name,
+      name: sessionFileName(r),
       raw,
       ...(["minimum-push", "minimum-squat"].includes(raw.course?.source?.variant) ? { displayTitle: storedLessonTitle(db, profileId, r.id, raw) } : {}),
       courseRecordId: r.course_record_id ?? undefined,

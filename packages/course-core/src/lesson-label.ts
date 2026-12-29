@@ -40,14 +40,19 @@ export function lessonLabel(product?: string | null, day?: string | null, varian
   return { title, category };
 }
 
+/** 只核本成品和段型的日键。旧记录可能没有阶段和段型，原编号仍由导入端单独核对。 */
+export function isLessonDay(product: string, day?: string, type?: string, phase?: string): boolean {
+  const table = offlineTable(product);
+  if (!table || !day || !Object.hasOwn(table, day)) return false;
+  const stable = product.endsWith("（稳定期）");
+  if (phase && phase !== (stable ? "稳定" : "起始")) return false;
+  if (type === "减量") return !stable && ["A", "B+C", "D"].includes(day);
+  return (!type || type === "标准") && day !== "B+C";
+}
+
 /** 只转换本成品的显示层。版本、来源周、分段仍各有独立字段。 */
 function sourceLabel(src?: CourseSource): LessonLabel | undefined {
-  if (!src || src.plan !== "yangxia.plans/1" || !offlineTable(src.product)) return;
-  const stable = src.product.endsWith("（稳定期）");
-  if (src.phase && src.phase !== (stable ? "稳定" : "起始")) return;
-  if (src.type && !["标准", "减量"].includes(src.type)) return;
-  if (src.type === "减量" && (stable || !["A", "B+C", "D"].includes(src.day ?? ""))) return;
-  if (src.day === "B+C" && src.type !== "减量") return;
+  if (!src || src.plan !== "yangxia.plans/1" || !isLessonDay(src.product, src.day, src.type, src.phase)) return;
   if (src.half && src.variant) return;
   return lessonLabel(src.product, src.day, src.variant);
 }

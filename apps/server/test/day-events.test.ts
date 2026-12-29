@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildReviewRecord, buildSession, decideReadiness, evaluateAssessment, inspectEndSummary, type Course } from "@yangxia/course-core";
+import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildReviewRecord, buildSession, courseIdFor, decideReadiness, evaluateAssessment, inspectEndSummary, type Course } from "@yangxia/course-core";
 import { createTestServer, extractSessionCookie, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
 import { putEntry } from "../src/db/calendar.ts";
@@ -190,6 +190,134 @@ describe("手机按原课的播报版本领取正文和预计算", () => {
     const today = await f.get();
     expect(today.activeCourses.every((r:any)=>r.batchId!==first.batchId)).toBe(true);
     expect(today.activeCourseRecordIds).toContain(second.id);
+  });
+});
+
+describe("旧手机没有开练编号时的原件核对", () => {
+  async function legacyLesson() {
+    const f = await fixture();
+    await f.publish();
+    const row = (await f.get()).activeCourses.find((r: any) => !r.variant);
+    const course: Course = row.envelope.course;
+    const session = buildSession(course, {
+      startedAt: new Date(date + "T01:00Z"), endedAt: new Date(date + "T01:24Z"),
+      symptoms, feeling: "正好", setsDone: { 0: 1 },
+    });
+    const submit = (body: object, status: number) =>
+      f.request("/api/mobile/sessions", { profileId: f.id, ...body }, status);
+    const rows = () => f.db.prepare("SELECT * FROM workout_sessions WHERE profile_id=? ORDER BY id").all(f.id);
+    return { ...f, row, course, session, submit, rows };
+  }
+
+  it("同号同件可以跨日重传，补报不适或换了内容不能拿原回执", async () => {
+    const f = await legacyLesson();
+    const body = { session: f.session, idempotencyKey: "old-retry" };
+    const first = await f.submit(body, 201);
+    f.s.setNow(new Date("2026-11-03T02:00Z"));
+    const before = f.rows();
+    for (const data of [body, { session: f.session }, { ...body, courseRecordId: f.row.id, courseSnapshotHash: f.row.snapshotHash }]) {
+      expect(await f.submit(data, 200)).toMatchObject({ status: "duplicate", id: first.id });
+    }
+    for (const change of [
+      { symptoms: { ...symptoms, dizzy: true } }, { feeling: "吃力" }, { endedAt: date + "T01:25:00Z" },
+      { items: [] }, { course: { ...f.course, source: { ...f.course.source, day: "steady-walk" } } },
+    ]) {
+      const error = await f.submit({ ...body, session: { ...f.session, ...change } }, 409);
+      expect(error.code).toBe("SESSION_RECEIPT_MISMATCH");
+      if ("symptoms" in change) expect(error.message).toContain("不适");
+    }
+    for (const mismatch of [{ courseSnapshotHash: "other" }, { courseRecordId: "10000000-0000-4000-8000-000000000001" }]) {
+      expect((await f.submit({ ...body, ...mismatch }, 409)).code).toBe("SESSION_RECEIPT_MISMATCH");
+    }
+    expect(f.rows()).toEqual(before);
+    const corrected = { ...body, replace: true, session: { ...f.session, symptoms: { ...symptoms, dizzy: true } } };
+    const result = await f.submit(corrected, 200);
+    expect(result).toMatchObject({status:"replaced", id:first.id});
+    expect(result.invalidatedCourses).toHaveLength(1);
+    await f.submit({ ...body, replace: true }, 422);
+    expect(f.rows()).toMatchObject([{ id:first.id, has_symptoms:1 }]);
+  });
+
+  it("同一节课作废又重发，更正未附编号时仍核对原发布，不让旧记录变回有效", async () => {
+    const f = await legacyLesson();
+    const body = { session: f.session, idempotencyKey: "first-release" };
+    const first = await f.submit(body, 201);
+    f.db.prepare("UPDATE courses SET status='invalidated' WHERE id=?").run(f.row.id);
+    await f.publish();
+    const fresh = (await f.get()).activeCourses.find((r: any) => !r.variant);
+    expect(fresh.id).not.toBe(f.row.id);
+    expect(fresh.envelope.course.id).toBe(f.course.id);
+    const correct = { ...body, replace: true, session: { ...f.session, feeling: "吃力" } };
+    expect((await f.submit({ ...correct, courseRecordId: fresh.id }, 409)).code).toBe("START_MISMATCH");
+    expect(await f.submit(correct, 200)).toMatchObject({ id: first.id, status: "replaced", staleCourse: true });
+    expect(f.rows()).toMatchObject([{ course_record_id: f.row.id, course_snapshot_hash: f.row.snapshotHash, stale_course: 1 }]);
+  });
+
+  it("缺原发布关联及文件名的迁移记录也能核实，不能借更正绑定现在的发布", async () => {
+    const f = await legacyLesson();
+    const body = { session: f.session, idempotencyKey: "no-path" };
+    const first = await f.submit(body, 201);
+    f.db.prepare("UPDATE workout_sessions SET legacy_path=NULL,course_record_id=NULL,course_snapshot_hash=NULL WHERE id=?").run(first.id);
+    expect(await f.submit({ session: f.session }, 200)).toMatchObject({ status: "duplicate", id: first.id });
+    const correct = { ...body, replace: true, session: { ...f.session, feeling: "吃力" } };
+    expect((await f.submit({ ...correct, courseRecordId: f.row.id }, 409)).code).toBe("START_MISMATCH");
+    expect(await f.submit(correct, 200)).toMatchObject({ id: first.id, status: "replaced" });
+    expect(f.rows()).toMatchObject([{ course_record_id: null, course_snapshot_hash: null }]);
+  });
+
+  it("早期原件附项不妨碍重传，缺损原件不凭相同编号报收件", async () => {
+    const f = await legacyLesson();
+    const body = { session:f.session, idempotencyKey:"old-fields" };
+    const first = await f.submit(body, 201);
+    const saveRaw = f.db.prepare("UPDATE workout_sessions SET session_json=? WHERE id=?");
+    saveRaw.run(JSON.stringify({ ...f.session, obsolete:true }), first.id);
+    const before = f.rows();
+    expect((await f.submit(body, 200)).status).toBe("duplicate");
+    expect((await f.submit({ session:f.session }, 200)).status).toBe("duplicate");
+    expect(f.rows()).toEqual(before);
+    saveRaw.run(JSON.stringify({ ...f.session, symptoms:{} }), first.id);
+    expect((await f.submit(body, 409)).code).toBe("SESSION_RECEIPT_MISMATCH");
+  });
+
+  it("明确更正也不能把甲的收件编号拿给另一条新记录或已收的乙", async () => {
+    const f = await legacyLesson();
+    const body = { session:f.session, idempotencyKey:"old-one" };
+    await f.submit(body, 201);
+    const second = { ...f.session, startedAt: date+"T01:12:00Z" };
+    const withWrongKey = { ...body, session:second, replace:true };
+    expect((await f.submit(withWrongKey, 409)).code).toBe("IDEMPOTENCY_KEY_CONFLICT");
+    await f.submit({ session:second, idempotencyKey:"old-two" }, 201);
+    const before = f.rows();
+    expect((await f.submit(withWrongKey, 409)).code).toBe("IDEMPOTENCY_KEY_CONFLICT");
+    expect(f.rows()).toEqual(before);
+  });
+
+  it.each([true,false])("更正不能给旧记录换绑开练号，也不能抹去已有开练号，先有编号 %s", async linked => {
+    const f = await legacyLesson();
+    const link = { courseRecordId:f.row.id, courseSnapshotHash:f.row.snapshotHash, startEventId:"entry" };
+    await f.post(f.start(f.row, link.startEventId));
+    const body = { session:f.session, idempotencyKey:"mixed-start" };
+    await f.submit({ ...body, ...(linked ? link : {}) }, 201);
+    const old = f.rows();
+    const changed = { ...body, session:{ ...f.session, feeling:"吃力" }, replace:true };
+    expect((await f.submit({ ...changed, ...(linked ? {} : link) }, 409)).code).toBe("START_MISMATCH");
+    if (!linked) {
+      expect((await f.submit({ ...changed, courseSnapshotHash:"different" }, 409)).code).toBe("START_MISMATCH");
+    }
+    expect(f.rows()).toEqual(old);
+  });
+
+  it("两门研究课的编号即使能重算也不作为主课补传", async () => {
+    const f = await legacyLesson();
+    for (const day of ["steady-walk", "flexibility"]) {
+      const course = { ...f.course, source: { ...f.course.source, day },
+        id:courseIdFor(f.course.source.product, 1, "标准", 1, day, false) };
+      const session = buildSession(course, { startedAt:new Date(date+"T01:00Z"), endedAt:new Date(date+"T01:12Z"),
+        symptoms:{ ...symptoms, pain:true }, feeling:"正好", setsDone:{0:1} });
+      const error = await f.submit({ session }, 422);
+      expect(error.message).toContain("不适也未同步");
+    }
+    expect(f.rows()).toEqual([]);
   });
 });
 
@@ -1189,6 +1317,33 @@ describe("当地时间线和分次发布",()=>{
     };
     return {read,edit};
   }
+
+  it("研究课无法混入发布或活动记录，原午间散步、草稿和主课不被整批清掉", async () => {
+    const f = await fixture(false, true);
+    const { read, edit } = calendar(f);
+    const tomorrow = "2026-11-03";
+    await edit("publish", [lunch, formal(tomorrow, "A")], 200, { pilotRevision: 1 });
+    await edit("save", [lunch, { ...walk, end: "20:20" }]);
+    const before = await read();
+    const { published, drafts } = before.calendar;
+    expect(published).toMatchObject([{ relaxId: "lunch" }, { day: "A" }]);
+    expect(drafts).toHaveLength(2);
+    for (const key of ["steady-walk", "flexibility"]) {
+      const slot = { date, start: "15:00", end: "17:00" };
+      for (const action of ["save", "publish"]) {
+        const change = (item: object, status: number) =>
+          edit(action, [{ date: tomorrow, kind: "empty" }, lunch, { ...slot, ...item }], status, { pilotRevision: 1, confirmReplace: true });
+        expect((await change({ kind: "elective", electiveId: key }, 400)).code).toBe("INVALID_REQUEST");
+        expect((await change({ kind: "recovery", relaxId: key }, 422)).code).toBe("CALENDAR_BLOCKED");
+        expect((await change({ kind: "formal", day: key }, 422)).code).toBe("CALENDAR_BLOCKED");
+      }
+      expect((await f.post({ ...event, id: "noon", recoveryAssignmentId: published[0].id, electiveId: key }, 422, true)).code)
+        .toBe("DAY_EVENT_INVALID");
+      expect(await read()).toMatchObject({ version: before.version, calendar: { published, drafts, recoveryCompleted: 0, completed: 0 } });
+    }
+    await f.post({ ...event, id: "noon", recoveryAssignmentId: published[0].id });
+    expect((await read()).calendar).toMatchObject({ recoveryCompleted: 1, completed: 0 });
+  });
 
   it("旧端跨日重登后只有新版主课，无法取得当天缓存时可核实昨天的原件与重传，不能续课", async () => {
     const f = await speechFixture();

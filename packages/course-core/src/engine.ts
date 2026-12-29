@@ -33,6 +33,7 @@ import { addDays, dateInZone, daysBetween, hhmmInZone, isCalendarDate, resolveTi
 import { courseClips, type MotionsData } from "./figure-motion.ts";
 import { cutCardio, cycleGoals, goalCardioHint, goalIssues } from "./goals.ts";
 import { checkProfileWithTemplates } from "./intake.ts";
+import { isLessonDay, isLessonProduct, lessonLabel } from "./lesson-label.ts";
 import type { Manifest } from "./manifest.ts";
 import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
 import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSession } from "./profile.ts";
@@ -1068,21 +1069,24 @@ export function prepareSessionImport(
     return { name: x.name, raw: x.raw, rec: normRec };
   });
   const same = known.find((k) => k.raw?.course?.id === obj.course.id && Date.parse(k.raw?.startedAt) === Date.parse(obj.startedAt));
-  if (legacy) {
-    // 原样重复无需重新认领或改写既有历史。
-    if (same?.rec && sameJson(same.rec, rec)) {
-      return { status: "duplicate", serverNow, hurt, oddSymptoms, warnings, validationIssues: [], droppedFields: dropped, record: rec, replaceTarget: same.name };
-    }
-    if (!opts?.legacyOwner || opts.legacyOwner !== bundle.profile.code) {
-      return reject("旧记录不能自动确认归属。由使用者逐份核对本人和课程后，单份导入时加 --legacy-owner 档案代号，按已调整保留。以后请重新导出课程");
-    }
-    adjusted("旧记录由使用者核对归属，不能验证实际开播内容");
+  // 先认相同原件。已认领的旧文件可能只比原文多一个 edited 标记，仍须核实归属。
+  const claimed = legacy && !!opts?.legacyOwner && opts.legacyOwner === bundle.profile.code;
+  const exact = same?.rec && sameJson(same.rec, rec);
+  if (claimed && !exact) adjusted("旧记录由使用者核对归属，不能验证实际开播内容");
+  if (same?.rec && (exact || (claimed && sameJson(same.rec, rec)))) {
+    return { status: "duplicate", serverNow, hurt, oddSymptoms, warnings, validationIssues: [], droppedFields: dropped, record: rec, replaceTarget: same.name };
+  }
+  // 能从自报出处重算课号，不能证明该成品和段型真的有这节课。只拦新增和替换，历史原件不重写。
+  if (isLessonProduct(src.product) && (!isLessonDay(src.product, src.day, src.type, src.phase) ||
+      !lessonLabel(src.product, src.day, src.variant))) {
+    return reject("这节课不在原成品和训练段的主课目录中，未导入。请保留原记录，核对档案、课程和版本。" +
+      (hurt.length ? "本次不适也未同步。请先停止练习并按《安全须知》处理，安全后补报并核对原周。" : ""));
+  }
+  if (legacy && !claimed) {
+    return reject("旧记录不能自动确认归属。由使用者逐份核对本人和课程后，单份导入时加 --legacy-owner 档案代号，按已调整保留。以后请重新导出课程");
   }
   if (same) {
     if (same.raw?.course?.source?.offlineId !== src.offlineId) return reject("同次练习对应不同的导出编号，不能覆盖");
-    if (same.rec && sameJson(same.rec, rec)) {
-      return { status: "duplicate", serverNow, hurt, oddSymptoms, warnings, validationIssues: [], droppedFields: dropped, record: rec, replaceTarget: same.name };
-    }
     const diff = same.rec ? diffSessionFields(same.rec, rec) : ["旧记录格式不对"];
     if (!opts?.replace) {
       return reject(same.rec
