@@ -1,5 +1,6 @@
 import { weekday } from "@yangxia/course-core";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { StretchDetails, stretchPreview } from "./StretchPreview.tsx";
 import type { CalendarEntry } from "../types.ts";
 import { Times, type Slot } from "./WeekComposer.tsx";
 import { activityChange, activityReplacement, focusWeekTarget, formalOf, plannedLesson, protectedActivity, type Hold, type Schedule } from "./week-planning.ts";
@@ -42,6 +43,7 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => { if (panel.current) focusWeekTarget(panel.current); }, []);
   const option = options.find(o => o.id === id);
+  const stretch = day && option?.id === "stretch" && !formalOf(current) && stretchPreview(data, day, blocked, "rest");
   const candidates = (day ? [day] : days).map(date => {
     const rows = choices(date);
     const skip = day ? activityBlock(data,date,blocked) : gapReason(data,date,rows,blocked);
@@ -69,6 +71,7 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
           {options.map(o => <option key={o.id} value={o.id}>{o.label}{activityReplacement(cal,current,o.id) ? " · 换选" : ""}</option>)}
         </select>
       </label>
+      {stretch && <StretchDetails sequence={stretch}/>}
       {replace && option && <div class="banner warn" role="status">
         「{describe(replace)}」和「{option.label}」只能选一个。确认换选后只改这项，取消则保留原选择。
       </div>}

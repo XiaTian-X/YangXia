@@ -1251,7 +1251,29 @@ private fun RelaxPanel(
             Text(r.text)
             // 这次已经做过，保留说明、停止和原编号重试，不能再次启动计时或拉伸引导。
             if (failed != null) continue
-            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { StretchGuide(v,it,"跟做非训练日拉伸",a,r.id, assignmentId = assignmentId, product = product, canStart = !busy) }
+            if (r.kind == "stretch" && v.state.starts.isEmpty()) v.spec.stretches["rest"]?.let { guide ->
+                // 临时放松、普通说明和已排时段各自沿用原资格。预览不能调用登记开始的 ScheduledTimer。
+                val scheduled = slot != null && v.state.calendar?.pilot == true && r.id == "stretch" &&
+                    v.recoveryLesson(slot.id) == r && slot.id !in v.pendingActivityIds
+                val chapters = remember(scheduled, product, v.spec) {
+                    if (scheduled) stretchChapters(product, v.spec, guide, "rest") else emptyList()
+                }
+                val started = chapters.isNotEmpty() && slot != null &&
+                    (slot.activityState == "started" || slot.id in a.writes.localStarts[v.identity].orEmpty())
+                if (chapters.isNotEmpty()) {
+                    if (started) Text(
+                        if (a.offline) "这次还没记完成。今天请在原手机联网核对上方时段。重新打开从第一项显示，做过的不用重做。"
+                        else "这次还没记完成。重新打开从第一项显示，做过的不用重做。只做了一部分，可在上方原时段选「结束这次，不记完成」。",
+                        modifier = Modifier.testTag("stretch-no-credit"), color = C.WarnInk,
+                    )
+                    if (!busy) key(v.identity, v.state, assignmentId) {
+                        StretchPreview(guide, chapters, afterPractice = false)
+                    }
+                }
+                StretchGuide(v, guide, if (started) "重新打开引导" else "跟做非训练日拉伸",
+                    a, r.id, assignmentId = assignmentId, product = product, canStart = !busy,
+                    guideKey = if (scheduled) "rest" else null)
+            }
             val sec = if (r.week3Seconds != null && week == null) null else r.duration(week ?: 1)
             if (sec != null && r.kind in listOf("walk","breathe")) {
                 if (r.kind == "walk") WalkReminder(timer)

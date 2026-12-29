@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ASSESS_FORMAT } from "@yangxia/course-core";
+import { ASSESS_FORMAT, buildAssessmentRecord, buildReviewRecord, DECLARATION } from "@yangxia/course-core";
 import type { ScheduleResponse } from "../src/types.ts";
 import { startLiveTestServer } from "./server.ts";
 import { createByApi, createProfileByWizard, readNotice } from "./wizard.ts";
@@ -1339,5 +1339,120 @@ test("重开六天草稿，周四只沿用同一活动的草稿时段，修改�
     const after = (await read()).calendar!;
     expect(after.drafts).toEqual(saved.drafts);
     expect(after.published).toEqual([]);
+  } finally { await srv.close(); }
+});
+
+test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原记录，腿臀整理只随主课", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    srv.setNow(new Date("2026-10-26T03:00:00Z"));
+    const { path, read } = await fixture(page, srv, "2026-10-26");
+    srv.setNow(new Date("2026-11-02T03:00:00Z"));
+    await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });
+    const mastery = await api(page, path + "/assessments/form?kind=" + encodeURIComponent("培训"));
+    const answers = { "tests.covered.value": true, "tests.breath.value": true, "tests.form.value": true, "tests.force.value": true };
+    await api(page, path + "/assessments", { record: buildAssessmentRecord(mastery.form, answers, "2026-11-01") });
+    const { form } = await api(page, path + "/reviews/form", { symptoms: false });
+    await api(page, path + "/reviews", { startDate: form.start, week: 1, next: "advance", reviewMd: DECLARATION + "\n\n第 1 周",
+      reviewJson: buildReviewRecord(form, { "habits.散步": 5, "habits.冥想": 5, trainings: 4, symptoms: false }) });
+    const start = await read(), date = "2026-11-04";
+    expect(start.currentSegment?.week).toBe(2);
+    await api(page, path + "/calendar", { action: "publish", expectedVersion: start.version, templateHash: start.templateHash,
+      pilotRevision: 1, date: start.date, entries: [
+        { date, kind: "recovery", relaxId: "lunch", start: "12:40", end: "12:55" },
+        { date, kind: "recovery", relaxId: "stretch", start: "20:00", end: "20:20" },
+      ] });
+    const before = await read();
+    await page.setViewportSize({ width: 320, height: 820 });
+    await page.reload();
+    const week = page.getByRole("region", { name: "按日期安排课程" });
+    await expect(day(page, 4)).toContainText("主动恢复 · 动作计时约 12 分钟");
+    await day(page, 4).click();
+    const detail = week.getByRole("region", { name: "当天安排" });
+    await detail.getByText("查看全身拉伸说明", { exact: true }).click();
+    const guide = detail.locator(".stretch-details");
+    const rising = "有高血压（包括吃药控制住的）时，做完趴着、躺着的动作，先侧身坐起来，停两三口气再站起来。";
+    await expect(guide.getByText(rising, { exact: true })).toBeVisible();
+    await expect(guide).toContainText("只做一部分不记整套");
+    await expect(guide).toContainText("换站姿版");
+    const chapters = guide.locator(".stretch-chapter > summary");
+    await expect(chapters).toHaveText([/下肢灵活性 · 5 分钟/, /背部与手臂 · 3 分钟.*婴儿式/, /放松整理 · 两项共用 · 4 分钟.*猫牛式和婴儿式/]);
+    await chapters.first().click();
+    await expect(guide.getByText("股四头肌 · 每侧 30 秒")).toBeVisible();
+    await expect(guide.getByText("先照文字做，再把左右对调。").first()).toBeVisible();
+    await chapters.last().click();
+    await expect(guide.getByText(/两项合计 4 分钟，自行换项/)).toBeVisible();
+    await expect(guide).not.toContainText("收尾深呼吸");
+    await expect(day(page, 4)).toContainText("已发布");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.setViewportSize({ width: 1376, height: 920 });
+    await day(page, 5).click();
+    await button(page, "添加全身拉伸").click();
+    const picker = week.getByRole("group", { name: /周四 · 选活动/ });
+    await picker.getByText("查看全身拉伸说明", { exact: true }).click();
+    await expect(picker).toContainText("换姿和休息另留时间");
+    await button(page, "取消选择").click();
+    const afterPreview = await read();
+    expect(afterPreview.version).toBe(before.version);
+    expect(afterPreview.calendar!.published).toEqual(before.calendar!.published);
+    expect(afterPreview.calendar!.drafts).toEqual([]);
+    await day(page, 2).click();
+    await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("A");
+    await expect(detail.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+    const phone = week.getByRole("region", { name: "手机跟练预览" });
+    await phone.getByRole("button", { name: "练后整理" }).click();
+    await expect(phone).toContainText("腿臀训练 · 随课整理");
+    await expect(phone.getByText(rising, { exact: true })).toBeVisible();
+    await expect(phone).toContainText("动作计时约 4 分 10 秒");
+    await phone.getByText("腿臀拉伸 ·", { exact: false }).first().click();
+    await expect(phone.getByText("股四头肌 · 每侧 20 秒")).toBeVisible();
+    await expect(phone).toContainText(/收尾深呼吸 · 50 秒/);
+    await expect(phone).not.toContainText("两项共用");
+    // 临时将主课排到已有拉伸的日期，旧活动只能核对冲突，不能继续展示非训练日引导。
+    await day(page, 4).click();
+    await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("B");
+    await week.getByRole("group", { name: "预览哪一项" }).getByRole("button", { name: "全身拉伸" }).click();
+    await expect(phone).toContainText("请先核对当天安排");
+    await expect(phone).not.toContainText("照第六章非训练日安排");
+    await expect(detail.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+    expect((await read()).version).toBe(before.version);
+  } finally { await srv.close(); }
+});
+
+test("拉伸预览 · 旧端无原件或共用段不符回到旧说明，拆课仍提示按实际部分整理", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path } = await fixture(page, srv);
+    let legacy = false;
+    await page.route("**" + path + "/schedule", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (legacy) delete json.calendar.stretchGuides;
+      else {
+        json.calendar.stretchGuides.rest.steps[9].seconds = 120;
+        json.dayPreview.A.parts = [1, 2].map(n => ({ n, minutes: 20, moves: ["示例动作"], follow: [] }));
+      }
+      await route.fulfill({ response, json });
+    });
+    for (legacy of [false, true]) {
+      await page.reload();
+      const week = page.getByRole("region", { name: "按日期安排课程" });
+      await day(page, 4).click();
+      await expect(week.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+      await week.getByRole("checkbox", { name: "全身拉伸", exact: true }).check();
+      const phone = week.getByRole("region", { name: "手机跟练预览" });
+      await phone.getByRole("button", { name: "独立恢复" }).click();
+      await expect(phone).toContainText("照第六章非训练日安排");
+      await expect(phone).not.toContainText("下肢灵活性");
+      await day(page, 2).click();
+      await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("A");
+      await phone.getByRole("button", { name: "练后整理" }).click();
+      if (legacy) await expect(phone).not.toContainText("腿臀训练 · 随课整理");
+      else {
+        await expect(phone).toContainText("腿臀训练 · 随课整理");
+        await expect(phone).toContainText("每部分结束分别整理");
+      }
+      await expect(phone).toContainText("换站姿版");
+    }
   } finally { await srv.close(); }
 });

@@ -1,7 +1,7 @@
 // 网页用到的接口返回值类型（v2 第一轮审查 P1-9）：服务端处理函数用 satisfies 对上，网页用 import type 引用，
 // 服务端改了字段，网页类型检查就报错（以前网页自己另写一份，学段字段名不对就是这么漏的）。
 // 这个文件只放类型，不 import 运行时代码（网页打包时只引类型）。
-import type { AssessmentForm, CourseDeliveryEnvelope, currentSegment, IntakeForm, NextSegmentOption, NextSegmentOptions, ProgressForm, WeekRules } from "@yangxia/course-core";
+import type { AssessmentForm, CourseDeliveryEnvelope, currentSegment, GuideSequence, IntakeForm, NextSegmentOption, NextSegmentOptions, ProgressForm, WeekRules } from "@yangxia/course-core";
 
 export interface SetupStatusResponse {
   needsSetup: boolean;
@@ -328,6 +328,8 @@ export interface ScheduleCalendar {
   exclusiveGroups: string[][];
   resumeChoices?: {value:"repeat"|"advance";label:string}[];
   recoveryOptions: {id:string; label:string; text:string; seconds?:number}[];
+  /** 仅供管理网页查看原文。非训练日和腿臀整理分开，不能据此开始或记录。 */
+  stretchGuides?: { rest?: GuideSequence; A?: GuideSequence };
   published: (CalendarEntry & {id:string; batchId?:string; completed?:boolean; activityState?:"started"|"skipped"})[];
   drafts: CalendarEntry[];
   unknownFormalDates?: string[];
