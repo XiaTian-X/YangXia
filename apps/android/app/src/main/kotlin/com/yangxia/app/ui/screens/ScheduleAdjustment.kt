@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +12,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yangxia.app.day.*
 import com.yangxia.app.network.serverBase
 import com.yangxia.app.service.RelaxTimerService
@@ -107,7 +111,7 @@ internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, 
     val resolve = failed != null && !actions.writes.canRetry(view, slot, failed)
     val ending = started || resolve
     var asking by remember(view.identity, slot, started, actions.offline, failed, resolve, view.state.decision) { mutableStateOf(false) }
-    val saving = actions.writes.sending(view, slot)
+    val saving = actions.writes.sending(view, slot) || actions.writes.startingTimer(view) != null
     val check = actions.writes.checkFor(view, slot)
     if (check != null) {
         if (check.starting) Text("${slot.period} 这次是否已开始还没核实。请先联网刷新原安排，再选其他活动或主课。",
@@ -157,18 +161,43 @@ internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, 
 
 /** 登记原编号后再启动该次计时。离线只沿用原有准入与计时，不生成完成事实。 */
 @Composable
-internal fun ScheduledTimer(view: DayView, slot: Assignment?, actions: DayActions, label: String, enabled: Boolean, modifier: Modifier = Modifier, start: () -> Unit) {
+internal fun ScheduledTimer(
+    view: DayView, slot: Assignment?, actions: DayActions, label: String, enabled: Boolean,
+    modifier: Modifier = Modifier, item: Relax? = null, seconds: Int = 0, start: () -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
     val sending = slot != null && actions.writes.sending(view, slot)
     val currentStart by rememberUpdatedState(start)
+    val activity = LocalActivity.current
+    val writes = actions.writes
+    val attempt = writes.timerAttempt?.takeIf {
+        item != null && it.item == item.id && it.identity == view.identity && it.slot == slot?.id
+    }
     val displayed by rememberUpdatedState(view)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var visit by remember(lifecycle) { mutableLongStateOf(0L) }
+    if (item != null) LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        visit++
+        RelaxTimerService.leftPage(activity)
+    }
     OutlinedButton({
-        if (slot == null || view.state.calendar?.pilot != true) start()
-        else if (actions.offline) {
-            start()
-            val starts = actions.writes.localStarts
-            starts[view.identity] = starts[view.identity].orEmpty() + slot.id
-        } else if (!sending) {
+        val clicked = visit
+        fun launchFromPage() {
+            if (item == null) {
+                currentStart() // 原拉伸引导
+                if (actions.offline && slot != null && view.state.calendar?.pilot == true)
+                    writes.localStarts[view.identity] = writes.localStarts[view.identity].orEmpty() + slot.id
+                return
+            }
+            writes.beginTimer(view.identity, slot?.id, item.id, actions.offline && view.state.calendar?.pilot == true) { reply ->
+                clicked == visit && lifecycle.currentState == Lifecycle.State.RESUMED && activity != null &&
+                    view.guideIdentity !in writes.guideStops &&
+                    RelaxTimerService.tryStart(activity, view.profileId, view.date, seconds, item.inhaleSeconds,
+                        item.exhaleSeconds, item.id, slot?.id, reply)
+            }
+        }
+        if (slot == null || view.state.calendar?.pilot != true || actions.offline) launchFromPage()
+        else if (!sending) {
             scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 actions.writes.request(view, slot, "还没核实是否开始。计时未启动，请先联网刷新原安排。", starting = true) {
                     val updated = actions.activity(view, slot, "start")
@@ -183,11 +212,23 @@ internal fun ScheduledTimer(view: DayView, slot: Assignment?, actions: DayAction
                         }
                     }
                     check(shown != null)
-                    if (shown.recoveryLesson(slot.id) != null && RelaxTimerService.timer.value == null) currentStart()
+                    if (shown.recoveryLesson(slot.id) != null && RelaxTimerService.timer.value == null) launchFromPage()
                 }
             }
         }
-    }, enabled = enabled && !sending, modifier = modifier) { Text(if (sending) "正在核对这一次…" else label) }
+    }, enabled = enabled && !sending && attempt?.pending != true, modifier = modifier) {
+        Text(when {
+            sending -> "正在核对这一次…"
+            attempt?.pending == true -> "正在启动计时…"
+            attempt != null && enabled -> "未启动 · 重新$label"
+            else -> label
+        })
+    }
+    if (attempt?.pending == false && !sending && enabled) {
+        val registered = if (slot?.activityState == "started") "活动已登记开始，" else ""
+        Text("${registered}计时未启动。已做的不用重做。重新计时时，看到倒计时再收起手机。",
+            color = C.WarnInk, modifier = Modifier.testTag("timer-start-declined"))
+    }
 }
 
 /** 手工办理、浏览器返回或进程重启均不能从旧日历直接开练。 */

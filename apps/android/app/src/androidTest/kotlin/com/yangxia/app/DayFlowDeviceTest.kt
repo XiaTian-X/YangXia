@@ -36,6 +36,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.takeWhile
@@ -1563,6 +1564,66 @@ class DayFlowDeviceTest {
             repo.recordDay(v,DayEvent(v.date,Symptoms(pain=true),decision="今天不练"))
             withTimeout(10_000) { RelaxTimerService.timer.first { it == null } }
             Assert.assertEquals(1,repo.db.dayDao().list(owner).size)
+        }
+    }
+
+    @Test fun silentBreathShowsBothDirectionsAndClosingDoesNotReviveTheOldTimer() = runBlocking {
+        setup { error("计时不应发请求") }
+        val old = repo.prefsStore.prefsFlow.first()
+        val date = repo.requireDay(id).date
+        val timer = RelaxTimerService.timer
+        try {
+            repo.prefsStore.update { it.copy(cueVol = 0, breathVol = 0, voiceVol = 92, vibrate = false) }
+            ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+                host.onActivity { RelaxTimerService.start(it, id, date, 60, 4, 6, "breathe") }
+                val inhale = withTimeout(10_000) { timer.first { it?.phase == "吸气" }!! }
+                Assert.assertFalse(inhale.soundUnavailable)
+                val exhale = withTimeout(10_000) { timer.first { it?.phase == "呼气" }!! }
+                Assert.assertFalse(exhale.soundUnavailable)
+                Assert.assertTrue(exhale.left < inhale.left)
+                host.onActivity {
+                    RelaxTimerService.stop(it)
+                    Assert.assertNull(timer.value)
+                    // 连点启动和关闭，旧启动命令不能重新点亮计时或启动到点提醒。
+                    RelaxTimerService.start(it, id, date, 3, 0, 0, "walk30")
+                    RelaxTimerService.stop(it)
+                }
+                Assert.assertNull(withTimeoutOrNull(4_000) { timer.first { it != null } })
+                Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+                Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
+            }
+        } finally {
+            repo.prefsStore.update { old }
+        }
+    }
+
+    @Test fun staleAlarmAndStopSignalsCannotEndOrRestartTheCurrentWalk() = runBlocking {
+        setup { error("计时不应发请求") }
+        val date = repo.requireDay(id).date
+        val timers = RelaxTimerService.timer
+        // 直接投递不属于当前计时的原格式广播，避免等待系统闹钟或要求授权。
+        val staleKey = android.net.Uri.parse("timer:00000000-0000-4000-8000-000000000001")
+        fun stale(context: Context) {
+            for (action in listOf("due", "stop", "due"))
+                RelaxTimerService.Signal().onReceive(context, Intent(action, staleKey))
+        }
+        ActivityScenario.launch(ComponentActivity::class.java).use { host ->
+            host.onActivity { RelaxTimerService.start(it, id, date, 60, 0, 0, "walk30") }
+            val current = withTimeout(10_000) { timers.first { it?.walking == true }!! }
+            host.onActivity {
+                val before = checkNotNull(timers.value)
+                stale(it)
+                Assert.assertEquals(before, timers.value)
+            }
+            val next = withTimeout(5_000) { timers.first { it != null && it.left < current.left }!! }
+            Assert.assertTrue(next.walking && next.left > 0)
+            host.onActivity {
+                RelaxTimerService.stop(it)
+                stale(it)
+                Assert.assertNull(timers.value)
+            }
+            Assert.assertTrue(repo.db.dayDao().list(owner).isEmpty())
+            Assert.assertTrue(repo.db.pendingSessionDao().listAll().isEmpty())
         }
     }
 

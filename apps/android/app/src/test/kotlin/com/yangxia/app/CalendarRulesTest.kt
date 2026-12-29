@@ -58,6 +58,27 @@ class CalendarRulesTest {
     private val cache = DayCache("p", "owner", "Asia/Shanghai", 0, 0, 4,
         dayJson.encodeToString(spec), dayJson.encodeToString(state), null)
     private val day = DayView(cache, spec, state, 0)
+    @Test fun timerFailureBelongsOnlyToTheCurrentEligibleActivity() {
+        val writes = DayWrites()
+        writes.beginTimer(day.identity, lunch.id, "lunch", true) { false }
+        val message = checkNotNull(writes.timerNotice(day))
+        assertTrue(message.contains("12:15") && message.contains("计时未启动"))
+        assertFalse(message.contains("已登记开始"))
+        fun screen(slot: Assignment, date: String = today) = day.copy(state = state.copy(date = date,
+            calendar = calendar.copy(assignments = listOf(slot))))
+        assertTrue(writes.timerNotice(screen(lunch.copy(activityState = "started")))!!.contains("已登记开始"))
+        assertNull(writes.timerNotice(day.copy(cache = cache.copy(owner = "other"))))
+        assertNull(writes.timerNotice(day.copy(cache = cache.copy(profileId = "another"))))
+        assertNull(writes.timerNotice(screen(lunch.copy(date = tomorrow), tomorrow)))
+        assertNull(writes.timerNotice(screen(lunch.copy(id = "republished"))))
+        assertNull(writes.timerNotice(screen(lunch.copy(completed = true))))
+        assertNull(writes.timerNotice(screen(lunch.copy(activityState = "skipped"))))
+        assertNull(writes.timerNotice(day.copy(pendingActivityIds = setOf(lunch.id))))
+        assertNull(writes.timerNotice(day.copy(state = state.copy(decision = "今天不练"))))
+        writes.clear()
+        assertNull(writes.timerNotice(day))
+    }
+
     @Test fun unconfirmedLunchStartSurvivesRestartAndUnrelatedUploadButDoesNotFollowTomorrow() {
         val pending = calendar.copy(pilot = true, pendingStartId = lunch.id)
         val stored = dayJson.decodeFromString<DayState>(dayJson.encodeToString(state.copy(calendar = pending)))

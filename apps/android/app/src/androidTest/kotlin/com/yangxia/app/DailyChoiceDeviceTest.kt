@@ -652,6 +652,21 @@ class DailyChoiceDeviceTest {
         absent("day-start", "day-safe", "warmup-confirm")
     }
 
+    @Test fun lunchExplainsSilentEndBeforeStartingAndDoesNotRegisterAnActivity() {
+        val lunch = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
+        val plan = pilot.copy(assignments = listOf(lunch))
+        show(sample(state = today.copy(calendar = plan)), speechDevice = DevicePrefs(cueVol = 0, vibrate = false))
+        tap("day-safe")
+        tap("day-arrange")
+        rule.onNodeWithTag("relax-end-notice").assertTextContains("到点提示音已关", substring = true)
+            .assertTextContains("到点振动独立", substring = true)
+        rule.onNodeWithText("走路时收好手机，注意看路。").assertExists()
+        rule.onNodeWithText("计时 15 分钟").assertIsEnabled()
+        rule.onNodeWithText("单声吸气", substring = true).assertDoesNotExist()
+        absent("relax-stop")
+        assertTrue(activityActions.isEmpty() && additions.isEmpty())
+    }
+
     @Test fun anotherActivityRechecksCurrentStateWithoutResettingOnAnOrdinaryRefresh() {
         val lunch = Assignment("noon", today.date, "recovery", relaxId = "lunch", start = "12:00", end = "12:30")
         val night = Assignment("night", today.date, "recovery", relaxId = "walk", start = "20:00", end = "20:30")
@@ -1327,6 +1342,62 @@ class DailyChoiceDeviceTest {
         assertNull(recorded.events.single().recoveryAssignmentId)
         assertEquals(listOf("noon" to "start"), activityActions)
         assertTrue(starts.isEmpty())
+    }
+
+    @Test fun lunchReplyAfterLeavingShowsRegistrationAndOnlyOffersManualTiming() {
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val started = walksAndMain("started")
+        show(walksAndMain(), activityReply = { _, _, _ ->
+            ready.await()
+            current = started
+            started.view
+        })
+        startNoonWalk()
+        rule.onNodeWithText("正在核对这一次…").assertIsNotEnabled()
+        val scenario = rule.activityRule.scenario
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        ready.complete(Unit)
+        val notice = rule.onNodeWithTag("timer-start-declined")
+        rule.waitUntil(10_000) { writes.timerAttempt?.pending == false }
+        rule.onNodeWithText("未启动 · 重新计时 15 分钟").assertIsDisplayed().assertIsEnabled()
+        notice.performScrollTo().assertIsDisplayed().assertTextContains("活动已登记开始，计时未启动", substring = true)
+        rule.onNodeWithTag("skip-noon").assertTextContains("结束这次，不记完成")
+        assertEquals(listOf("noon" to "start"), activityActions)
+        absent("relax-stop", "day-slot-night", "day-start")
+        assertTrue(starts.isEmpty() && checkNotNull(current).events.isEmpty() && writes.localStarts.isEmpty())
+        rule.runOnIdle { todayVisible = false }
+        rule.waitForIdle()
+        rule.runOnIdle { todayVisible = true }
+        rule.onNodeWithTag("day-timer-declined").assertIsDisplayed()
+            .assertTextContains("12:00", substring = true).assertTextContains("已登记开始，计时未启动", substring = true)
+        assertEquals(listOf("noon" to "start"), activityActions)
+        rule.runOnIdle { current = walksAndMain("skipped") }
+        absent("day-timer-declined", "timer-start-declined")
+    }
+
+    @Test fun declinedTimingWithoutRegistrationNeverImpliesTheWalkHasStarted() {
+        val model = walksAndMain()
+        show(model, offline = true)
+        tap("day-slot-noon")
+        tap("day-safe")
+        tap("day-arrange")
+        lateinit var settle: (com.yangxia.app.service.TimerStartResult) -> Unit
+        rule.runOnIdle {
+            writes.beginTimer(model.view.identity, "noon", "lunch", true) { settle = it; true }
+        }
+        rule.onNodeWithText("正在启动计时…").assertIsNotEnabled()
+        absent("pending-activity-start", "day-slot-original", "day-slot-night")
+        rule.onNodeWithTag("calendar-recovery-done").assertIsNotEnabled()
+        // 已进入独立活动，三个不适入口直接显示在原时段下。
+        for (name in listOf("疼痛", "头晕", "胸闷"))
+            rule.onNode(hasText(name) and hasClickAction()).assertIsEnabled()
+        rule.runOnIdle { settle(com.yangxia.app.service.TimerStartResult.DECLINED) }
+        rule.onNodeWithTag("timer-start-declined").assertTextContains("计时未启动", substring = true)
+        rule.onNodeWithText("活动已登记开始", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("未启动 · 重新计时 15 分钟").assertIsEnabled()
+        rule.onNodeWithTag("day-slot-night").assertIsEnabled()
+        assertTrue(writes.localStarts.isEmpty() && activityActions.isEmpty() && checkNotNull(current).events.isEmpty())
     }
 
     @Test fun lostLunchStartOnlyUnlocksEveningAfterTheMatchingFullDayReachesTheScreen() {
