@@ -290,6 +290,7 @@ class MainActivity : ComponentActivity() {
                                     ({ slot -> vm.beginListening(localDay, slot) }) else null,
                                 listening = listening.takeIf { mayListen },
                                 lessonVolume = devicePrefs.voiceVol, forceOfflineVoice = devicePrefs.forceOfflineVoice,
+                                speechPlan = vm::speechPlan, speechDevice = devicePrefs,
                                 scheduleNotice = scheduleNotice?.takeIf {
                                     !busy && error == null && localDay?.showScheduleNotice(it, isOffline) == true
                                 },

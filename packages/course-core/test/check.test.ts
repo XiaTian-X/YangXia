@@ -26,6 +26,9 @@ describe("合格的课程通过（8 份训练成品各一份样例）", () => {
 
 describe("自编处方被拦下", () => {
   const expectError = (c: Course, pattern: RegExp) => expect(run(c).join("\n")).toMatch(pattern);
+  it("手写课程不能自行认领新课报数规则", () => {
+    expectError({ ...A(), coaching: { speech: "digits" } }, /配套训练单/);
+  });
   it("改成手写出处不能绕过交替动作核对", () => {
     const c = okCourse("alternating.json");
     delete c.source.plan;

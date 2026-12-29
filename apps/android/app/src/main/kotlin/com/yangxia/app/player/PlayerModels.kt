@@ -134,6 +134,8 @@ data class CoachingDto(
     val breathing: BreathingDto? = null,
     val explain: ExplainDto? = null,
     val part: PartDto? = null,
+    /** 新课程导出时的读法。旧课不从领读次数推断来源。 */
+    val speech: String? = null,
 )
 
 @Serializable
@@ -220,6 +222,10 @@ data class ExplainViewDto(
     val total: Int = 0,
 )
 
+/** 同一动作拍下属的第二句。delay 从第一声起点算，不新增动作拍或计数。 */
+@Serializable
+data class SecondVoiceDto(val text: String, val tokens: List<String>, val delay: Double)
+
 @Serializable
 data class TimelineEventDto(
     val time: Double = 0.0,
@@ -248,6 +254,8 @@ data class TimelineEventDto(
     val view: EventViewDto = EventViewDto(),
     /** 阶段 9：有系统语音时念的原文（呼吸练习、讲解的第一拍）；离线词表说不出，不进 voice。 */
     val narration: String? = null,
+    val voice2: SecondVoiceDto? = null,
+    val screenCount: Int? = null,
 )
 
 @Serializable
@@ -284,6 +292,8 @@ data class PlayerPlanResultDto(
     val floor: String? = null, // "pluck" | null
     val timeline: TimelineDto,
     val units: List<String> = emptyList(),
+    /** 按个人选择及培训锁定后实际生效的读法。 */
+    val speech: String? = null,
 )
 
 @Serializable

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { addDays, courseLabel, recordedTitle, type Course, type ReadinessEvent, buildAssessContext, offlineTiming, currentSegment, dateInZone, DECLARATION, gymSlotSwap, missingScreening, revertibleItems, scheduleWindow } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { assertProfileAccess, listAccessibleProfiles, manages, type AuthActor } from "../auth/permissions.ts";
-import { requireClientVersion, requireIdentityClient, requireTeenSafety, supportsGymSwaps, supportsTeenSafety } from "../auth/client-version.ts";
+import { requireClientVersion, requireIdentityClient, requireTeenSafety, speechUpgrade, supportsGymSwaps, supportsSpeech, supportsTeenSafety } from "../auth/client-version.ts";
 import { trainingReadiness } from "../templates/readiness.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
@@ -94,7 +94,8 @@ function mobileScheduleWindow(actor: AuthActor, meta: ProfileRowMeta, pilot: boo
   return { through, nextStart };
 }
 
-function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: string | LoadedProfileState, purpose: "read" | "receipt" | "verified" = "read") {
+function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: string | LoadedProfileState,
+  purpose: "read" | "receipt" | "verified" = "read", request?: "today" | { courseId: string }) {
   const db = ctx.getDb();
   const t = ctx.templates.current();
   const { meta, bundle, activeCourseRows } = typeof source === "string" ? loadProfileState(db, source) : source;
@@ -164,6 +165,24 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
     ...(!readiness || meta.has_conflict ? { recheckOn: today, halfReminder: false }
       : offlineTiming(buildAssessContext(bundle, t, { now }))),
   } : null;
+  // 同批各版本和拆分部分一起交付。只筛正文和允许保留的行号，隐藏正式课时段会把餐后活动误判成非训练日。
+  const eligible = readiness && !held ? available : [];
+  const withheld = new Set(supportsSpeech(c) ? [] : eligible
+    .filter(row => (JSON.parse(row.course_json) as Course).coaching?.speech !== undefined)
+    .map(row => row.batch_id));
+  const readable = eligible.filter(row => !withheld.has(row.batch_id));
+  let speechBlocksToday = false;
+  if (withheld.size) {
+    const slots = assignments.filter(a => a.date === today);
+    // 旧端的 426 是整屏提示。独立活动、旧课和待处理的不适仍需原有入口。
+    speechBlocksToday = !!dayState && !dayState.blocked && !dayState.conflict && !dayState.pendingIds.length &&
+      !dayState.fallIds.length && !dayState.medicalIds.length && !meta.has_conflict &&
+      (!plan.managed ? !readable.length : slots.some(a => a.batchId && withheld.has(a.batchId) && !a.completed) &&
+        !slots.some(a => a.kind === "recovery" && !a.completed && a.activityState !== "skipped"));
+    if (request && (request === "today" ? speechBlocksToday :
+        eligible.some(row => row.id === request.courseId && withheld.has(row.batch_id))))
+      throw new AppError(426, "UPGRADE_REQUIRED", speechUpgrade);
+  }
   // 只向完整的「今天」提供本日提示，不传出草稿、失效时段或锁定原因。旧端不能将锁定误读为请重发。
   const scheduleNotice = purpose === "read" && dayState && readiness && !meta.adult_pending && !meta.has_conflict &&
     !bundle.extraIssues?.length && !dayState.blocked && !dayState.conflict && !dayState.starts.length &&
@@ -179,9 +198,11 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
     timezone: meta.timezone,
     screeningRequired,
     canCollectDayEvents,
-    readiness: readiness ? { ...readiness, version: 1 } : null,
+    // 旧端重登后没有当天缓存。若「今天」只能提示升级，已核实的补传沿用受限收件，不能凭回执建可练缓存。
+    readiness: readiness && !(purpose === "verified" && speechBlocksToday) ? { ...readiness, version: 1 } : null,
     dayState, scheduleNotice,
-    activeCourseRecordIds: readiness && !held ? available.map(r=>r.id).sort() : [],
+    ...(withheld.size && request === "today" ? { message: speechUpgrade } : {}),
+    activeCourseRecordIds: readable.map(r=>r.id).sort(),
   };
 }
 
@@ -221,13 +242,19 @@ function requireActivitySupport(c:Context,snapshot:ReturnType<typeof daySnapshot
 type Receipt = { receiptKind: "day"; receiptRequestId: string }
   | { receiptKind: "session"; receiptRequestId: string; receiptStartEventId: string };
 
-function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string, proof?: Receipt) {
+// 迟到的不适可能在入库时撤掉新版课。旧端取缓存发生在补传前，不能只看撤课后的可读状态。
+function needsReceiptLock(c: Context, ctx: ServerContext, actor: AuthActor, id: string) {
+  return !supportsSpeech(c) && c.req.header("x-yangxia-receipt") === "1" &&
+    !daySnapshot(c, ctx, actor, id, "verified").readiness;
+}
+
+function uploadReceipt(c: Context, ctx: ServerContext, actor: AuthActor, id: string, proof?: Receipt, lockBefore = false) {
   const verified = proof && c.req.header("x-yangxia-receipt") === "1";
   const snapshot = daySnapshot(c, ctx, actor, id, verified ? "verified" : "receipt");
   if (verified && snapshot.dayState) {
     const receipt = { ...proof, receiptProfileId: id };
     const { calendar, date } = snapshot.dayState;
-    if (snapshot.readiness && !unsupportedActivities(c, snapshot) && !needsGymUpgrade(c, snapshot.readiness) &&
+    if (!lockBefore && snapshot.readiness && !unsupportedActivities(c, snapshot) && !needsGymUpgrade(c, snapshot.readiness) &&
         (!calendar.managed || c.req.header("x-yangxia-calendar") === "1")) return { ...snapshot, ...receipt };
     // 仅在原事实已收且本次请求可核实时出具。不能据此续期或沿用原来的任何可练时段。
     return { ...snapshot, ...receipt, receiptOnly: true, readiness: null, activeCourseRecordIds: [],
@@ -403,7 +430,7 @@ export function registerMobileRoutes(
       }
     }
     const state = loadProfileState(db, profileId);
-    const daily = daySnapshot(c, ctx, actor, state);
+    const daily = daySnapshot(c, ctx, actor, state, "read", "today");
     const conflict = manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null;
     const previous = conflict && !consent.blocked && daily.dayState?.calendar.canManage
       ? previousReviewNotice(db, state, ctx.templates.current(), new Date(daily.serverNow)) : undefined;
@@ -507,7 +534,7 @@ export function registerMobileRoutes(
     assertConsent(db, ctx.templates.current(), meta, "出课");
     ctx.templates.recheckProfile(db, row.profile_id, ctx.now());
     const current = loadProfileState(db, row.profile_id);
-    const daily = daySnapshot(c, ctx, actor, current);
+    const daily = daySnapshot(c, ctx, actor, current, "read", { courseId: id });
     requireCalendar(c,daily.dayState?.calendar.managed);
     requireActivitySupport(c,daily);
     if (!row.batch_id || !daily.activeCourseRecordIds.includes(id)) {
@@ -593,11 +620,12 @@ export function registerMobileRoutes(
       if (c.req.header("x-yangxia-activities")!=="1") requireActivitySupport(c,daySnapshot(c,ctx,actor,id));
     }
     ctx.templates.recheckProfile(db, id, ctx.now());
+    const lockBefore = body.offline && needsReceiptLock(c, ctx, actor, id);
     const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now(), {
-      singleActivity: c.req.header("x-yangxia-activities") === "1", teenSafety: supportsTeenSafety(c),
+      singleActivity: c.req.header("x-yangxia-activities") === "1", teenSafety: supportsTeenSafety(c), speech: supportsSpeech(c),
     });
     const proof = body.offline && submitted?.id ? { receiptKind: "day" as const, receiptRequestId: submitted.id } : undefined;
-    return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id, proof) }, result.status === "accepted" ? 201 : 200);
+    return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id, proof, lockBefore) }, result.status === "accepted" ? 201 : 200);
   });
 
   app.post("/api/mobile/sessions", async (c) => {
@@ -606,6 +634,7 @@ export function registerMobileRoutes(
     const profileId = resolveTargetProfileId(actor, body.profileId);
     const db = ctx.getDb();
     checkUploadGrant(c, ctx, actor, assertProfileAccess(db, actor, profileId, "submit_session"));
+    const lockBefore = !!body.startEventId && !!body.idempotencyKey && !body.replace && needsReceiptLock(c, ctx, actor, profileId);
 
     const res = submitMobileSessionOp(
       db,
@@ -643,7 +672,7 @@ export function registerMobileRoutes(
         (res.status === "accepted" || res.status === "duplicate")
       ? { receiptKind: "session" as const, receiptRequestId: body.idempotencyKey, receiptStartEventId: body.startEventId }
       : undefined;
-    return c.json({ ok: true, ...res, ...uploadReceipt(c, ctx, actor, profileId, proof) }, res.status === "accepted" ? 201 : 200);
+    return c.json({ ok: true, ...res, ...uploadReceipt(c, ctx, actor, profileId, proof, lockBefore) }, res.status === "accepted" ? 201 : 200);
   });
 
   app.patch("/api/mobile/playback", async (c) => {

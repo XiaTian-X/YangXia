@@ -9,6 +9,7 @@ import { buildTimeline, itemSpec, type Timeline, type TimelineEvent } from "./ti
 import type { Course, PlaybackSettings } from "./types.ts";
 import { validateCourse } from "./validate.ts";
 import { canSpeak, estimateVoiceSeconds, voiceTokens } from "./voice.ts";
+import { mobileSpeechSeconds } from "./mobile-speech.ts";
 
 export interface PlayerTimelineEvent extends TimelineEvent {
   /** 离线兜底语音词元列表（直接来自 voiceTokens，移动端不重写中文数字读法）。 */
@@ -20,6 +21,8 @@ export interface PlayerTimeline extends Omit<Timeline, "events"> {
 }
 
 export interface PlayerPlanResult {
+  /** 按当前覆盖项重新核定，仅在带规则标识的新课出现。 */
+  speech?: NonNullable<Course["coaching"]>["speech"];
   course: Course;
   effectiveSettings: PlaybackSettings;
   floor: "pluck" | null;
@@ -45,13 +48,20 @@ export function buildPlayerPlan(
   };
   const floor = breathFloor(course);
   const effectiveSettings = applyFloor(lockTraining(merged, course), floor);
-  const tl = buildTimeline(course, { settings: effectiveSettings, voiceDuration: estimateVoiceSeconds });
+  // 不能从合并后的 breathLead 反猜本人选过什么。只改报数时机也不能恢复口头领读。
+  const mode = course.coaching?.speech;
+  const speech = mode && (course.coaching?.training || normalizeSettings(userPatch).breathLead !== undefined
+    ? "separate" : mode);
+  const options = { settings: effectiveSettings, voiceDuration: estimateVoiceSeconds, speech,
+    speechDuration: (text: string) => mobileSpeechSeconds(text, effectiveSettings.bpm) };
+  const tl = buildTimeline(course, options);
   const events: PlayerTimelineEvent[] = tl.events.map((ev) => ({
     ...ev,
     voiceTokens: ev.voice ? voiceTokens(ev.voice) : null,
   }));
   return {
     course,
+    ...(speech ? { speech } : {}),
     effectiveSettings,
     floor,
     timeline: { ...tl, events },

@@ -92,11 +92,14 @@ function checkPlan(c: Course, prefs?: Partial<PlaybackSettings>) {
   const mismatch = events.findIndex((e, i) => JSON.stringify(e) !== JSON.stringify(server.timeline.events[i]));
   expect(mismatch, `${c.name} 两端首次不一致的事件下标`).toBe(-1);
   expect(local.floor).toBe(server.floor);
+  expect(local.speech).toBe(server.speech);
   return server;
 }
 
 function checkTeaching(c: Course, expected: "training" | "after" | "untrained") {
   const training = expected === "training";
+  const split = !!(t.rules as any).breathCue?.repSpeech;
+  expect(c.coaching?.speech).toBe(split ? training ? "separate" : "digits" : undefined);
   expect(!!c.coaching?.training).toBe(training);
   const { effectiveSettings, timeline } = checkPlan(c);
   expect(effectiveSettings.breathLead).toBe(training ? "all" : 2);
@@ -122,8 +125,19 @@ function checkTeaching(c: Course, expected: "training" | "after" | "untrained") 
     expect(first.map(e => e.view.rep?.n)).toEqual([1, 2, 3]);
     for (const [i, beat] of first.entries()) {
       expect(beat.time - first[0].time).toBeCloseTo(i * (down + up + top + bottom), 6);
-      expect(beat.voiceTokens).toEqual(i < 2 || training ? [String(i + 1), "吸"] : ["3"]);
-      expect(beat.breathPluck?.direction).toBe(i === 2 && expected === "untrained" ? "inhale" : undefined);
+      if (!split) {
+        expect(beat.voiceTokens).toEqual(i < 2 || training ? [String(i + 1), "吸"] : ["3"]);
+        expect(beat.breathPluck?.direction).toBe(i === 2 && expected === "untrained" ? "inhale" : undefined);
+      } else if (training) {
+        expect(beat.voiceTokens).toEqual(["吸"]);
+        expect(beat.screenCount).toBe(i + 1);
+        expect(beat.voice2).toBeUndefined();
+        expect(beat.breathPluck).toBeNull();
+      } else {
+        expect(beat.voiceTokens).toEqual([String(i + 1)]);
+        expect(beat.voice2).toBeUndefined();
+        expect(beat.breathPluck?.direction).toBe(i < 2 || expected === "untrained" ? "inhale" : undefined);
+      }
     }
   }
   const end = timeline.events.at(-1)!;
@@ -178,7 +192,14 @@ describe.each(products)("%s · 同名腿臀训练的声音", product => {
     const [first] = legs(b);
     const initial = checkPlan(first, timing);
     expect(initial.effectiveSettings).toMatchObject({ ...timing, breathLead: "all", breathAfter: "pluck" });
-    expect(initial.timeline.events.filter(e => e.state === "action")[2].voiceTokens).toEqual(["1", "呼"]);
+    const end = initial.timeline.events.filter(e => e.state === "action")[2];
+    if ((t.rules as any).breathCue?.repSpeech) {
+      expect(end.voiceTokens).toEqual(["呼"]);
+      expect(end.screenCount).toBe(1);
+      expect(end.voice2).toBeUndefined();
+    } else {
+      expect(end.voiceTokens).toEqual(["1", "呼"]);
+    }
     review(b, "已掌握");
     b.profile.segments.push({ n: 1, type: "标准", week: 2, start: "2026-11-09", product });
     expect(legs(b)[0].coaching?.prefs).toEqual({ ...timing, breathLead: 2, breathAfter: "quiet" });

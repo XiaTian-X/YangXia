@@ -29,6 +29,8 @@ import com.yangxia.app.service.RelaxTimerService
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DayCache
+import com.yangxia.app.storage.DevicePrefs
+import com.yangxia.app.player.PlayerPlanResultDto
 import com.yangxia.app.ui.ListeningSlot
 import com.yangxia.app.ui.ListeningVisit
 import com.yangxia.app.ui.SavedPractice
@@ -166,6 +168,8 @@ class DayActions internal constructor(
     internal val listening: ListeningVisit? = null,
     val lessonReading: () -> Boolean = { com.yangxia.app.audio.LessonReader.active },
     val stopLessonReading: () -> Boolean = ::stopBreathingLesson,
+    val speechDevice: DevicePrefs? = null,
+    val speechPlan: (suspend (CachedCourseEntity, DayView, DevicePrefs, String?) -> PlayerPlanResultDto?)? = null,
 )
 
 @Composable
@@ -1005,7 +1009,6 @@ private fun CourseChoice(
     if (v.spec.age == "a65" && policy == null) { Text("旧课缺少陪护条件，请重新发布。"); return }
     key(c.courseRecordId, c.snapshotHash) {
         val group = rows.filter { it.sameGroup(c) }.sortedBy { it.part }
-        LaunchedEffect(c.courseRecordId, c.snapshotHash) { a.prepare(c) }
         val checks = independentChecks(env.checks,v.spec.age == "a65")
         val conditions = remember { ConditionChecks() }
         DisposableEffect(conditions) { onDispose { conditions.clear() } }
@@ -1063,6 +1066,16 @@ private fun CourseChoice(
         val lessonKey = remember(offer) { java.util.UUID.randomUUID().toString() }
         var provided by remember(offer) { mutableStateOf(false) }
         var stopFailed by remember(offer) { mutableStateOf(false) }
+        val device = a.speechDevice
+        val resolve = a.speechPlan
+        if (device == null || resolve == null) {
+            LaunchedEffect(c) { a.prepare(c) }
+        } else key(v.identity, v.state, c, p.playbackJson, device, busy) {
+            if (!busy) CourseSpeechPanel(
+                course = env.course, device = device, enabled = readyHere && !stopFailed && !p.hasConflict,
+                prepare = { a.prepare(c) }, resolve = { resolve(c, v, device, p.playbackJson) },
+            )
+        }
         BreathingLesson(env.course, a.lessonVolume, a.forceOfflineVoice, lessonKey, enabled = !busy && readyHere) { key, ready ->
             if (key == lessonKey) provided = ready
         }

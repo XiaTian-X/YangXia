@@ -298,6 +298,7 @@ export function checkCourse(raw: unknown, ctx: CheckContext): Issue[] {
     if (gymSlotSwap(course.source.variant)) err("source.variant", "专用器材替代须按训练单导出并在手机核对");
     if (course.coaching?.manualStand || course.coaching?.seniorGuide) err("coaching.seniorGuide", "长者陪护要求和坐站起须从训练单导出");
     if (course.coaching?.manualAlternate) err("coaching.manualAlternate", "手动交替卡只给训练单导出的课程");
+    if (course.coaching?.speech !== undefined) err("coaching.speech", "分开播报的规则须按配套训练单导出");
     course.blocks.forEach((b, bi) => b.items.forEach((it, ii) => {
       if (it.figure !== undefined) err(`blocks[${bi}].items[${ii}].figure`, "手写的课程不能写 figure（动作示意动图只给 course export 导出的课程）");
       if (it.cues !== undefined) err(`blocks[${bi}].items[${ii}].cues`, "手写的课程不能写 cues，要领卡须从模板导出");

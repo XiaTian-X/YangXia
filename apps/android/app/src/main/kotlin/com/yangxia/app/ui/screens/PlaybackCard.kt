@@ -54,7 +54,7 @@ private fun PlaybackPreferences.leadText() = when (lead?.content) {
 private fun PlaybackPreferences.describe() = listOf(
     "领呼吸${leadText()}",
     when (after) { "quiet" -> "领完后安静"; "pluck" -> "领完后提示音"; else -> "领完后随课程" },
-    when (timing) { "on-up" -> "每次开始时报数"; "on-rep" -> "每次做完时报数"; else -> "报数随课程" },
+    when (timing) { "on-up" -> "每次开始时计次"; "on-rep" -> "每次做完时计次"; else -> "计次随课程" },
 ).joinToString(" · ")
 
 private fun PlaybackDraft.summary(): String {
@@ -110,8 +110,19 @@ internal fun PlaybackCard(code: String, editor: PlaybackEditor, busy: Boolean) {
             val choice = draft.choice
             fun change(value: PlaybackPreferences) = editor.edit(draft, draft.copy(choice = value))
             if (panel.compare) Text("档案当前设置 · ${draft.base.values.describe()}", color = YangXiaColors.Ink2)
-            Text("培训课按课程领读。课程要求的换气提示会保留。", fontSize = 13.sp, color = YangXiaColors.Ink2)
-            Text("什么时候报数" + if (choice.timing == null) " · 随课程" else "")
+            if (!draft.choosingCount) {
+                val ordinary = when (val lead = choice.lead) {
+                    null -> "按次动作逐次报数，每组前两次用换气提示音。"
+                    PlaybackPreferences.ALL -> guidedRepsText()
+                    else -> if (lead.content == "0") "按次动作不领呼吸，逐次报数。"
+                        else guidedRepsText(lead.content.toInt())
+                }
+                Text("新版普通课 · $ordinary", fontSize = 13.sp, color = YangXiaColors.Ink2,
+                    modifier = Modifier.testTag(if (choice.lead == null) "speech-default" else "speech-choice"))
+            }
+            Text("新版培训课和保留教学全程领呼吸，不报次数。按秒动作照常倒数，保留必要的换气提示。原版课沿用原口令。",
+                fontSize = 13.sp, color = YangXiaColors.Ink2)
+            Text("什么时候计次" + if (choice.timing == null) " · 随课程" else "")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = choice.timing == "on-up", enabled = enabled, onClick = { change(choice.copy(timing = "on-up")) },
                     label = { Text("每次开始时") }, modifier = Modifier.weight(1f))

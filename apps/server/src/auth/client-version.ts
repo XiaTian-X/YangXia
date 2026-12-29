@@ -9,6 +9,10 @@ export const CLIENT_HEADER = "x-yangxia-client";
 
 export const supportsGymSwaps = (c: Context) => c.req.header("x-yangxia-course") === "4";
 
+// 同一课程协议的早期版本会忽略分开的口令，不能把已安装协议 4 当成支持新版播报。
+export const supportsSpeech = (c: Context) => c.req.header("x-yangxia-speech") === "1";
+export const speechUpgrade = "这节课使用新版报数。领呼吸时，次数只显示在屏幕上。请在原手机上更新养夏，回到「今天」刷新。不要卸载或清除数据，待传记录仍可同步。";
+
 // 同一课程协议下的旧包不能识别青少年的新问题、减组版和离线限制。
 export const supportsTeenSafety = (c: Context) =>
   c.req.header("x-yangxia-course") === "4" && c.req.header("x-yangxia-teen-safety") === "1";

@@ -115,7 +115,8 @@ internal class LessonReader(private val context: Context, private var update: (S
     }
 
     companion object {
-        private val slot = LessonSlot()
+        // 课前口令试听和教学朗读共用，避免两个引擎同时说话。
+        internal val slot = LessonSlot()
         val active get() = slot.occupied
         fun stopCurrent() = slot.stopCurrent()
     }

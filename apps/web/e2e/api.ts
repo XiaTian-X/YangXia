@@ -19,10 +19,10 @@ export async function api<T = any>(page: Page, path: string, body?: unknown, met
       const { profiles } = await (await fetch("/api/profiles", { headers })).json();
       headers["X-YangXia-Grant"] = profiles.find((p: any) => p.id === (body as any).profileId).grantId;
       headers["X-YangXia-Client"] = "android/3";
-      headers["X-YangXia-Course"] = "3";
+      headers["X-YangXia-Course"] = "4";
+      headers["X-YangXia-Speech"] = "1";
       headers["X-YangXia-Identity"] = "1";
       if ((body as { event?: { recoveryAssignmentId?: string } }).event?.recoveryAssignmentId) {
-        headers["X-YangXia-Course"] = "4";
         headers["X-YangXia-Calendar"] = "1";
       }
     }

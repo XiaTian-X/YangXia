@@ -9,6 +9,19 @@ const ajv = new Ajv2020({ allErrors: true, strict: false });
 const schema = ajv.compile(readJson(`${CONTRACTS}course.schema.json`) as object);
 
 describe("课程格式：Schema 和 TS 校验一致", () => {
+  it("数字优先只用于普通课，旧课无需补字段，新课培训不能关掉领呼", () => {
+    const course = readJson<any>(CONTRACTS + "fixtures/courses/speech-digits.json");
+    expect(schema(course)).toBe(true);
+    expect(validateCourse(course).course).not.toBeNull();
+    for (const coaching of [
+      { speech: "other" }, { speech: "separate", training: true },
+      { speech: "separate", training: true, prefs: { breathLead: 2, breathAfter: "pluck" } },
+    ]) {
+      const bad = { ...course, coaching };
+      expect(schema(bad)).toBe(false);
+      expect(validateCourse(bad).course).toBeNull();
+    }
+  });
   it("交替项必须保留独立模式和起始侧，旧模式和分侧不能混用", () => {
     const course = readJson<any>(CONTRACTS + "fixtures/courses/alternating.json");
     expect(schema(course)).toBe(true);
