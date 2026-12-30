@@ -46,16 +46,18 @@ private class LocalReadout(context: Context, private val report: (State) -> Unit
 internal fun RecoveryVoice(
     position: StretchPosition, finished: Boolean, running: Boolean, stopped: Boolean,
     foreground: Boolean, valid: Boolean, device: DevicePrefs?,
+    alternativeAvailable: Boolean = false,
     create: ((update: (State) -> Unit) -> RecoveryReadout)? = null,
 ) {
     if (!foreground || stopped || running || !valid || device == null) return
-    val lines = remember(position) { recoveryLines(position) } ?: return
+    val showAlternative = alternativeAvailable && !finished
+    val lines = remember(position, showAlternative) { recoveryLines(position, showAlternative) } ?: return
     val context = LocalContext.current.applicationContext
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val volume = device.voiceVol.coerceIn(0, 100)
     val offline = device.forceOfflineVoice
-    val reading = remember(view, lifecycle, position, finished, volume, offline) {
+    val reading = remember(view, lifecycle, position, finished, showAlternative, volume, offline) {
         RecoveryReading(create ?: { LocalReadout(context, it) })
     }
     DisposableEffect(reading) {
@@ -76,9 +78,11 @@ internal fun RecoveryVoice(
     val active = RecoveryReading.active
     val state = (active ?: reading).state
     val hint = lessonHint(volume, offline, state)
-    fun read(text: String) {
-        if (!offline && volume > 0 && view.hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-            reading.read(text, volume)
+    fun read(release: Boolean) {
+        // 点击时重查焦点。示意停止交接由 RecoveryReading 在本项、回位两条路径统一发出。
+        if (offline || volume <= 0 || !view.hasWindowFocus() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            reading.state == State.NO_VOICE || (finished && !release)) return
+        reading.read(if (release) lines.release else lines.explanation, volume)
     }
     Column(Modifier.fillMaxWidth().testTag("recovery-voice")) {
         if (active != null) {
@@ -88,11 +92,11 @@ internal fun RecoveryVoice(
         } else if (volume > 0 && !offline && state != State.NO_VOICE) {
             Row(Modifier.fillMaxWidth()) {
                 if (!finished) TextButton(
-                    onClick = { read(lines.explanation) },
+                    onClick = { read(release = false) },
                     modifier = Modifier.weight(1f).testTag("recovery-voice-item"),
                 ) { Text("听本项") }
                 TextButton(
-                    onClick = { read(lines.release) },
+                    onClick = { read(release = true) },
                     modifier = Modifier.weight(1f).testTag("recovery-voice-return"),
                 ) { Text("听回位") }
             }
