@@ -30,9 +30,24 @@ describe("仅选修日 · 隔离核对，不改变原课表", () => {
         { pair: [item.title, "背部与手臂"], adjacent: false },
       ]);
       expect(item.runs).toEqual([[-2, -1, 0], [-1, 0, 1], [-2, -1, 0, 1]].map(group => group.map(sameWeek)));
-      expect(item.placements).toEqual({ tried: 2520, compatible: 0, ordered: 105, orderedCompatible: 0 });
+      expect(item.placements).toEqual({
+        tried: 2520, compatible: 0, ordered: 105, orderedCompatible: 0, minConflicts: 1,
+        afterTuesday: { tried: 30, compatible: 0 },
+      });
     }
     expect(formalProblem(base.policy, base.original)).toBeNull();
+  });
+
+  it("已完成前两练后保序，单向放行只改变合成样例，反向不能借用", () => {
+    const { policy } = structuredClone(base);
+    policy.schedule.adjacent.push(["B", "flexibility"]);
+    const trial = placements(policy, "flexibility");
+    expect(trial.minConflicts).toBe(0);
+    expect(trial.afterTuesday.compatible).toBeGreaterThan(0);
+    policy.schedule.adjacent.pop();
+    policy.schedule.adjacent.push(["flexibility", "B"]);
+    expect(placements(policy, "flexibility").compatible).toBe(0);
+    expect(placements(base.policy, "flexibility").compatible).toBe(0);
   });
 
   it("只加一个合成方向可产生排列，但反向不通，不能代替另一侧或课程本身", () => {
