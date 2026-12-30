@@ -145,7 +145,7 @@ export interface AssessmentFormResponse {
 export type ReviewFormResponse = ReturnType<typeof import("../domain/review-history.ts").reviewWorkspace> & {
   today?: string;
   templateHash?: string;
-  calendar?: {managed:boolean; paused:boolean; formal:number; recovery:number; completed:number; recoveryCompleted:number};
+  calendar?: {managed:boolean; paused:boolean; formal:number; recovery:number; completed:number; recoveryCompleted:number; electiveCount?:number; electiveCompleted?:number};
   declaration: string;
 };
 
@@ -294,6 +294,7 @@ export interface CalendarEntry {
   kind: "formal" | "recovery" | "empty";
   day?: string;
   relaxId?: string;
+  elective?: "full-stretch";
   half?: boolean;
   picks?: Record<string,string>;
 }
@@ -324,6 +325,10 @@ export interface ScheduleCalendar {
   target: number;
   completed: number;
   recoveryCompleted: number;
+  /** 属于原有恢复统计的子集，不重复增加训练或恢复次数。 */
+  electiveCount?: number;
+  electiveCompleted?: number;
+  fridayRecovery?: {date: string; start: string; end: string};
   trainingOptions: ScheduleCalendar["recoveryOptions"];
   exclusiveGroups: string[][];
   resumeChoices?: {value:"repeat"|"advance";label:string}[];

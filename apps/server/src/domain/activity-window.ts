@@ -9,8 +9,9 @@ import { loadProfileState, type LoadedProfileState } from "../db/bundle.ts";
 import { AppError, withProfileLock } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
 import { assertConsent, assertNotWithdrawn } from "./consent-ops.ts";
-import { activityOwner, sameActivityDevice } from "./activity-device.ts";
+import { activityOwner, originalDeviceActive, sameActivityDevice } from "./activity-device.ts";
 import { currentDay } from "./day-ops.ts";
+import { eligibleRecovery, priorRecovery, normalRecoveryDay } from "./friday-recovery.ts";
 
 export const ActivityAction = z.object({
   expectedVersion:z.number().int().positive(), date:z.iso.date(), assignmentId:z.string().uuid(),
@@ -60,7 +61,7 @@ export function activityLocks(db: DatabaseSync, state: LoadedProfileState, t: Te
 }
 
 export function recordActivityAction(db: DatabaseSync, t: TemplatesSnapshot, actor:AuthActor, id:string,
-  input:z.infer<typeof ActivityAction>, now:Date) {
+  input:z.infer<typeof ActivityAction>, now:Date, recoveryClient=false) {
   if (actor.sessionKind==="web") throw new AppError(403,"FORBIDDEN","请在原手机核对当天安排。");
   assertProfileAccess(db,actor,id,"submit_session");
   return withProfileLock(db,id,input.expectedVersion,meta=>{
@@ -76,6 +77,11 @@ export function recordActivityAction(db: DatabaseSync, t: TemplatesSnapshot, act
     if (!available || !pilotProduct(available.spec) || !item || item.completed || date!==input.date ||
         meta.has_conflict || state.bundle.dayConflict)
       throw new AppError(409,"CALENDAR_CHANGED","今天的安排有变化，请刷新后重试。");
+    if (item.elective && !recoveryClient)
+      throw new AppError(426, "UPGRADE_REQUIRED", "请更新养夏后再办理周五恢复选修。");
+    if (item.elective && (actor.sessionKind !== "mobile_account" || meta.owner_user_id !== actor.userId ||
+        meta.is_managed || actor.boundProfileId !== null))
+      throw new AppError(403, "FORBIDDEN", "请本人登录自己的账号办理周五恢复选修。");
     if (input.action!=="skip" && (missingScreening(t.manifest,state.bundle.profile).length ||
         offlineTiming(buildAssessContext(state.bundle,t,{now})).recheckOn<=date))
       throw new AppError(409,"DAY_BLOCKED","请先完成当天复核。");
@@ -84,9 +90,7 @@ export function recordActivityAction(db: DatabaseSync, t: TemplatesSnapshot, act
       throw new AppError(409,"DAY_BLOCKED","请回到原来开始的设备核对活动。");
     if (other) {
       // 仅在原登录确已失效时可结束旧计时，不记完成，不把旧设备的改排资格转给新会话。
-      const live=db.prepare("SELECT id FROM auth_sessions WHERE kind<>'web' AND revoked_at IS NULL AND expires_at>? AND absolute_expires_at>?")
-        .all(now.toISOString(),now.toISOString());
-      if(live.some(row=>sameActivityDevice(db,id,date,item.id,{...actor,sessionId:String(row.id)})))
+      if (originalDeviceActive(db, id, date, item.id, actor, now))
         throw new AppError(409,"DAY_BLOCKED","请在原手机结束计时并同步。");
     }
     if (input.action==="handoff") {
@@ -104,6 +108,10 @@ export function recordActivityAction(db: DatabaseSync, t: TemplatesSnapshot, act
       throw new AppError(409,"CALENDAR_CHANGED","这次活动已结束，请刷新。");
     const s=currentDay(db,id,state.bundle,t,date);
     if (input.action==="start") {
+      if (!item.elective && (item.relaxId === "stretch" || item.relaxId === "ride") && priorRecovery(db, id, date, "ordinary", t.templateHash))
+        throw new AppError(409, "DAY_BLOCKED", "今天已有恢复选修记录，不能重复开始拉伸或慢骑。");
+      if (item.elective && (!normalRecoveryDay(s) || eligibleRecovery(db, state, t, actor, now)?.date !== item.date))
+        throw new AppError(409, "DAY_BLOCKED", "当前不能开始全身拉伸选修。请在今天刷新并核对原安排和当天状态。");
       const rest=s.decision==="按非训练日过";
       const allowed=s.allowedRelax?.includes(item.relaxId!);
       if (s.conflict || Object.values(s.symptoms).some(Boolean) || s.pendingIds.length || s.medicalIds.length || s.recoveries.length || s.fallIds.length ||

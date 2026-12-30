@@ -80,3 +80,4 @@ export { breathingSeconds, estimateCourseSeconds, EXPLAIN_MARGIN, explainedItems
 export * from "./day.ts";
 export * from "./day-profile.ts";
 export * from "./calendar.ts";
+export * from "./friday-recovery.ts";

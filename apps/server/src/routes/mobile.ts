@@ -11,6 +11,8 @@ import { trainingReadiness } from "../templates/readiness.ts";
 import { abortTurnsForProfile } from "../agent/service.ts";
 import type { ServerContext } from "../context.ts";
 import { ActivityAction, recordActivityAction } from "../domain/activity-window.ts";
+import { eligibleRecovery, normalRecoveryDay } from "../domain/friday-recovery.ts";
+import { originalDeviceActive, sameActivityDevice } from "../domain/activity-device.ts";
 import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow, type LoadedProfileState } from "../db/bundle.ts";
 import { currentDay, mobileWeekStart, productOf, submitDayEvent } from "../domain/day-ops.ts";
@@ -113,7 +115,9 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
   const canCollectDayEvents = !!readiness || ((teenReceipt || purpose === "verified") && !!consent &&
     !meta.withdraw_requested_at && !consent.status.items.some(item => item.needsHealthUpdate));
   const today=dateInZone(now,bundle.timeZone);
-  const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31");
+  // 旧端不能预取未来的选修当普通活动，选修当天照常给出原有升级与补传入口。
+  const assignments=plan.paused || !readiness ? [] : actualAssignments(db,id,bundle,t.templateHash,today,"9999-12-31")
+    .filter(a => !a.elective || a.date === today || supportsRecovery(c));
   const pilot=pilotProduct(readiness);
   const window=mobileScheduleWindow(actor,meta,pilot,now);
   const canManage=!!window;
@@ -154,14 +158,27 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
           !preExportErrors(bundle, t, { now }).length) stretchReadingOn = today;
     } catch { /* 阅读证据不全不影响原课和补传。 */ }
   }
+  const day = canCollectDayEvents ? currentDay(db, id, bundle, t, today) : null;
+  const recovery = assignments.find(a => a.elective && a.date === today);
+  // 当天限制收紧后仍可在原机结束。持有原件不能推出当天还能开始或确认完成。
+  const ownStart = recovery?.activityState !== "started" || sameActivityDevice(db, id, today, recovery.id, actor);
+  const fridayRecoveryOwnerOn = supportsRecovery(c) && !meta.has_conflict && !bundle.dayConflict &&
+    recovery && !recovery.completed &&
+    recovery.activityState !== "skipped" && actor.sessionKind === "mobile_account" && actor.boundProfileId === null &&
+    meta.owner_user_id === actor.userId && meta.is_managed === 0 && meta.member_user_id === null &&
+    (ownStart || !originalDeviceActive(db, id, today, recovery.id, actor, now)) ? today : undefined;
+  const fridayRecoveryOn = fridayRecoveryOwnerOn && ownStart && day && normalRecoveryDay(day) &&
+    eligibleRecovery(db, { meta, bundle }, t, actor, now)?.date === today ? today : undefined;
   const calendar={...plan,templateHash:t.templateHash,assignments,stretched:facts?.stretched ?? [],
+    ...(fridayRecoveryOwnerOn ? { fridayRecoveryOwnerOn } : {}),
+    ...(fridayRecoveryOn ? { fridayRecoveryOn } : {}),
     ...(listeningOn ? { listeningOn } : {}),
     ...(stretchReadingOn ? { stretchReadingOn } : {}),
     ...(weekStart ? {weekStart,weekEnd} : {}),
     ...(pilot ? {pilot,canManage,todayHint,hintDate:today,...window} : {}),
     ...(canManage && weekStart && held && available.length ? {awaitingStart:true} : {})};
-  const dayState = canCollectDayEvents ? {
-    ...currentDay(db, id, bundle, t, today), calendar,
+  const dayState = day ? {
+    ...day, calendar,
     ...(!readiness || meta.has_conflict ? { recheckOn: today, halfReminder: false }
       : offlineTiming(buildAssessContext(bundle, t, { now }))),
   } : null;
@@ -230,11 +247,18 @@ function requireCalendar(c:Context,managed?:boolean) {
     throw new AppError(426,"UPGRADE_REQUIRED","请升级至支持周课表和计划暂停的养夏。未传记录仍能补传。");
 }
 
-function unsupportedActivities(c:Context, snapshot:ReturnType<typeof daySnapshot>) {
-  return c.req.header("x-yangxia-activities")!=="1" &&
-    snapshot.dayState?.calendar.assignments.some(a=>a.activityState);
+function supportsRecovery(c: Context) {
+  return c.req.header("x-yangxia-recovery") === "1" && c.req.header("x-yangxia-activities") === "1";
+}
+
+function unsupportedActivities(c: Context, snapshot: ReturnType<typeof daySnapshot>) {
+  const entries = snapshot.dayState?.calendar.assignments;
+  return !supportsRecovery(c) && entries?.some(a => a.elective) ||
+    c.req.header("x-yangxia-activities") !== "1" && entries?.some(a => a.activityState);
 }
 function requireActivitySupport(c:Context,snapshot:ReturnType<typeof daySnapshot>) {
+  if (!supportsRecovery(c) && snapshot.dayState?.calendar.assignments.some(a => a.elective))
+    throw new AppError(426,"UPGRADE_REQUIRED","今天有全身拉伸选修，请更新养夏后刷新。待传记录仍可补传。");
   if (unsupportedActivities(c,snapshot))
     throw new AppError(426,"UPGRADE_REQUIRED","本次安排含单次活动状态，请更新养夏后刷新。待传记录仍可补传。");
 }
@@ -603,7 +627,7 @@ export function registerMobileRoutes(
       checkUploadGrant(c,ctx,actor,meta);
       if (request.activityAction.action === "start" && meta.age === "a13") requireCurrentRules(c, ctx, meta);
       ctx.templates.recheckProfile(db,id,ctx.now());
-      recordActivityAction(db,ctx.templates.current(),actor,id,request.activityAction,ctx.now());
+      recordActivityAction(db,ctx.templates.current(),actor,id,request.activityAction,ctx.now(),supportsRecovery(c));
       return c.json({ok:true,status:"accepted",...uploadReceipt(c,ctx,actor,id)});
     }
     const body = z.object({ profileId: z.string().uuid().optional(), event: z.unknown(), offline: z.boolean().default(false) }).strict().parse(raw);
@@ -622,7 +646,7 @@ export function registerMobileRoutes(
     ctx.templates.recheckProfile(db, id, ctx.now());
     const lockBefore = body.offline && needsReceiptLock(c, ctx, actor, id);
     const result = submitDayEvent(db, ctx.templates.current(), actor, id, body.event, body.offline, ctx.now(), {
-      singleActivity: c.req.header("x-yangxia-activities") === "1", teenSafety: supportsTeenSafety(c), speech: supportsSpeech(c),
+      singleActivity: c.req.header("x-yangxia-activities") === "1", teenSafety: supportsTeenSafety(c), speech: supportsSpeech(c), recovery: supportsRecovery(c),
     });
     const proof = body.offline && submitted?.id ? { receiptKind: "day" as const, receiptRequestId: submitted.id } : undefined;
     return c.json({ ok: true, ...result, ...uploadReceipt(c, ctx, actor, id, proof, lockBefore) }, result.status === "accepted" ? 201 : 200);

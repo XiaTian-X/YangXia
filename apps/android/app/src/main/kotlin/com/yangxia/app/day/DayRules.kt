@@ -229,6 +229,7 @@ private fun DayEvent.originalActivityLabel(spec: Readiness, plan: PlanCalendar?)
     val slot = original.singleOrNull {
         it.kind == "recovery" && it.id == recoveryAssignmentId && it.activityState != "skipped"
     } ?: return null
+    if (slot.elective != null) return FRIDAY_TITLE.takeIf { slot.isFridayRecovery && decision == "照常" }
     // 完成时可能改为按非训练日过。不能用今天的结论或有无主课来代替原日依据。
     val training = decision == "照常" && original.any { it.kind == "formal" }
     if (slot.relaxId !in (if (training) rules.onTrainingDays else rules.recoveries)) return null
@@ -467,6 +468,7 @@ internal fun coversAfterRestore(now: DayState, before: DayState): Boolean {
     // 旧备份不可把同一编号的跳过、计时或完成退回待开始。计时只能转为完成或结束。
     for (prior in before.appointments) {
         val current = now.appointments.find { it.id == prior.id } ?: continue
+        if (prior.elective != current.elective) return false
         if (prior.completed && !current.completed) return false
         if (prior.activityState == "skipped" && current.activityState != "skipped") return false
         if (prior.activityState == "started" && !current.completed && current.activityState == null) return false

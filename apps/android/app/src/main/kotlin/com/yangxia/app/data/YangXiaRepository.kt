@@ -911,6 +911,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             check(latest.identity == view.identity && latest.state.calendar?.pilot == true &&
                 !latest.state.calendar.pendingChange && latest.state.pendingActivityStart == null &&
                 latest.state.appointments.any { it == slot && !it.completed } &&
+                (slot.elective == null || action != "handoff" && latest.ownsFridayRecovery(slot)) &&
                 (action != "start" || latest.recoveryLesson(slot.id) != null) &&
                 (action != "handoff" || !latest.state.cannotStart && latest.state.starts.isEmpty() &&
                     latest.state.pendingIds.isEmpty() && latest.state.recoveries.isEmpty() &&
@@ -942,7 +943,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             val after = checkedDay(id, login)
             check(after.identity == current.identity && after.queued == 0 &&
                 after.cache.version == receipt.profileVersion && after.state.appointments.any {
-                    it.id == slot.id && when (action) {
+                    it.id == slot.id && it.elective == slot.elective && when (action) {
                         "skip" -> it.activityState == "skipped"
                         "start" -> it.activityState == "started" && after.recoveryLesson(it.id) != null
                         else -> !after.state.cannotStart && !it.completed && it.activityState == null &&
@@ -968,6 +969,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         check(now.identity == view.identity && event.date == now.date) { "日期或规则有变化，请重新核对" }
         if (!event.checkedIds.isNullOrEmpty() && now.spec.age == "a13")
             check(event.teenSafetyChecked == true) { "请按新版练前问题逐项核对" }
+        if (!event.symptoms.any && event.relaxIds?.any(now.state::reservedForFridayRecovery) == true)
+            error("今天已安排恢复选修，不能再另记拉伸或慢骑。请刷新并核对原时段。")
         if (event.guide != null || event.recoveryAssignmentId != null) {
             check(now.state.pendingActivityStart == null) { "请先联网刷新，核对这次独立活动是否已开始。" }
             check(view.state == now.state) { "当天安排或限制已变，请重新核对" }

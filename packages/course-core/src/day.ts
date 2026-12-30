@@ -92,10 +92,11 @@ export interface VariantRule {
 export interface GuideSequence {
   source: string;
   notes: string[];
-  steps: { name:string; text:string; breathing?:string; perSide?:boolean; seconds?:number }[];
+  steps: { name:string; text:string; sideLabel?:string; breathing?:string; perSide?:boolean; seconds?:number }[];
 }
 export interface ReadinessSpec {
   schedule?: {
+    fridayRecovery?: import("./friday-recovery.ts").FridayRecoverySpec;
     trainingOptions: ReadinessSpec["relax"];
     exclusiveGroups: string[][];
     balanceMinutes?: number;

@@ -30,9 +30,14 @@ internal fun DayState.focusableSlots(): List<Assignment> {
     }
 }
 
-internal fun DayView.slotName(a: Assignment, lesson: String?): String = a.period + if (a.kind == "formal")
-    lesson ?: UNKNOWN_LESSON
-else "独立活动 · " + (scheduledOption(a)?.label ?: "需重新核对")
+internal fun DayView.slotTitle(a: Assignment, lesson: String?): String = when {
+    a.kind == "formal" -> lesson ?: UNKNOWN_LESSON
+    a.isFridayRecovery -> FRIDAY_TITLE
+    a.elective != null -> "恢复选修 · 需重新核对"
+    else -> "独立活动 · " + (scheduledOption(a)?.label ?: "需重新核对")
+}
+
+internal fun DayView.slotName(a: Assignment, lesson: String?): String = a.period + slotTitle(a, lesson)
 
 /** 由档案、当地日、课表和已收课次限定生命周期。未采用的调整只在原核对页临时保留。 */
 @Stable

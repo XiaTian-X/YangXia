@@ -17,6 +17,8 @@ export type Hold = { date: string; start: string; end: string };
 export const empty = (date: string): CalendarEntry => ({ date, kind: "empty" });
 export const sortTime = (a: CalendarEntry, b: CalendarEntry) => (a.start || "99:99").localeCompare(b.start || "99:99");
 export const formalOf = (rows: CalendarEntry[]) => rows.find(row => row.kind === "formal");
+export const isElective = (row: CalendarEntry) => row.kind === "recovery" && row.elective === "full-stretch";
+export const electiveTitle = "全身拉伸 · 恢复选修";
 export const recoveryOf = (rows: CalendarEntry[]) => rows.filter(row => row.kind === "recovery");
 export const byDate = (entries: CalendarEntry[]) => [...new Set(entries.map(e => e.date))];
 export const on = <T extends {date: string}>(entries: T[], date: string) => entries.filter(e => e.date === date);
@@ -25,7 +27,7 @@ export const on = <T extends {date: string}>(entries: T[], date: string) => entr
 export function copy(entry: CalendarEntry, date = entry.date): CalendarEntry {
   const { kind, day, half, picks, relaxId, start, end } = entry;
   if (kind === "formal") return { date, kind, day, half, picks, start, end };
-  if (kind === "recovery") return { date, kind, relaxId, start, end };
+  if (kind === "recovery") return { date, kind, relaxId, start, end, ...(entry.elective !== undefined && { elective: entry.elective }) };
   return empty(date);
 }
 
@@ -40,7 +42,7 @@ export function group(entries: CalendarEntry[]): CalendarEdits {
 
 export function sameEntries(a: CalendarEntry[], b: CalendarEntry[]) {
   const canonical = (items: CalendarEntry[]) => JSON.stringify(items.map(e => copy(e)).sort(sortTime)
-    .map(e => [e.date, e.kind, e.day, e.relaxId, e.start, e.end, !!e.half, Object.entries(e.picks ?? {}).sort()]));
+    .map(e => [e.date, e.kind, e.day, e.relaxId, e.elective, e.start, e.end, !!e.half, Object.entries(e.picks ?? {}).sort()]));
   return canonical(a) === canonical(b);
 }
 
@@ -94,7 +96,7 @@ export function requestedDay(receipt: CalendarReceipt, date: string) {
     if (row.kind === "empty") return "留空";
     const time = row.start && row.end ? row.start + "–" + row.end : "时间待填";
     if (row.kind === "recovery")
-      return time + " " + (options.find(item => item.id === row.relaxId)?.label ?? "原独立活动");
+      return time + " " + (isElective(row) ? electiveTitle : options.find(item => item.id === row.relaxId)?.label ?? "原独立活动");
     const title = lessonLabel(product, row.day)?.title ?? (!calendar.pilot && row.day ? row.day + " 日" : "原成品主课");
     return [time + " " + title, row.half && "半量", ...Object.values(row.picks ?? {})].filter(Boolean).join(" · ");
   }).join("、");
@@ -351,6 +353,17 @@ export function timeIssues(rows: CalendarEntry[], cal: ScheduleCalendar, holds: 
   const kept = protectedOn(cal, rows[0]?.date);
   if (kept.length && conflictsWithRecord(cal, kept[0].date, rows))
     return ["请保留已记录的活动与原预留时段。"];
+  const elective = rows.find(isElective);
+  if (elective && !protectedActivity(cal, elective)) {
+    const slot = cal.fridayRecovery;
+    if (!slot || elective.date !== slot.date || elective.start !== slot.start || elective.end !== slot.end ||
+        elective.relaxId !== "stretch" || formalOf(rows))
+      return ["恢复选修条件已变化，请回周五核对安排或移除选修。"];
+    const existing = on(cal.published, elective.date);
+    if (!existing.some(isElective) && [...existing, ...savedDraft(cal, elective.date)].some(old =>
+        !rows.some(row => sameEntries([old], [row]))))
+      return ["首次加入恢复选修需保留原时段。要更改散步，请先移除预览里的选修，核对并发布周五安排后再选。"];
+  }
   const issue = timelineIssue(rows, formalOf(rows) ? cal.trainingOptions : cal.recoveryOptions, cal.exclusiveGroups,
     new Set(kept.map(e => e.relaxId!)));
   if (issue) {
@@ -373,12 +386,17 @@ export function lockedReason(data: Schedule, date: string) {
   const cal = data.calendar;
   const items = on(cal.published, date);
   const main = !!formalOf(items);
+  if (items.some(e => isElective(e) && e.activityState === "started"))
+    return "这节恢复选修已开始。请用本人账号回原手机“今天 → 刷新”，在全身拉伸原时段按实际情况确认完成或结束这次，再联网同步。";
   if (items.some(e => e.activityState === "started"))
     return "这一天还有进行中的活动。请先在原手机“今天”结束计时，按实际情况确认完成或结束这次，再联网同步。";
   if (date === data.date && cal.movingTodayBlocked)
     return main ? "当天已有开练记录或其他限制，不能改主课。请在原手机“今天”联网刷新并核对。" :
       "当天的记录或限制暂不允许调整活动。请在原手机“今天”联网刷新并核对。";
-  if (date !== data.date || !items.some(e => !e.completed && !e.activityState && !protectedActivity(cal, e)))
+  const remaining = items.filter(e => !e.completed && !e.activityState && !protectedActivity(cal, e));
+  if (date === data.date && remaining.length === 1 && isElective(remaining[0]))
+    return "今天只剩固定时段的恢复选修，不能改时间。可以保留，或用本人账号在原手机“今天 → 刷新”找到全身拉伸，选「只跳过这次」。";
+  if (date !== data.date || !remaining.length)
     return "这一天已锁定，没有可改的未开始项目。已记录的安排会保留。";
   // 与 Android「今天」保持一致，活动日没有主课改期按钮。
   const [entry, help] = !main ? ["调整未开始活动的时段", "怎么调整活动时段？"] :
@@ -400,6 +418,8 @@ export function moveBlock(data: Schedule, date: string) {
   if (cal.locked.includes(date)) return lockedReason(data, date);
   if (date === data.date && cal.movingTodayBlocked) return "今天的状态或记录还不允许调课，请在原设备同步并核对。";
   if (needsDateReview(cal, date)) return "这一天的课或草稿有变化，请先重新核对。";
+  if (on(cal.published, date).some(isElective) || on(cal.drafts, date).some(isElective))
+    return "周五已选恢复课，不能移入主课。请回周课表核对。";
   const from = formalOf(on(cal.published, date));
   const options = from ? cal.recoveryOptions : cal.trainingOptions;
   const kept = protectedOn(cal, date).find(e => !options.some(o => o.id === e.relaxId));
@@ -455,6 +475,10 @@ export function activityChange(cal: ScheduleCalendar, date: string, rows: Calend
     if (rows.some(r => overlaps(r, hold)) || holds.some(r => overlaps(r, hold))) return refuse("与已有安排重叠");
     return { items: [], reason: "" };
   }
+  if ((id === "stretch" || id === "ride") && action !== "remove" &&
+      [...rows, ...on(cal.published, date), ...on(cal.drafts, date)].some(isElective))
+    return refuse("周五已有恢复选修，请先核对原安排");
+  if (old && isElective(old)) return refuse("恢复选修不能批量改动，请点周五核对");
   if (old && protectedActivity(cal, old)) return refuse("已开始或已记录");
   if (action === "replace" && (!cal.pilot || rows.some(e => e.date !== date))) return refuse("请重新选择当天的活动");
   if (action === "add") {
@@ -504,7 +528,7 @@ export function reuseActivities(data: Schedule, days: string[], choices: (d: str
   const current = days.filter(d => !needsDateReview(cal, d)).flatMap(choices);
   for (const item of recoveryOf([...past, ...current])) {
     const date = addDays(item.date, 7);
-    if (!item.start || !item.end || !item.relaxId || date < next || date > cal.through ||
+    if (isElective(item) || !item.start || !item.end || !item.relaxId || date < next || date > cal.through ||
         item.date >= next || protectedActivity(cal, item)?.activityState) continue;
     const key = [item.date, item.relaxId, item.start, item.end].join("/");
     const old = changes[date] ?? choices(date);

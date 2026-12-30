@@ -1,7 +1,7 @@
 // 预览按日期看本人选择，发布结果只看服务端。未安排的编辑占位不能传给计数。
 import { addDays, clockMinutes } from "@yangxia/course-core";
 import type { CalendarEntry, ScheduleCalendar } from "../types.ts";
-import { byDate, empty, formalConflict, formalOf, inPrescription, needsDateReview, on, recoveryOf, sameEntries, savedDraft, timeIssues,
+import { byDate, empty, formalConflict, formalOf, inPrescription, isElective, needsDateReview, on, recoveryOf, sameEntries, savedDraft, timeIssues,
   type Hold, type Schedule } from "./week-planning.ts";
 
 export function publishedDay(cal: ScheduleCalendar, date: string): CalendarEntry[] {
@@ -12,9 +12,11 @@ export function publishedDay(cal: ScheduleCalendar, date: string): CalendarEntry
 export function weekCounts(dates: string[], choices: (d: string) => CalendarEntry[]) {
   const rows = dates.flatMap(choices);
   const selected = rows.filter(e => e.kind !== "empty");
+  const electives = selected.filter(isElective).length;
   return {
+    ...(electives ? { electives } : {}),
     days: byDate(selected).length, formal: selected.filter(e => e.kind === "formal").length,
-    activities: recoveryOf(selected).length, blank: byDate(rows.filter(e => e.kind === "empty")).length,
+    activities: recoveryOf(selected).length - electives, blank: byDate(rows.filter(e => e.kind === "empty")).length,
   };
 }
 
@@ -73,7 +75,7 @@ export function repeatedDraftTimes(data: Schedule, days: string[], choices: (d: 
       if (budget && clockMinutes(main.end) - clockMinutes(main.start) < budget) continue;
     }
     const options = main ? cal.trainingOptions : cal.recoveryOptions;
-    for (const { relaxId, start, end } of recoveryOf(rows)) {
+    for (const { relaxId, start, end } of recoveryOf(rows).filter(row => !isElective(row))) {
       if (!relaxId || !start || !end || !options.some(o => o.id === relaxId && o.seconds && o.seconds > 0)) continue;
       const times = samples.get(relaxId) ?? [];
       times.push({ start, end });

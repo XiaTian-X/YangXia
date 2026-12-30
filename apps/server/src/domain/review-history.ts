@@ -163,7 +163,7 @@ function reviewActivities(db: DatabaseSync, state: LoadedProfileState, t: Templa
     const { date, relaxId, start, end } = row.entry;
     if (row.product !== week.product || row.weekStart !== week.start || row.templateHash !== t.templateHash ||
         !relaxId || !choices.has(relaxId) || date < week.start || date > addDays(week.start, 6)) return;
-    result.push({ date, relaxId, start, end,
+    result.push({ date, relaxId, start, end, ...(row.entry.elective ? { elective: row.entry.elective } : {}),
       status: completed.has(row.id) ? "completed" as const : row.activityState ?? "scheduled" as const });
   }
   return result;

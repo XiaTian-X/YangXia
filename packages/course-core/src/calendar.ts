@@ -1,4 +1,5 @@
-import { addDays, dateInZone, dayNumber, hhmmInZone } from "./date.ts";
+import { hasFridayRecovery } from "./friday-recovery.ts";
+import { addDays, dateInZone, dayNumber, hhmmInZone, isCalendarDate } from "./date.ts";
 import { isLessonProduct, lessonDayText } from "./lesson-label.ts";
 import type { ReadinessSpec } from "./day.ts";
 
@@ -10,10 +11,22 @@ export interface TimedEntry {
   end?: string;
   day?: string;
   relaxId?: string;
+  elective?: "full-stretch";
 }
 
 export function weekday(date: string) {
   return ((dayNumber(date) + 3) % 7 + 7) % 7 + 1;
+}
+
+/** 只返回成品允许比较的当地日。身份、培训、当天限制、原发布和同日冲突另核。 */
+export function fridayRecoveryWindow(
+  spec: ReadinessSpec, product: string, week: number, reduced: boolean, weekStart: string,
+) {
+  if (product !== "18-39岁-居家版" || reduced !== false || !isCalendarDate(weekStart) ||
+      !hasFridayRecovery(spec, week)) return;
+  const { isoDay, start, end } = spec.schedule!.fridayRecovery!;
+  const date = addDays(weekStart, (isoDay - weekday(weekStart) + 7) % 7);
+  return { date, start, end };
 }
 
 /** 日历窗口从档案的今天开始。求下次边界用当地钟面，不能假设每天恰好 24 小时。 */
@@ -40,6 +53,8 @@ export function clockMinutes(value: string) {
 /** 从当前处方周及适用规则取出活动时长。 */
 export function timelineProblem(items: TimedEntry[], spec: ReadinessSpec, week: number, protectedIds?: ReadonlySet<string>) {
   const schedule = spec.schedule;
+  if (items.some(e => e.elective !== undefined) && !hasFridayRecovery(spec, week))
+    return "当前成品或本周未开放全身拉伸选修，请保留原安排。";
   const options = schedule && (items.some(e => e.kind === "formal") ? schedule.trainingOptions :
     spec.relax.filter(o => schedule.recoveries.includes(o.id)));
   return timelineIssue(items, options?.map(option => ({
@@ -56,6 +71,13 @@ export function timelineIssue(
   // 调整只重算尚未发生的项目。调用方须先按原安排编号核实事实和预留时段。
   protectedIds?: ReadonlySet<string>,
 ) {
+  const elective = items.find(x => x.elective !== undefined);
+  if (elective && (elective.elective !== "full-stretch" || elective.kind !== "recovery" ||
+      elective.relaxId !== "stretch" || !isCalendarDate(elective.date) || weekday(elective.date) !== 5 ||
+      elective.start !== "20:00" || elective.end !== "20:20" ||
+      items.some(x => x.date !== elective.date || x.kind === "formal" || x.relaxId === "ride" ||
+        (x !== elective && x.elective !== undefined))))
+    return "全身拉伸选修仅可安排在没有主课的周五 20:00–20:20，不能与慢骑同选。";
   if (!items.length || items.some(x => x.kind === "empty")) return items.length === 1 ? null : "留空不能与其他安排并存";
   if (items.filter(e => e.kind === "formal").length > 1) return "一天只能选一节正式课";
   if (!options) return "请先更新支持周课表的计划模板";

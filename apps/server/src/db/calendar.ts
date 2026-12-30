@@ -97,13 +97,15 @@ export function performed(db: DatabaseSync, id: string, bundle: ProfileBundle) {
 
 export function calendarTotals(db: DatabaseSync, id: string, bundle: ProfileBundle, start: string) {
   const end = addDays(start, 6);
-  const { formal, activityDays } = performed(db, id, bundle);
+  const { formal, activityDays, recoveries } = performed(db, id, bundle);
   const scheduled = intents(db, id, "published", start, end);
+  const elective = scheduled.filter(r => r.entry.elective === "full-stretch" && r.weekStart === start);
   return {
     managed: planState(db, id).managed, paused: planState(db, id).paused,
     formal: scheduled.filter(r => r.entry.kind === "formal").length,
     recovery: scheduled.filter(r => r.entry.kind === "recovery").length,
     completed: [...formal.keys()].filter(d => d >= start && d <= end).length,
+    ...(elective.length ? { electiveCount: elective.length, electiveCompleted: elective.filter(r => recoveries.has(r.id)).length } : {}),
     recoveryCompleted: [...activityDays].filter(key => key.slice(0, 10) >= start && key.slice(0, 10) <= end).length,
   };
 }
@@ -125,7 +127,7 @@ export function actualAssignments(db: DatabaseSync, id: string, bundle: ProfileB
   }
   return assignments;
 }
-export function options(state: LoadedProfileState, t: TemplatesSnapshot) {
+export function options(state: Pick<LoadedProfileState, "bundle">, t: TemplatesSnapshot) {
   const seg = currentSegment(state.bundle.profile);
   const info = seg && productInfo(t.manifest, seg.product);
   const spec = seg && readinessFor(t, seg.product);
