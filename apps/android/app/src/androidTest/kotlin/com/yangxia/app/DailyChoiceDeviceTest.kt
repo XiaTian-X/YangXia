@@ -29,6 +29,7 @@ import com.yangxia.app.ui.screens.DayPanel
 import com.yangxia.app.ui.screens.DayWrites
 import com.yangxia.app.ui.theme.YangXiaTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -470,6 +471,57 @@ class DailyChoiceDeviceTest {
         "已留在手机", "one", "fixture", today.date, "first", "p1", "p1", 2, requested, result = SaveResult.PENDING,
     )
 
+    @Test fun undatedStretchChecksOnlyTheSavedPartOnThisLocalDate() {
+        val original = splitAfterSaving(originalStretch = true)
+        val v = original.view
+        val yesterday = LocalDate.parse(v.date).minusDays(1).toString()
+        val undated = PlanCalendar(false, false, emptyList(), weekStart = yesterday)
+        val old = v.guideEvent(original.rows.first(), "stretch").copy(date = yesterday)
+        val pending = PendingDay(old.id, v.profileId, v.cache.owner, dayJson.encodeToString(old), 0L, true)
+        val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
+        val js = QuickJsTimelineProvider({ assets.open("player-runtime.js").bufferedReader().use { it.readText() } })
+        val rules = DayRules(js)
+        fun loaded(plan: PlanCalendar, queue: List<PendingDay> = emptyList()): Sample {
+            val cache = v.cache.copy(state = dayJson.encodeToString(v.state.copy(calendar = plan)))
+            return original.copy(view = runBlocking { rules.view(cache, v.date, queue, emptyList()) }, pending = queue)
+        }
+        val previous = undated.copy(stretched = listOf("p1"))
+        val (legacy, todayOnly, confirmed) = try {
+            Triple(loaded(previous), loaded(undated.copy(stretchedOn = v.date), listOf(pending)),
+                loaded(previous.copy(stretchedOn = v.date)))
+        } finally { js.close() }
+        writes.justSaved = savedFirst(false)
+        show(legacy)
+        rule.onNodeWithTag("stretch-date-unverified").assertTextContains("已做的不用重做", substring = true)
+        rule.onNodeWithText("本次练后整理已记录").assertDoesNotExist()
+        absent("practice-guide", "stretch-open", "guide-manual-complete")
+        rule.onNodeWithTag("practice-next").assertIsEnabled()
+        tap("stretch-date-refresh")
+        assertEquals(1, readBacks)
+        assertTrue(checkNotNull(current).events.isEmpty())
+        // 刷新后，昨天的同号待传不能盖住这次入口。
+        rule.runOnIdle { current = todayOnly }
+        absent("stretch-date-unverified", "stretch-date-refresh")
+        rule.onNodeWithText("本次练后整理已存本机，待传").assertDoesNotExist()
+        tap("practice-guide")
+        tap("guide-manual-complete")
+        val saved = checkNotNull(current)
+        assertEquals(listOf(yesterday, v.date), saved.events.map { it.date })
+        val event = saved.events.last()
+        assertEquals("stretch", event.guide)
+        assertEquals("p1", event.guideCourseRecordId)
+        todayOnly.view.verifyPhase(event, todayOnly.rows)
+        assertTrue(runCatching { saved.view.verifyPhase(event, saved.rows) }.isFailure)
+        assertTrue(runCatching { legacy.view.verifyPhase(event, legacy.rows) }.isFailure)
+        rule.onNodeWithText("本次练后整理已存本机，待传").assertExists()
+        absent("practice-guide", "guide-manual-complete")
+        rule.runOnIdle { current = confirmed }
+        rule.onNodeWithText("本次练后整理已记录").assertExists()
+        absent("practice-guide", "stretch-date-unverified", "guide-manual-complete")
+        rule.onNodeWithTag("practice-next").assertIsEnabled()
+        assertTrue(starts.isEmpty() && activityActions.isEmpty())
+    }
+
     @Test fun legStretchUsesTheSavedPartNotASecondRecoveryOrTheNextPart() {
         val original = splitAfterSaving(originalStretch = true)
         val last = original.view.spec.stretches.getValue("A").steps.last()
@@ -482,6 +534,9 @@ class DailyChoiceDeviceTest {
         rule.onNodeWithTag("stretch-preview-0").assertTextContains("腿臀拉伸", substring = true)
             .assertTextContains("3 分钟 20 秒", substring = true)
         rule.onNodeWithTag("stretch-preview-1").assertTextContains("50 秒", substring = true)
+        tap("stretch-preview-0")
+        tap("preview-alternative-髋屈肌 · 跪姿弓步")
+        rule.onNodeWithTag("recovery-alternative-title").assertTextEquals("站姿弓步 · 每侧 20 秒")
         tap("stretch-preview-1")
         rule.onNodeWithText(last.text, substring = true).assertExists()
         absent("stretch-preview-2", "stretch-timer", "calendar-recovery-done")
@@ -503,7 +558,22 @@ class DailyChoiceDeviceTest {
         assertEquals(listOf("p1"), done.view.state.calendar?.stretched)
         assertEquals(original.view.state.starts, done.view.state.starts)
         assertTrue(starts.isEmpty())
+        assertEquals(setOf("p1"), done.view.pendingStretchCourseIds)
+        rule.onNodeWithText("本次练后整理已存本机，待传").assertExists()
+        rule.onNodeWithText("本次练后整理已记录").assertDoesNotExist()
         absent("stretch-open", "guide-manual-complete", "calendar-recovery-done")
+
+        // 收件后的当天快照确认同一部分。整理入口保持关闭，不重复写入完成。
+        val accepted = original.view.state.copy(calendar = pilot.copy(stretched = listOf("p1")))
+        val cache = original.view.cache
+        rule.runOnIdle {
+            current = original.copy(view = original.view.copy(state = accepted,
+                cache = cache.copy(state = dayJson.encodeToString(accepted), version = cache.version + 1)))
+        }
+        rule.onNodeWithText("本次练后整理已记录").assertExists()
+        rule.onNodeWithText("本次练后整理已存本机，待传").assertDoesNotExist()
+        absent("stretch-open", "guide-manual-complete", "calendar-recovery-done")
+        assertTrue(starts.isEmpty() && activityActions.isEmpty() && checkNotNull(current).events.isEmpty())
     }
 
     @Test fun savingForLaterLocatesTheOriginalPartAndNeverStartsFromTheReceipt() {
@@ -742,16 +812,18 @@ class DailyChoiceDeviceTest {
         val steps = model.view.spec.stretches.getValue("rest").steps
         rule.onNodeWithText("先侧身坐起来", substring = true).assertExists()
         val chapters = listOf("下肢灵活性 · 5 分钟", "背部与手臂 · 3 分钟", "放松整理 · 4 分钟")
+        val examples = listOf(steps[0].text, steps[8].text, "婴儿式。跪坐，上身趴下双臂前伸，额头触地。")
         chapters.forEachIndexed { i, title ->
             val tag = "stretch-preview-$i"
             rule.onNodeWithTag(tag).assertTextContains(title, substring = true)
             tap(tag)
-            for ((j, index) in listOf(0, 8, 9).withIndex()) {
-                val text = rule.onNodeWithText(steps[index].text, substring = true)
+            for ((j, example) in examples.withIndex()) {
+                val text = rule.onNodeWithText(example, substring = j == 2)
                 if (i == j) text.assertExists() else text.assertDoesNotExist()
             }
         }
-        rule.onNodeWithText("婴儿式的做法见上一章", substring = true).assertExists()
+        rule.onNodeWithText("两项合计 4 分钟，自行换项", substring = true).assertExists()
+        rule.onNodeWithText("照上一项", substring = true).assertDoesNotExist()
         absent("stretch-timer", "stretch-next", "stretch-reading-open")
         tap("stretch-preview-close")
         assertTrue(activityActions.isEmpty() && starts.isEmpty() && writes.localStarts.isEmpty())
@@ -795,6 +867,8 @@ class DailyChoiceDeviceTest {
             tap("stretch-exit")
             absent("stretch-timer", "stretch-next")
             rule.onNodeWithTag("stretch-no-credit").assertTextContains("还没记完成", substring = true)
+                .assertTextContains("按章节查看", substring = true)
+            rule.onNodeWithTag("stretch-preview-open").assertIsEnabled()
             rule.onNodeWithTag("skip-evening").assertTextContains("结束这次，不记完成")
             rule.onNodeWithTag("stretch-open").assertTextContains("重新打开引导", substring = true)
             assertTrue(checkNotNull(current).events.isEmpty())
@@ -824,6 +898,8 @@ class DailyChoiceDeviceTest {
         tap("stretch-open")
         tap("stretch-exit")
         rule.onNodeWithTag("stretch-no-credit").assertTextContains("联网核对", substring = true)
+            .assertTextContains("按章节查看", substring = true)
+        rule.onNodeWithTag("stretch-preview-open").assertIsEnabled()
         rule.onNodeWithTag("skip-evening").assertTextContains("结束这次，不记完成").assertIsNotEnabled()
         assertEquals(setOf(stretchSlot.id), writes.localStarts[checkNotNull(current).view.identity])
         assertTrue(activityActions.isEmpty() && checkNotNull(current).events.isEmpty())
@@ -903,6 +979,46 @@ class DailyChoiceDeviceTest {
         tap(hasText("提前结束"))
         assertEquals(listOf(stretch.id to "start"), activityActions)
         assertTrue(checkNotNull(current).events.isEmpty() && starts.isEmpty())
+    }
+
+    @Test fun ordinaryStretchReceiptAfterLeavingWaitsForManualReopenOfTheSameSlot() {
+        val original = stretchDay()
+        val waiting = checkNotNull(original.view.state.calendar).copy(pendingStartId = stretchSlot.id)
+        val started = stretchDay("started")
+        val receipt = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val checked = mutableListOf<Assignment>()
+        show(original, activityReply = { _, slot, action ->
+            check(action == "start" && slot.id == stretchSlot.id)
+            checked += slot
+            if (slot.activityState == null) {
+                current = sample(state = today.copy(calendar = waiting), week = 2)
+                receipt.await()
+                current = started
+            }
+            started.view
+        })
+        selectStretch()
+        tap("stretch-open")
+        rule.onNodeWithTag("stretch-open").assertIsNotEnabled()
+        val scenario = rule.activityRule.scenario
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        receipt.complete(Unit)
+        rule.waitUntil(10_000) {
+            rule.onAllNodes(hasTestTag("stretch-open") and hasText("重新打开引导") and isEnabled())
+                .fetchSemanticsNodes().size == 1
+        }
+        absent("stretch-timer", "stretch-next", "stretch-exit", "check-activity-evening")
+        rule.onNodeWithTag("stretch-no-credit").assertTextContains("还没记完成", substring = true)
+        rule.onNodeWithTag("skip-evening").assertTextContains("结束这次，不记完成")
+        assertEquals(listOf(stretchSlot), checked)
+
+        // 手动重开仍需联网核实原设备，只核对同一已开始的时段，不登记第二次开始。
+        tap("stretch-open")
+        rule.onNodeWithTag("stretch-timer").assertTextEquals("就位后开始")
+        tap("stretch-exit")
+        assertEquals(listOf(stretchSlot, stretchSlot.copy(activityState = "started")), checked)
+        assertTrue(starts.isEmpty() && checkNotNull(current).events.isEmpty() && writes.localStarts.isEmpty())
     }
 
     @Test fun offlineGuideOnlyResetsAnswersAfterItsOwnEndIsConfirmed() {

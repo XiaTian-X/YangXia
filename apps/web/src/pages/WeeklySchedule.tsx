@@ -16,8 +16,9 @@ import {
 import type { ReviewHandoff } from "./review-handoff.ts";
 import { WeekActivityPicker, type ActivityTime } from "./WeekActivityPicker.tsx";
 import { activityBlock, allCalendarDays, gapReason, publicationDays, publishedDay, weekCounts } from "./week-planning-view.ts";
-import { hasOriginalMain, StretchChapters, StretchDetails, stretchPreview } from "./StretchPreview.tsx";
+import { hasOriginalMain, ordinaryStretchId, StretchChapters, StretchDetails, stretchPreview } from "./StretchPreview.tsx";
 import { fridayOption, FridayRecovery } from "./FridayRecovery.tsx";
+import { lessonFigures, LessonGuide, matchedGuide, PracticeExample } from "./ScheduleFigures.tsx";
 import "./weekly-schedule.css";
 
 export interface CalendarWrite {
@@ -114,7 +115,10 @@ function protectedLabel(item: ScheduleCalendar["published"][number]) {
 const timing = (row: CalendarEntry) => row.kind === "empty" ? "" : row.start && row.end ? row.start + "–" + row.end + " " : "时间待填 ";
 
 // 日期仅代表安排意向。当前周以外及已失效的日型不能借用本周的动作和时长。
-function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked }: { data: Schedule; blocked: boolean; unplanned: boolean; entry: CalendarEntry; inWeek: boolean; trainingDay: boolean }) {
+function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked, stretchLink, electiveNotice, disabled }: {
+  data: Schedule; entry: CalendarEntry; inWeek: boolean; trainingDay: boolean; unplanned: boolean;
+  blocked: boolean; stretchLink?: string; electiveNotice?: string; disabled: boolean;
+}) {
   const [stage, setStage] = useState(0);
   const [result, setResult] = useState<{ preview?: Preview | null; error?: string }>();
   const [retry, setRetry] = useState(0);
@@ -139,12 +143,14 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked }: 
     return () => request.abort();
   }, [choice, retry]);
   const preview = custom ? result?.preview : day ? data.dayPreview[day] : undefined;
+  const figures = lessonFigures(data, entry, blocked || disabled, preview);
+  const warmup = matchedGuide(figures, "warmup", preview?.warmup);
+  const cooldown = matchedGuide(figures, "cooldown", preview?.stretch);
   const existing = protectedActivity(data.calendar, entry);
   const recovery = (trainingDay ? data.calendar.trainingOptions : data.calendar.recoveryOptions).find(r => r.id === entry.relaxId);
   const after = formal && day === "A" && stretchPreview(data, entry.date, blocked, "A", preview?.stretch);
   const needsMainCheck = entry.relaxId === "stretch" && data.currentSegment?.product === "18-39岁-居家版" &&
     (trainingDay || hasOriginalMain(data.calendar, entry.date));
-  const stretch = !formal && !trainingDay && recovery?.id === "stretch" && stretchPreview(data, entry.date, blocked, "rest");
   const tooShort = !!(preview && preview.budgetMinutes && entry.end && entry.start &&
     clockMinutes(entry.end) - clockMinutes(entry.start) < preview.budgetMinutes);
   const elective = isElective(entry);
@@ -158,7 +164,7 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked }: 
       <strong>{lesson.title}</strong>
       {lesson.label && <div class="muted">主课 · {lesson.subtitle}{inWeek && preview?.training && (data.currentSegment?.week === 1 ? " · 培训期" : " · 保留讲解")}</div>}
     </div>}
-    {elective && <strong>{electiveTitle} · 预留 20:00–20:20</strong>}
+    {elective && <strong>{electiveTitle}{entry.start && entry.end && " · 预留 " + entry.start + "–" + entry.end}</strong>}
     {existing ? <p>这次活动{protectedLabel(existing)}。{existing.activityState === "started"
       ? "请回原手机「今天」核对这次活动，不用重做。" : "按原来的预留时段和记录核对。无需重新安排。"}</p> :
     entry.kind === "empty" ? <p>{emptyPreview(data.calendar, entry, unplanned)}</p> :
@@ -184,6 +190,7 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked }: 
             <strong>按当天状态、场地和版本核对</strong>
             {preview.warmup?.length ? <Guide lines={preview.warmup}/> :
               <div>热身照成品原文做。专项热身在对应动作前完成。</div>}
+            {warmup && <LessonGuide scope="warmup" sequence={warmup}/>}
             <div>只做热身不计正式训练。{preview.training && "培训呼吸另做。"}{preview.parts && "拆课时每部分都要热身。"}</div>
           </>}
           {stage === 1 && <>
@@ -193,30 +200,34 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked }: 
                 <b>第 {part.n} 部分 · 约 {part.minutes} 分钟</b>
                 <div>{part.moves.join("、")}</div>
                 {part.follow?.map((text, i) => <p key={i}>手动环节 · {text}</p>) ?? missingFollow}
+                <PracticeExample figures={figures} section={part} part={part.n}/>
               </div>)}
             </> : <>
               <strong>{preview.moves.join("、")}</strong>
               {preview.follow?.map((text, i) => <div key={i}>手动环节 · {text}</div>) ?? missingFollow}
+              <PracticeExample figures={figures} section={preview} part={1}/>
             </>}
             {!!preview.variants?.length && <div>同批可选版本有{preview.variants.join("、")}，在手机上按实际条件核对。</div>}
           </>}
           {stage === 2 && <>
             <strong>安全后再保存完成量和不适</strong>
-            {after ? <StretchChapters sequence={after} recovery={false}/> :
+            {after ? <StretchChapters sequence={after} recovery={false} illustrated={!!cooldown && JSON.stringify(cooldown) === JSON.stringify(after)}/> :
               preview.stretch?.length ? <Guide lines={preview.stretch}/> :
               <div>按实际版本核对成品整理。未写明的组合不自动拼接。</div>}
+            {day !== "A" && cooldown && <LessonGuide scope="cooldown" sequence={cooldown}/>}
             {preview.parts && <div>每部分结束分别整理，成品要求只做一次的项目照原顺序完成。</div>}
           </>}
           <small>时长仅供估算，手动项目另计。有不适先停下，按安全须知处理，安全后再记录。</small>
-        </> : !recovery ? <div>该恢复项目需重新核对，请重选。</div> :
+        </> : elective && electiveNotice ? <div>{electiveNotice}</div> :
+        !recovery ? <div>该恢复项目需重新核对，请重选。</div> :
         elective ? stage === 0 ? <div>用支持恢复选修的手机端联网刷新，在「今天」核对本次状态。不能开练时保留其他安排。</div> :
           stage === 1 ? <div>动作计时约 12 分钟，最后两项共用 4 分钟。点「查看选修动作和示意图」先看说明。</div> :
           <div>做完整套后由本人确认。提前结束不计整套，不抵主课。不适先停下，按安全须知处理，安全后再记录。</div> :
         stage === 0 ? <div>在手机上核对当天状态。需要停练时不能开始恢复课。</div> :
-        stage === 1 && stretch ? <>
+        stage === 1 && recovery.id === "stretch" && stretchLink ? <>
           <strong>全身拉伸 · 主动恢复</strong>
           <div>下肢灵活性 → 背部与手臂 → 放松整理</div>
-          <div>动作计时约 12 分钟，换姿和休息另留时间。点独立活动里的「查看全身拉伸说明」先看动作。</div>
+          <div>动作计时约 12 分钟，换姿和休息另留时间。点独立活动里的「{stretchLink}」先看动作。</div>
         </> :
         stage === 1 ? <><strong>{recovery.label}{recovery.seconds ? " · " + duration(recovery.seconds) : ""}</strong>
           <div>{recovery.text}</div></> : <div>恢复课单独记录，不计正式训练次数，不重置中断。有不适先停下，按安全须知处理，安全后再记录。</div>}
@@ -540,7 +551,11 @@ export function WeeklySchedule(props: Props) {
   const permitted = options(rows).filter(o => !reserved || o.id !== "stretch" && o.id !== "ride");
   const friday = cal.fridayRecovery && week.includes(cal.fridayRecovery.date) ?
     fridayOption(schedule, cal.fridayRecovery.date, activityChoices(cal.fridayRecovery.date), props.blocked, holds) : undefined;
-  const stretch = !formal && stretchPreview(schedule, selected, props.blocked, "rest");
+  // 手机预览只指向这个日期实际可见的入口。别日可选、旧草稿或同名普通活动都不能替代。
+  const selectedFriday = friday?.item.date === selected ? friday : undefined;
+  const stretch = !formal && permitted.some(o => o.id === "stretch") && stretchPreview(schedule, selected, props.blocked, "rest");
+  const stretchId = stretch && !disabled && !locked(selected) && !reserved &&
+    ordinaryStretchId(cal, recoveries.find(e => e.relaxId === "stretch"), editBasis.get(edits[selected]));
   const preview = rows.find(r => (r.day ?? r.relaxId) === previewId) ?? formal ?? rows[0];
   const completed = on(cal.published, selected).filter(row => row.completed).map(describe);
   const conflicts = (id: string, day: CalendarEntry[]) => cal.exclusiveGroups.some(set =>
@@ -667,6 +682,12 @@ export function WeeklySchedule(props: Props) {
   const original = on(cal.stalePublished ?? [], selected);
   const pendingRows = props.awaiting && requestedDay(props.awaiting, selected);
   const saved = savedDraft(cal, selected);
+  const electiveNotice = chosenElective && !selectedFriday?.selected ? (
+    props.awaiting ? "结果待核对，请先回当天安排查看原请求。" :
+    locked(selected) ? "这一天已锁定。请回原手机核对已记录的安排。" :
+    "暂时无法核对这节恢复选修。请点排课中心顶部「刷新」，再回周课表 " + selected + " 核对" +
+      (saved.some(isElective) ? "原安排和已存草稿。" : "原安排。")
+  ) : undefined;
   const needsChoice = pendingDate(selected) && !!saved.length && cal.staleDates?.includes(selected) &&
     (!original.length || !sameEntries(saved, original));
   const preparedDays = editable.filter(d => edits[d] || drafts[d]);
@@ -1184,11 +1205,13 @@ export function WeeklySchedule(props: Props) {
           {chosenElective && rows.length === 1 && !readOnly && !protectedActivity(cal, chosenElective) &&
             (published[selected]?.some(isElective) || drafts[selected]?.some(isElective)) &&
             <small>当天只有这一项。移除后保存或发布，周五将留空。只想看看其他安排，可先保留选修。</small>}
-          {friday?.item.date === selected ? <FridayRecovery key={scope + selected} option={friday} data={schedule} disabled={readOnly} change={add => {
+          {selectedFriday ? <FridayRecovery key={scope + selected} option={selectedFriday} data={schedule} disabled={readOnly} change={add => {
             setPreviewId(add ? "stretch" : undefined);
-            change(add ? [...activityChoices(selected), friday.item] : rows.filter(e => !isElective(e)));
+            change(add ? [...activityChoices(selected), selectedFriday.item] : rows.filter(e => !isElective(e)));
           }}/> : chosenElective && !readOnly && !protectedActivity(cal, chosenElective) ?
-            <div class="banner warn">暂时无法核对这节恢复选修。请刷新周课表，或只移除选修再按日发布。
+            <div class="banner warn">这节恢复选修待核对，移除只改本次预览。
+              {published[selected]?.some(isElective) ? "要撤下已发布的选修，移除后请按日发布。" :
+                saved.some(isElective) ? "只想更新草稿，移除后点「只保存当天草稿」。" : ""}
               <button class="btn small" onClick={() => change(rows.filter(e => !isElective(e)))}>移除这节选修</button>
             </div> : null}
           {reserved && !readOnly && <small>{chosenElective ? "选修时段固定，当天不再排主课、独立拉伸或慢骑。" :
@@ -1246,7 +1269,7 @@ export function WeeklySchedule(props: Props) {
                     !chosen && canPick && (!alt || !protectedActivity(cal,alt)) ?
                       <button type="button" class="btn small" aria-label={(alt ? "换选" : "添加") + o.label}
                         onClick={() => openPicker(selected,o.id)}>{alt ? "换选" : "添加"}</button> : null}
-                  {o.id === "stretch" && stretch && <StretchDetails key={scope + selected} sequence={stretch}/>}
+                  {o.id === "stretch" && stretch && <StretchDetails key={scope + selected + (stretchId || "")} sequence={stretch} illustrated={!!stretchId}/>}
                 </>}
               </div>;
             })}
@@ -1316,7 +1339,9 @@ export function WeeklySchedule(props: Props) {
             {rows.map((entry, i) => <button class="btn small" key={i} aria-pressed={entry === preview}
               onClick={() => setPreviewId(entry.day ?? entry.relaxId)}>{describe(entry)}</button>)}
           </div>}
-          <PhonePreview data={schedule} blocked={props.blocked} key={JSON.stringify([scope, !!formal, preview])} trainingDay={!!formal}
+          <PhonePreview data={schedule} disabled={disabled || locked(selected)} electiveNotice={electiveNotice}
+            stretchLink={stretch ? (stretchId ? "查看动作和示意图" : "查看全身拉伸说明") : undefined}
+            blocked={props.blocked} key={JSON.stringify([scope, !!formal, preview])} trainingDay={!!formal}
             entry={preview} inWeek={within(selected)} unplanned={unplanned(selected)}/>
         </div>
       </div>

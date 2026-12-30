@@ -1,5 +1,6 @@
 // 打包成单个离线 HTML：dist/养夏跟练编排器.html（双击打开即可用，不需要服务器、不联网）。
 import preact from "@preact/preset-vite";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -38,6 +39,28 @@ async function motionsFile(mode: string): Promise<string | null> {
   return f && existsSync(f) ? f : null;
 }
 
+async function packageContent(file: string | null) {
+  const stamp = (await import(pathToFileURL(join(repo, "scripts", "sequencer-stamp.mjs")).href)) as {
+    sourceHash: () => string | null; motionsHash: (text: string) => string;
+  };
+  let motions = "none";
+  let motionsHash = "none";
+  if (file) {
+    const text = readFileSync(file, "utf8");
+    try {
+      const m = JSON.parse(text) as { format?: unknown; version?: unknown };
+      if (m.format === MOTIONS_FORMAT && typeof m.version === "string") {
+        motions = m.version;
+        motionsHash = stamp.motionsHash(text);
+      }
+    } catch {
+      // 解析不了：当作没带动图（figureAssets 里已经提醒过）
+    }
+  }
+  const source = stamp.sourceHash() ?? "none";
+  return `format=yangxia.package/1;motions=${motions};motionsHash=${motionsHash};source=${source}`;
+}
+
 function figureAssets(mode: string): Plugin {
   const id = `\0${VIRTUAL}`;
   return {
@@ -61,12 +84,21 @@ function figureAssets(mode: string): Plugin {
       } else {
         this.warn("没有找到模板的 dist/data/motions.json：这次打包不带动作示意动图");
       }
+      // 只嵌入已核的三幅练前双视角图。数据或帧号有变须先重核，否则仍可使用文字。
+      const preview = join(repo, "apps/android/app/src/main/resources/guide-figures-preview.json");
+      const content = await packageContent(file);
+      let drawings = "[]";
+      if (existsSync(preview)) {
+        const text = readFileSync(preview, "utf8");
+        if (createHash("sha256").update(text).digest("hex") === "b5b430020b93db6d75c244b6f6026834340badb22b157968cef376deee125f91") drawings = text;
+      }
+      if (drawings === "[]") this.warn("缺少已核对的练前示意。死虫式、平板肩点和俯卧 YTW 保留原文。");
       const lottie = packageDir("@lottiefiles/dotlottie-web");
       const notices = [readFileSync(join(root, "third-party", "NOTICES.txt"), "utf8"),
         `dotLottie Web 许可全文\n\n${readFileSync(join(lottie, "LICENSE"), "utf8")}`,
         `Mediabunny 许可全文（Mozilla Public License 2.0）\n\n${readFileSync(join(packageDir("mediabunny"), "LICENSE"), "utf8")}`,
         `Space Grotesk 字体许可全文（SIL Open Font License 1.1）\n\n${readFileSync(join(packageDir("@fontsource/space-grotesk"), "LICENSE"), "utf8")}`].join("\n\n");
-      return `export const motionsGz=${JSON.stringify(motions)};export const wasmGz=${JSON.stringify(gz(readFileSync(join(lottie, "dist", "dotlottie-player.wasm"))))};export const notices=${JSON.stringify(notices)};`;
+      return `export const previewPackage=${JSON.stringify(content)};export const previewDrawings=${drawings};export const motionsGz=${JSON.stringify(motions)};export const wasmGz=${JSON.stringify(gz(readFileSync(join(lottie, "dist", "dotlottie-player.wasm"))))};export const notices=${JSON.stringify(notices)};`;
     },
   };
 }
@@ -82,26 +114,7 @@ function packageMarker(mode: string): Plugin {
     apply: "build",
     enforce: "post",
     async generateBundle(_, bundle) {
-      const stamp = (await import(pathToFileURL(join(repo, "scripts", "sequencer-stamp.mjs")).href)) as {
-        sourceHash: () => string | null; motionsHash: (text: string) => string;
-      };
-      const file = await motionsFile(mode);
-      let motions = "none";
-      let motionsHash = "none";
-      if (file) {
-        const text = readFileSync(file, "utf8");
-        try {
-          const m = JSON.parse(text) as { format?: unknown; version?: unknown };
-          if (m.format === MOTIONS_FORMAT && typeof m.version === "string") {
-            motions = m.version;
-            motionsHash = stamp.motionsHash(text);
-          }
-        } catch {
-          // 解析不了：当作没带动图（figureAssets 里已经提醒过）
-        }
-      }
-      const source = stamp.sourceHash() ?? "none";
-      const meta = `<meta name="yangxia-package" content="format=yangxia.package/1;motions=${motions};motionsHash=${motionsHash};source=${source}">`;
+      const meta = `<meta name="yangxia-package" content="${await packageContent(await motionsFile(mode))}">`;
       const block = '<script type="application/json" id="yangxia-course"></script>';
       for (const out of Object.values(bundle)) {
         if (out.type !== "asset" || !out.fileName.endsWith(".html")) continue;

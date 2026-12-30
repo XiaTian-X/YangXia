@@ -1356,6 +1356,8 @@ async function weekTwo(page: Page, srv: Awaited<ReturnType<typeof startLiveTestS
   return { path, read };
 }
 
+const rising = "有高血压（包括吃药控制住的）时，做完趴着、躺着的动作，先侧身坐起来，停两三口气再站起来。";
+
 test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原记录，腿臀整理只随主课", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
@@ -1374,11 +1376,10 @@ test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原�
     await expect(day(page, 4)).toContainText("主动恢复 · 动作计时约 12 分钟");
     await day(page, 4).click();
     const detail = week.getByRole("region", { name: "当天安排" });
-    await detail.getByText("查看全身拉伸说明", { exact: true }).click();
+    await detail.getByText("查看动作和示意图", { exact: true }).click();
     const guide = detail.locator(".stretch-details");
-    const rising = "有高血压（包括吃药控制住的）时，做完趴着、躺着的动作，先侧身坐起来，停两三口气再站起来。";
     await expect(guide.getByText(rising, { exact: true })).toBeVisible();
-    await expect(guide.getByRole("button", { name: "查看原文的替代做法" })).toHaveCount(0);
+    await expect(guide.getByRole("button", { name: "查看原文的替代做法" })).toBeVisible();
     await expect(guide).toContainText("只做一部分不记整套");
     await expect(guide).toContainText("换站姿版");
     const chapters = guide.locator(".stretch-chapter > summary");
@@ -1389,6 +1390,47 @@ test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原�
     await chapters.last().click();
     await expect(guide.getByText(/两项合计 4 分钟，自行换项/)).toBeVisible();
     await expect(guide).not.toContainText("收尾深呼吸");
+    await expect(guide.getByRole("figure", { name: "股四头肌动作示意" })).toBeVisible();
+    const closing = guide.locator(".stretch-chapter").last();
+    await expect(closing.getByRole("figure", { name: "猫牛式动作示意" })).toBeVisible();
+    await expect(closing.locator("strong")).toHaveText("猫牛式");
+    await expect(closing).toContainText("四足跪姿");
+    await expect(closing).toContainText("吸气塌腰抬头、呼气弓背低头");
+    await closing.getByRole("button", { name: "看示范" }).click();
+    await closing.getByRole("button", { name: "婴儿式", exact: true }).click();
+    await expect(closing.getByRole("figure", { name: "婴儿式动作示意" })).toBeVisible();
+    await expect(closing.locator("strong")).toHaveText("婴儿式");
+    await expect(closing).toContainText("跪坐，上身趴下双臂前伸");
+    await expect(closing).toContainText("拉进去时呼气，停住时慢慢自然呼吸");
+    await expect(closing).not.toContainText(/四足跪姿|照上一项|吸气塌腰|30 秒/);
+    await expect(closing.getByRole("button", { name: "看示范" })).toBeVisible();
+    await guide.getByRole("button", { name: "查看原文的替代做法" }).click();
+    await expect(guide.getByRole("figure", { name: /跪姿|^猫牛式|婴儿式/ })).toHaveCount(0);
+    await expect(guide.getByRole("figure", { name: "站姿猫牛式动作示意" })).toBeVisible();
+    await expect(closing.locator("strong")).toHaveText("站姿猫牛式");
+    await expect(closing).toContainText("双手扶长凳或桌沿、站着弯腰做");
+    await expect(closing).toContainText("吸气塌腰抬头、呼气弓背低头");
+    await expect(closing).not.toContainText(/四足跪姿|齐腰高的固定物|30 秒/);
+    await guide.getByRole("button", { name: "背阔肌拉伸", exact: true }).click();
+    await expect(closing.locator("strong")).toHaveText("背阔肌拉伸");
+    await expect(closing).toContainText("双手抓住齐腰高的固定物");
+    await expect(closing).toContainText("拉进去时呼气，停住时慢慢自然呼吸");
+    await expect(closing).not.toContainText(/双手扶长凳|吸气塌腰|30 秒/);
+    await expect(guide.getByRole("figure", { name: "背阔肌动作示意" })).toBeVisible();
+    await expect(guide.getByRole("figure", { name: "站姿猫牛式动作示意" })).toHaveCount(0);
+    await expect(guide).toContainText("站姿弓步");
+    await chapters.nth(1).click();
+    const middle = guide.locator(".stretch-chapter").nth(1);
+    await expect(middle.getByText("背阔肌拉伸（替代） · 30 秒", { exact: true })).toBeVisible();
+    await expect(middle.getByText("站姿穿针 · 每侧 30 秒", { exact: true })).toBeVisible();
+    await expect(closing).not.toContainText("30 秒");
+    await guide.getByRole("button", { name: "返回原动作示意" }).click();
+    await expect(middle).not.toContainText("背阔肌拉伸（替代）");
+    await expect(middle.getByRole("figure", { name: "婴儿式动作示意" })).toBeVisible();
+    await chapters.nth(1).click();
+    await expect(guide.getByRole("figure", { name: "猫牛式动作示意" })).toBeVisible();
+    await expect(closing.locator("strong")).toHaveText("猫牛式");
+    await expect(closing).not.toContainText("齐腰高的固定物");
     await expect(day(page, 4)).toContainText("已发布");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.setViewportSize({ width: 1376, height: 920 });
@@ -1397,6 +1439,8 @@ test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原�
     const picker = week.getByRole("group", { name: /周四 · 选活动/ });
     await picker.getByText("查看全身拉伸说明", { exact: true }).click();
     await expect(picker).toContainText("换姿和休息另留时间");
+    await expect(picker.locator("figure")).toHaveCount(0);
+    await expect(picker.getByText("查看动作和示意图")).toHaveCount(0);
     await button(page, "取消选择").click();
     const afterPreview = await read();
     expect(afterPreview.version).toBe(before.version);
@@ -1404,7 +1448,7 @@ test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原�
     expect(afterPreview.calendar!.drafts).toEqual([]);
     await day(page, 2).click();
     await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("A");
-    await expect(detail.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+    await expect(detail.locator(".stretch-details")).toHaveCount(0);
     const phone = week.getByRole("region", { name: "手机跟练预览" });
     await phone.getByRole("button", { name: "练后整理" }).click();
     await expect(phone).toContainText("腿臀训练 · 随课整理");
@@ -1414,13 +1458,102 @@ test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原�
     await expect(phone.getByText("股四头肌 · 每侧 20 秒")).toBeVisible();
     await expect(phone).toContainText(/收尾深呼吸 · 50 秒/);
     await expect(phone).not.toContainText("两项共用");
-    // 临时将主课排到已有拉伸的日期，旧活动只能核对冲突，不能继续展示非训练日引导。
+    await expect(phone.getByRole("figure", { name: "股四头肌动作示意" })).toBeVisible();
     await day(page, 4).click();
+    await button(page, "全身拉伸改时").click();
+    const startField = page.getByLabel("全身拉伸开始时间", { exact: true });
+    await startField.fill("20:01");
+    await expect(detail.getByText("查看动作和示意图", { exact: true })).toHaveCount(0);
+    await expect(detail.getByText("查看全身拉伸说明", { exact: true })).toBeVisible();
+    await expect(detail.locator(".stretch-details figure")).toHaveCount(0);
+    await startField.fill("20:00");
+    await expect(detail.getByText("查看动作和示意图", { exact: true })).toBeVisible();
+    // 临时将主课排到已有拉伸的日期，旧活动只能核对冲突，不能继续展示非训练日引导。
     await week.getByRole("combobox", { name: "正式课", exact: true }).selectOption("B");
     await week.getByRole("group", { name: "预览哪一项" }).getByRole("button", { name: "全身拉伸" }).click();
     await expect(phone).toContainText("请先核对当天安排");
     await expect(phone).not.toContainText("照第六章非训练日安排");
-    await expect(detail.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+    await expect(detail.locator(".stretch-details")).toHaveCount(0);
+    expect((await read()).version).toBe(before.version);
+  } finally { await srv.close(); }
+});
+
+test("随课示意 · 热身备注、练前示例、手腕和随课整理只按本次课，半量和换课不借上一节", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { read } = await fixture(page, srv);
+    const before = await read();
+    await page.setViewportSize({ width: 320, height: 820 });
+    await page.reload();
+    await day(page, 2).click();
+    const week = page.getByRole("region", { name: "按日期安排课程" });
+    const lesson = week.getByRole("combobox", { name: "正式课", exact: true });
+    const phone = week.getByRole("region", { name: "手机跟练预览" });
+    const stage = (name: string) => phone.getByRole("button", { name, exact: true }).click();
+    const figure = (name: string) => phone.getByRole("figure", { name: name + "动作示意", exact: true });
+    const riseNote = phone.getByText(rising, { exact: true });
+    async function checkCooldown() {
+      await stage("练后整理");
+      await phone.getByText("查看本次整理动作和示意图").click();
+      await expect(riseNote).toBeVisible();
+      await phone.getByText("收尾深呼吸 · 50 秒", { exact: true }).click();
+      await expect(phone.getByText("鼻子慢慢吸气 4 秒 → 慢慢呼气 6 秒，吸完就呼、中间不停；连做 5 次，约 50 秒。", { exact: true })).toBeVisible();
+      await expect(phone).not.toContainText("两项共用");
+    }
+    await lesson.selectOption("A");
+    await phone.getByText("查看本次热身动作和示意图").click();
+    await expect(riseNote).toHaveCount(0);
+    const cat = phone.locator(".stretch-chapter").filter({ has: page.locator("summary").filter({ hasText: /^猫牛式$/ }) });
+    await cat.locator("summary").click();
+    await expect(figure("猫牛式")).toBeVisible();
+    await stage("查看站姿猫牛式");
+    await expect(figure("站姿猫牛式")).toBeVisible();
+    await expect(figure("猫牛式")).toHaveCount(0);
+    await expect(cat).toContainText("6 次。双手扶长凳或桌沿、站着弯腰做。先塌腰抬头、再弓背低头");
+    await expect(cat).toContainText("吸气，塌腰抬头（约 2 秒）→ 呼气，弓背低头（约 2 秒）");
+    await expect(cat).not.toContainText(/四足跪姿|膝盖下面|加 5 次/);
+    await stage("返回原动作示意");
+    await expect(cat).toContainText("6 次。四足跪姿");
+    await expect(cat).toContainText("跪着膝盖还是疼，就换站姿版");
+    await expect(figure("猫牛式")).toBeVisible();
+    await expect(figure("站姿猫牛式")).toHaveCount(0);
+    await phone.getByText("热身备注 · 侧向摆腿").click();
+    await expect(figure("侧向摆腿")).toBeVisible();
+    await stage("正式训练");
+    await expect(figure("站姿猫牛式")).toHaveCount(0);
+    await phone.getByText("练前看示意 · 死虫式").click();
+    await expect(figure("死虫式")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await lesson.selectOption("B");
+    await expect(figure("死虫式")).toHaveCount(0);
+    await checkCooldown();
+    await phone.getByText("手腕 · 20 秒", { exact: true }).click();
+    await expect(figure("先让指尖朝前")).toBeVisible();
+    await stage("适应了：指尖朝向膝盖");
+    await expect(figure("适应了：指尖朝向膝盖")).toBeVisible();
+    await lesson.selectOption("C");
+    await phone.getByText("查看本次热身动作和示意图").click();
+    await cat.locator("summary").click();
+    await stage("查看站姿猫牛式");
+    await expect(cat).toContainText("本次热身备注 · 猫牛式加 5 次");
+    await expect(cat).not.toContainText(/四足跪姿|11 次/);
+    await expect(cat.locator("figure")).toHaveCount(1);
+    await stage("正式训练");
+    await phone.getByText("练前看示意 · 俯卧 YTW").click();
+    await expect(figure("俯卧 YTW")).toBeVisible();
+    await checkCooldown();
+    await phone.getByText("婴儿式 · 20 秒", { exact: true }).click();
+    await expect(figure("婴儿式")).toBeVisible();
+    await expect(figure("猫牛式")).toHaveCount(0);
+    await lesson.selectOption("D");
+    await expect(phone.getByText("查看本次热身动作和示意图")).toHaveCount(0);
+    await checkCooldown();
+    await expect(phone.locator(".stretch-chapter > summary").first()).toHaveText("髋屈肌 · 跪姿弓步 · 每侧 20 秒");
+    await week.getByRole("checkbox", { name: /半量安排/ }).check();
+    await stage("练后整理");
+    await expect(phone).toContainText("本次半量跳过有氧");
+    await expect(riseNote).toHaveCount(0);
+    await expect(phone.locator("figure")).toHaveCount(0);
     expect((await read()).version).toBe(before.version);
   } finally { await srv.close(); }
 });
@@ -1444,7 +1577,7 @@ test("拉伸预览 · 旧端无原件或共用段不符回到旧说明，拆课�
       await page.reload();
       const week = page.getByRole("region", { name: "按日期安排课程" });
       await day(page, 4).click();
-      await expect(week.getByText("查看全身拉伸说明", { exact: true })).toHaveCount(0);
+      await expect(week.locator(".stretch-details")).toHaveCount(0);
       await week.getByRole("checkbox", { name: "全身拉伸", exact: true }).check();
       const phone = week.getByRole("region", { name: "手机跟练预览" });
       await phone.getByRole("button", { name: "独立恢复" }).click();
@@ -1462,6 +1595,44 @@ test("拉伸预览 · 旧端无原件或共用段不符回到旧说明，拆课�
     }
   } finally { await srv.close(); }
 });
+
+for (const draft of [false, true]) {
+  test("周五恢复选修 · 换版后" + (draft ? "旧草稿" : "旧发布") + "只引导本人核对当前日期，不指向已撤下的图示", async ({ page }) => {
+    const srv = await startLiveTestServer();
+    try {
+      const { read } = await weekTwo(page, srv);
+      await page.setViewportSize({ width: 375, height: 740 });
+      await page.reload();
+      await day(page, 6).click();
+      await button(page, "加入周五预览").click();
+      const phone = page.getByRole("region", { name: "手机跟练预览" });
+      const stage = phone.getByRole("button", { name: "恢复选修", exact: true });
+      const link = page.getByText("查看选修动作和示意图", { exact: true });
+      await stage.click();
+      await expect(link).toBeVisible();
+      await expect(phone).toContainText("点「查看选修动作和示意图」");
+      await button(page, draft ? "只保存当天草稿" : "按日发布").click();
+      await button(page, draft ? "确认保存草稿" : "确认发布").click();
+      await expect(draft ? page.getByText("已保存草稿，未发布到手机。") :
+        page.getByRole("status").filter({ hasText: "已发布日期安排" })).toBeVisible();
+      // 仅改变合成服务的模板摘要。该成人成品原文未变，先前日历仍须重新核对。
+      srv.earlierTeenReadiness();
+      await button(page, "刷新").click();
+      await button(page, "核对 11 月 6 日").click();
+      const before = await read();
+      expect(draft ? before.calendar?.outdatedDraftDates : before.calendar?.staleDates).toContain("2026-11-06");
+      await expect(link).toHaveCount(0);
+      await stage.click();
+      await expect(phone).toContainText("排课中心顶部「刷新」");
+      await expect(phone).toContainText(draft ? "2026-11-06 核对原安排和已存草稿" : "2026-11-06 核对原安排");
+      await expect(phone).not.toContainText(/查看选修动作和示意图|查看全身拉伸说明|查看动作和示意图/);
+      await expect(button(page, "刷新")).toBeVisible();
+      await expect(page.getByRole("region", { name: "原安排与本次选择" })).toBeVisible();
+      if (draft) await expect(page.getByText(/只想更新草稿/)).toBeVisible();
+      expect((await read()).version).toBe(before.version);
+    } finally { await srv.close(); }
+  });
+}
 
 test("周五恢复选修 · 保留午晚两次散步，按日存稿、丢回执核对与单独撤下", async ({ page }) => {
   const srv = await startLiveTestServer();
@@ -1491,15 +1662,27 @@ test("周五恢复选修 · 保留午晚两次散步，按日存稿、丢回执�
     await chapters.nth(2).locator("summary").click();
     await expect(chapters.nth(2).getByRole("figure", { name: "猫牛式动作示意" })).toBeVisible();
     await choice.getByRole("button", { name: "查看原文的替代做法" }).click();
-    await expect(chapters.getByRole("figure", { name: /跪姿|穿针|婴儿式|猫牛式/ })).toHaveCount(0);
+    await expect(chapters.getByRole("figure", { name: /跪姿|穿针|婴儿式|^猫牛式/ })).toHaveCount(0);
     await expect(chapters.nth(0)).toContainText("站姿弓步");
     await expect(chapters.nth(1)).toContainText("站姿穿针");
+    const single = chapters.nth(1).getByText("背阔肌拉伸（替代） · 30 秒", { exact: true });
+    await expect(single).toBeVisible();
+    await expect(chapters.nth(1).locator("summary")).toContainText("3 分钟");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await expect(chapters.nth(1).getByRole("figure", { name: "背阔肌动作示意" })).toHaveCount(2);
-    await expect(chapters.nth(2).getByRole("figure", { name: "背阔肌动作示意" })).toBeVisible();
-    await expect(chapters.nth(2)).toContainText("站姿猫牛式暂无对应图");
+    const closing = chapters.nth(2);
+    await expect(closing.getByRole("figure", { name: "站姿猫牛式动作示意" })).toBeVisible();
+    await closing.getByRole("button", { name: "看示范", exact: true }).click();
+    await closing.getByRole("button", { name: "背阔肌拉伸", exact: true }).click();
+    await expect(closing.getByRole("figure", { name: "站姿猫牛式动作示意" })).toHaveCount(0);
+    await expect(closing.getByRole("figure", { name: "背阔肌动作示意" })).toBeVisible();
+    await expect(closing.getByRole("button", { name: "看示范", exact: true })).toBeVisible();
+    await expect(closing).not.toContainText("30 秒");
     await expect(chapters.nth(2)).toContainText("两项共用 4 分钟");
     await expect(chapters.nth(2)).not.toContainText("四足跪姿");
+    await expect(single).toBeVisible();
     await choice.getByRole("button", { name: "返回原动作示意" }).click();
+    await expect(single).toHaveCount(0);
     await expect(chapters.nth(1).getByRole("figure", { name: "婴儿式动作示意" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await button(page, "加入周五预览").click();

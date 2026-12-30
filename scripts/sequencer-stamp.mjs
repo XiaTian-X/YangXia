@@ -17,6 +17,7 @@ export const STAMP_PATHS = [
   "apps/sequencer/vite.config.ts",
   "apps/sequencer/package.json",
   "apps/sequencer/third-party",
+  "apps/android/app/src/main/resources/guide-figures-preview.json",
   "packages/course-core/src",
   "package-lock.json",
   "contracts/lesson-catalog.json",

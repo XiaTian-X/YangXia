@@ -54,6 +54,18 @@ describe.skipIf(!hasGit)("源码哈希", () => {
     expect(stamp.sourceHash(d), "删掉的文件").not.toBe(base);
   });
 
+  it("练前示意进入离线包，换图后原打包标记失效", () => {
+    const d = repo("guide-preview");
+    const dir = join(d, "apps/android/app/src/main/resources");
+    mkdirSync(dir, { recursive: true });
+    const before = stamp.sourceHash(d);
+    writeFileSync(join(dir, "guide-figures-preview.json"), "[]");
+    const added = stamp.sourceHash(d);
+    expect(added).not.toBe(before);
+    writeFileSync(join(dir, "guide-figures-preview.json"), "[{}]");
+    expect(stamp.sourceHash(d)).not.toBe(added);
+  });
+
   it("离线课名目录变化后必须重新打包", () => {
     const d = repo("lesson-catalog");
     mkdirSync(join(d, "contracts"));

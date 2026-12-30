@@ -35,7 +35,7 @@ internal fun StretchPreview(
     }
     val duration = stretchTime(chapters.sumOf { it.seconds })
     Text("动作计时 $duration，换姿和休息另计。", color = C.Ink2, fontSize = 14.sp)
-    OutlinedButton({ open = true }, Modifier.testTag("stretch-preview-open")) { Text(if (elective) "先看动作和示意图" else "先看动作说明") }
+    OutlinedButton({ open = true }, Modifier.testTag("stretch-preview-open")) { Text("先看动作和示意图") }
     if (!open) return
     val positions = remember(sequence) { sequence.ordered() }
     AlertDialog(
@@ -63,11 +63,10 @@ internal fun StretchPreview(
                         Text(if (selected) "收起" else "展开", color = C.Ink2)
                     }
                     if (selected) {
-                        if (!afterPractice && index == 2) {
-                            Text("婴儿式的做法见上一章「背部与手臂」的最后一项。", color = C.Ink2)
-                        }
-                        for (step in chapter.originalSteps(positions)) {
-                            key(index, step.name) { PreviewStep(sequence, step, elective) }
+                        CompositionLocalProvider(LocalPreviewGroup provides remember(index) { PreviewGroup() }) {
+                            for (step in chapter.originalSteps(positions)) {
+                                key(index, step.name) { PreviewStep(sequence, step, if (afterPractice) GuideUse.COOLDOWN else GuideUse.REST) }
+                            }
                         }
                     }
                 }
@@ -85,22 +84,109 @@ internal fun StretchPreview(
 }
 
 @Composable
-private fun PreviewStep(sequence: StretchSequence, step: StretchStep, elective: Boolean) {
+internal fun PreviewStep(sequence: StretchSequence, step: StretchStep, use: GuideUse) {
     var alternative by remember { mutableStateOf(false) }
-    if (elective && step.hasRecoveryAlternative) {
+    if (sequence.alternativeText(step) != null) {
         TextButton({ alternative = !alternative }, Modifier.testTag("preview-alternative-" + step.name)) {
-            Text(if (alternative) "回到原动作" else "查看替代做法 · " + step.name)
+            Text(if (alternative) "回到原动作" else "查看原文的替代做法 · " + step.name)
         }
     }
+    val dose = step.seconds?.let { (if (step.perSide) " · 每侧 " else " · ") + stretchTime(it) }.orEmpty()
     if (alternative) {
-        RecoveryAlternative(sequence, step)
+        RecoveryAlternative(sequence, step, previewDose = dose)
     } else {
-        val time = stretchTime(requireNotNull(step.seconds))
-        Text(step.name + (if (step.perSide) " · 每侧 " else " · ") + time,
+        Text(step.name + dose,
             color = C.Ink, fontWeight = FontWeight.Bold)
         step.sideLabel?.let { Text(it, color = C.AccentStrong) }
-        Text(step.text, color = C.Ink)
+        Text(if (use == GuideUse.REST) closingDirections(step) else step.text, color = C.Ink)
         Text(step.breathing, color = C.Ink2)
-        if (elective) RecoveryFigure(step.name)
+        if (hasGuideFigure(use.scope, step.name)) {
+            PreviewFigure(use.scope, step.name)
+        } else if (step.name !in setOf("收尾深呼吸", "升温", "关节绕环")) {
+            Text("本项暂无匹配示意，请看原文。", color = C.Ink2)
+        }
     }
+}
+
+/** 热身和未分章节的随课整理只读原表。备注单独看，不在实际训练中新增步骤。 */
+@Composable
+internal fun PracticePreview(
+    spec: Readiness, product: String, sequence: StretchSequence, day: String, warmup: Boolean,
+    stopLesson: () -> Boolean = ::stopBreathingLesson,
+) {
+    val use = remember(spec, product, sequence, day, warmup) {
+        guideUse(product, spec, sequence, day, warmup)
+    } ?: return
+    val title = if (warmup) "本次热身" else "本次练后整理"
+    var open by remember { mutableStateOf(false) }
+    GuideOpenButton("先看${title}示意", "practice-preview-open", warmup, stopLesson) { open = true }
+    if (!open) return
+    AlertDialog(
+        onDismissRequest = { open = false },
+        containerColor = C.Surface,
+        title = { Text(title, color = C.Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            var selected by remember { mutableIntStateOf(-1) }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (warmup) "只看说明，不确认热身。次数和节奏按本次原文。" else
+                    "只看本次整理，不改主课记录。按本项时间练习。", color = C.Ink2)
+                Text("有不适先停，安全后再操作手机。", color = C.WarnInk)
+                if (!warmup) Text(STRETCH_RISE_NOTE, color = C.Ink2)
+                sequence.steps.forEachIndexed { index, step ->
+                    OutlinedButton({ selected = if (selected == index) -1 else index },
+                        Modifier.fillMaxWidth().testTag("practice-step-$index")) {
+                        Text(step.name + if (selected == index) " · 收起" else " · 展开")
+                    }
+                    if (selected == index) key(index) { PreviewStep(sequence, step, use) }
+                }
+                Text("本次提示", color = C.Ink, fontWeight = FontWeight.Bold)
+                sequence.notes.forEach { Text(it, color = C.Ink2) }
+                if (warmup) {
+                    val name = when (day) { "A" -> "侧向摆腿"; "B" -> "空手肩外旋"; else -> "徒手 YTW" }
+                    val scope = if (day == "C") "preview" else "warmup"
+                    val id = if (day == "C") "ytw" else name
+                    if (sequence.notes.any { name in it } && hasGuideFigure(scope, id)) {
+                        OutlinedButton({ selected = if (selected == -2) -1 else -2 },
+                            Modifier.testTag("practice-note")) {
+                            Text(if (selected == -2) "收起示意" else "看${name}示意")
+                        }
+                        if (selected == -2) GuideFigure(scope, id)
+                    }
+                }
+                Text(sequence.source, color = C.Muted, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            TextButton({ open = false }, Modifier.testTag("practice-preview-close")) { Text("返回$title") }
+        },
+    )
+}
+
+/** 章节内可同时看到多个示例，开始或拖动一幅先停同章前一幅，不保存播放进度。 */
+private class PreviewGroup {
+    var active: MutableIntState? = null
+    fun select(next: MutableIntState) {
+        active?.takeUnless { it === next }?.let { it.intValue++ }
+        active = next
+    }
+}
+
+private val LocalPreviewGroup = staticCompositionLocalOf<PreviewGroup?> { null }
+
+@Composable
+internal fun PreviewFigure(scope: String, name: String, side: Int = 0) {
+    val group = LocalPreviewGroup.current
+    val stop = remember(scope, name, side) { mutableIntStateOf(0) }
+    GuideFigure(scope, name, side, beforePlay = { group?.select(stop); true }, stopKey = stop.intValue)
+}
+
+@Composable
+internal fun GuideOpenButton(label: String, tag: String, warmup: Boolean, stopLesson: () -> Boolean, onOpen: () -> Unit) {
+    var failed by remember { mutableStateOf(false) }
+    OutlinedButton({
+        failed = warmup && !stopLesson()
+        if (!failed) onOpen()
+    }, Modifier.testTag(tag)) { Text(label) }
+    if (failed) Text("还没确认课前朗读已停止。请先停止朗读，再点「$label」。", color = C.WarnInk)
 }

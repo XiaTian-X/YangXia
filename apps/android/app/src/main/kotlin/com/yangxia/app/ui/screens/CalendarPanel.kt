@@ -342,7 +342,11 @@ internal fun Warmup(
             Text(plan.sequence.source, color = C.Ink2)
             Text("晨练或冬季请核对适用的时长。原文未写明组合时自行掌握，不叠加计时。", color = C.Ink2)
             if (!guided && !busy) {
-                StretchGuide(v, plan.sequence, "跟做本次热身", a, warmup = true, product = course.source.product) { guided = true }
+                key(v.identity, v.state, row.courseRecordId, row.snapshotHash) {
+                    PracticePreview(v.spec, course.source.product, plan.sequence, row.day, warmup = true, stopLesson = a.stopLessonReading)
+                }
+                StretchGuide(v, plan.sequence, "跟做本次热身", a, warmup = true,
+                    product = course.source.product, guideKey = row.day) { guided = true }
             }
             if (guided) Text("热身步骤已结束。请核对以下提示后再确认。", color = C.AccentStrong)
         } else {
@@ -373,8 +377,18 @@ internal fun Warmup(
 internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayActions, busy: Boolean) {
     val row = v.completedPart(rows) ?: return
     val s = v.state
+    if (row.courseRecordId in v.unverifiedStretchCourseIds) {
+        Panel(if (row.parts > 1) "第 ${row.part} 部分的整理待核对" else "本次练后整理待核对") {
+            Text("暂时无法确认整理日期，已做的不用重做。请联网点「今天」右上角的「刷新」。有待传记录时先同步。", Modifier.testTag("stretch-date-unverified"))
+            Text("若仍提示待核对，请让家里维护养夏的人核对服务端版本。", color = C.Ink2)
+            if (!a.offline) Action("刷新今天的课程", !busy, "stretch-date-refresh", a.reload)
+            StopGuide(v, a)
+        }
+        return
+    }
     if (s.calendar?.stretched?.contains(row.courseRecordId) == true) {
-        Text("本次练后整理已记录", color = C.AccentStrong)
+        Text(if (row.courseRecordId in v.pendingStretchCourseIds) "本次练后整理已存本机，待传"
+            else "本次练后整理已记录", color = C.AccentStrong)
         return
     }
     val env = remember(row, rows, v.spec) { runCatching { checkEnvelope(row,rows,v.spec) }.getOrNull() } ?: return
@@ -422,8 +436,9 @@ internal fun CompletedPart(v: DayView, rows: List<CachedCourseEntity>, a: DayAct
                     stretchChapters(product, v.spec, guide, row.day)
                 }
                 if (chapters.isEmpty()) Text(guide.durationHint())
-                else if (!busy) key(v.identity, v.state, row.courseRecordId) {
-                    StretchPreview(guide, chapters, afterPractice = true)
+                if (!busy) key(v.identity, v.state, row.courseRecordId, row.snapshotHash) {
+                    if (chapters.isEmpty()) PracticePreview(v.spec, product, guide, row.day, warmup = false)
+                    else StretchPreview(guide, chapters, afterPractice = true)
                 }
                 if (!busy) StretchGuide(v, guide, label, a, checkedSupervision = supervision, product = product,
                     guideKey = row.day, breathFloor = env.course.coaching?.floor == "pluck") {

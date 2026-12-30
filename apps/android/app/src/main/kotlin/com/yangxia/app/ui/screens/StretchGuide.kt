@@ -42,6 +42,7 @@ internal fun StretchGuide(
         if (day.guideIdentity in a.writes.guideStops) return false
         if (warmup) return !day.state.cannotStart && day.state.pendingIds.isEmpty() && sequence in day.spec.warmups.values
         if (day.state.cannotRelax || sequence !in day.spec.stretches.values) return false
+        if (assignmentId != null && assignmentId in day.pendingActivityIds) return false
         return relaxId == null || day.permitsTimer(relaxId, assignmentId)
     }
     if (otherTimer != null || !permits(v)) return
@@ -55,7 +56,9 @@ internal fun StretchGuide(
     }
     if (slot != null && v.state.calendar?.pilot == true) {
         ScheduledTimer(v, slot, a, label, canStart, Modifier.testTag("stretch-open")) { open = true }
-    } else OutlinedButton({ open = true }, Modifier.testTag(if (warmup) "warmup-open" else "stretch-open")) { Text(label) }
+    } else GuideOpenButton(label, if (warmup) "warmup-open" else "stretch-open", warmup, a.stopLessonReading) {
+        open = true
+    }
     if (!open) return
     // 重组可能先收到新的当天限制。始终与打开这次引导时的状态比对。
     if (v.spec.age == "a65" && policy == null && !warmup && checkedSupervision == null) return
@@ -71,16 +74,33 @@ internal fun StretchGuide(
     val rest = chaptered && guideKey == "rest"
     // 原机开始回执和整套原文均核实后才接入选修图声，不能退回同名普通拉伸。
     if (elective && (!rest || slot.activityState != "started")) return
+    // 图示资格独立于章节、点读和登记。临时说明没有时段，不能从最近一节选修借资格。
+    val use = remember(product, v.spec, sequence, guideKey, warmup, relaxId, assignmentId) {
+        guideUse(product, v.spec, sequence, guideKey, warmup, relaxId, assignmentId)
+    }
     val check = rememberSeniorCheck(policy)
     val openingState = remember { v.state }
     var index by remember { mutableIntStateOf(0) }
     val position = positions[index]
     val step = position.step
     val duration = step.seconds
-    val canReadAlternative = elective && step.hasRecoveryAlternative
+    val alternativeText = if (use != null) sequence.alternativeText(step) else null
     var alternative by remember(index) { mutableStateOf(false) }
-    val direction = if (elective) recoverySideText(position, step.text) else step.text
-    val breathing = if (elective) recoverySideText(position, step.breathing) else step.breathing
+    // 看完替代不能自动恢复原图或点读。同一动作换侧也保留抑制，直到本人明确回原动作。
+    var suppress by remember(step, use) { mutableStateOf(false) }
+    val swapped = use != null && position.swapsGuideSide()
+    val direction = when {
+        suppress -> sequence.alternativeDirections(step)
+        warmup -> v.spec.warmupText(step)
+        swapped -> position.guideText(step.text)
+        use == GuideUse.REST -> closingDirections(step)
+        else -> step.text
+    }
+    val breathing = when {
+        suppress -> ""
+        swapped -> position.guideText(step.breathing)
+        else -> step.breathing
+    }
     var elapsed by remember(index) { mutableLongStateOf(0L) }
     var running by remember(index) { mutableStateOf(false) }
     var valid by remember(index) { mutableStateOf(false) }
@@ -125,7 +145,7 @@ internal fun StretchGuide(
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
         return current != null && current.identity == v.identity && current.state == openingState &&
-            permits(current)
+            current.spec == v.spec && permits(current)
     }
     LaunchedEffect(sound, running, foreground, v.state, check.ready) {
         if (!check.ready || !foreground || stopped || v.state != openingState) {
@@ -163,36 +183,61 @@ internal fun StretchGuide(
             delay(if (running) 100 else 1000)
         }
     }
+    // 标题和正文使用同一个准入结果。看图只定位当前示意，不启动播放或计时。
+    val showMedia = use != null && foreground && valid && !stopped && check.ready && !alternative && v.state == openingState
+    val media = remember(showMedia, use, position, running, finished, suppress) {
+        if (showMedia) guideMedia(use, position, running, finished, suppress, ::hasGuideFigure) else GuideMedia.NONE
+    }
+    val jump = remember(index, media) { PracticeJump() }
+    val guidedStretch = use == GuideUse.REST || use == GuideUse.COOLDOWN
     AlertDialog(
         onDismissRequest = ::closeGuide,
         containerColor = YangXiaColors.Surface,
         title = {
-            Column {
-                if (!stopped && chapter != null) {
-                    // 原说明较长时，首屏和滚动后都能看到时间与换气文字。
-                    val clock = when {
-                        finished -> " · 计时结束"
-                        running && duration != null -> {
-                            val phase = step.phase((elapsed / 1000).toInt())
-                            " · " + (duration - elapsed / 1000) + " 秒" + if (phase.isBlank()) "" else " · $phase"
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    if (!stopped && (chapter != null || use != null && duration != null)) {
+                        // 原说明较长时，首屏和滚动后都能看到时间与换气文字。
+                        val clock = when {
+                            finished -> " · 计时结束"
+                            running && duration != null -> {
+                                val phase = step.phase((elapsed / 1000).toInt())
+                                " · " + (duration - elapsed / 1000) + " 秒" + if (phase.isBlank()) "" else " · $phase"
+                            }
+                            elapsed > 0 && duration != null -> " · 已暂停，剩余 ${duration - elapsed / 1000} 秒"
+                            duration != null -> " · " + when {
+                                step.perSide -> "每侧 ${stretchTime(duration)}"
+                                step.name == "猫牛式和婴儿式" -> "共用 ${stretchTime(duration)}"
+                                else -> stretchTime(duration)
+                            }
+                            else -> ""
                         }
-                        else -> ""
+                        Text(
+                            text = (chapter?.let { it.title + " · " + (chapters.indexOf(it) + 1) + "/" + chapters.size + " 章" }
+                                ?: if (warmup) "热身" else if (relaxId != null) "放松" else "练后整理") + clock,
+                            color = YangXiaColors.AccentStrong, fontSize = 14.sp, lineHeight = 18.sp,
+                            fontWeight = FontWeight.Bold, modifier = Modifier.testTag("stretch-chapter"),
+                        )
                     }
                     Text(
-                        text = chapter.title + " · " + (chapters.indexOf(chapter) + 1) + "/" + chapters.size + " 章" + clock,
-                        color = YangXiaColors.AccentStrong, fontSize = 14.sp, lineHeight = 18.sp,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.testTag("stretch-chapter"),
+                        text = when {
+                            stopped -> "已停止"
+                            alternative -> "替代做法 · 仅查看"
+                            suppress -> "${index + 1} / ${positions.size}  ${step.alternativeName}" +
+                                if (position.side == 2) " · 换另一侧" else if (position.side == 1) " · 第一侧" else ""
+                            else -> "${index + 1} / ${positions.size}  ${position.title}"
+                        },
+                        fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold,
+                        color = YangXiaColors.Ink,
                     )
                 }
-                Text(
-                    text = when {
-                        stopped -> "已停止"
-                        alternative -> "替代做法 · 仅查看"
-                        else -> "${index + 1} / ${positions.size}  ${position.title}"
-                    },
-                    fontWeight = FontWeight.Bold,
-                    color = YangXiaColors.Ink,
-                )
+                if (media == GuideMedia.PREVIEW) {
+                    TextButton(
+                        { if (!elective || stopRecoveryVoice()) jump.request++ },
+                        modifier = Modifier.testTag("stretch-show-figure"),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) { Text("看图") }
+                }
             }
         },
         text = {
@@ -202,14 +247,16 @@ internal fun StretchGuide(
                 if (running) view.keepScreenOn = true
                 onDispose { view.keepScreenOn = old }
             }
-            if (stopped) Text("当天状态或档案已变化，请返回重新核对。", color = YangXiaColors.Ink)
+            if (stopped) Text("当天状态或档案已变化。请返回「今天」刷新，" +
+                if (assignmentId != null) "核对原时段和当天状态。" else "核对当天状态和原项目。",
+                color = YangXiaColors.Ink)
             else if (!check.ready) {
                 Column(Modifier.verticalScroll(rememberScrollState())) { SeniorFields(check) }
             } else key(index) {
                 val scroll = rememberScrollState()
                 // 阅读过下方注意事项再点开始时，回到当前动作。计时中不抢滚动或换项。
                 LaunchedEffect(running, alternative) {
-                    if (elective || chaptered && running) scroll.scrollTo(0)
+                    if (use != null || chaptered && running) scroll.scrollTo(0)
                 }
                 Column(Modifier.fillMaxWidth().verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(if (chaptered) 6.dp else 10.dp)) {
@@ -225,26 +272,32 @@ internal fun StretchGuide(
                             .background(YangXiaColors.WarnSoft)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
-                    if (showStretchRiseNote(chaptered, index, position)) {
+                    if (showStretchRiseNote(guidedStretch, index, position)) {
                         Text(STRETCH_RISE_NOTE, fontSize = 13.sp, lineHeight = 19.sp,
                             color = YangXiaColors.WarnInk, modifier = Modifier.testTag("stretch-rise-note"))
                     }
                     if (alternative) {
-                        if (foreground && valid && v.state == openingState) RecoveryAlternative(sequence, step)
+                        if (foreground && valid && v.state == openingState) RecoveryAlternative(sequence, step, position.side)
                         else Text("正在重新核对今天的状态…", color = YangXiaColors.Ink2)
                         StopGuide(v, a, ::closeGuide)
                         return@Column
                     }
-                    if (chaptered && finished) {
+                    if (chaptered && finished && !suppress) {
                         Text(stretchReturnHint(position, index == positions.lastIndex, rest),
                             fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold,
                             color = YangXiaColors.AccentStrong, modifier = Modifier.testTag("stretch-return-hint"))
                     }
-                    if (chaptered && !elective && position.side == 2 && !finished) {
+                    if (chaptered && !swapped && !suppress && position.side == 2 && !finished) {
                         Text("这次换到另一侧。原文如有左右示例，请对调左右。", fontSize = 13.sp,
                             lineHeight = 19.sp, color = YangXiaColors.AccentStrong)
                     }
-                    if (index == 0 && !chaptered) StretchGuideNotes(product, sequence)
+                    if (index == 0 && !guidedStretch && !chaptered) StretchGuideNotes(product, sequence)
+                    // 仅在明确的单项保持时前置静姿，急停与退出始终可达，换侧及共用收尾不猜姿势。
+                    if (media == GuideMedia.STILL && use != null) {
+                        StopGuide(v, a, ::closeGuide)
+                        GuideFigure(use.scope, step.name, still = true)
+                    }
+                    if (finished && suppress) Text("计时结束，先慢慢回位。按实际情况继续或退出。", color = YangXiaColors.AccentStrong)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -253,9 +306,9 @@ internal fun StretchGuide(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        step.sideLabel?.let {
+                        step.sideLabel?.takeUnless { suppress }?.let {
                             Text(
-                                text = if (elective && position.side == 2) "本侧文字已对调左右，以本侧说明为准。" else it,
+                                text = if (swapped) "本侧文字已对调左右，以本侧说明为准。" else it,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = YangXiaColors.AccentStrong,
@@ -265,9 +318,14 @@ internal fun StretchGuide(
                                     .padding(horizontal = 9.dp, vertical = 2.dp),
                             )
                         }
-                        Text(if (warmup) v.spec.warmupText(step) else direction,
+                        Text(direction,
                             fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp, color = YangXiaColors.Ink)
-                        Text(breathing, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+                        if (breathing.isNotBlank()) Text(breathing, fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2)
+                        if (suppress) Text(when {
+                            step.name == "猫牛式和婴儿式" -> "两项共用 4 分钟，自行换项。原动作示意已关闭。"
+                            duration == null -> "原动作示意已关闭，按上方说明自行完成。"
+                            else -> "原动作示意已关闭。计时不自动记录。"
+                        }, color = YangXiaColors.Ink2)
                         if (chaptered && !rest && step.perSide && duration != null) {
                             Text("本次按每侧 $duration 秒计时。", fontSize = 13.sp, lineHeight = 19.sp,
                                 fontWeight = FontWeight.Medium, color = YangXiaColors.AccentStrong)
@@ -288,13 +346,17 @@ internal fun StretchGuide(
                                 })
                             }
                         }
-                        key(v.identity, assignmentId, index) {
-                            RecoveryVoice(position, finished, running, stopped, foreground, valid, a.speechDevice)
+                        if (!suppress) key(v.identity, assignmentId, index) {
+                            RecoveryVoice(position, finished, running, stopped, foreground, valid, a.speechDevice,
+                                alternativeAvailable = alternativeText != null && !finished)
                         }
-                        if (canReadAlternative && !finished) {
-                            TextButton({
-                                if (stopRecoveryVoice()) alternative = true
-                            }, Modifier.testTag("recovery-alternative")) { Text("查看原文的替代做法") }
+                    }
+                    if (alternativeText != null && !running && !finished && foreground && valid && v.state == openingState) {
+                        TextButton({
+                            if (stopRecoveryVoice()) alternative = true
+                        }, Modifier.testTag("recovery-alternative")) { Text("查看原文的替代做法") }
+                        if (suppress) TextButton({ suppress = false }, Modifier.testTag("recovery-original")) {
+                            Text("回到原动作")
                         }
                     }
                     if (duration != null && chaptered && (audioFailed || levels.end == 0)) {
@@ -303,7 +365,7 @@ internal fun StretchGuide(
                             modifier = Modifier.testTag("stretch-silent"))
                     }
                     if (duration == null) {
-                        Text(
+                        if (!suppress) Text(
                             text = "按原文自行掌握，做完再继续。",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
@@ -391,24 +453,42 @@ internal fun StretchGuide(
                             }
                         }
                     }
-                    if (chaptered) StopGuide(v, a, ::closeGuide)
-                    if (elective && !running && !finished && foreground && valid && v.state == openingState) {
-                        RecoveryFigure(step.name, position.side)
+                    if ((chaptered || use != null) && media != GuideMedia.STILL) StopGuide(v, a, ::closeGuide)
+                    if (use != null) {
+                        key(v.identity, assignmentId, index, use, running) {
+                            when (media) {
+                                GuideMedia.NONE, GuideMedia.STILL -> Unit
+                                GuideMedia.TEXT -> Text(
+                                    if (position.side == 2) "本侧暂无匹配示意，请看本侧说明。"
+                                    else "本项暂无匹配示意，请看原文。",
+                                    color = YangXiaColors.Ink2, modifier = Modifier.testTag("guide-text-only"),
+                                )
+                                GuideMedia.PREVIEW -> PracticeAnchor(jump) {
+                                    GuideFigure(
+                                        use.scope, step.name, position.side, beforePlay = ::stopRecoveryVoice,
+                                        stopKey = RecoveryReading.figureStopKey,
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (chaptered && index == 0) {
                         Text(
-                            if (seen) "引导从头显示，已做过的不用重做。可退出引导，按实际情况核对。"
+                            if (seen && rest && !elective) "已做过的不用重做。要看余下动作，退出后点「先看动作和示意图」，按章节查看。整轮做完再确认。"
+                            else if (seen) "引导从头显示，已做过的不用重做。可退出引导，按实际情况核对。"
                             else if (rest) "退出引导后回到原时段，按实际情况核对。"
                             else "这次整理随原课记录，退出引导不会改变主课记录。",
                             fontSize = 13.sp, lineHeight = 19.sp, color = YangXiaColors.Ink2,
                             modifier = Modifier.testTag("stretch-return-note"),
                         )
+                    }
+                    if (index == 0 && (chaptered || guidedStretch)) {
                         Text("本次拉伸注意事项", fontWeight = FontWeight.Bold, color = YangXiaColors.Ink,
                             modifier = Modifier.testTag("stretch-notes-title"))
                         StretchGuideNotes(product, sequence)
                     }
                     Text(sequence.source, style = MaterialTheme.typography.bodySmall, color = YangXiaColors.Muted)
-                    if (!chaptered) StopGuide(v, a, ::closeGuide)
+                    if (!chaptered && use == null) StopGuide(v, a, ::closeGuide)
                 }
             }
         },
@@ -416,7 +496,7 @@ internal fun StretchGuide(
             if (!stopped && check.ready && v.state == openingState) {
                 if (policy != null && !running) TextButton({ check.choose(null) }) { Text("重核陪护") }
                 if (alternative) {
-                    Button({ alternative = false }, Modifier.testTag("recovery-back")) { Text("返回本项") }
+                    Button({ suppress = true; alternative = false }, Modifier.testTag("recovery-back")) { Text("返回本项") }
                 } else if (duration != null && !finished) {
                     Button({
                         if (running) {

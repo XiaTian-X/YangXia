@@ -62,6 +62,7 @@ import {
   type Issue,
 } from "@yangxia/course-core";
 import type { DayPreview } from "../api/contracts.ts";
+import { verifiedDayFigures } from "./friday-recovery.ts";
 import type { AuthActor } from "../auth/permissions.ts";
 import { withInitialMembership } from "./membership.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
@@ -2511,7 +2512,7 @@ export function trainingWeekNow(db: DatabaseSync, templates: TemplatesSnapshot, 
 }
 
 /** 排课页每天的预览（阶段 9，设计稿"排课：一天拆成几部分"）：按现在这一周、默认轮换、整量估算多长，要不要拆、拆成几部分各有哪些动作。 */
-export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), choice?: { day: string; half?: boolean; picks?: Record<string, string> }): Record<string, DayPreview> {
+export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), choice?: { day: string; half?: boolean; picks?: Record<string, string> }, includeFigures = false): Record<string, DayPreview> {
   const out: Record<string, DayPreview> = {};
   if (!templates.plans || !templates.rules) return out;
   const state = loadProfileState(db, profileId);
@@ -2574,6 +2575,10 @@ export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, 
         parts: parts ? parts.map((c, k) => ({ n: k + 1, minutes: minutesOf(c), moves: movesOf(c), follow: positionedFollow(r.follow, parts, k).map(f => named(f.name + " · " + f.reason)) })) : null,
         follow: parts ? [] : positionedFollow(r.follow, [r.course], 0).map(f => named(f.name + " · " + f.reason)),
       };
+      if (includeFigures && spec) {
+        const figures = verifiedDayFigures(templates.templateHash, plan, spec, r.course, parts, r.follow, out[day]);
+        if (figures) out[day].figures = figures;
+      }
     } catch {
       // 预览算不出来不挡发布：发布时照样走全套门禁
     }

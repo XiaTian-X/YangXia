@@ -69,6 +69,18 @@ export function putEntry(db: DatabaseSync, profileId: string, item: CalendarEntr
   return id;
 }
 
+/** 无日期课的同一部分可跨日再练。按档案当地日匹配开练与整理，不用上传日，也不折叠其他日期的锁定事实。 */
+export function stretchRecordsOn(bundle: ProfileBundle, date: string): string[] {
+  const events = (bundle.dayEvents ?? []).filter((e): e is ReadinessEvent => e.schema === DAY_FORMAT && e.date === date);
+  const started = new Set(events.filter(isStart).map(e => e.courseRecordId));
+  const recorded = new Set<string>();
+  for (const e of events) {
+    if (e.guide === "stretch" && e.guideCourseRecordId && started.has(e.guideCourseRecordId))
+      recorded.add(e.guideCourseRecordId);
+  }
+  return [...recorded];
+}
+
 export function performed(db: DatabaseSync, id: string, bundle: ProfileBundle) {
   const events = (bundle.dayEvents ?? []).filter((e): e is ReadinessEvent => e.schema === DAY_FORMAT);
   const formal = new Map<string, string>();
@@ -77,8 +89,6 @@ export function performed(db: DatabaseSync, id: string, bundle: ProfileBundle) {
       formal.set(dateInZone(new Date(s.raw.startedAt), bundle.timeZone), s.raw.course?.source?.day ?? "");
     }
   }
-  const stretched = events.flatMap(e => e.guide === "stretch" && events.some(x => x.date === e.date && x.courseRecordId === e.guideCourseRecordId)
-    ? [e.guideCourseRecordId!] : []);
   // 离线旧事实仍可保存。跨日、跨档或重发后的旧编号不能认领新安排。
   const recoveries = new Set<string>();
   const activityDays = new Set<string>();
@@ -92,7 +102,7 @@ export function performed(db: DatabaseSync, id: string, bundle: ProfileBundle) {
     activityDays.add(String(row.local_day) + "/" + String(row.slot));
     locked.add(String(row.local_day));
   }
-  return { formal, recoveries, activityDays, stretched, locked };
+  return { formal, recoveries, activityDays, locked };
 }
 
 export function calendarTotals(db: DatabaseSync, id: string, bundle: ProfileBundle, start: string) {
