@@ -15,6 +15,7 @@ import {
   ageAt,
   assessRules,
   balanceHold,
+  pendingChangeReason,
   checkAssessments,
   checkRecord,
   courseTimeIssues,
@@ -849,7 +850,10 @@ export function entryTestBlock(bundle: ProfileBundle, templates: TemplateBundle,
   if (issue) return issue.message;
   const legacy = legacyEntryBlock({ ...target, startDate: today });
   if (legacy) return legacy;
-  const doctor = doctorNeed(buildAssessContext(bundle, templates, { now }));
+  const context = buildAssessContext(bundle, templates, { now });
+  const change = pendingChangeReason(context);
+  if (change) return change;
+  const doctor = doctorNeed(context);
   if (!doctor.ok || (doctor.needed && (!isCalendarDate(sc.doctorDate) || sc.doctorDate > today))) return "当前仍需核对医生意见，暂不测试";
   const unsafe = daySafetyIssues(bundle, templates, today).find(x => x.level === "error");
   if (unsafe) return unsafe.message;
@@ -865,7 +869,7 @@ export function evaluateAssessment(
   templates: TemplateBundle,
   kind: string,
   file: AssessFile,
-  opts?: { product?: string; now?: Date; allowEntryEvidence?: boolean; allowPrereqsOnly?: boolean },
+  opts?: { product?: string; now?: Date; allowEntryEvidence?: boolean; allowPrereqsOnly?: boolean; handover?: boolean },
 ): { conclusion: Record<string, unknown> | null; issues: Issue[]; error?: string } {
   if (kind === "段末" || kind === "周期末") {
     const pending = pendingSeniorReview(bundle, templates);
@@ -884,6 +888,16 @@ export function evaluateAssessment(
   if (!info) return { conclusion: null, issues: [], error: `模板里没有成品「${product}」` };
   const today = dateInZone(opts?.now ?? new Date(), resolveTimeZone(bundle.timeZone, bundle.profile));
   if (file.raw.kind !== kind) return { conclusion: null, issues: [], error: "评估种类和记录不一致" };
+  const baseCtx = buildAssessContext(bundle, templates, { now: opts?.now });
+  const change = pendingChangeReason(baseCtx);
+  const pendingFall = bundle.profile.screening?.fallReviewPending;
+  if (pendingFall && kind === "触发" && Array.isArray(file.raw.reasons) && file.raw.reasons.includes("身体变化") &&
+      file.raw.date >= pendingFall.date && file.raw.fallRisk?.askedOn < (file.raw.eventDate ?? pendingFall.date))
+    return { conclusion: null, issues: [], error: "这份跌倒风险自查早于本次变化，请按成品重新核对。" };
+  const handoverEnd = opts?.handover && bundle.profile.age === "a13" && info.age === "a13" &&
+    (kind === "段末" || kind === "周期末") && !file.raw.body;
+  if (change && ((kind !== "触发" && !handoverEnd) || file.raw.tests?.length))
+    return { conclusion: null, issues: [], error: change };
   if (file.raw.prereqsOnly !== undefined && !opts?.allowPrereqsOnly)
     return { conclusion: null, issues: [], error: "补开工前提请在换场地或年龄段页面办理" };
   if ((kind === "入门" || kind === "触发") && Array.isArray(file.raw.tests) && file.raw.tests.length && ["a18", "a40"].includes(info.age)) {
@@ -911,7 +925,6 @@ export function evaluateAssessment(
     return { conclusion: null, issues: [], error: "已停止收集身体数字，只保留原来的记录" };
   if (senior && info.age !== "a65" && (kind === "入门" || kind === "段末" || kind === "周期末" || file.raw.tests?.length))
     return { conclusion: null, issues: [], error: "满 65 岁后不要补做旧版测试，请办理跨龄核对" };
-  const baseCtx = buildAssessContext(bundle, templates, { now: opts?.now });
   const prior = bundle.assessments.filter(a => a.name !== file.name);
   if ((kind === "段末" || kind === "周期末") && ["a18","a40"].includes(info.age) && isCalendarDate(file.raw.date)) {
     const rule = endBodyRule(bundle.profile, file.raw.date, firstHeightDate(prior));
@@ -929,6 +942,7 @@ export function evaluateAssessment(
   candidate.raw.conclusion ??= want;
   const issues = [
     ...validateAssessment(file.raw),
+    ...(file.raw.beforeEntryChange === undefined ? [] : [{ level: "error" as const, path: "beforeEntryChange", message: "入门前的记录顺序由服务端核对，不能自行标记" }]),
     ...(file.raw.bodyBeforeStop === undefined ? [] : [{ level: "error" as const, path: "bodyBeforeStop", message: "新评估不能自行标记为停止记录前的测量" }]),
     ...(file.raw.wallSitWithoutHypertension === undefined ? [] : [{ level: "error" as const, path: "wallSitWithoutHypertension", message: "新评估按当前条件核对，不能自行标记为历史测量" }]),
     ...checkRecord(ctx, candidate, product, asEntry),

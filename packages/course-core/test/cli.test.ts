@@ -39,6 +39,26 @@ function dir(name: string, product: string, extra: Record<string, any>, files: R
   return d;
 }
 const run = (...args: string[]) => spawnSync("node", [join(REPO, "packages/course-core/src/cli.ts"), ...args], { encoding: "utf8" });
+it.skipIf(!hasTemplates)("本地单独报告身体变化后，未完成重筛不能出课或生成计划单", () => {
+  const d = dir("changed", "18-39岁-居家版", {
+    birth: "1995-05", body: "不记", conditions: { 高血压: true, 有氧问过医生: true },
+  }, {
+    [`评估/${today}-入门.json`]: { schema: ASSESS_FORMAT, date: today, kind: "入门", base: 0,
+      tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {} },
+  });
+  const read = () => JSON.parse(readFileSync(join(d, "档案.json"), "utf8")).screening;
+  const before = read();
+  expect(run("profile", "check", d).status).toBe(0);
+  expect(run("profile", "screen", d, "--changed").status).toBe(0);
+  expect(read()).toEqual({ ...before, doctorCleared: false, recheckPending: true });
+  expect(JSON.parse(readFileSync(join(d, "档案.json"), "utf8")).conditions).toEqual({ 高血压: true });
+  expect(run("profile", "screen", d, "--answer").status).toBe(2); // 非交互输入不得解锁
+  for (const args of [["plan", d], ["export", d, "1", "A", "--no-package"]]) {
+    const result = run(...args);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("已报告安全情况有变化");
+  }
+});
 const chair = [{ id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true }];
 // 跌倒风险自查（阶段 3c）：一般性 3 问都"否"、两项步态都在线内
 const lowRisk = { askedOn: today, general: { fell: false, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,

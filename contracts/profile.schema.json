@@ -115,7 +115,22 @@
       "properties": {
         "recheckPending": {
           "const": true,
-          "description": "启用同时收到需要重新核对的报告。本人完成复筛前禁止训练。"
+          "description": "已报告变化或须重新核对。本人完成复筛前禁止训练。"
+        },
+        "reviewedChanges": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "完整重筛时已核对的同日身体变化触发评估份数。仅由程序生成，无同日变化时省略。"
+        },
+        "fallReviewPending": {
+          "type": "object",
+          "description": "长者主动报告后待核实的触发评估。只保留报告日及报告前同日已有的身体变化记录数。",
+          "required": ["date", "prior"],
+          "properties": {
+            "date": { "type": "string", "format": "date" },
+            "prior": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
         },
         "answers": {
           "type": "array",

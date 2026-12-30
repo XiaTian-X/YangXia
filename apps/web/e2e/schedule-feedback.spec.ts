@@ -158,7 +158,7 @@ test("手机的排课阻断同时在首屏和发布按钮旁显示，能直达�
     await api(
       page,
       path,
-      { expectedVersion: p.version, patch: { conditions: { ...profile.conditions, 骨质疏松: true } } },
+      { expectedVersion: p.version, conditionChange: "correction", patch: { conditions: { ...profile.conditions, 骨质疏松: true } } },
       "PATCH",
     );
     await btn(page, "去排课").click();

@@ -30,6 +30,7 @@ const ACTIONS: Record<string, string> = {
   "profile.create": "建档",
   create_profile: "建档（助手）",
   "profile.update": "改档案设置",
+  "profile.screening_pending": "报告身体情况变化，暂停原资格",
   "profile.playback_update": "改播放偏好",
   "profile.entry_start": "首次入门并开始第 1 周",
   "assessment.submit": "交评估",
@@ -103,7 +104,7 @@ export function FamilyProfilesPage({
   const locate=(target:"entry"|"consent"|"screening")=>setLocalTarget({
     target,code:"REPAIR_STEP",role:"本人",level:"notice",affects:[],message:"核对原档案",
   });
-  const [editingScreen,setEditingScreen]=useState(false);
+  const [editingScreen, setEditingScreen] = useState<{ version?: number } | null>(null);
   const entry=useEntryRepair(selectedProfile,mayRead);
   const repair=entry.repair;
   const possibleEntry = !!selectedProfile && active && !selectedProfile.withdrawRequestedAt && !selectedProfile.adultPending && isAdult(selectedProfile.age) && !repair?.complete &&
@@ -118,7 +119,7 @@ export function FamilyProfilesPage({
     let live = true;
     apiRequest<NextSegmentResponse>(`/api/profiles/${selectedProfile.id}/next-segment`).then((r) => { if (live) setNextSeg(r); }).catch(() => {});
     return () => { live = false; };
-  }, [selectedProfile?.id, active, mayRead, selectedProfile?.currentSegment?.n]);
+  }, [selectedProfile?.id, active, mayRead, selectedProfile?.currentSegment?.n, selectedProfile?.version]);
   const [devices, setDevices] = useState<any[]>([]);
   const [auditData, setAuditData] = useState<{ issues: any[]; auditLogs: any[] } | null>(null);
   const [profileDetail, setProfileDetail] = useState<any>(null);
@@ -131,7 +132,7 @@ export function FamilyProfilesPage({
   useLayoutEffect(() => {
     setSource(undefined);
     setLocalTarget(undefined);
-    setEditingScreen(false);
+    setEditingScreen(null);
   }, [selectedProfile?.id, selectedProfile?.grantId, mayRead]);
   useLayoutEffect(() => {
     if (!source || source.saved?.agedOut) return;
@@ -144,6 +145,15 @@ export function FamilyProfilesPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const scopedNotice = useRef<string | null>(null);
+  const setProfileNotice = (message: string) => {
+    scopedNotice.current = message;
+    setNotice(message);
+  };
+  useLayoutEffect(() => {
+    setNotice(previous => previous === scopedNotice.current ? null : previous);
+    scopedNotice.current = null;
+  }, [selectedProfile?.id, selectedProfile?.grantId, mayRead]);
   const [receipt, setReceipt] = useState<{ id: string; message: string; annual?: boolean; savedOnly?: boolean; startedOn?: string }>();
   const [resumeError, setResumeError] = useState("");
   // 新建前没有正式档案编号。等本次刷新读到对应本人的代号，再切换档案、给出第一练入口。
@@ -225,6 +235,19 @@ export function FamilyProfilesPage({
   const [editBedtime, setEditBedtime] = useState("");
   const [editDoctor, setEditDoctor] = useState<"" | "是" | "否">("");
   const [editDoctorDate, setEditDoctorDate] = useState("");
+  const [conditionChange, setConditionChange] = useState<"changed" | "correction">();
+  const [changeUncertain, setChangeUncertain] = useState(false);
+  const screeningPending = !!editingScreen || profileDetail?.profile?.screening?.recheckPending === true;
+  const stopOnly = screeningPending && isAdult(selectedProfile?.age) &&
+    profileDetail?.profile?.body === "记" && editBody !== "记";
+  const needsChoice = isAdult(selectedProfile?.age) && ["高血压", "骨质疏松"].some(
+    name => editConds[name] === "是" && profileDetail?.profile?.conditions?.[name] !== true,
+  );
+  const reportChange = needsChoice && conditionChange === "changed";
+  const holdClearance = screeningPending || changeUncertain || needsChoice;
+  const cannotSave = busy || changeUncertain || (stopOnly ? !!editingScreen && !editingScreen.version :
+    screeningPending || (needsChoice && !conditionChange) ||
+    (!reportChange && (incomplete || missingChoices || (!holdClearance && editDoctor === "是" && !editDoctorDate))));
 
   const loadCommon = async () => {
     try {
@@ -243,14 +266,19 @@ export function FamilyProfilesPage({
   const pairing = useRef(0);
   const request = useRef(0);
   const currentId = useRef<string | undefined>(undefined);
-  const loadSelected = async () => {
+  // 报告变化只保存训练条件。保留本页未提交的作息、器材等编辑，仅限同档同次保存返回的版本。
+  const loadSelected = async (retainDraftAt?: number) => {
     if (currentId.current !== selectedProfile?.id) return;
     const ticket = ++request.current;
     setProfileDetail(null);
-    setEditingScreen(false);
+    setEditingScreen(null);
+    setConditionChange(undefined);
+    setChangeUncertain(false);
     setAuditData(null);
-    setEditWake("");
-    setEditBedtime("");
+    if (retainDraftAt === undefined) {
+      setEditWake("");
+      setEditBedtime("");
+    }
     setError(null);
     if (!selectedProfile || !selectedProfile.canManage || !mayRead) {
       return;
@@ -269,16 +297,18 @@ export function FamilyProfilesPage({
       if (ticket !== request.current) return;
       if (det.id !== selectedProfile.id || !det.canManage) throw new Error("档案已变化，请重新加载");
       setGroups(cs.groups ?? []);
-      setEditedChoices(null);
       setConds(cs.conditions);
       setEditConds(Object.fromEntries(cs.conditions.map((x) => [x.name, typeof det.profile?.conditions?.[x.name] !== "boolean" ? "没确认" : det.profile.conditions[x.name] ? "是" : "否"])));
       setProfileDetail(det);
       setAuditData(aud);
-      setCounts(null);
-      setVerified(false);
-      setEditBody(det.profile?.body ?? "不记");
-      setEditWake(det.profile?.wake ?? "");
-      setEditBedtime(det.profile?.bedtime ?? "");
+      if (retainDraftAt === undefined || det.version !== retainDraftAt) {
+        setEditedChoices(null);
+        setCounts(null);
+        setVerified(false);
+        setEditBody(det.profile?.body ?? "不记");
+        setEditWake(det.profile?.wake ?? "");
+        setEditBedtime(det.profile?.bedtime ?? "");
+      }
       const sc = det.profile?.screening;
       setEditDoctor(sc?.doctorCleared === true ? "是" : sc ? "否" : "");
       setEditDoctorDate(sc?.doctorCleared === true ? sc.doctorDate ?? "" : "");
@@ -311,12 +341,25 @@ export function FamilyProfilesPage({
 
   const handleSaveEdit = async (e: Event) => {
     e.preventDefault();
-    if (!mayRead || incomplete || missingChoices || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
+    if (!mayRead || cannotSave || !selectedProfile?.canManage || profileDetail?.id !== selectedProfile.id || currentId.current !== selectedProfile.id) return;
     const ticket = request.current;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
+      if (stopOnly) {
+        // 正在核对安全情况仍可停记。仅交本次决定，不能带上其余草稿或解除重筛。
+        const saved = await apiRequest<{ version: number }>(`/api/profiles/${selectedProfile.id}`, {
+          method: "PATCH", grantId: selectedProfile.grantId,
+          body: { expectedVersion: editingScreen?.version ?? profileDetail.version, patch: { body: editBody } },
+        });
+        if (ticket !== request.current) return;
+        setProfileNotice("已停止记录体重和腰围。仍须完整重筛，其他设置未提交。");
+        void onRefreshProfiles();
+        await loadSelected(saved.version);
+        locate("screening");
+        return;
+      }
       const patch: Record<string, any> = {};
       if (editWake) patch.wake = editWake;
       if (editBedtime) patch.bedtime = editBedtime;
@@ -334,27 +377,44 @@ export function FamilyProfilesPage({
           else if (v === "否") nextConds[x.name] = false;
           else delete nextConds[x.name];
         }
+        if (needsChoice) delete nextConds.有氧问过医生;
         patch.conditions = nextConds;
       }
       const before = profileDetail.profile?.screening ?? {};
       const cleared = editDoctor === "是";
-      if (cleared !== (before.doctorCleared === true) || (cleared && editDoctorDate !== before.doctorDate)) {
+      if (!holdClearance && (cleared !== (before.doctorCleared === true) || (cleared && editDoctorDate !== before.doctorDate))) {
         const next: Record<string, any> = { ...before, doctorCleared: cleared };
         if (cleared) next.doctorDate = editDoctorDate;
         else delete next.doctorDate;
         patch.screening = next;
       }
-      await apiRequest(`/api/profiles/${selectedProfile.id}`, {
+      const saved = await apiRequest<{ version: number }>(`/api/profiles/${selectedProfile.id}`, {
         method: "PATCH",
-        body: { expectedVersion: profileDetail.version, patch },
+        signal: reportChange ? AbortSignal.timeout(20000) : undefined,
+        body: {
+          expectedVersion: profileDetail.version,
+          conditionChange: needsChoice ? conditionChange : undefined,
+          patch: reportChange ? { conditions: patch.conditions } : patch,
+        },
       });
       if (ticket !== request.current) return;
+      if (reportChange) {
+        setProfileNotice("已报告变化并保存训练条件。请先重新筛查，其他设置如有修改请在核对后另存。");
+        locate("screening");
+        void onRefreshProfiles();
+        await loadSelected(saved.version);
+        return;
+      }
       task?.saved();
-      setNotice(editedChoices === null ? "档案设置已保存" : "器材已更新。请到排课页核对作废课程，重新发课并同步手机。");
+      setProfileNotice(needsChoice ? "已保存更正。请核对筛查和医生意见，按当前限制处理已发布课程。" :
+        editedChoices === null ? "档案设置已保存" : "器材已更新。请到排课页核对作废课程，重新发课并同步手机。");
       onRefreshProfiles();
       await loadSelected();
     } catch (err) {
-      if (ticket === request.current) setError(formatApiError(err));
+      if (ticket === request.current) {
+        if (reportChange) setChangeUncertain(true);
+        setError(formatApiError(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -494,16 +554,17 @@ export function FamilyProfilesPage({
     }
   },[goal, entry.id, entry.loading, repair]);
 
-  const afterScreening=()=>{
-    setEditingScreen(false);
+  const afterScreening=(savedVersion: number)=>{
+    setEditingScreen(null);
     task?.saved();
     goal?.saved();
     const annual=repair?.annual;
     entry.reload();
     void onRefreshProfiles();
-    void loadSelected();
+    void loadSelected(screeningPending ? savedVersion : undefined);
+    if (screeningPending) setProfileNotice("已保存本次筛查。请先核对仍需办理的事项，其他设置如有修改请另存。");
     if(annual){
-      setNotice("已保存本次筛查，请在本档案的设置继续补办。");
+      setProfileNotice("已保存本次筛查，请在本档案的设置继续补办。");
       locate("entry");
     }
   };
@@ -596,7 +657,7 @@ export function FamilyProfilesPage({
           {error}
         </div>
       )}
-      {!showCreate && !withdrawing && mayRead && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
+      {!showCreate && !withdrawing && mayRead && !holdClearance && nextSeg && nextSeg.segment !== null && ["ready", "doctor", "unsupported", "blocked"].includes(nextSeg.status) && (
         <div class={`banner ${nextSeg.status === "ready" ? "ok" : nextSeg.status === "doctor" ? "danger" : "info"}`} role="status">
           <strong>第 {nextSeg.segment} 段练完了{nextSeg.basis ? `（${nextSeg.basis.kind}评估：${nextSeg.basis.result}）` : ""}</strong>
           <span>{nextSeg.status === "ready" ? `可以开第 ${nextSeg.segment + 1} 段了：到"评估与复盘"选开法。` : nextSeg.message}</span>
@@ -714,15 +775,16 @@ export function FamilyProfilesPage({
 
           {mayRead && active && selectedProfile?.canManage && !selectedProfile.adultPending && !selectedProfile.withdrawRequestedAt && profileDetail?.id === selectedProfile.id &&
             <ScreeningUpdate missing={profileDetail.missingScreening>0} key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
+              recheckTicket={profileDetail.recheckTicket} senior={selectedProfile.age === "a65"}
               version={profileDetail.version} screening={profileDetail.profile.screening} task={destination("screening")}
               repair={repair} repairLoading={entry.loading} repairError={!!entry.error && !entry.needsConsent} onSaved={afterScreening}
-              onPaused={()=>setEditingScreen(true)}
+              onPaused={version => setEditingScreen({ version })}
               onReload={()=>{
                 entry.reload();
-                setEditingScreen(false); locate("screening");
+                setEditingScreen(null); locate("screening");
                 void onRefreshProfiles();void loadSelected();
               }} />}
-          {mayRead && active && selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
+          {mayRead && active && !holdClearance && selectedProfile?.canManage && profileDetail?.id === selectedProfile.id && !selectedProfile.withdrawRequestedAt &&
             ["a18", "a40", "a65"].includes(selectedProfile.age ?? "") &&
             <ManagementPanel key={selectedProfile.id + ":" + profileDetail.version} id={selectedProfile.id}
               senior={selectedProfile.age === "a65"} task={destination("clearance")} onSaved={() => {
@@ -737,7 +799,7 @@ export function FamilyProfilesPage({
             <div class="two-col">
               <form class="section main" onSubmit={handleSaveEdit}>
                 <h2>{selectedProfile.code} 的设置</h2>
-                {isAdult(selectedProfile.age) && !selectedProfile.withdrawRequestedAt && !editingScreen &&
+                {isAdult(selectedProfile.age) && !selectedProfile.withdrawRequestedAt && !holdClearance &&
                   <FirstEntry key={selectedProfile.id + ":" + selectedProfile.version} task={destination("entry")} status={entry}
                     onContinue={resume} onScreen={()=>locate("screening")} onSchedule={()=>onNavigate?.("schedule")} onRecords={onRecords} onConsent={()=>locate("consent")} />}
                 <div class="grid-2">
@@ -760,11 +822,13 @@ export function FamilyProfilesPage({
                   </div>
                 )}
 
-                <div {...taskFocus(destination("doctor"), "field2")}>
+                {holdClearance ? <div {...taskFocus(destination("doctor"), "notice warn")}>
+                  {screeningPending ? "请先重新核对安全筛查，原医生同意不能沿用。" : "请先确认训练条件有无变化。医生同意和有氧加量意见需另行核对。"}
+                </div> : <div {...taskFocus(destination("doctor"), "field2")}>
                   医生同意按这份计划练了吗
                   <Pills label="医生同意了吗" value={editDoctor} options={[{ value: "是", label: "同意了" }, { value: "否", label: "还没有" }]} onChange={(v) => setEditDoctor(v as "是" | "否")} />
-                </div>
-                {editDoctor === "是" && (
+                </div>}
+                {!holdClearance && editDoctor === "是" && (
                   <label class="field2" for="ed-dd" style={{ maxWidth: "240px" }}>
                     医生同意的日期
                     <input id="ed-dd" type="date" value={editDoctorDate} max={dateInZone(new Date(), selectedProfile.timezone)} onInput={(e) => setEditDoctorDate((e.target as HTMLInputElement).value)} />
@@ -775,19 +839,47 @@ export function FamilyProfilesPage({
                 {conds.length > 0 && (
                   <div {...taskFocus(cardioItem ? undefined : destination("conditions"), "stack")} style={{ gap: "12px" }}>
                     <div class="field2">
-                      训练条件<span class="hint">只记是 / 否；没确认的按保守的版本排课。改了以后到「排课」重新发课</span>
+                      训练条件<span class="hint">只记是 / 否。没确认的按保守的版本排课。改动后先核对筛查和限制，再到「排课」核对课程。</span>
                     </div>
-                    {conds.map((x) => (
+                    {conds.map((x) => holdClearance && x.name === "有氧问过医生" ? null : (
                       <div key={x.name} {...taskFocus(x === cardioItem ? destination("conditions") : undefined, "field2")}>
                         {x.ask}{x.perSession ? "（每次练之前手机上还会再问）" : ""}
                         <Pills label={x.ask} value={editConds[x.name] ?? "没确认"}
-                          options={[{ value: "是", label: "是" }, { value: "否", label: "否" }, { value: "没确认", label: "没确认" }]}
-                          onChange={(v) => setEditConds((cur) => ({ ...cur, [x.name]: v as "是" | "否" | "没确认" }))} />
+                          options={["是", "否", "没确认"].map(value => ({ value, label: value, disabled: busy || screeningPending || changeUncertain }))}
+                          onChange={(v) => {
+                            if (v !== editConds[x.name] && (x.name === "高血压" || x.name === "骨质疏松")) {
+                              setConditionChange(undefined);
+                            }
+                            setEditConds((cur) => ({ ...cur, [x.name]: v as "是" | "否" | "没确认" }));
+                          }} />
                         {typeof x.bmiAtLeast === "number" && (
                           <BmiCheck line={x.bmiAtLeast} idPrefix={`ed-bmi-${x.name}`} onResult={(yes) => setEditConds((cur) => ({ ...cur, [x.name]: yes ? "是" : "否" }))} />
                         )}
                       </div>
                     ))}
+                    {changeUncertain ? (
+                      <div class="notice danger stack" role="alert">
+                        <span>尚未确认变化是否已保存，请先暂停训练和测试。重新读取后核对训练条件和筛查状态。</span>
+                        <button type="button" class="btn small" onClick={() => {
+                          entry.reload();
+                          void onRefreshProfiles();
+                          void loadSelected();
+                        }}>重新读取档案并核对</button>
+                      </div>
+                    ) : needsChoice && !screeningPending && (
+                      <div class="notice warn stack">
+                        <strong>上次筛查后，身体情况有变化吗？</strong>
+                        <span>有多项时，只要一项有变化或拿不准，就先重新筛查。不必填写病名或药名。</span>
+                        <Pills label="上次筛查后身体情况有变化吗" value={conditionChange ?? ""}
+                          options={[
+                            { value: "changed", label: "上次筛查后有变化或拿不准", disabled: busy },
+                            { value: "correction", label: "仅补录或纠正，情况未变", disabled: busy },
+                          ]}
+                          onChange={v => setConditionChange(v as "changed" | "correction")} />
+                        {reportChange && <span role="status">请先暂停训练和测试。保存后旧课失效，原医生同意不能沿用，请重新回答全部筛查题。本次只保存训练条件，其他修改请在核对后另存。</span>}
+                        {conditionChange === "correction" && <span role="status">仅限上次筛查时已知且情况未变。若筛查答案也需更正，请先重新筛查。原有限制仍然有效。</span>}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -814,8 +906,9 @@ export function FamilyProfilesPage({
                     onClick={() => { setCounts(null); setVerified(false); }}>放弃人数修改</button>}
                 </div>
 
-                <button class="btn primary big" type="submit" disabled={busy || incomplete || missingChoices || (editDoctor === "是" && !editDoctorDate)} style={{ alignSelf: "flex-start" }}>
-                  保存设置
+                {stopOnly && <p class="notice warn">只保存停记决定。安全筛查仍需从头核对，本页其他修改不会一起提交。</p>}
+                <button class="btn primary big" type="submit" formNoValidate={reportChange || stopOnly} disabled={cannotSave} style={{ alignSelf: "flex-start" }}>
+                  {stopOnly ? "仅保存停记决定" : reportChange ? "保存并重新筛查" : "保存设置"}
                 </button>
               </form>
 

@@ -19,6 +19,8 @@ export function ScreeningUpdate({
   id,
   version,
   screening,
+  recheckTicket,
+  senior,
   onSaved,
   missing,
   task,
@@ -31,14 +33,16 @@ export function ScreeningUpdate({
   id: string;
   version: number;
   screening: Screen;
+  recheckTicket?: string;
+  senior: boolean;
   missing: boolean;
-  onSaved: () => void;
+  onSaved: (version: number) => void;
   task?: ScheduleTask;
   repair?: EntryRepair;
   repairLoading?: boolean;
   repairError?: boolean;
   onReload: () => void;
-  onPaused: () => void;
+  onPaused: (version?: number) => void;
 }) {
   const [form, setForm] = useState<Form | null>(null);
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
@@ -50,12 +54,12 @@ export function ScreeningUpdate({
   const alive = useRef(true);
   const path = "/api/profiles/" + id;
   const old = new Map(screening.answers.map((a) => [a.item, a.answer]));
-  const value = (item: string) => answers[item] ?? (form?.missing.includes(item) ? undefined : old.get(item));
+  const value = (item: string) => answers[item] ?? (paused || form?.missing.includes(item) ? undefined : old.get(item));
   const positive = form?.items.some((q) => value(q) === "是" && old.get(q) !== "是");
   const missingItems = form?.items.filter((q) => !value(q)) ?? [];
   const exclusion = form?.notCovered?.find((q) => value(q.item) === "是");
   // 前台恢复会重读档案摘要。旧表只能用开表时配对的版本和凭据报告变化，不能借新版恢复放行。
-  const ticket = form ? form.recheckTicket : repair?.version === version ? repair.recheckTicket : undefined;
+  const ticket = form ? form.recheckTicket : (repair?.version === version ? repair.recheckTicket : undefined) ?? recheckTicket;
   const joint = !!repair?.annual && !!(repair.needsScreening || repair.eligible);
   const valid = () => alive.current;
   async function readForm(expectedVersion: number) {
@@ -75,7 +79,7 @@ export function ScreeningUpdate({
       if (!valid()) return;
       setAnswers({});
       setReviewed(false);
-      setForm({ ...r, recheckTicket: ticket });
+      setForm({ ...r, recheckTicket: ticket ?? r.recheckTicket });
     } catch (e) {
       if (valid()) setError(formatApiError(e));
     } finally {
@@ -107,6 +111,7 @@ export function ScreeningUpdate({
       });
       if (!valid()) return;
       setPaused(true);
+      onPaused(result.version);
       const current = await readForm(result.version);
       if (!valid()) return;
       setForm(current);
@@ -121,7 +126,13 @@ export function ScreeningUpdate({
   }
   function choose(item: string, a: Answer) {
     if (busy || uncertain || repairError) return;
-    if (!paused && ticket && old.get(item) !== a && (old.has(item) || a === "是")) {
+    // 旧档仅补齐缺题且答“否”时，不抹去已核过的旧题。
+    if (!paused && old.get(item) !== a && (old.has(item) || a === "是")) {
+      if (!ticket) {
+        setUncertain(true);
+        setError("暂时无法报告变化。请先暂停训练和测试，重新读取原档案。");
+        return;
+      }
       void pause(item, a);
       return;
     }
@@ -134,12 +145,13 @@ export function ScreeningUpdate({
     setError("");
     try {
       const next = { ...screening, answers: form.items.map((item) => ({ item, answer: value(item) })), date: form.date };
-      await apiRequest(path, {
+      if (paused) next.doctorCleared = false;
+      const saved = await apiRequest<{ version: number }>(path, {
         method: "PATCH",
         body: { expectedVersion: form.version, screeningReviewed: reviewed, patch: { screening: next } },
         signal: AbortSignal.timeout(20000),
       });
-      if (valid()) onSaved();
+      if (valid()) onSaved(saved.version);
     } catch (e) {
       if (!valid()) return;
       setError(formatApiError(e));
@@ -168,7 +180,8 @@ export function ScreeningUpdate({
       </p>
       {!paused && ticket && !uncertain && (
         <div class="notice plain stack">
-          <span>改动原答案、补答“是”或报告变化会立即暂停旧资格。请重新核对全部原题，拿不准可稍后继续。</span>
+          <span>上次筛查后身体情况有变化，如新查出病、开始用新药或{senior ? "视力、听力明显变差" : "受伤"}，请先停练并报告。无需填写病名或药名。</span>
+          <span>报告变化、改动原答案或补答“是”会立即暂停原资格，旧课失效。请重新核对全部原题，拿不准可稍后继续。</span>
           <div>
             <button type="button" class="btn small" disabled={busy} onClick={() => void pause()}>
               有变化或拿不准
@@ -178,7 +191,7 @@ export function ScreeningUpdate({
       )}
       {paused && (
         <p class="notice warn" role="status">
-          已暂停原资格。请重新核对所有题目，未完成时先不要测试或训练。
+          已暂停原资格。{senior && "请先问医生，按成品在「评估与复盘」核对身体变化和跌倒风险。"}请重新核对所有题目，未完成时先不要测试或训练。
         </p>
       )}
       {repairError && (

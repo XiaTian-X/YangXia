@@ -474,7 +474,7 @@ describe("reviewForm：周复盘要填什么、下一周怎么走", () => {
     if (!a) return;
     const f = reviewForm(a.bundle, a.t);
     if ("error" in f) throw new Error(f.error);
-    expect(keysOf(f, "a65")).toEqual(["falls", "nearFalls", "dizzy", "weightDrop"]);
+    expect(keysOf(f, "a65")).toEqual(["falls", "nearFalls", "dizzy", "sickOrMeds", "weightDrop"]);
     expect(f.next.map((x) => x.value)).toEqual(["end"]);
     const rec = buildReviewRecord(f, { trainings: 3, "habits.散步": 5, "habits.放松": 5, falls: 0, nearFalls: 0, dizzy: 1 });
     expect(rec.symptoms).toBe(true); // 头晕也是不适

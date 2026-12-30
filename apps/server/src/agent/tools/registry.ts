@@ -872,13 +872,16 @@ const submitAssessmentTool: BusinessToolDef<{ record: Record<string, unknown>; l
             snap,
             { now },
           );
-          const fullErrs = fullAudit.filter((i) => i.level === "error");
+          // 身体变化本身必须能先登记，下一步重筛的限制仍由提交事务和出课检查执行。
+          const reportsChange = kind === "触发" && Array.isArray(rawRecord.reasons) && rawRecord.reasons.includes("身体变化");
+          const fullErrs = fullAudit.filter((i) => i.level === "error" && !(reportsChange && i.requirement === "changeScreen"));
           if (fullErrs.length) {
             throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "评估记录与档案整体规则冲突", { issues: fullAudit });
           }
           return {
             expectedVersion: meta.version,
-            summary: `确认提交「${kind}」评估（${date}），服务端重算结论：${JSON.stringify(computedConclusion)}`,
+            summary: `确认提交「${kind}」评估（${date}），服务端重算结论：${JSON.stringify(computedConclusion)}` +
+              (reportsChange ? "。本次变化未重筛时将暂停训练，旧课失效，请本人完整重筛并核对医生意见。" : ""),
             preview: {
               action: "submit_assessment",
               kind,

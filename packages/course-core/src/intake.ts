@@ -91,7 +91,8 @@ export function checkProfileWithTemplates(raw: unknown, m: Manifest): Issue[] {
   const sc = screeningFor(m, p.age);
   const answers: Obj[] = Array.isArray(p.screening?.answers) ? p.screening.answers : [];
   if (sc) {
-    if (p.screening?.recheckPending===true) err("screening.answers","已报告安全情况有变化，请先重新核对全部筛查项。","screening_missing");
+    if (p.screening?.recheckPending === true) out.push({ level: "error", path: "screening.answers",
+      message: "已报告安全情况有变化，请先重新核对全部筛查项。", code: "screening_missing", requirement: "changeScreen" });
     const given = answers.map((a) => (typeof a?.item === "string" ? a.item : ""));
     const missing = sc.items.filter((x) => !given.includes(x));
     const unknown = given.filter((x) => !sc.items.includes(x));

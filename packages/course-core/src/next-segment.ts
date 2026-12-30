@@ -6,6 +6,7 @@ import {
   type AssessFile,
   ageAt,
   assessRules,
+  pendingChangeReason,
   cycleEnd,
   doctorNeed,
   gap,
@@ -160,6 +161,8 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
     segment, pendingAssessment: { kind: "触发", reason: "摔倒" },
   });
   const ctx = buildAssessContext(bundle, templates, { now });
+  const change = pendingChangeReason(ctx);
+  if (change) return empty("blocked", change, { segment });
   const first = ss.find(s => s.n === segment)!;
   const earliest = later(addDays(last.start, 7), day);
   const latest = addDays(day, 1);

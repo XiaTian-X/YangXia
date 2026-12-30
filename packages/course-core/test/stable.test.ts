@@ -521,7 +521,11 @@ describe("周期末结论和下一段", () => {
     const rv = reviews(p);
     expect(errs(ctx(p, rv, [base(p)])).join()).toMatch(/一个周期没练完就回起始期/);
     expect(errs(ctx(p, rv, [base(p), rec(p.segments[6].start, "触发", { reasons: ["回起始期"], conclusion: {} })]))).toEqual([]);
-    expect(errs(ctx(p, rv, [base(p), rec(p.segments[6].start, "触发", { reasons: ["身体变化"], doctorRestart: true, conclusion: {} })]))).toEqual([]);
+    const changed = rec(p.segments[6].start, "触发", { reasons: ["身体变化"], doctorRestart: true, conclusion: {} });
+    expect(errs(ctx(p, rv, [base(p), changed])).join()).toContain("还未完整重筛");
+    p.screening.date = changed.raw.date;
+    p.screening.reviewedChanges = 1;
+    expect(errs(ctx(p, rv, [base(p), changed]))).toEqual([]);
   });
   it("稳定期满四周需重筛，仅有同日中断评估不能放行", () => {
     const p = profile(weeks(1, "稳定", 1, 1), { focus: { areas: ["训练"] } });

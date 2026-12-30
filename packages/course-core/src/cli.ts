@@ -12,7 +12,7 @@
 //   npm run course -- plan <档案目录>                               生成现在这一周的个人计划单（计划/第N段-第N周.md）
 //   npm run course -- next-segment <档案目录> [<选项> <开始日期> --training 要|不要]  段末、周期末之后开下一段：列选项；给了选项和日期才写
 //   npm run profile -- check <档案目录>                            检查档案（和模板核对）、练习记录、课程，以及写给这个人的复盘和菜单
-//   npm run profile -- screen <档案目录> [--answer]   列缺项，或按原题重新筛查整份档案
+//   npm run profile -- screen <档案目录> [--changed|--answer]   列缺项、报告变化暂停，或本人完整重筛
 //   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace] [--legacy-owner 代号]   按格式校验练习记录，写进 打卡/（不让 agent 手抄）
 //   npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]
 //                                 有记录的确认：显示告知全文，本人打字确认才写 确认.json；只在本人自己开的终端里运行（agent 不能代跑，钩子会拦）
@@ -58,7 +58,7 @@ import { loadTemplates, PACKAGE_FORMAT, packageInfo, packCourse, requirePlans, s
 import { currentSegment, stableParam } from "./plan.ts";
 import { DECLARATION, PROFILE_FORMAT, SESSION_FORMAT } from "./profile.ts";
 import { REVIEW_FORMAT, type SessionFile } from "./progress.ts";
-import { annualFrom } from "./assess.ts";
+import { annualFrom, needsChangeAssessment, pauseForScreening, reviewedChanges } from "./assess.ts";
 import { nextSegmentOptions, openNextSegment, preserveSwitchScreening } from "./next-segment.ts";
 import { trainingExportFor } from "./training.ts";
 import { failedRedlineCases } from "./redlines.ts";
@@ -83,7 +83,7 @@ const USAGE = `用法：
   npm run course -- bedtime <阶段> <起床时间>
   npm run course -- moves <成品名>
   npm run profile -- check <档案目录>
-  npm run profile -- screen <档案目录> [--answer]
+  npm run profile -- screen <档案目录> [--changed|--answer]
   npm run profile -- import <档案目录> <记录.json>… [--dry-run] [--replace] [--legacy-owner 代号]
   npm run profile -- consent <档案目录> <风险告知|健康信息> --by 本人|监护人 [--product <成品名>] [--age <年龄段>] [--menu]`;
 
@@ -661,7 +661,7 @@ async function profileCheck(dir: string): Promise<number> {
 
 /** 旧题按原文查缺项。只有整套重新逐题核对才能更新筛查日期。 */
 async function screenCmd(dir: string, args: string[]): Promise<number> {
-  if (args.length && (args.length !== 1 || args[0] !== "--answer")) return 2;
+  if (args.length && (args.length !== 1 || !["--changed", "--answer"].includes(args[0]))) return 2;
   const t = await loadTemplates();
   const path = join(dir, "档案.json");
   const original = readFileSync(path, "utf8");
@@ -674,6 +674,16 @@ async function screenCmd(dir: string, args: string[]): Promise<number> {
   }
   const spec = screeningFor(t.manifest, profile.age);
   if (!spec?.items.length) { console.log("找不到这个年龄段的筛查题"); return 1; }
+  if (args[0] === "--changed") {
+    if (!profile.screening || !Array.isArray(profile.screening.answers)) {
+      console.log("请先核对原档案和原筛查。"); return 1;
+    }
+    const date = dateInZone(new Date(), resolveTimeZone(undefined, profile));
+    pauseForScreening(profile, { date, assessments: loadProfileBundle(dir, profile).bundle.assessments });
+    writeFileSync(path, JSON.stringify(profile, null, 2) + "\n");
+    console.log("已暂停原资格。旧课请勿继续使用。按成品核对触发评估，由本人用 --answer 完整重筛，并另核本次所需医生意见。");
+    return 0;
+  }
   if (!args.length) {
     const missing = missingScreening(t.manifest, profile);
     if (!missing.length) { console.log("没有缺答的题目。还需用 profile check 核对重复项、过期和医生同意。"); return 0; }
@@ -684,6 +694,10 @@ async function screenCmd(dir: string, args: string[]): Promise<number> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) { console.log("请在交互终端里逐题完成筛查"); return 2; }
   const today = () => dateInZone(new Date(), resolveTimeZone(undefined, profile));
   const date = today();
+  const countChanges = () => reviewedChanges(loadProfileBundle(dir, profile).bundle.assessments, date);
+  const initial = loadProfileBundle(dir, profile).bundle.assessments;
+  const count = reviewedChanges(initial, date);
+  const fallReviewPending = needsChangeAssessment(profile, initial) ? profile.screening.fallReviewPending : undefined;
   console.log("请照实逐题回答是或否。整份答完才更新筛查日期。原来的医生同意不自动沿用。中途退出不修改。");
   const answers = [];
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -694,12 +708,17 @@ async function screenCmd(dir: string, args: string[]): Promise<number> {
       answers.push({ item, answer });
     }
   } finally { rl.close(); }
-  if (today() !== date || readFileSync(path, "utf8") !== original || cliConsentBlock(dir, t, profile, "收筛查").length) {
+  if (today() !== date || readFileSync(path, "utf8") !== original || cliConsentBlock(dir, t, profile, "收筛查").length ||
+      countChanges() !== count) {
     console.log("日期、档案或确认有变化，请重新核对。未修改。"); return 1;
   }
   preserveSwitchScreening(profile,t);
   const previousDate = profile.screening?.doctorDate;
-  profile.screening = { answers, date, annualFrom:annualFrom(profile,t.manifest,t.rules,date), doctorCleared: false, ...(previousDate ? {doctorDate:previousDate} : {}) };
+  if (initial.some(a => a.raw?.kind === "触发" && Array.isArray(a.raw.reasons) &&
+      a.raw.reasons.includes("身体变化") && a.raw.date >= profile.screening?.date))
+    pauseForScreening(profile);
+  profile.screening = { answers, date, reviewedChanges: count, fallReviewPending,
+    annualFrom:annualFrom(profile,t.manifest,t.rules,date), doctorCleared: false, ...(previousDate ? {doctorDate:previousDate} : {}) };
   writeFileSync(path, JSON.stringify(profile, null, 2) + "\n");
   console.log("已更新筛查。请核对仍适用的条件、医生同意和旧课。孕期、产后 6 个月内不出计划。");
   return profileCheck(dir);

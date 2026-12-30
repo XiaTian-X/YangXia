@@ -10,6 +10,9 @@ import {
   detectInvalidatedCourses,
   exportProfileCourse,
   generateProfileSheet,
+  entryTestBlock,
+  reviewedChanges,
+  nextSegmentOptions,
   prepareSessionImport,
   PROFILE_FORMAT,
   SESSION_FORMAT,
@@ -57,6 +60,50 @@ function baseProfile(manifest: TemplateBundle["manifest"], patch: Record<string,
 }
 
 describe("engine.ts 存储无关核心引擎", () => {
+  it("身体变化不能只补条件或沿用上次筛查。同日再次变化要再次核对，随后仍按原题判断医生同意", async () => {
+    if (!(await templatesDir())) return;
+    const t = await loadTemplates();
+    const profile = baseProfile(t.manifest);
+    const bundle: ProfileBundle = { profile, timeZone: "Asia/Shanghai", sessions: [], reviewData: {}, courses: [], docs: [],
+      assessments: [{ name: "评估/2026-11-02-入门.json", raw: { schema: ASSESS_FORMAT, date: "2026-11-02", kind: "入门",
+        base: 0, tests: [{ id: "pushup-test", level: 2, value: 8 }], conclusion: {} } }] };
+    const date = "2026-11-04";
+    const now = new Date(date + "T03:00:00Z");
+    const course = () => exportProfileCourse(bundle, t, { week: 1, day: "A", now, offline: true });
+    const plan = () => generateProfileSheet(bundle, t, { now });
+    const append = (n: number) => bundle.assessments.push({ name: `评估/${date}-触发-${n}.json`,
+      raw: { schema: ASSESS_FORMAT, date, kind: "触发", reasons: ["身体变化"], conclusion: {} } });
+    // 既往已知、与原筛查相符的条件本身不代表出现新情况。
+    profile.conditions.高血压 = true;
+    expect(course().course).not.toBeNull();
+    expect(plan().text).not.toBeNull();
+    append(1);
+    expect(auditProfileBundle(bundle, t, { now })).toContainEqual(expect.objectContaining({ requirement: "changeScreen" }));
+    expect(course().course).toBeNull();
+    expect(plan().text).toBeNull();
+    expect(entryTestBlock(bundle, t, profile.product, now)).toContain("重筛");
+    expect(coreIndex.assessmentForm(bundle, t, "段末", { now })).toMatchObject({ error: expect.stringContaining("重筛") });
+    const trigger = coreIndex.assessmentForm(bundle, t, "触发", { now });
+    expect("error" in trigger).toBe(false);
+    if (!("error" in trigger)) expect(trigger.sections.map(s => s.id)).not.toContain("tests");
+    const end = { name: "段末.json", raw: { schema: ASSESS_FORMAT, date, kind: "段末", segment: 1 } };
+    expect(coreIndex.evaluateAssessment(bundle, t, "段末", end, { now }).error).toContain("重筛");
+    expect(nextSegmentOptions(bundle, t, { now }).status).toBe("blocked");
+    profile.screening.date = date;
+    expect(course().course).toBeNull();
+    Object.assign(profile.screening, { doctorCleared: false, reviewedChanges: reviewedChanges(bundle.assessments, date) });
+    expect(plan().text).not.toBeNull();
+    expect(course().course).not.toBeNull();
+    append(2);
+    expect(plan().text).toBeNull();
+    Object.assign(profile.screening, { reviewedChanges: reviewedChanges(bundle.assessments, date) });
+    Object.assign(profile.screening.answers[0], { answer: "是" });
+    expect(course().course).toBeNull();
+    expect(plan().text).toBeNull();
+    Object.assign(profile.screening, { doctorCleared: true, doctorDate: date });
+    expect(plan().text).not.toBeNull();
+    expect(course().course).not.toBeNull();
+  });
   it("index.ts 严禁导出 package.ts（保护课程包嵌入块唯一性）", () => {
     expect("packCourse" in coreIndex).toBe(false);
     expect("unpackCourse" in coreIndex).toBe(false);

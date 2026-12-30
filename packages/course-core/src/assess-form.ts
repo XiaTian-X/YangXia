@@ -1,7 +1,7 @@
 // 评估要问、要测什么（入门、段末、周期末、触发）：命令行 course assess 列项和网页评估表单用同一份。
 // 每一项都从模板规则层（rules.assess、fallRisk、goals）推出来，不另写一套；结论照旧由 evaluateAssessment 重算。
 // lines 是命令行逐行打印的文字（和下沉之前逐字一致），sections 是给网页渲染的结构化字段。
-import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, endBodyRule, firstHeightDate, lineFor, param, productInfo, REASONS, segmentEnd } from "./assess.ts";
+import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, endBodyRule, firstHeightDate, lineFor, param, pendingChangeReason, productInfo, REASONS, segmentEnd } from "./assess.ts";
 import { addDays, dateInZone, isCalendarDate } from "./date.ts";
 import { dayContext } from "./day-context.ts";
 import { entryMethod, type EntryMethod } from "./entry-method.ts";
@@ -150,7 +150,7 @@ function goalSection(options: readonly string[], first: boolean, note: string): 
  * 某个档案、某种评估要问什么、测什么。product 不写时取现在这一段的成品（触发评估跨段、换场地写新成品）。
  * 出错（种类不对、周期末不在稳定期、模板没有评估规则、没有这份成品）时返回 { error }。
  */
-export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: string, opts: { product?: string; now?: Date; onboarding?: boolean; entryPrereqsOnly?: boolean; entryTestMethods?: boolean } = {}): AssessmentForm | { error: string } {
+export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: string, opts: { product?: string; now?: Date; onboarding?: boolean; entryPrereqsOnly?: boolean; entryTestMethods?: boolean; handover?: boolean } = {}): AssessmentForm | { error: string } {
   const profile = bundle.profile as Obj;
   const ar = assessRules(t.rules);
   if (!ar) return { error: "模板还没有评估规则（rules.json 的 assess）：先把模板仓库更新到 v4 阶段 2 之后" };
@@ -176,6 +176,11 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   if (oldAdult && kind !== "触发") {
     return { error: "满 65 岁当月起停用旧版。完成本周复盘后办理长者跨龄，不补测旧版项目。新测试须在医生同意后、有家人在场时做。" };
   }
+  const change = pendingChangeReason(ctx);
+  // 已完成成年交接及告知后，只补旧青少年段的复盘结论，不重测，不解除原限制。
+  const handoverEnd = opts.handover && profile.age === "a13" && info.age === "a13" &&
+    (kind === "段末" || kind === "周期末");
+  if (change && kind !== "触发" && !handoverEnd) return { error: change };
   if (kind === "培训") return masteryForm(ctx, form, today);
   const head = `${kind}评估 · ${product}（未经专业审核，不是医学建议${info.age === "a65" ? "；65 岁以上的测试在医生同意以后、家人在场时做" : ""}）`;
   lines.push(head);
@@ -183,7 +188,9 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   sections.push(general);
 
   if (kind === "触发") {
-    lines.push(`原因（reasons）：跨段 / 满一年 / 身体变化 / 生病住院 / 生病 / 摔倒 / 换场地 / 中断 / 看完医生回来 / 回起始期（稳定期的人自己要求）；摔倒、生病住院写那天 eventDate；医生建议从头来的加 doctorRestart: true`);
+    lines.push(`原因（reasons）：${REASONS.join(" / ")}。回起始期限稳定期本人要求；摔倒、生病住院写那天 eventDate；医生建议从头来的加 doctorRestart: true`);
+    lines.push("身体变化请先暂停训练，按成品核对，保存触发记录后本人完整重筛。旧课和旧的医生同意不能直接沿用。");
+    if (change) general.notes.push(change);
     if (info.age === "a65") lines.push("已有摔倒或病后报告的，核对后把对应编号列在 dayEventIds。eventDate 写实际发生日，可以早于报告。旧评估补关联也要本人核对，不能按日期自动匹配。");
     lines.push(`跨段、换场地：product 写新成品，带上新成品入门的项目（加 --product <新成品名> 列出来）${opts.product ? "" : `；下面列的是「${product}」的`}`);
     const at = ageAt(profile, today, ar.assess);
@@ -249,7 +256,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   const body: FormSection = { id: "body", title: "身高、体重、腰围", notes: [], fields: [] };
   const cap = param(ar.assess, "高血压静蹲上限", info.code)?.number;
   const hyper = profile.conditions?.["高血压"] !== false;
-  for (const x of ar.assess.tests.filter((x) => !oldAdult && x.products.includes(info.code) && x.timing.includes(timing))) {
+  for (const x of ar.assess.tests.filter((x) => !change && !oldAdult && x.products.includes(info.code) && x.timing.includes(timing))) {
     if (opts.entryPrereqsOnly && timing === "入门" && ["a18", "a40"].includes(info.age) && x.id !== "body") continue;
     if (x.id === "body" && (profile.body !== "记" || nowSenior)) continue;
     lines.push(`测试 ${x.id}：记 ${x.fields.join("、")}；${x.judge}（${x.note}）`);
@@ -293,7 +300,8 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   }
   if (tests.fields.length || tests.notes.length) sections.push(tests);
   if (body.fields.length) sections.push(body);
-  if (info.age === "a65" && tests.fields.length) {
+  // 长者触发评估仍需核对跌倒自查的医生意见和家人陪护。
+  if (info.age === "a65" && (tests.fields.length || change && kind === "触发")) {
     general.fields.push(
       { key: "companion", label: "测试时有家人在旁边", required: true, input: { type: "yesno" }, note: "65 岁以上的测试要家人在场时做" },
       { key: "doctorCleared", label: "医生同意做这些测试了吗", required: true, input: { type: "yesno" } },

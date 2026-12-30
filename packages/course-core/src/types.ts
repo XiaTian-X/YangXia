@@ -197,7 +197,7 @@ export interface Issue {
   /** 专项意见须覆盖实际加项当时的项目和日期。 */
   addOnIndex?: number;
   /** 同一类复评、换版门禁的具体前提，保留现有 code 供原入口处理。 */
-  requirement?: "rescreen" | "annual" | "fallReview" | "gap" | "gapScreen" | "restart" | "age" | "agePrereqs";
+  requirement?: "rescreen" | "changeScreen" | "changeAssessment" | "annual" | "fallReview" | "gap" | "gapScreen" | "restart" | "age" | "agePrereqs";
   level: "error" | "warning";
   path: string;
   message: string;

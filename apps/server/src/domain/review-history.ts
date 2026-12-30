@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, buildAssessContext, cleanText, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
+  addDays, bodyChangeIssue, buildAssessContext, cleanText, doctorNeed, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
   week1Decision, weekDaySummary, type AssessContext, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
 import { calendarTotals, intents, performed, pilotProduct } from "../db/calendar.ts";
@@ -219,7 +219,10 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const activities = opts.webActivities && opts.actorId && !meta.withdraw_requested_at && !meta.adult_pending
     ? reviewActivities(db, state, t, s) : undefined;
   const calendar = { ...calendarTotals(db,meta.id,bundle,s.start), ...(activities ? {activities} : {}) };
-  return { form, calendar, version: meta.version, saved, history, weeks, historical, focus, issues,
+  const context = buildAssessContext(bundle, t, { now });
+  const changeRequired = bodyChangeIssue(context)?.requirement ??
+    (bundle.profile.screening?.recheckPending ? "changeScreen" as const : undefined);
+  return { form, calendar, version: meta.version, saved, history, weeks, historical, focus, issues, changeRequired, doctorRequired: !doctorNeed(context).ok,
     hasEndAssessment: !!end && s.n === end.n, endRepair,
     crossSegment: historical ? crossSegmentReview(db, meta, bundle, t, now, s, focus) : undefined,
     endReceipt:bundle.extraIssues?.length ? undefined : endReceipt(db, meta, s.start, opts.actorId, opts.receiptOperationId),
