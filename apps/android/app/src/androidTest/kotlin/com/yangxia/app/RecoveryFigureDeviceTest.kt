@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.yangxia.app.ui.screens.RecoveryFigure
+import com.yangxia.app.ui.screens.GuideFigure
 import com.yangxia.app.ui.theme.YangXiaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -92,5 +93,55 @@ class RecoveryFigureDeviceTest {
         assertEquals(0f, frame())
         rule.runOnIdle { alternative.value = true }
         tag("canvas").assertDoesNotExist()
+    }
+
+    @Test fun onlyVerifiedSinglePostureSurvivesTimingAndNoImageCrossesSides() {
+        val still = mutableStateOf(false)
+        rule.setContent {
+            YangXiaTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    GuideFigure("rest", name.value, side.value, still.value)
+                }
+            }
+        }
+        tag("canvas").assertExists()
+        rule.runOnIdle { side.value = 2 }
+        tag("canvas").assertDoesNotExist()
+        rule.runOnIdle { side.value = 0; name.value = "背阔肌"; still.value = true }
+        tag("still").assertExists()
+        tag("play").assertDoesNotExist()
+        tag("seek").assertDoesNotExist()
+        tag("canvas").assertContentDescriptionEquals("背阔肌 · 侧面、斜前方")
+        rule.runOnIdle { name.value = "猫牛式和婴儿式" }
+        tag("canvas").assertDoesNotExist()
+        rule.runOnIdle { still.value = false }
+        tag("close-1").performScrollTo().performClick()
+        tag("canvas").assertContentDescriptionEquals("婴儿式 · 侧面、斜前方")
+        rule.runOnIdle { still.value = true }
+        tag("canvas").assertDoesNotExist()
+    }
+
+    @Test fun guideCancelsDemonstrationOnReadingAndSelectsExplicitPoseOnly() {
+        val allow = mutableStateOf(false)
+        val stopKey = mutableStateOf(0)
+        rule.setContent {
+            YangXiaTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    GuideFigure("preview", "ytw", beforePlay = { allow.value }, stopKey = stopKey.value)
+                }
+            }
+        }
+        tag("play").performScrollTo().performClick().assertTextEquals("看示范")
+        tag("letter-1").performScrollTo().performClick()
+        assertEquals(0f, frame())
+        rule.runOnIdle { allow.value = true }
+        tag("play").performScrollTo().performClick()
+        rule.waitUntil(4_000) { frame() > 0f }
+        rule.runOnIdle { stopKey.value = 1 }
+        tag("play").assertTextEquals("看示范")
+        listOf(14f, 44f, 74f).forEachIndexed { index, expected ->
+            tag("letter-$index").performScrollTo().performClick().assertIsSelected()
+            assertEquals(expected, frame())
+        }
     }
 }
