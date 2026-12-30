@@ -45,10 +45,10 @@
 
 ## 开始
 
-以下步骤用于首次安装开发版。**升级已有安装前**，先同步各设备的记录、停服并备份完整数据目录。新服务启动时会迁移数据库，旧课和确认可能失效，按[配套版本与升级说明](docs/双仓独立复审修复方案.md#升级说明)操作。
+以下步骤用于首次安装开发版，仅供[个人和家庭自用](#使用范围和部署的人要做的事)。**升级已有安装前**，先同步各设备的记录、停服并备份完整数据目录。新服务启动时会迁移数据库，旧课和确认可能失效，按[配套版本与升级说明](docs/双仓独立复审修复方案.md#升级说明)操作。
 
 1. 按[环境要求](#环境要求)准备工具，克隆本仓库并进入根目录。把配套的[养夏计划模板](https://github.com/XiaTian-X/YangXia-templates)克隆到 `templates/`。开发版使用两仓配套的 `main` 分支。已有模板仓时，可将 `YANGXIA_TEMPLATES` 指向它的根目录。
-2. 开发者首次克隆后先运行 `npm run setup` 启用两仓提交检查。
+2. 首次克隆后，在主仓用 `node scripts/templates-path.mjs` 核对实际模板目录。环境变量优先，未设置时才找本仓下的 `templates/`。开发者确认两仓都允许更改提交检查后再运行 `npm run setup`。它启用主仓钩子，找到模板仓时还会调用该仓的安装步骤。
 3. 在主仓根目录运行以下命令。第一条应打印模板路径，第二条会按锁文件重新安装依赖，清除已有的 `node_modules/`。
 
 ```bash
@@ -67,7 +67,7 @@ npm run build:web
 npm run server
 ```
 
-也可用已安装的 Docker Compose 运行 `docker compose -f deploy/docker-compose.yml up -d --build`。它会构建镜像并启动或更新服务，默认将主仓的 `templates/` 只读挂载到容器，模板放在别处时同步调整挂载路径。
+也可用已安装的 Docker Compose 构建镜像并启动或更新服务。默认将主仓的 `templates/` 只读挂载到容器，模板放在别处时先调整挂载路径。核对目标和备份后，运行 `docker compose -f deploy/docker-compose.yml up -d --build`。
 
 在运行服务的电脑上打开 [http://localhost:3000](http://localhost:3000)（默认端口）。首次打开时，用启动日志或数据目录 `setup-code.txt` 中的一次性口令创建管理员。首次进入“排课中心”，空白账号可选“开始锻炼”建档，也可先看作息或饮食资料。之前保存过准备进度时，用原账号从“家庭与档案 → 待开始 → 继续准备”接着办。
 
@@ -75,7 +75,7 @@ npm run server
 
 ### 本机命令行和离线编排器
 
-完成[环境和模板准备](#开始)后，在主仓根目录运行 `npm run course -- intake` 查看入口问卷和可选计划。建档前先读[安全底线](#安全底线)和[个人数据和隐私](#个人数据和隐私)。
+请先核对[个人与家庭自用范围](#使用范围和部署的人要做的事)。完成[环境和模板准备](#开始)后，在主仓根目录运行 `npm run course -- intake` 查看入口问卷和可选计划。建档前先读[安全底线](#安全底线)和[个人数据和隐私](#个人数据和隐私)。
 
 构建会覆盖编排器的旧输出。需要离线跟练时，在 Git 克隆中运行 `npm run build`。双击 `apps/sequencer/dist/养夏跟练编排器.html` 即可打开。更新代码或模板后重新打包。导出课程包要用 Git 核对源码，只有源码压缩包或编排器已过期时，`course export` 只生成课程 JSON。
 
@@ -257,42 +257,52 @@ npm run server
 
 先完成[环境和模板准备](#开始)，了解[安全底线](#安全底线)和[个人数据如何处理](#个人数据和隐私)。
 
-在本仓库里打开 Claude Code，直接说要做什么。agent 按 `.claude/skills/` 里的流程走，每一步都由检查命令把关。
+**打开前先核对范围。** 启用 [Stop 钩子](scripts/stop-check.mjs)的 Claude Code 即使只问规则，也可能在每轮结束时构建模板、扫描个人档案或更新检查时间。没有相应权限时，请在不含个人资料、不连接真实模板仓的隔离副本中查阅。
 
-一轮的样子：建档 → 导出当天的课程（课程包发到手机）→ 跟练、保存练习记录发回电脑、导入 → 周末复盘、决定下周 → 第 4 周结束后做月度总结、开下一段。成人起始期段末到了进阶线（或者有基础、测试达线的人建档时）进**稳定期**：12 周一个周期、3 轮，每一轮照起始期第 1–4 周的训练单，第 12 周做周期末评估，决定接着开下一个周期还是回起始期。
+在主仓打开 Claude Code，直接说要做什么。[CLAUDE.md](CLAUDE.md) 引用[本仓总纲](AGENTS.md)，其他客户端未加载时请从总纲进入相应流程。每次先分清只问规则、查一份资料还是实际办理。只问规则不用档案。个人资料怎么处理、谁须在什么阶段确认，见[隐私](AGENTS.md#隐私)和[确认规则](docs/数据约定.md#三之三有记录的确认安全与适配-s1)。
+
+本地建档先定年龄段和代号，问身体情况前按年龄段完成健康信息确认。13–17 岁须监护人和本人分别完成，不能只看命令有没有报错。网页向导分步办理，网页助手在建档时只指引前往向导。它使用服务端自己的提示和工具，不执行下表的本地写档流程。
+
+以可出课的起始期为例，建档后把当天的课程包发给自己，跟练后回收记录，每周复盘再决定下一周。第 4 周做月度总结和段末评估，由本人选择可用的下一段。符合条件的成人纯徒手、居家版可在建档时直接进入稳定期。稳定期每周期 12 周，分 3 轮，第 12 周做周期末评估。每周使用哪张训练单按成品查，健身房版和长者版不能按每轮从第 1 周重新开始推算。
 
 | 你说 | agent 做什么 | 写到哪 |
 |---|---|---|
-| "我想开始""给我家孩子建个档" | `onboard`：入口问卷、安全筛查、算上床时间、选成品、问训练单用到的条件和器材 | `profiles/<代号>/档案.json` |
+| "我想开始""给我家孩子建个档" | `onboard`：确认年龄段、代号及确认人，按步骤办理告知、问卷和安全筛查，算上床时间、选成品、问训练单用到的条件和器材 | `profiles/<代号>/档案.json` |
 | 建档的最后一步、"这一轮练完了"、换版本、断了很久 | `assess`：入门、段末、周期末、触发、培训五种评估，结论由 `npm run course -- assess` 重算 | `profiles/<代号>/评估/` |
-| "导出今天的训练" | `course-export`：先导入新的练习记录，再用 `npm run course -- export` 按训练单和个人进度导出这一天的课程和课程包 | `profiles/<代号>/课程/`（.json 和课程包 .html） |
+| "导出今天的训练" | `course-export`：先核对待同步记录，在获准范围内完成导入，再用 `npm run course -- export` 按训练单和个人进度导出这一天的课程和课程包 | `profiles/<代号>/课程/`（.json 和课程包 .html） |
 | "这周怎么练" | `npm run course -- plan` 生成这一周的个人计划单：每天练什么、有氧做稳态还是间歇、习惯达标线、下次评估 | `profiles/<代号>/计划/` |
 | （打开课程包跟练） | 练完点「下载练习记录」或分享给自己，核对文件后再返回「今天」。取消下载可在原页重试。发回电脑后由 `npm run profile -- import` 校验并写进档案 | `profiles/<代号>/打卡/` |
-| "这周练完了" | `weekly-review`：按成品的达标线和升级规则决定下周、改个人进度；起始期第 4 周后做月度总结、开下一段，稳定期第 12 周后做周期末评估 | `profiles/<代号>/复盘/`（.md 和复盘数据 .json） |
+| "这周练完了" | `weekly-review`：按成品的达标线和升级规则决定下周、改个人进度；起始期第 4 周后做月度总结和段末评估，稳定期第 12 周后做周期末评估 | `profiles/<代号>/复盘/`（.md 和复盘数据 .json） |
 | "帮我排下周菜单" | `meal-plan`：按全家餐饮模板排菜单、算份量和采购量 | `profiles/<代号>/菜单/` |
 
 出课前须通过[安全筛查和周复盘](#安全底线)。
 
 ## 常用命令
 
-先完成[准备步骤](#开始)。写入档案、导入记录或导出课程前，先核对档案代号和[数据约定](docs/数据约定.md)。确认事项由本人或监护人自行操作。
+先完成[准备步骤](#开始)。以下尖括号表示要替换的内容，方括号表示可选项。操作个人数据前核对代号、授权和[数据约定](docs/数据约定.md)。整档检查、导入预检、列出评估项目或下一段选项都会读取指定档案的多份资料。只准看单份记录时，不能运行这些命令。
+
+- **本人操作**　确认只能由本人或监护人在自己开的终端完成。本地筛查前按[确认规则](docs/数据约定.md#三之三有记录的确认安全与适配-s1)核齐所需角色的 H3 健康信息确认。13–17 岁须监护人和本人各自完成，即使能列题也不能省略。先列缺题，确需重筛时由使用者在交互终端加 `--answer` 逐题回答。答完后将重写整份筛查、重置医生同意状态，再检查整档。事先核对读写范围，完成后重新核对医嘱和旧课。
+- **写入前**　开段先列选项，核对本人的选择和日期后再写。生成计划单和导出课程前核对既有文件，同名输出可能被替换，未重新生成课程包时也可能清理同名旧包。导入先核对归属并预演，实际导入可能部分成功。替换、认领旧记录的限制见[记录回收](.claude/skills/course-export/SKILL.md)。
 
 ```bash
-npm run setup                                              # 新克隆后启用两个仓库的提交前检查
 npm run templates                                          # 打印模板仓库的位置，找不到时说明怎么放
 npm run course -- intake [年龄段]                          # 入口问卷、成品列表和这个年龄段的筛查项
 npm run course -- bedtime <阶段> <HH:MM>                   # 按公式算上床时间（如 初中 06:30），不要心算
 npm run course -- moves <成品名>                           # 这份成品能导出的动作、处方原文、呼吸节奏
-npm run course -- export profiles/<代号> <第几周> <课名或训练日>   # 按训练单和档案导出一天的课程（可加 --out <文件>、--pick 组=动作；中断、生病回来的第一次加 --half）
+npm run course -- export profiles/<代号> <第几周> <课名或训练日>   # 按训练单和档案导出一天的课程（可加 --out <文件>、--pick 组=动作；中断、病后先按成品核对恢复前提，获准半量时加 --half）
 npm run course -- assess profiles/<代号> <入门|段末|周期末|触发|培训> [记录.json]   # 评估：列出要问、要测的项；给了记录就按规则重算结论、核对
+npm run course -- next-segment profiles/<代号> [<选项> <开始日期> [--training 要|不要]]   # 不带选项时列出候选。培训需选择时按本人回答传入
 npm run course -- plan profiles/<代号>                     # 现在这一周的个人计划单（写 计划/第N段-第N周.md，不手写、不手改）
 npm run course -- check <课程.json> --profile <档案.json>  # 检查课程：按训练单和档案进度逐项核对，连同安全筛查
 npm run course -- summary <课程.json>                      # 总时长、动作、组数
 npm run course -- srt <课程.json>                          # 打印 SRT 字幕
 npm run course -- cases                                    # 跑模板 manifest 里的红线校验样例
+npm run profile -- screen profiles/<代号> [--answer]       # 默认只列缺题，完整重筛由使用者操作
 npm run profile -- check profiles/<代号>                   # 档案、周次推进、进度日志、练习记录、课程、课程包、计划单、评估、复盘和菜单的检查
-npm run profile -- import profiles/<代号> <记录.json>…     # 导入练习记录：按格式校验、核对是这个档案的课、去重，写进 打卡/（--dry-run 只看）
-npm run profile -- consent profiles/<代号> 健康信息 --by 本人 --age a18   # 有记录的确认：成人示例，只能本人在自己开的终端里执行。未成年人按年龄分配确认人。风险告知另行确认
+npm run profile -- import profiles/<代号> <记录.json>… --dry-run   # 只预演，核准写入后才去掉 --dry-run
+npm run profile -- consent profiles/<代号> 健康信息 --by 本人 --age a18   # 成人本人操作示例。其他年龄和角色按确认规则办理
+npm run profile -- consent profiles/<代号> 风险告知 --by 本人 --product <成品名>   # 成人训练，选定成品后由本人操作
+npm run profile -- consent profiles/<代号> 风险告知 --by 本人 --menu             # 成人餐饮，另由本人操作
 ```
 
 `npm run course -- check <课程.json> --no-profile` 只检查课程本身，给样例和开发用，不能据此把课程交给使用者。
@@ -301,24 +311,24 @@ npm run profile -- consent profiles/<代号> 健康信息 --by 本人 --age a18 
 
 档案目录、文件写入方式和历史记录保留规则，见[数据约定](docs/数据约定.md)。自托管数据的存放、备份与删除见[部署责任](#使用范围和部署的人要做的事)。
 
-- 命令行的个人数据（档案、打卡、练习记录、`.ics` 日历）只放在 `profiles/<代号>/`，不进 git，提交前检查也会拦；搜索工具搜不到这个目录，agent 只按文件名明确读取。
-- 课程包和练习记录会在电脑和手机之间来回：发给自己（文件传输助手、AirDrop、数据线），不要发到群里；导入以后，下载目录、手机、聊天记录里的原文件可以删。课程包里只有这节课的内容，文件名带代号（不要用能认出人的称呼）。
+- 命令行的个人数据（档案、打卡、练习记录、`.ics` 日历）只放在 `profiles/<代号>/`，不提交。先告知模型处理范围，再按授权的文件名读取，禁止遍历。不能依赖默认忽略规则保护资料。
+- 课程包和练习记录会在电脑和手机之间来回：发给自己（文件传输助手、AirDrop、数据线），不要发到群里；逐份核实导入成功后，由本人决定是否删除下载目录、手机、聊天记录里的原文件。课程包里只有这节课的内容，文件名带代号（不要用能认出人的称呼）。
 - 用**代号**，不用真名。安全筛查只记"是 / 否"，不记诊断细节和用药。
 - 训练条件只记“是 / 否”，未确认时按保守版本处理。部分变更需保留日期和当时的条件。建档前向本人说明。
-- agent 读档案时，内容会作为对话发给模型服务处理；除此之外不发往任何地址，也不放进链接参数。
+- agent 读档案时，内容会作为对话发给模型服务处理。除此之外不发往任何地址，也不放进链接参数。
 
 ## 开发
 
 ### 测试
 
-完成[环境和模板准备](#开始)后，从 Git 克隆的根目录按改动选择检查。课程包校验需要 Git 索引。只改文档可运行 `npm run check:docs`，检查本地链接、锚点、npm 命令和数据库升级说明。
+完成[环境和模板准备](#开始)后，从 Git 克隆的根目录按改动选择检查。课程包校验需要 Git 索引。只改文档可运行 `npm run check:docs`，检查本地链接、锚点、npm 脚本名和数据库升级说明。命令参数还须对照实际入口。[每轮结束时的自动检查](#和-agent-一起用)不替代这一步。
 
 ```bash
 npm run typecheck
 npm test
 ```
 
-`npm test` 自动重建 `packages/course-core/dist/player-runtime.js`，再运行单元测试，包含文档检查。定位问题可以指定文件，例如 `npm test -- packages/course-core/test/golden-player.test.ts`。交付时仍按受影响范围验证。
+`npm test` 自动重建 `packages/course-core/dist/player-runtime.js`，再运行单元测试，包含文档检查。单独构建播放器用 `npm run build:player`。定位问题可以指定文件，例如 `npm test -- packages/course-core/test/golden-player.test.ts`。交付时仍按受影响范围验证。
 
 | 改动涉及 | 追加检查 |
 |---|---|
@@ -356,8 +366,20 @@ adb shell am instrument -w -r -e class "$caseName" -e coldStart verify "$runner"
 ### 维护
 
 - 从[开发流程](AGENTS.md#开发流程)确定改动范围和验收要求。提交前核对[提交规则](AGENTS.md#提交规则)和[文档规范](AGENTS.md#文档规范)，不得跳过检查。
-- 编排器开发用 `npm run dev -w @yangxia/sequencer`。改编排器或课程核心库按[维护流程](.claude/skills/sequencer-dev/SKILL.md)操作。原版只在本地保留，基线和对照方法见[编排器功能清单](docs/编排器功能清单.md)。
-- 模板在独立仓库维护，按该仓总纲和维护指南构建。主仓只读发布物。模板更新后用 `node packages/course-core/test/make-fixtures.ts` 同步离线样例。
+- 编排器开发用 `npm run dev -w @yangxia/sequencer`。改编排器或课程核心库按[维护流程](.claude/skills/sequencer-dev/SKILL.md)操作。`apps/sequencer/reference/原版.html` 只在本地作只读对照，不提交。基线和对照方法见[编排器功能清单](docs/编排器功能清单.md)。
+- 模板另仓维护。先用 `node scripts/templates-path.mjs` 定位并核实目标，在模板仓按其总纲和 `template-maintain` 新开分支。获准后在该仓运行 `python3 tpl.py all` 构建并校验。主仓只读发布物。更新主仓离线样例须另核范围，`node packages/course-core/test/make-fixtures.ts` 会重写受控样例。
+- 各工作区使用已发布超过两周的稳定依赖，固定版本号并同步提交 `package-lock.json`。播放器构建输出由本地生成，安卓的 `apps/android/app/src/main/assets/player-runtime.js` 和 `contracts/fixtures/` 的受控样例按实际改动同步核对。
+- 本仓开发按[规夏采用记录](docs/规夏采用记录.md)取用。文档沿用原位置，当前操作与[设计归档](#设计归档)分开。一般修复同步原文和测试，只有需要长期维护且现有文档放不下的独立问题才新建方案。
+
+| 要维护的内容 | 位置 |
+| --- | --- |
+| 适用范围、入口、部署、升级和限制 | 本页。使用者可见的变化及必做操作写入 [CHANGELOG](CHANGELOG.md) 的「未发布」 |
+| 长期限制、分工与操作次序 | [总纲](AGENTS.md)和对应 Skill。当前阶段只留下一步和方案入口 |
+| 格式、兼容和检查方法 | [数据约定](docs/数据约定.md)、格式说明和维护指南。目标、关键决定、理由、遗留事项及验收范围、结论和风险留在原方案 |
+| 系统组成 | `packages/course-core/` 管课程、检查和播放器运行时。`apps/` 下的 `sequencer`、`server`、`web`、`android` 分别负责离线编排、自托管服务、网页管理和安卓跟练。`deploy/` 放部署配置，`contracts/` 放格式与样例 |
+| 开发入口 | `scripts/` 放准备和定位工具，`.githooks/` 放提交检查，`.claude/` 放助手设置、钩子和流程。技术查阅无需进入个人档案 |
+
+把复审发现落到规则、方案或测试里，不按轮次或机型另建记录。命令输出、临时路径、排错过程和重复统计留在会话或 Git，仅在影响验收时记录必要环境和版本。保留原有安全、隐私、来源、许可、迁移路径及用户决定，个人计划、菜单、复盘和确认留在各自的业务范围。
 
 ## 进展
 
@@ -399,9 +421,20 @@ adb shell am instrument -w -r -e class "$caseName" -e coldStart verify "$runner"
 
 同一选版声明也适用于[本次采用前的固定版本](https://github.com/XiaTian-X/YangXia/tree/3f6af70f3ac32ef4c79af86e7c41d5c1a3d930de)中随仓提供的 `.claude/`、`.githooks/`、`.ignore`、两份安卓 `.gitignore` 和 `deploy/.env.example` 的原创部分。个人档案、凭据和用户录音不在授权范围内。
 
-以下两份维护指引的当前自有部分同样适用上述选版声明，固定版本的授权继续有效。
+以下六份维护指引中，夏 Xià 有权授权的原创部分同样适用上述选版声明。
 
 | 维护指引 | 内容 SHA-256 |
 |---|---|
-| [建档](.claude/skills/onboard/SKILL.md) | `da4448ef452e5b9d9c0103ff19556b9c127b7c8465605fcd59039224e6aa2aba` |
-| [评估](.claude/skills/assess/SKILL.md) | `4c4fc9850eadeffe4a7b0885bd363c0ec3508a472674df34042c0bd373ca2f6b` |
+| [建档](.claude/skills/onboard/SKILL.md) | `fb941b468c3595239d31c59edee8ca7d4fd5cfbb813f99fc3fdc8997870652af` |
+| [评估](.claude/skills/assess/SKILL.md) | `1162031cefdf70cd67b037861d74d14d2974453f51a8de812ab85647c5f7fabf` |
+| [课程导出](.claude/skills/course-export/SKILL.md) | `7b13f83ccca810bd6dd47bfea32049ef03869dbf2ed647659abd45ab10ba8f89` |
+| [周复盘](.claude/skills/weekly-review/SKILL.md) | `13ad29a73969525a8b6288d226c534bcd08e4a5af332945ccc2315caa9e29733` |
+| [家庭菜单](.claude/skills/meal-plan/SKILL.md) | `672ff7f7a99bf72cb20e52c8610d92231593a4bdf33aad6aff51c7a05fdce680` |
+| [编排器开发](.claude/skills/sequencer-dev/SKILL.md) | `6d93a19e5277bf3e5c6c4f16411792a3009677be8039b9ac5fb457b7ceca989d` |
+
+以下两份旧版指引中已授权的原创部分继续适用原选版声明。上述固定版本的授权也继续有效。
+
+| 维护指引 | 内容 SHA-256 |
+|---|---|
+| [建档](https://github.com/XiaTian-X/YangXia/blob/e9a65ded1715a3f3f1c507825b34f0cfde690ae6/.claude/skills/onboard/SKILL.md) | `da4448ef452e5b9d9c0103ff19556b9c127b7c8465605fcd59039224e6aa2aba` |
+| [评估](https://github.com/XiaTian-X/YangXia/blob/e9a65ded1715a3f3f1c507825b34f0cfde690ae6/.claude/skills/assess/SKILL.md) | `4c4fc9850eadeffe4a7b0885bd363c0ec3508a472674df34042c0bd373ca2f6b` |
