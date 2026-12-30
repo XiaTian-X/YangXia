@@ -70,7 +70,7 @@ internal fun Readiness.guided(row: CachedCourseEntity): Boolean {
 
 internal fun DayView.afterPractice(rows: List<CachedCourseEntity>): StretchSequence? {
     val row = completedPart(rows) ?: return null
-    if (!spec.guided(row) || state.calendar?.stretched?.contains(row.courseRecordId) == true) return null
+    if (!spec.guided(row) || blocksStretchRecording(row.courseRecordId)) return null
     return spec.stretches[row.day] ?: spec.stretches["all"]
 }
 

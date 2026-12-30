@@ -72,6 +72,8 @@ data class PlanCalendar(
     val fridayRecoveryOn: String? = null,
     // 可以跳过或在原机结束，不代表可以开始或确认完成。
     val fridayRecoveryOwnerOn: String? = null,
+    // 新服务只给这一天的整理。旧版 stretched 可能含同一无日期课的历次记录。
+    val stretchedOn: String? = null,
 ) {
     internal fun beforeStart(date: String) = weekStart != null && date < weekStart
     internal val unverifiedStart get() = !managed && weekStart == null && expectedRows.isNotEmpty()
@@ -136,20 +138,52 @@ data class PlanCalendar(
 
     fun on(date: String) = assignments.filter { it.date == date }.sortedBy { it.start }
 
-    /** 本机已确认完成时立即关闭入口，迟到回执和断网重启均不能重复记录。 */
-    internal fun withPending(pending: List<DayEvent>): PlanCalendar {
+    /** 独立活动按原日和时段编号合并。随课整理另核服务器快照的日期和开练记录。 */
+    internal fun withPendingActivities(pending: List<DayEvent>): PlanCalendar {
         val done = pending.mapNotNull { it.date to (it.recoveryAssignmentId ?: return@mapNotNull null) }.toSet()
         return copy(
             assignments = assignments.map {
                 if (it.kind == "recovery" && (it.date to it.id) in done) it.copy(completed = true) else it
             },
-            stretched = (stretched + pending.filter { it.guide == "stretch" }.mapNotNull { it.guideCourseRecordId }).distinct(),
         )
     }
 }
 
 internal val DayState.appointments get() = calendar?.on(date).orEmpty()
 internal val DayState.training get() = appointments.singleOrNull { it.kind == "formal" }
+
+internal data class StretchRecords(val stored: List<String>, val pending: Set<String>, val unverified: Set<String>)
+
+/** 必须在未叠加本机开练的原快照上核对。离线过午夜后，课程记录号可能仍是同一个。 */
+internal fun DayState.stretchRecordsOn(today: String, reports: List<DayEvent>): StretchRecords {
+    val pending = reports.mapNotNullTo(linkedSetOf()) { e ->
+        e.guideCourseRecordId?.takeIf { e.schema == DAY_FORMAT && e.date == today && e.guide == "stretch" }
+    }
+    val verified = linkedSetOf<String>()
+    val unverified = mutableSetOf<String>()
+    val plan = calendar
+    if (plan != null) {
+        val scheduledBatch = training?.batchId?.takeIf { plan.managed }
+        for (id in plan.stretched) {
+            if (id in pending) continue
+            val start = starts.singleOrNull { it.courseRecordId == id }
+            when {
+                // 整理日期和快照日期不一致时，不能认作今天已记录，也不允许重复记。
+                plan.stretchedOn != null && plan.stretchedOn != date -> unverified += id
+                date != today -> continue
+                // 旧清单里没有本日开练依据的同号只可能属于历史。不能借待传开练补出依据。
+                plan.stretchedOn == null && start == null -> continue
+                start != null && (plan.stretchedOn == date || start.batchId == scheduledBatch) -> verified += id
+                else -> unverified += id
+            }
+        }
+    }
+    return StretchRecords((verified + pending).toList(), pending, unverified)
+}
+
+internal fun DayView.blocksStretchRecording(courseRecordId: String): Boolean =
+    courseRecordId in unverifiedStretchCourseIds || state.calendar?.stretched?.contains(courseRecordId) == true
+
 internal val DayState.paused get() = calendar?.paused == true
 internal fun DayState.allowsBatch(batchId: String, day: String? = null): Boolean {
     if (paused) return false
@@ -256,7 +290,7 @@ internal fun DayView.verifyPhase(event: DayEvent, rows: List<CachedCourseEntity>
     }
     checkEnvelope(row, rows, spec)
     if (event.guide == "stretch") {
-        check(completedPart(rows) == row && state.calendar?.stretched?.contains(row.courseRecordId) != true) {
+        check(event.date == date && completedPart(rows) == row && !blocksStretchRecording(row.courseRecordId)) {
             "练习记录或整理状态已变化，请刷新"
         }
     } else {

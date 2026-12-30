@@ -257,7 +257,7 @@ class CalendarDeviceTest {
         rule.runOnIdle {
             assertEquals(lunch.id, saved.single().recoveryAssignmentId)
             assertNull(saved.single().courseRecordId)
-            current = current.copy(state = current.state.copy(calendar = plan.withPending(saved)))
+            current = current.copy(state = current.state.copy(calendar = plan.withPendingActivities(saved)))
         }
         rule.onNodeWithTag("calendar-recovery-done").assertDoesNotExist()
         rule.onNodeWithTag("day-start").assertIsNotEnabled()

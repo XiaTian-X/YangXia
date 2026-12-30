@@ -36,7 +36,6 @@ import com.yangxia.app.player.TimelineProvider
 import com.yangxia.app.security.*
 import com.yangxia.app.storage.WorkoutSymptomInbox
 import com.yangxia.app.storage.CachedCourseEntity
-import com.yangxia.app.storage.CachedMotionEntity
 import com.yangxia.app.storage.CachedProfileEntity
 import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.storage.DevicePrefsStore
@@ -1464,12 +1463,12 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
 
         val prefs = prefsStore.prefsFlow.first()
-        val neededHashes = mutableMapOf<String, String>()
+        val neededHashes = mutableMapOf<String, MutableSet<String>>()
         val activeEntities = today.activeCourses.mapNotNull { c ->
             // 直接保留服务端原始 JSON 信封存入 Room，确保 course.coaching.floor / restBetweenRounds / source.* 零丢失
             val rawEnvelopeJson = c.envelope.toString()
             val envDto = json.decodeFromJsonElement(DeliveryEnvelopeDto.serializer(), c.envelope)
-            neededHashes.putAll(envDto.motionHashes)
+            envDto.motionHashes.forEach { (id, hash) -> neededHashes.getOrPut(id) { mutableSetOf() }.add(hash) }
             val prePlanJson = if (prefs.useServerPrecomputed) {
                 try {
                     profileCall(creds, profileId) { api.fetchCoursePrecomputedPlan(creds.serverUrl, creds.token, c.id) }
@@ -1584,18 +1583,17 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         }
 
         if (neededHashes.isNotEmpty()) {
-            val localHashes = db.motionDao().listHashes().associate { it.clipId to it.hash }
-            val missingOrChanged = neededHashes.filter { (id, h) -> localHashes[id] != h }.keys.toList()
+            // 旧课和新课可能使用相同图号。损坏缓存不能再作为“已有”回给服务。
+            val localHashes = db.motionDao().getByIds(neededHashes.keys.toList())
+                .filter { it.matchesMotion(it.hash) }.associate { it.clipId to it.hash }
+            val missingOrChanged = neededHashes.filter { (id, hashes) -> hashes.any { it != localHashes[id] } }.keys.toList()
             val nowMs = System.currentTimeMillis()
             if (missingOrChanged.isNotEmpty()) {
-                val batch = api.fetchMotionsBatch(creds.serverUrl, creds.token, missingOrChanged, localHashes)
-                val upserts = batch.clips.map { (clipId, clipDto) ->
-                    CachedMotionEntity(
-                        clipId = clipId,
-                        hash = clipDto.hash.ifBlank { neededHashes[clipId].orEmpty() },
-                        jsonContent = clipDto.clip.toString(),
-                        lastUsedAt = nowMs,
-                    )
+                val batch = optionalMotions {
+                    api.fetchMotionsBatch(creds.serverUrl, creds.token, missingOrChanged, localHashes)
+                }
+                val upserts = batch?.clips.orEmpty().mapNotNull { (clipId, clipDto) ->
+                    if (clipId in missingOrChanged) clipDto.verifiedMotion(clipId, neededHashes, nowMs) else null
                 }
                 if (upserts.isNotEmpty()) db.motionDao().upsertAll(upserts)
             }
@@ -1665,12 +1663,13 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         )
     }
 
-    suspend fun loadMotionClips(clipIds: List<String>): Pair<Map<String, String>, Map<String, MotionClipMetaDto>> {
+    suspend fun loadMotionClips(clipIds: List<String>, expected: Map<String, String>): Pair<Map<String, String>, Map<String, MotionClipMetaDto>> {
         if (clipIds.isEmpty()) return emptyMap<String, String>() to emptyMap()
         val rows = db.motionDao().getByIds(clipIds)
         val rawMap = mutableMapOf<String, String>()
         val metaMap = mutableMapOf<String, MotionClipMetaDto>()
         for (row in rows) {
+            if (!row.matchesMotion(expected[row.clipId])) continue
             runCatching {
                 val root = json.parseToJsonElement(row.jsonContent).jsonObject
                 // 兼容直接存 clip 对象或 { hash, clip } 包装格式

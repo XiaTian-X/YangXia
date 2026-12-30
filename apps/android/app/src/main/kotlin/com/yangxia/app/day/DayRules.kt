@@ -251,6 +251,10 @@ data class DayView(
     val pendingActivityIds: Set<String> = emptySet(),
     val priorActivities: List<PendingActivity> = emptyList(),
     val hasPriorPending: Boolean = false,
+    /** 仅标明当天本机还待传的整理。是否能再做仍看合并后的日历和实际完成的部分。 */
+    val pendingStretchCourseIds: Set<String> = emptySet(),
+    /** 旧快照或日期矛盾，仅暂停对应部分的整理，不能显示为已记录。 */
+    val unverifiedStretchCourseIds: Set<String> = emptySet(),
 ) {
     val profileId get() = cache.profileId
     val date get() = state.date
@@ -425,10 +429,14 @@ class DayRules(private val js: QuickJsTimelineProvider) {
         // 只有服务器能证明回退前的义务已核对。不能拿待传的新事件抵销旧编号。
         val review = dayJson.decodeFromString<List<DayState>>(cache.restoreGuard).any { !coversAfterRestore(base.copy(date = date), it) }
         val reports = rows.map { dayJson.decodeFromString<DayEvent>(it.event) }
+        val stretches = base.stretchRecordsOn(date, reports)
         val state = s.copy(
             blocked = s.blocked || s.symptoms.any || otherStart,
             conflict = s.conflict || base.conflict || base.conflictIds.isNotEmpty() || review,
-            calendar = base.calendar?.withPending(reports),
+            calendar = base.calendar?.let { plan ->
+                plan.withPendingActivities(reports).copy(stretched = stretches.stored,
+                    stretchedOn = plan.stretchedOn?.takeIf { it == date && it == base.date })
+            },
             halfReminder = base.halfReminder,
             conflictIds = base.conflictIds,
             proofIds = base.proofIds,
@@ -440,6 +448,8 @@ class DayRules(private val js: QuickJsTimelineProvider) {
             pendingActivityIds = reports.mapNotNullTo(mutableSetOf()) { e ->
                 e.recoveryAssignmentId?.takeIf { e.date == date }
             },
+            pendingStretchCourseIds = stretches.pending,
+            unverifiedStretchCourseIds = stretches.unverified,
             hasPriorPending = reports.any { (it.priorDate ?: it.date) < date },
             priorActivities = reports.mapIndexedNotNull { index, e ->
                 val row = rows[index]

@@ -101,7 +101,7 @@ class Mi6LiveServerE2eTest {
             assertTrue("QuickJS 时间轴事件应非空", plan.timeline.events.size > 30)
 
             val clipIds = env.course.allItems().mapNotNull { it.figure }.distinct()
-            val (rawClips, metaClips) = repo.loadMotionClips(clipIds)
+            val (rawClips, metaClips) = repo.loadMotionClips(clipIds, env.motionHashes)
             Log.i("Mi6LiveE2E", "Synced profile=${adult.code}, course=${active.courseName}, events=${plan.timeline.events.size}, motions=${rawClips.size}/${clipIds.size}")
             if (clipIds.isNotEmpty()) {
                 assertTrue("应成功解包服务端增量 Lottie 动图", rawClips.isNotEmpty() && metaClips.isNotEmpty())

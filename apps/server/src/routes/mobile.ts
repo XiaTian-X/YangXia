@@ -13,7 +13,7 @@ import type { ServerContext } from "../context.ts";
 import { ActivityAction, recordActivityAction } from "../domain/activity-window.ts";
 import { eligibleRecovery, normalRecoveryDay } from "../domain/friday-recovery.ts";
 import { originalDeviceActive, sameActivityDevice } from "../domain/activity-device.ts";
-import { actualAssignments, intents, performed, pilotProduct, planState } from "../db/calendar.ts";
+import { actualAssignments, intents, performed, pilotProduct, planState, stretchRecordsOn } from "../db/calendar.ts";
 import { loadProfileState, type CourseDbRow, type LoadedProfileState } from "../db/bundle.ts";
 import { currentDay, mobileWeekStart, productOf, submitDayEvent } from "../domain/day-ops.ts";
 import { mobileReviewGuide, previousReviewNotice } from "../domain/mobile-review.ts";
@@ -169,7 +169,9 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
     (ownStart || !originalDeviceActive(db, id, today, recovery.id, actor, now)) ? today : undefined;
   const fridayRecoveryOn = fridayRecoveryOwnerOn && ownStart && day && normalRecoveryDay(day) &&
     eligibleRecovery(db, { meta, bundle }, t, actor, now)?.date === today ? today : undefined;
-  const calendar={...plan,templateHash:t.templateHash,assignments,stretched:facts?.stretched ?? [],
+  const calendar={...plan,templateHash:t.templateHash,assignments,
+    stretched:readiness ? stretchRecordsOn(bundle, today) : [],
+    ...(readiness ? { stretchedOn: today } : {}),
     ...(fridayRecoveryOwnerOn ? { fridayRecoveryOwnerOn } : {}),
     ...(fridayRecoveryOn ? { fridayRecoveryOn } : {}),
     ...(listeningOn ? { listeningOn } : {}),

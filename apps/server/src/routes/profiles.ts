@@ -225,6 +225,15 @@ function requireDisplayedGrant(sent: string | undefined, current: string | undef
     throw new AppError(409, "GRANT_CHANGED", "档案关联已变化，请刷新页面并重新核对本人身份。");
 }
 
+// 只随可预览的本周网页管理页下发示意依据。换选或半量重算也须重核，不继承旧页的资格。
+function canShowDayFigures(ctx: ServerContext, actor: AuthActor, meta: ReturnType<typeof assertProfileAccess>,
+  calendar: ScheduleResponse["calendar"]) {
+  return actor.sessionKind === "web" && meta.age === "a18" && !meta.withdraw_requested_at && !meta.adult_pending &&
+    !meta.has_conflict && !!calendar?.pilot && !calendar.paused && !calendar.entryRequired && !!calendar.policy &&
+    ["18-39岁-居家版", "18-39岁-纯徒手版"].includes(calendar.policy.product ?? "") &&
+    !mobileConsent(ctx.getDb(), ctx.templates.current(), actor, meta).blocked;
+}
+
 export function registerProfileRoutes(
   app: Hono<{ Variables: { actor: AuthActor } }>,
   ctx: ServerContext,
@@ -1133,12 +1142,11 @@ export function registerProfileRoutes(
     const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
     const calendar = manager && meta.age !== "a06" ? scheduleCalendar(db, snap, id, now,
       c.req.header("X-YangXia-Recovery") === "1" ? actor : undefined) : undefined;
-    const dayPreview = !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now);
+    const allowFigures = manager && canShowDayFigures(ctx, actor, meta, calendar);
+    const dayPreview = !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now, undefined, allowFigures);
     // 只随可预览的本周管理页下发成品原文，不加入模型候选、手机协议或保存请求。
-    if (calendar?.pilot && !calendar.paused && !calendar.entryRequired && !meta.has_conflict &&
-        calendar.policy?.product === "18-39岁-居家版" && seg?.phase === "起始" &&
-        (seg.type === "标准" || seg.type === "减量") && calendar.policy.reduced === (seg.type === "减量") && dayPreview.A &&
-        !mobileConsent(db, snap, actor, meta).blocked) {
+    if (allowFigures && calendar?.policy?.product === "18-39岁-居家版" && seg?.phase === "起始" &&
+        (seg.type === "标准" || seg.type === "减量") && calendar.policy.reduced === (seg.type === "减量") && dayPreview.A) {
       calendar.stretchGuides = verifiedStretchGuides(readinessFor(snap, calendar.policy.product)?.stretches,
         calendar.recoveryOptions.some(r => r.id === "stretch" && r.seconds === 720));
     }
@@ -1208,7 +1216,10 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
     if (c.get("actor").sessionKind !== "web") requireTeenSafety(c, meta.age);
-    const preview = meta.withdraw_requested_at ? null : schedulePreview(db, ctx.templates.current(), id, ctx.now(), choice)[choice.day];
+    const actor = c.get("actor"), snap = ctx.templates.current(), now = ctx.now();
+    const allowFigures = actor.sessionKind === "web" && meta.age === "a18" && !meta.withdraw_requested_at &&
+      canShowDayFigures(ctx, actor, meta, scheduleCalendar(db, snap, id, now));
+    const preview = meta.withdraw_requested_at ? null : schedulePreview(db, snap, id, now, choice, allowFigures)[choice.day];
     return c.json({ preview: preview ?? null, version: meta.version });
   });
 

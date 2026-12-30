@@ -240,6 +240,14 @@ export interface ScheduleCourse {
 
 /** 排课页每天的预览（阶段 9）：按现在这一周、默认轮换、整量估算多长，要不要拆成几部分。 */
 export interface DayPreview {
+  /** 管理网页当前预览的原件。核不齐就沿用原文字，不随发布写入课表或课程信封。 */
+  figures?: {
+    templateHash: string; product: string; segment: number; week: number; day: string; type: string; half: boolean;
+    warmup?: GuideSequence;
+    cooldown?: GuideSequence;
+    /** 不拆时 part 为 1。index 指向同一部分的实际 moves 或 follow，不按标题猜测。 */
+    examples?: { exercise: "dead-bug" | "ytw" | "shoulder-tap"; part: number; index: number; text: string }[];
+  };
   beforeCardio?: string;
   budgetMinutes?: number;
   balanceMinutes?: number;

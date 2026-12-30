@@ -76,9 +76,18 @@ class StretchGuideSoundDeviceTest {
         launch("rest")
         rule.onNodeWithTag("stretch-chapter").assertTextContains("下肢灵活性", substring = true)
         rule.onNodeWithTag("stretch-silent").assertTextContains("看屏幕", substring = true)
+        rule.onNodeWithTag("stretch-chapter").assertTextContains("每侧 30 秒", substring = true)
+        rule.onNodeWithTag("stretch-show-figure").assertIsDisplayed().performClick()
+        rule.waitUntil(5000) { rule.onNodeWithTag("recovery-figure-canvas").isDisplayed() }
+        rule.onNodeWithTag("recovery-figure-canvas").assertIsDisplayed()
+        rule.onNodeWithTag("recovery-figure-play").assertTextEquals("看示范")
+        rule.onNodeWithTag("recovery-figure-play").assertExists()
+        rule.onNodeWithTag("recovery-voice").assertDoesNotExist()
+        rule.onNodeWithTag("recovery-manual").assertDoesNotExist()
         rule.onNodeWithTag("stretch-notes-title").performScrollTo()
         rule.onNodeWithTag("stretch-timer").performClick()
         rule.onNodeWithText("暂停").assertExists()
+        rule.onNodeWithTag("recovery-figure-canvas").assertDoesNotExist()
         rule.onNodeWithText("站立扶墙，手抓同侧脚踝", substring = true).assertIsDisplayed()
         rule.onNodeWithText("呼气，把脚跟拉向臀部", substring = true).assertIsDisplayed()
         rule.waitUntil(5000) {
@@ -93,6 +102,7 @@ class StretchGuideSoundDeviceTest {
         rule.onNodeWithTag("stretch-timer").assertDoesNotExist()
         open()
         rule.onNodeWithTag("stretch-return-note").assertTextContains("不用重做", substring = true)
+            .assertTextContains("按章节查看", substring = true)
         rule.onNodeWithText("就位后开始").assertExists()
         rule.onNodeWithText("暂停").assertDoesNotExist()
     }

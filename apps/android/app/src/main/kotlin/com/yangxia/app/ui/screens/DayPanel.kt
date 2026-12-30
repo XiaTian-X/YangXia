@@ -1172,6 +1172,13 @@ private fun CourseChoice(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             )
         }
+        // 只在当前部分已有原件、版本和开练资格均核实时显示。缺示例不改变原开练条件。
+        if (!busy && readyHere && !stopFailed && !p.hasConflict && p.product == env.course.source.product &&
+            s.calendar?.templateHash == env.templateHash) key(v.identity, v.state, offer) {
+            CourseMotionPreview(c, env, available = { hasGuideFigure("preview", it) }) { id ->
+                GuideFigure("preview", id, beforePlay = ::stopRecoveryVoice, stopKey = RecoveryReading.figureStopKey)
+            }
+        }
         ManualAlternatePreview(env.course)
         if (env.course.blocks.isNotEmpty()) MovesSection(env.course.blocks)
         val displayFollow = remember(c, env) { env.displayFollowItems(row = c) }
@@ -1359,8 +1366,9 @@ private fun RelaxPanel(
                     (slot.activityState == "started" || slot.id in a.writes.localStarts[v.identity].orEmpty())
                 if (chapters.isNotEmpty()) {
                     if (started) Text(
-                        if (a.offline) "这次还没记完成。今天请在原手机联网核对上方时段。重新打开从第一项显示，做过的不用重做。"
-                        else "这次还没记完成。重新打开从第一项显示，做过的不用重做。只做了一部分，可在上方原时段选「结束这次，不记完成」。",
+                        (if (a.offline) "这次还没记完成。今天请在原手机联网核对上方时段。重新打开从第一项显示，做过的不用重做。"
+                        else "这次还没记完成。重新打开从第一项显示，做过的不用重做。只做了一部分，可在上方原时段选「结束这次，不记完成」。") +
+                            if (!elective && !busy) "要看余下动作，点「先看动作和示意图」按章节查看。整轮做完再确认。" else "",
                         modifier = Modifier.testTag("stretch-no-credit"), color = C.WarnInk,
                     )
                     if (!busy) key(v.identity, v.state, assignmentId) {

@@ -5,6 +5,7 @@ import com.yangxia.app.player.*
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.DayCache
 import com.yangxia.app.storage.PendingDay
+import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.screens.WarmupConfirmation
 import com.yangxia.app.ui.screens.emptyMessage
 import com.yangxia.app.ui.screens.focusableSlots
@@ -605,9 +606,141 @@ class CalendarRulesTest {
         assertTrue(runCatching { day.copy(state = begun).verifyPhase(event, listOf(row)) }.isFailure)
         assertEquals(guide, after.afterPractice(listOf(row)))
         val later = view(cache.copy(state = dayJson.encodeToString(completed)),today,listOf(pending(event)),emptyList())
+        assertEquals(setOf(row.courseRecordId), later.pendingStretchCourseIds)
         assertNull(later.afterPractice(listOf(row)))
         assertEquals(completed.starts, later.state.starts)
         assertEquals(completed.completedStartIds, later.state.completedStartIds)
+
+        // 同一部分已收件。仍待传的其他部分、同课热身和其他日期或身份的整理不能混入本次状态。
+        val accepted = completed.copy(calendar = calendar.copy(stretched = listOf(row.courseRecordId)))
+        val other = after.guideEvent(row.copy(courseRecordId = "other-part"), "stretch")
+        val remaining = listOf(
+            pending(other), pending(day.guideEvent(row, "warmup")),
+            pending(event.copy(date = "2026-12-18")), pending(event).copy(owner = "other"),
+            pending(event).copy(profileId = "other"),
+        )
+        val refreshed = view(cache.copy(state = dayJson.encodeToString(accepted)), today, remaining, emptyList())
+        assertEquals(3, refreshed.queued)
+        assertEquals(setOf("other-part"), refreshed.pendingStretchCourseIds)
+        assertTrue(refreshed.pendingActivityIds.isEmpty())
+        assertTrue(refreshed.unverifiedStretchCourseIds.isEmpty())
+        assertEquals(listOf(row.courseRecordId, "other-part"), refreshed.state.calendar?.stretched)
+        assertNull(refreshed.afterPractice(listOf(row)))
+        assertEquals(completed.starts, refreshed.state.starts)
+    }
+
+    private val undated = PlanCalendar(false, false, emptyList(), weekStart = today)
+    private val finished = state.copy(calendar = undated, starts = listOf(start),
+        completedStartIds = listOf(start.id), closedStartIds = listOf(start.id))
+    private fun snapshot(day: DayState) = cache.copy(state = dayJson.encodeToString(day))
+
+    @Test fun priorStretchCannotClaimTodaysOfflineReuseOfAnUndatedCourse() = exercise {
+        val priorStretch = day.guideEvent(row, "stretch")
+        val earlier = pending(priorStretch)
+        val opened = DayEvent(tomorrow, id = "offline-start", decision = "照常", courseRecordId = row.courseRecordId,
+            batchId = row.batchId, variant = row.variant, half = false, part = 1, parts = 1)
+        // 档案时区刚过午夜，UTC 日期仍在前一天。
+        val practice = PendingSessionEntity("session", "p", row.courseRecordId, row.courseId, row.snapshotHash,
+            "2026-12-19T16:01:00Z", """{"symptoms":{}}""", null, null, 0, 0, cache.owner, opened.id, true)
+        val oldList = undated.copy(stretched = listOf(row.courseRecordId))
+        for (base in listOf(
+            finished.copy(calendar = oldList.copy(stretchedOn = today)),
+            finished.copy(calendar = oldList),
+            // 旧服务今天尚无这一课的开练，历史同号不能借用后来本地的开练。
+            state.copy(date = tomorrow, calendar = oldList),
+            state.copy(date = tomorrow, calendar = undated.copy(stretchedOn = tomorrow)),
+        )) {
+            val original = snapshot(base)
+            val queue = listOf(earlier, pending(opened))
+            val nextDay = view(original, tomorrow, queue, listOf(practice))
+            assertTrue(nextDay.hasPriorPending)
+            assertEquals(2, nextDay.queued)
+            assertEquals(emptyList<String>(), nextDay.state.calendar?.stretched)
+            assertTrue(nextDay.pendingStretchCourseIds.isEmpty() && nextDay.unverifiedStretchCourseIds.isEmpty())
+            assertEquals(listOf(opened.id), nextDay.state.completedStartIds)
+            assertEquals(guide, nextDay.afterPractice(listOf(row)))
+            assertTrue(runCatching { nextDay.verifyPhase(priorStretch, listOf(row)) }.isFailure)
+            val current = nextDay.guideEvent(row, "stretch")
+            nextDay.verifyPhase(current, listOf(row))
+            val saved = view(original, tomorrow, queue + pending(current), listOf(practice))
+            assertEquals(setOf(row.courseRecordId), saved.pendingStretchCourseIds)
+            assertEquals(listOf(row.courseRecordId), saved.state.calendar?.stretched)
+            assertEquals(nextDay.state.starts, saved.state.starts)
+            assertEquals(3, saved.queued)
+            assertNull(saved.afterPractice(listOf(row)))
+            assertEquals(original.state, saved.cache.state)
+        }
+    }
+
+    @Test fun ambiguousStretchRequiresDatedEvidenceWithoutBlockingOtherRecords() = exercise {
+        val same = undated.copy(stretched = listOf(row.courseRecordId))
+        val stretch = day.guideEvent(row, "stretch")
+        for (marker in listOf(null, "", "not-a-date", tomorrow)) {
+            val base = snapshot(finished.copy(calendar = same.copy(stretchedOn = marker)))
+            if (marker == null) assertFalse(base.state.contains("stretchedOn"))
+            val held = view(base, today, emptyList(), emptyList())
+            assertEquals(setOf(row.courseRecordId), held.unverifiedStretchCourseIds)
+            assertEquals(emptyList<String>(), held.state.calendar?.stretched)
+            assertFalse(held.state.cannotStart || held.state.cannotRelax || held.restoreReview)
+            assertEquals(row, held.completedPart(listOf(row)))
+            assertNull(held.afterPractice(listOf(row)))
+            assertTrue(runCatching { held.verifyPhase(stretch, listOf(row)) }.isFailure)
+            // 有明确的同日待传时只显示待传，不能清掉或重复记。
+            val local = view(base, today, listOf(pending(stretch)), emptyList())
+            assertTrue(local.unverifiedStretchCourseIds.isEmpty())
+            assertEquals(setOf(row.courseRecordId), local.pendingStretchCourseIds)
+            assertEquals(listOf(row.courseRecordId), local.state.calendar?.stretched)
+            assertNull(local.afterPractice(listOf(row)))
+        }
+        for (recorded in listOf(true, false)) {
+            val dated = undated.copy(stretchedOn = today, stretched = if (recorded) same.stretched else emptyList())
+            val received = dated.withReceipt(same, listOf(row.courseRecordId), fresh = false)
+            val refreshed = view(snapshot(finished.copy(calendar = received)), today, emptyList(), emptyList())
+            assertTrue(refreshed.unverifiedStretchCourseIds.isEmpty())
+            assertEquals(dated.stretched, refreshed.state.calendar?.stretched)
+            assertEquals(!recorded, refreshed.afterPractice(listOf(row)) != null)
+            assertEquals(!recorded, runCatching { refreshed.verifyPhase(stretch, listOf(row)) }.isSuccess)
+        }
+    }
+
+    @Test fun datedStretchNeedsItsOwnStartAndDoesNotRequireTheSummaryToArriveFirst() = exercise {
+        val confirmed = undated.copy(stretched = listOf(row.courseRecordId), stretchedOn = today)
+        val opened = state.copy(starts = listOf(start), calendar = confirmed)
+        val accepted = view(snapshot(opened), today, emptyList(), emptyList())
+        assertEquals(confirmed.stretched, accepted.state.calendar?.stretched)
+        assertTrue(accepted.unverifiedStretchCourseIds.isEmpty())
+        assertTrue(accepted.state.completedStartIds.isEmpty())
+        val missing = view(snapshot(state.copy(calendar = confirmed)), today, emptyList(), emptyList())
+        assertEquals(emptyList<String>(), missing.state.calendar?.stretched)
+        assertEquals(setOf(row.courseRecordId), missing.unverifiedStretchCourseIds)
+        val legacy = view(snapshot(finished.copy(calendar = null)), today, emptyList(), emptyList())
+        assertNull(legacy.state.calendar)
+        assertEquals(guide, legacy.afterPractice(listOf(row)))
+
+        // 恢复备份仍按原有待核依据判断，已核实整理不能解除跨日的就医义务。
+        val guard = state.copy(calendar = undated, date = "2026-12-18", medicalIds = listOf("prior"))
+        val restored = view(snapshot(opened).copy(restoreGuard = dayJson.encodeToString(listOf(guard))),
+            today, emptyList(), emptyList())
+        assertTrue(restored.restoreReview && restored.state.cannotRelax)
+        assertEquals(confirmed.stretched, restored.state.calendar?.stretched)
+    }
+
+    @Test fun uncertainFirstPartDoesNotBlockTheSecondPartsOwnStretch() = exercise {
+        val first = start.copy(parts = 2)
+        val second = start.copy(id = "second", courseRecordId = "second-row", part = 2, parts = 2)
+        val parts = listOf(row.copy(parts = 2), row.copy(parts = 2, part = 2, courseRecordId = second.courseRecordId))
+        val old = undated.copy(stretched = listOf(first.courseRecordId))
+        val complete = finished.copy(calendar = old, starts = listOf(first, second),
+            completedStartIds = listOf(first.id, second.id), closedStartIds = listOf(first.id, second.id))
+        val v = view(snapshot(complete), today, emptyList(), emptyList())
+        assertEquals(setOf(first.courseRecordId), v.unverifiedStretchCourseIds)
+        assertEquals(parts.last(), v.completedPart(parts))
+        assertEquals(guide, v.afterPractice(parts))
+        v.verifyPhase(v.guideEvent(parts.last(), "stretch"), parts)
+        val wrongBatch = calendar.copy(stretched = old.stretched, assignments = listOf(course.copy(batchId = "other")))
+        val mismatch = view(snapshot(complete.copy(calendar = wrongBatch)), today, emptyList(), emptyList())
+        assertEquals(setOf(first.courseRecordId), mismatch.unverifiedStretchCourseIds)
+        assertEquals(emptyList<String>(), mismatch.state.calendar?.stretched)
     }
 
     @Test fun delayedWarmupCompletionAndPriorReceiptExpireOnLeave() {

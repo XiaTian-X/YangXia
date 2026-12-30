@@ -3,7 +3,7 @@ import type { CalendarEntry } from "../types.ts";
 import { StretchChapters, stretchPreview } from "./StretchPreview.tsx";
 import { activityBlock } from "./week-planning-view.ts";
 import {
-  electiveTitle, isElective, on, protectedActivity, savedDraft, timeIssues, type Hold, type Schedule,
+  electiveTitle, isElective, on, protectedActivity, sameEntries, savedDraft, timeIssues, type Hold, type Schedule,
 } from "./week-planning.ts";
 
 /** 只有服务端核过本人、培训和当前处方周才有这个入口。不能从星期或同名活动猜测可选修。 */
@@ -20,8 +20,11 @@ export function fridayOption(data: Schedule, date: string, current: CalendarEntr
   };
   const published = on(cal.published, date);
   const saved = savedDraft(cal, date);
-  const selected = current.find(isElective);
-  if (selected) return { item, sequence, selected };
+  const selected = current.filter(isElective);
+  if (selected.length) {
+    if (!sameEntries([item], selected)) return;
+    return { item, sequence, selected: selected[0] };
+  }
   const conflicts = (e: CalendarEntry) => e.kind !== "recovery" || e.relaxId === "ride" || e.relaxId === "stretch";
   // 发布、另存草稿和当前预览分开看。临时撤掉原项不能变成空位。
   if (cal.clearedDates?.includes(date) || [...published, ...saved, ...current].some(conflicts)) return;

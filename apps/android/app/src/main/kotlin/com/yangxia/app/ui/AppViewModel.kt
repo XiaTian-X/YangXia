@@ -14,6 +14,7 @@ import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.consent.ConsentStep
 import com.yangxia.app.consent.TodayGate
 import com.yangxia.app.data.LoginRefreshException
+import com.yangxia.app.data.matchesPresentation
 import com.yangxia.app.data.PendingSafetyReport
 import com.yangxia.app.data.ProfileConsent
 import com.yangxia.app.data.TodayRefresh
@@ -693,13 +694,15 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     private suspend fun loadWorkoutPresentation(session: WorkoutSessionState) {
         val course = session.course ?: return
-        val revertible = session.revertible ?: runCatching {
-            repo.db.courseDao().getByRecordId(session.courseRecordId)?.envelopeJson?.let { raw ->
-                repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), raw).revertible?.toSet()
+        val original = runCatching {
+            repo.db.courseDao().getByRecordId(session.courseRecordId)?.let { row ->
+                repo.json.decodeFromString(com.yangxia.app.player.DeliveryEnvelopeDto.serializer(), row.envelopeJson)
+                    .takeIf { row.matchesPresentation(session.profileId, session.courseRecordId, session.courseSnapshotHash, course, it) }
             }
         }.getOrNull()
+        val revertible = session.revertible ?: original?.revertible?.toSet()
         val clipIds = course.allItems().mapNotNull { it.figure }.distinct()
-        val (rawMap, metaMap) = runCatching { repo.loadMotionClips(clipIds) }
+        val (rawMap, metaMap) = runCatching { repo.loadMotionClips(clipIds, original?.motionHashes.orEmpty()) }
             .getOrElse { emptyMap<String, String>() to emptyMap() }
         _revertibleItems.value = revertible
         _motionRawMap.value = rawMap
@@ -1817,7 +1820,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 val (envelope, rawCourseJson, plan) = preparedPlan.get()?.takeIf { it.first == key }?.second
                     ?: repo.buildPlanForCachedCourse(courseEntity, prefs, prof?.playbackJson)
                 val clipIds = envelope.course.allItems().mapNotNull { it.figure }.distinct()
-                val (rawMap, metaMap) = repo.loadMotionClips(clipIds)
+                val (rawMap, metaMap) = repo.loadMotionClips(clipIds, envelope.motionHashes)
 
                 val playbackNow = repo.db.profileDao().getById(courseEntity.profileId)?.playbackJson
                 // 上面等时间轴、动图的时候登录失效了：不开

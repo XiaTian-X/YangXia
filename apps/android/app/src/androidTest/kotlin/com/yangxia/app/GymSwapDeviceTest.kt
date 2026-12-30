@@ -82,7 +82,7 @@ class GymSwapDeviceTest {
                 val prompts = lesson.envelope.checks.filter { it.kind == "gear" }.map { it.ask }
                 check(prompts.size == 4)
                 val clip = checkNotNull(replacement.figure)
-                val (raw,meta) = repo.loadMotionClips(listOf(clip))
+                val (raw,meta) = repo.loadMotionClips(listOf(clip), lesson.envelope.motionHashes)
                 check(clip in raw && clip in meta)
                 val (env,json,plan) = repo.buildPlanForCachedCourse(row,repo.prefsStore.prefsFlow.first(),profile.playbackJson)
                 check(plan.timeline.events.isNotEmpty())

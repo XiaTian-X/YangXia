@@ -1,8 +1,10 @@
 // 今天的课：这节课的概要、"这节课怎么走"、每个动作（点开看原文）、开始按钮；没课程时是导入页。
 import type { ComponentChildren } from "preact";
+import { coursePreview } from "../figure/guide.ts";
+import { GuidePreview } from "./GuidePreview.tsx";
 import { FollowItems } from "./FollowItems.tsx";
 import { itemSpec, usableClip, type Course, type CourseItem, type Issue, type MotionClip, type Timeline } from "@yangxia/course-core";
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { exportedLabel } from "../live/embedded.ts";
 import { ADJUSTED_MEDIA, courseDisplay, followNotice } from "../live/course-display.ts";
 import type { FigurePlayer } from "../figure/player.ts";
@@ -18,8 +20,8 @@ interface Props {
   timeline: Timeline | null;
   clips: Record<string, MotionClip>;
   figures: FigurePlayer;
-  /** 动图预载好了一次就加 1，小图跟着重画 */
-  figuresReady: number;
+  /** 当前课程这一轮动图预载是否已结束。单项仍可能没有可用画面。 */
+  figuresReady: boolean;
   issues: Issue[];
   notice: string;
   alternateVoiceHint: string;
@@ -31,11 +33,23 @@ interface Props {
   busy: boolean;
   /** 课程包打开的：导出日期（没写是 ""）；不是课程包是 null */
   packagedOn: string | null;
+  previewVersion: string | null;
   onStart: () => void;
   onExport: () => void;
-  onReadFile: (f: File) => void;
+  onReadFile: (f: File | null) => void;
   onSample: () => void;
   onLibrary: () => void;
+}
+
+/** 打开选择框时就放弃未读完的文件。取消选择保留当前已显示的课程。 */
+function CourseFile({ onReadFile }: Pick<Props, "onReadFile">) {
+  return <input type="file" accept=".json,.html,application/json,text/html" style={{ display: "none" }} data-input="course"
+    onClick={() => onReadFile(null)} onCancel={() => onReadFile(null)}
+    onChange={e => {
+      const file = e.currentTarget.files?.[0];
+      e.currentTarget.value = "";
+      onReadFile(file ?? null);
+    }} />;
 }
 
 const minutes = (s: number) => Math.max(1, Math.round(s / 60));
@@ -52,26 +66,35 @@ function tempoTags(it: CourseItem): { text: string; cls: string }[] {
 }
 
 /** 动作的小图：动图里这个动作的起始姿势；没有动图就是简笔图标。 */
-function Thumb({ course, item, clips, figures, ready }: { course: Course; item: CourseItem; clips: Record<string, MotionClip>; figures: FigurePlayer; ready: number }) {
+function Thumb({ course, item, clips, figures, ready }: { course: Course; item: CourseItem; clips: Record<string, MotionClip>; figures: FigurePlayer; ready: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const clip = usableClip(course, item, clips);
-  useEffect(() => {
+  const [painted, setPainted] = useState(false);
+  const clip = ready ? usableClip(course, item, clips) : null;
+  // 相同位置会复用组件。换课先撤下画布，实际画完本项起始姿势才替换占位图。
+  useLayoutEffect(() => {
     const c = ref.current;
-    if (!c || !clip || !item.figure) return;
-    const frame = item.mode === "timed" ? clip.hold ?? 0 : clip.phases?.[item.tempo!.start]?.[0] ?? 0;
-    const img = figures.frame(item.figure, frame);
-    const g = c.getContext("2d");
-    if (!img || !g) return;
-    g.clearRect(0, 0, c.width, c.height);
-    const k = Math.min(c.width / img.width, c.height / img.height);
-    g.drawImage(img, (c.width - img.width * k) / 2, (c.height - img.height * k) / 2, img.width * k, img.height * k);
-  }, [clip, item.figure, ready]);
-  if (clip) return <canvas ref={ref} width={272} height={272} aria-hidden="true" />;
-  return (
-    <svg width="44" height="44" viewBox="0 0 64 64" fill="none" stroke="var(--ink-2)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    if (!c || !clip || !item.figure) return setPainted(false);
+    try {
+      const g = c.getContext("2d");
+      if (!g) return setPainted(false);
+      g.clearRect(0, 0, c.width, c.height);
+      const frame = item.mode === "timed" ? clip.hold ?? 0 : clip.phases?.[item.tempo!.start]?.[0] ?? 0;
+      const img = figures.frame(item.figure, frame);
+      if (!img) return setPainted(false);
+      const k = Math.min(c.width / img.width, c.height / img.height);
+      g.drawImage(img, (c.width - img.width * k) / 2, (c.height - img.height * k) / 2, img.width * k, img.height * k);
+      setPainted(true);
+    } catch {
+      // 画布或图片暂不可用，保留动作名称和原文。
+      setPainted(false);
+    }
+  }, [clip, item, figures]);
+  return <>
+    {clip && <canvas ref={ref} width={272} height={272} hidden={!painted} aria-hidden="true" />}
+    {(!clip || !painted) && <svg width="44" height="44" viewBox="0 0 64 64" fill="none" stroke="var(--ink-2)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <line x1="10" y1="56" x2="54" y2="56" stroke="#B5AE9F" stroke-width="2" /><circle cx="32" cy="12" r="5" /><polyline points="32,18 32,36 22,55" /><polyline points="32,36 42,55" /><polyline points="20,26 44,26" />
-    </svg>
-  );
+    </svg>}
+  </>;
 }
 
 export function Today(p: Props) {
@@ -88,8 +111,7 @@ export function Today(p: Props) {
           <div style={{ fontSize: 16, color: "var(--ink)" }}>把 agent 给你的课程文件（.json 或课程包 .html）拖到这里</div>
           <div class="row" style={{ justifyContent: "center" }}>
             <label class="btn primary">选择课程文件
-              <input type="file" accept=".json,.html,application/json,text/html" style={{ display: "none" }} data-input="course"
-                onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) p.onReadFile(f); }} />
+              <CourseFile onReadFile={p.onReadFile} />
             </label>
             <button class="btn" onClick={p.onSample}>载入样例课程</button>
             <button class="btn" onClick={p.onLibrary}>从方案库载入</button>
@@ -97,13 +119,13 @@ export function Today(p: Props) {
         </div>
         {p.notice && <p class="status-line" role="status">{p.notice}</p>}
         {p.figureIssue && <p class="status-line" role="status" data-figure-issue>{p.figureIssue}</p>}
-        {p.issues.map((i, k) => <p key={k} class={`issue ${i.level}`}>{i.path || "课程"}：{i.message}</p>)}
         <p class="disclaimer"><Info size={16} color="var(--warn)" /><span>课程按养夏计划模板生成，计划未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。</span></p>
       </div>
     );
   }
 
   const src = course.source;
+  const preview = coursePreview(course, p.previewVersion);
   const items = course.blocks.flatMap((b) => b.items.map((it) => ({ it, total: b.kind === "circuit" ? b.rounds : it.sets ?? 1, circuit: b.kind === "circuit" })));
   const { title, details, needsReview, adjusted, phase } = courseDisplay(course);
   const followWarning = followNotice(course);
@@ -158,12 +180,17 @@ export function Today(p: Props) {
             <h2 class="h2">照成品另做</h2>
             <p>以下项目不在自动跟练和计组里。先核对顺序和用量，需要时自行暂停，注明跳过的不用补做。</p>
             <FollowItems course={course} edited={p.edited} />
+            {course.offlineFollow.some(f => f.name === "俯卧 YTW") &&
+              <GuidePreview key={preview} name="ytw" accepted={preview} course={course} />}
           </section> : null}
           <BreathingLesson course={course} />
           {p.breathWarning && <p class="issue warning" data-breath-warning>{p.breathWarning}</p>}
           {course.coaching?.manualStand && <div class="card"><StandInstructions course={course} /></div>}
           {hasBalance(course) && <p class="note">力量之后的平衡练习只做一次。播放结束后先核对最新情况和陪护，再看本次做法。</p>}
-          {course.coaching?.manualAlternate && <div class="card"><ManualInstructions course={course} /></div>}
+          {course.coaching?.manualAlternate && <div class="card">
+            <ManualInstructions course={course} />
+            <GuidePreview key={preview} name="shoulder-tap" accepted={preview} course={course} />
+          </div>}
           {course.age === "a65" && <p class="note">{SENIOR_MEDIA}</p>}
           {adjusted && <p class="note">{ADJUSTED_MEDIA}</p>}
           <div class="dock">
@@ -178,8 +205,7 @@ export function Today(p: Props) {
           <p class="disclaimer"><Info size={16} color="var(--warn)" /><span>计划未经专业审核，不是医学建议，不能替代医生的判断。练的时候疼、头晕、胸闷，马上停下。</span></p>
           <div class="row">
             <label class="btn">换一节课
-              <input type="file" accept=".json,.html,application/json,text/html" style={{ display: "none" }} data-input="course"
-                onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) p.onReadFile(f); }} />
+              <CourseFile onReadFile={p.onReadFile} />
             </label>
             <span class="note">也可以把课程文件拖进来</span>
           </div>
@@ -204,6 +230,7 @@ export function Today(p: Props) {
                 </summary>
                 <div class="quotes">
                   {it.quote.map((q, k) => <div class="quote" key={k}>{q}</div>)}
+                  {it.exercise === "dead-bug" && <GuidePreview key={preview} name="dead-bug" accepted={preview} course={course} />}
                   {!src.plan && <div class="note">手写课程：原文不经检查。</div>}
                 </div>
               </details>

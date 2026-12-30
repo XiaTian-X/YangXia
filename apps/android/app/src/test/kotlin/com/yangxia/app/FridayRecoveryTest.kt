@@ -196,7 +196,7 @@ class FridayRecoveryTest {
         assertFalse(open.permitsRecoveryConfirmation(selected))
         assertFalse(open.permitsRecoveryConfirmation(started.copy(elective = null)))
         open.verifyPhase(event, emptyList())
-        val done = checkNotNull(open.state.calendar).withPending(listOf(event, event))
+        val done = checkNotNull(open.state.calendar).withPendingActivities(listOf(event, event))
         assertEquals(listOf(started.id), done.assignments.filter { it.completed }.map { it.id })
         assertEquals(listOf(lunch, walk), done.assignments.filterNot { it.completed })
         assertNull(open.copy(state = open.state.copy(calendar = done)).recoveryLesson(started.id))

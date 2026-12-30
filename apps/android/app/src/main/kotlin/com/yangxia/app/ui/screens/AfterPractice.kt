@@ -61,7 +61,7 @@ internal fun DayView.practiceNext(saved: SavedPractice?, courses: List<CachedCou
             state.calendar?.let { it.pilot && it.managed } == true && state.training?.hasValidPeriod() != true ||
             courses.none { it.sameGroup(row) && it.part == next && permitsCourse(it) })) return unavailable()
     // 与 CompletedPart 共用原课的手动项、整理顺序和长者陪护条件。只有文字说明时保留原卡，不给空快捷入口。
-    val guide = state.calendar?.stretched?.contains(row.courseRecordId) != true &&
+    val guide = !blocksStretchRecording(row.courseRecordId) &&
         (spec.age != "a65" || seniorPolicy(env.course) != null) &&
         (runCatching { afterPractice(courses)?.ordered() }.getOrNull() != null ||
             spec.manualAfter(row, env.followItems()) != null)

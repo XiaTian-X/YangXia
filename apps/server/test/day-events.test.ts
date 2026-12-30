@@ -64,6 +64,47 @@ async function fixture(bw = false, calendar = false, customReloadLoader?: () => 
   return { s, id, path, profile, request, get, post, publish, start, save, cookie, db: s.ctx.getDb() };
 }
 
+describe("同号无日期课按档案当地日核对练后整理", () => {
+  for (const delayed of [false, true]) it(delayed ? "次日补传昨天的整理不影响本次" : "昨天已有整理，跨零点可继续记录同课", async () => {
+    const f = await fixture(false, true);
+    const published = await f.publish();
+    const row = (await f.get()).activeCourses.find((r: any) => r.id === published.id);
+    const tomorrow = "2026-11-03";
+    const guide = (day: string) => ({ schema: DAY_FORMAT, date: day, decision: "照常", symptoms,
+      id: "stretch-" + day, guide: "stretch", guideCourseRecordId: row.id });
+    const check = (reply: any, day: string, ids: string[]) => {
+      expect(reply.dayState.date).toBe(day);
+      expect(reply.dayState.calendar.stretched).toEqual(ids);
+      expect(reply.dayState.calendar.stretchedOn).toBe(day);
+    };
+    await f.post(f.start(row));
+    await f.save(row, "one");
+    if (!delayed) {
+      await f.post(guide(date));
+      f.s.setNow(new Date(date + "T15:59:59Z"));
+      expect((await f.get()).dayState.calendar.stretched).toEqual([row.id]);
+    }
+    // 档案在上海，服务器的 UTC 日期尚未变化。次日领取与补传回执均按新日返回。
+    f.s.setNow(new Date(date + "T16:00:00Z"));
+    const next = await f.get();
+    expect(next.activeCourses.some((r: any) => r.id === row.id)).toBe(true);
+    check(next, tomorrow, []);
+    f.s.setNow(new Date(tomorrow + "T06:00:00Z"));
+    await f.post(f.start(row, "second", tomorrow));
+    await f.save(row, "second", tomorrow);
+    if (delayed) check(await f.post(guide(date), 201, true), tomorrow, []);
+    check(await f.post(guide(date), 200, true), tomorrow, []);
+    check(await f.get(), tomorrow, []);
+    check(await f.post(guide(tomorrow)), tomorrow, [row.id]);
+    check(await f.post(guide(tomorrow), 200), tomorrow, [row.id]);
+    await f.post({ ...guide(tomorrow), id: "repeated" }, 409);
+    check(await f.get(), tomorrow, [row.id]);
+    const records = loadProfileState(f.db, f.id).bundle.dayEvents ?? [];
+    expect(records.filter(e => e.schema === DAY_FORMAT && e.guide === "stretch").map(e => e.date).sort())
+      .toEqual([date, tomorrow]);
+  });
+});
+
 // 这些用例覆盖培训机制启用前的合成旧档，当时的入门记录也没有准备阶段的日期凭据。
 function restorePreTrainingFixture(f: Awaited<ReturnType<typeof fixture>>) {
   f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(f.profile), f.id);
@@ -1930,7 +1971,8 @@ describe("当地时间线和分次发布",()=>{
     await f.post(f.start(first));
     await f.post({...event,id:"early-stretch",guide:"stretch",guideCourseRecordId:first.id},409);
     await f.save(first,"one");
-    await f.post({...event,id:"stretch",guide:"stretch",guideCourseRecordId:first.id});
+    const stretched = await f.post({...event,id:"stretch",guide:"stretch",guideCourseRecordId:first.id});
+    expect(stretched.dayState.calendar).toMatchObject({stretchedOn:date, stretched:[first.id]});
     await f.post({...event,id:"walk",recoveryAssignmentId:assignments[2].id});
     expect((await read()).calendar).toMatchObject({completed:1,recoveryCompleted:2});
     await edit("publish",[{date,kind:"empty"}],422,{confirmReplace:true});

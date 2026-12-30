@@ -4,7 +4,8 @@ import {
   breathFloor, courseClips, DEFAULT_SETTINGS, lessonLabel, mergeSettings, normalizeSettings, requiresEquipmentCheck, setsDoneFromPlayed, settingsOf, validateCourse,
   type Course, type Issue, type MotionClip, type PlaybackSettings, type Timeline, type TimelineEvent,
 } from "@yangxia/course-core";
-import { notices } from "virtual:yangxia-figures";
+import { notices, previewPackage } from "virtual:yangxia-figures";
+import { previewVersion } from "../figure/guide.ts";
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import sample from "../../../../contracts/fixtures/courses/ok-a18-home-w1-a.json";
@@ -79,12 +80,25 @@ export function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [notice, setNotice] = useState("");
+  // 被拒的文件与正在使用的课分开。不能把文件错误留给原课的编辑器。
+  const [fileError, setFileError] = useState<{ reason: string; details: Issue[] } | null>(null);
+  const rejectFile = (reason: string, details: Issue[] = []) => {
+    setNotice("");
+    setFileError({ reason, details });
+    window.scrollTo({ top: 0 });
+  };
   const [dragOver, setDragOver] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const [loadBlocked, setLoadBlocked] = useState(false);
   const [doneForm, setDoneForm] = useState<DoneForm>(emptyDoneForm);
   const delivery = useRecordDelivery(session ? doneForm : null, view === "today");
-  // 文件可能在选课后才读完。旧的读取回调也须看见刚结束的练习。
+  // 拖入和选文件共用同一次换课意图。不可按文件名、课程编号或读取完成的先后决定谁生效。
+  const pendingRead = useRef<{ interrupted: boolean } | null>(null);
+  const cancelRead = () => {
+    pendingRead.current = null;
+    setFileError(null);
+  };
+  // 如果练后才收到换课文件，只提醒处理记录，不能替换正在核对的课程。
   const pendingRecord = useRef(false);
   const finishPractice = (record: Session) => {
     pendingRecord.current = true;
@@ -94,6 +108,7 @@ export function App() {
   };
   const closeRecord = () => {
     if (delivery.sending) return;
+    cancelRead();
     pendingRecord.current = false;
     setSession(null);
     setDoneForm(emptyDoneForm());
@@ -120,12 +135,14 @@ export function App() {
   }, [session, watchSummaryDay]);
   const [pauseWhy, setPauseWhy] = useState("");   // 自动暂停的原因（切到后台），显示在跟练页上
   const [clips, setClips] = useState<Record<string, MotionClip>>({});
-  const [figuresReady, setFiguresReady] = useState(0);
+  // 同一课重导可以沿用编号。缩略图与失败提示只认本次载入的课程对象及图包。
+  const [prepared, setPrepared] = useState<{ course: Course; clips: typeof clips; failed: boolean } | null>(null);
+  const figuresReady = prepared?.course === course && prepared.clips === clips;
   // 现在这节课是不是从课程包来的（v4 阶段 8c）：标题写课程名，"今天"页写导出日期
-  const [packaged, setPackaged] = useState<{ exported: string | null } | null>(null);
+  const [packaged, setPackaged] = useState<{ exported: string | null; preview: string | null } | null>(null);
   // 动图数据解不开（整份没有）和个别片段预载失败分开记：载入新课程只会刷新后一种
   const [unpackIssue, setUnpackIssue] = useState("");
-  const [prepareIssue, setPrepareIssue] = useState("");
+  const prepareIssue = figuresReady && prepared.failed ? "有的动作示意加载失败：这些动作不显示动图，跟练和导出不受影响。" : "";
   const figureIssue = unpackIssue || prepareIssue;
 
   const canvas = useRef<HTMLCanvasElement>(null);        // 导出页的画面预览（和导出的视频同一套画法）
@@ -184,10 +201,11 @@ export function App() {
   }, []);
   useEffect(() => {
     if (!course) return;
+    let current = true;
     void figures.current.prepare(courseClips(course, clips), clips).then((failed) => {
-      setPrepareIssue(failed.length ? "有的动作示意加载失败：这些动作不显示动图，跟练和导出不受影响。" : "");
-      setFiguresReady((n) => n + 1);
+      if (current) setPrepared({ course, clips, failed: failed.length > 0 });
     });
+    return () => { current = false; };
   }, [course, clips]);
 
   // 没在跟练时改了课程或设置：预览的那一段还在就刷新文字，没了就回到开头
@@ -283,10 +301,13 @@ export function App() {
 
   /** 载入课程；载入成功返回 true。 */
   const load = (raw: unknown, from: string, onRejected?: (reason: string) => void): boolean => {
+    cancelRead();
     // 方案库与「今天」分属不同页面，拒绝原因随这次操作返回，不读上次的 notice。
     const reject = (reason: string) => {
-      setNotice(onRejected ? "" : reason + (course ? "仍显示原先的课。" : ""));
-      onRejected?.(reason);
+      if (onRejected) {
+        setNotice("");
+        onRejected(reason);
+      } else rejectFile(`${from}未载入。${reason}`);
       return false;
     };
     if (pendingRecord.current) {
@@ -301,8 +322,7 @@ export function App() {
     const { course: c, issues: is } = validateCourse(raw);
     if (!c) {
       if (onRejected) return reject(is.find(i => i.level === "error")?.message ?? "课程内容不完整。");
-      setIssues(is);
-      setNotice(`${from}不是合格的课程，见下面的错误。`);
+      rejectFile(`${from}不是合格的课程。`, is.filter(i => i.level === "error"));
       return false;
     }
     if (outdated(c)) return reject(OLD_SENIOR);
@@ -324,23 +344,41 @@ export function App() {
     return true;
   };
 
-  const readFile = async (f: File) => {
+  const readFile = async (f: File | null) => {
+    cancelRead();
+    if (!f || check || liveRun.current || player.current?.running || manualStart.current) return;
+    if (pendingRecord.current) {
+      setLoadBlocked(true);
+      go("today");
+      return;
+    }
+    const request = { interrupted: false };
+    pendingRead.current = request;
     let text: string;
     try {
       text = await f.text();
     } catch {
-      setNotice(`「${f.name}」读不了。`);
+      if (pendingRead.current !== request) return;
+      cancelRead();
+      if (!request.interrupted) rejectFile(`「${f.name}」读不了。`);
+      return;
+    }
+    if (pendingRead.current !== request) return;
+    cancelRead();
+    if (request.interrupted) {
+      if (pendingRecord.current) setLoadBlocked(true);
       return;
     }
     // 课程包（.html）：从里面取课程
     if (/\.html?$/i.test(f.name) || text.trimStart().startsWith("<")) {
-      const e = embeddedCourse(new DOMParser().parseFromString(text, "text/html"));
+      const root = new DOMParser().parseFromString(text, "text/html");
+      const e = embeddedCourse(root);
       if (!e.found || e.error) {
-        setNotice(e.error ? `「${f.name}」：${e.error}` : `「${f.name}」不是养夏课程包。`);
+        rejectFile(e.error ? `「${f.name}」：${e.error}` : `「${f.name}」不是养夏课程包。`);
         return;
       }
       if (load(e.raw, `课程包「${f.name}」里的课程`)) {
-        setPackaged({ exported: e.exported });
+        setPackaged({ exported: e.exported, preview: previewVersion(root, e.exported, previewPackage) });
         setView("today");
       }
       return;
@@ -348,16 +386,17 @@ export function App() {
     try {
       if (load(JSON.parse(text), `「${f.name}」`)) setView("today");
     } catch {
-      setNotice(`「${f.name}」不是 JSON 文件，也不是课程包。`);
+      rejectFile(`「${f.name}」不是 JSON 文件，也不是课程包。`);
     }
   };
 
   // 打开的是课程包：直接载入嵌着的这节课
   useEffect(() => {
+    if (pendingRead.current) return;
     const e = embeddedCourse(document);
     if (!e.found) return;
-    if (e.error) return setNotice(e.error);
-    if (load(e.raw, "课程包里的课程")) setPackaged({ exported: e.exported });
+    if (e.error) return rejectFile(e.error);
+    if (load(e.raw, "课程包里的课程")) setPackaged({ exported: e.exported, preview: previewVersion(document, e.exported, previewPackage) });
   }, []);
   useEffect(() => {
     document.title = packaged && display ? `养夏 · ${display.label}` : PLAIN_TITLE;
@@ -372,7 +411,13 @@ export function App() {
     wentFullscreen.current = false;
   };
 
-  const start = () => course?.age === "a65" ? setCheck("start") : beginPlayback();
+  const start = () => {
+    // 开练和长者核对优先，之后即使取消核对，先前的文件也不再自动载入。
+    setFileError(null);
+    if (pendingRead.current) pendingRead.current.interrupted = true;
+    if (course?.age === "a65") setCheck("start");
+    else void beginPlayback();
+  };
   const startManual = () => {
     if (!course?.coaching?.manualStand || manualStart.current || document.hidden || player.current?.running || busy || !timeline) return false;
     manualStart.current = new Date();
@@ -501,9 +546,11 @@ export function App() {
     const onVis = () => { if (document.hidden || document.visibilityState === "hidden") leave(); };
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("pagehide", leave);
+    window.addEventListener("pagehide", cancelRead);
     return () => {
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pagehide", cancelRead);
     };
   }, []);
 
@@ -639,11 +686,13 @@ export function App() {
   };
 
   const go = (v: View) => {
+    if (v !== view || (v === "more" && moreSub)) cancelRead();
     setView(v);
     if (v === "more") setMoreSub(null);
     window.scrollTo({ top: 0 });
   };
   const openMore = (s: MoreSub) => {
+    cancelRead();
     setView("more");
     setMoreSub(s);
     window.scrollTo({ top: 0 });
@@ -707,6 +756,7 @@ export function App() {
             : <p class="note" style={{ margin: 0 }}>手动编辑可能改变原课内容。</p>}
           {issues.map((i, k) => <p key={k} class={`issue ${i.level}`}>{i.path || "课程"}：{i.message}</p>)}
           <Editor course={course} playingItem={-1} onChange={(c) => {
+            cancelRead();
             const r = validateCourse(c);
             const blocked = r.course && offlineBlock(r.course);
             if (blocked) {
@@ -774,12 +824,20 @@ export function App() {
       </nav>
 
       <main inert={playing}>
+        {fileError && <section role="alert" data-file-error style={{ maxWidth: 1100, margin: "16px auto 0",
+          padding: "0 20px", display: "grid", gap: 6, overflowWrap: "anywhere" }}>
+          <p class="status-line" style={{ margin: 0 }}>{fileError.reason}
+            <strong>{display ? `没有换课，仍保留「${display.title}」。` : "未载入课程。"}</strong>
+          </p>
+          {fileError.details.map((i, k) => <p key={k} class="issue error">{i.path || "课程"}：{i.message}</p>)}
+        </section>}
         {view === "today" && (session
           ? <DoneView session={session} dayChanged={expiredStart === session.startedAt || (watchSummaryDay && changedDay(session.startedAt))}
               company={company} onCompany={setCompany} form={doneForm} onForm={setDoneForm}
               delivery={delivery} loadBlocked={loadBlocked} onDone={closeRecord} />
           : <Today course={course} timeline={timeline} clips={clips} figures={figures.current} figuresReady={figuresReady}
               issues={issues} notice={notice} breathWarning={breathWarning} figureIssue={figureIssue} edited={edited} dragOver={dragOver} busy={!!busy}
+              previewVersion={playing || check || busy ? null : packaged?.preview ?? null}
               speechNotice={speechNotice} alternateVoiceHint={alternateVoiceHint} packagedOn={packaged ? packaged.exported ?? "" : null}
               onStart={() => void start()} onExport={() => openMore("export")} onReadFile={(f) => void readFile(f)}
               onSample={() => load({ ...sample, name: sampleName }, "样例")} onLibrary={() => openMore("library")} />)}
@@ -805,7 +863,7 @@ export function App() {
               musicName={music?.name ?? null} onMusicFile={(f) => void onMusicFile(f)} />
           </div>
         )}
-        {view === "more" && <MoreView sub={moreSub} onSub={setMoreSub} hasCourse={!!course}>{moreContent}</MoreView>}
+        {view === "more" && <MoreView sub={moreSub} onSub={s => { cancelRead(); setMoreSub(s); }} hasCourse={!!course}>{moreContent}</MoreView>}
       </main>
 
       {check && course && <SeniorCheck course={course} previous={check === "resume" ? company : null}

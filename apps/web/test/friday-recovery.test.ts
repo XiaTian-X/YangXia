@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { alternativePreview } from "../src/pages/StretchPreview.tsx";
+import { alternativePreview, closingPreview, ordinaryStretchId, stretchPreview } from "../src/pages/StretchPreview.tsx";
 import { fridayOption } from "../src/pages/FridayRecovery.tsx";
 import { reviewActivities } from "../src/pages/review-activities.ts";
 import { weekCounts } from "../src/pages/week-planning-view.ts";
@@ -34,6 +34,47 @@ function fixture(): Schedule {
     },
   } as unknown as Schedule;
 }
+
+describe("普通活动只在当前已发布原时段看图", () => {
+  it("核对唯一原号和时段，不借草稿、选修或已处理时段", () => {
+    const { calendar } = fixture();
+    calendar.drafts.push(stretch);
+    expect(ordinaryStretchId(calendar, stretch)).toBeUndefined();
+    const original = { ...stretch, id: "original" };
+    calendar.published.push(original);
+    const basis = structuredClone(calendar);
+    expect(ordinaryStretchId(calendar, copy(original), basis)).toBe("original");
+    // 中午的散步已经完成，不表示晚上另一个预约号的整套也已处理。
+    const walked = structuredClone(calendar);
+    walked.published[0].completed = true;
+    expect(ordinaryStretchId(walked, copy(original))).toBe("original");
+    for (const row of [undefined, elective, walks[0], { ...stretch, date: "2026-11-05" },
+      { ...stretch, start: "20:01" }, { ...stretch, end: "20:21" }]) {
+      expect(ordinaryStretchId(calendar, row)).toBeUndefined();
+    }
+    for (const patch of [{ id: "" }, elective, { completed: true }, { activityState: "started" as const },
+      { activityState: "skipped" as const }]) {
+      expect(ordinaryStretchId({ ...calendar, published: [{ ...original, ...patch }] }, stretch)).toBeUndefined();
+    }
+    expect(ordinaryStretchId({ ...calendar, protectedActivities: [original.id] }, stretch)).toBeUndefined();
+    original.id = "reissued";
+    expect(ordinaryStretchId(calendar, stretch, basis)).toBeUndefined();
+    expect(ordinaryStretchId(calendar, stretch)).toBe("reissued");
+    calendar.published.push({ ...original, id: "duplicate" });
+    expect(ordinaryStretchId(calendar, stretch)).toBeUndefined();
+  });
+
+  it("无权、非试点、旧安排或当天受限，即使原时段一致也不提供图文入口", () => {
+    const data = fixture();
+    data.calendar.published.push({ ...stretch, id: "original" });
+    expect(stretchPreview(data, date, false, "rest")).toBeDefined();
+    expect(stretchPreview(data, date, true, "rest")).toBeUndefined();
+    for (const patch of [{ pilot: false }, { paused: true }, { locked: [date] }, { staleDates: [date] },
+      { stretchGuides: undefined }, { unknownFormalDates: [date] }]) {
+      expect(stretchPreview({ ...data, calendar: { ...data.calendar, ...patch } }, date, false, "rest")).toBeUndefined();
+    }
+  });
+});
 
 describe("周五恢复选修是本人的独立选择", () => {
   it("只剩固定选修时不指向手机上不存在的改时按钮，仍有散步可调时保留原入口", () => {
@@ -79,6 +120,22 @@ describe("周五恢复选修是本人的独立选择", () => {
     expect(option()).toBeUndefined();
   });
 
+  it("只在已核周五和固定时段保留选修入口，旧草稿和临时改时不能借用另一日的说明", () => {
+    const data = fixture();
+    const current = (row: CalendarEntry) => fridayOption(data, date, [...walks, row], false, []);
+    expect(current(elective)?.selected).toEqual(elective);
+    for (const patch of [{ date: "2026-11-04" }, { start: "19:59" }, { end: "20:21" },
+      { relaxId: "walk" }, { start: undefined, end: undefined }]) expect(current({ ...elective, ...patch })).toBeUndefined();
+    expect(fridayOption(data, date, [elective, elective], false, [])).toBeUndefined();
+    data.calendar.drafts = [elective];
+    expect(current(elective)?.selected).toEqual(elective);
+    data.calendar.outdatedDraftDates = [date];
+    expect(current(elective)).toBeUndefined();
+    data.calendar.outdatedDraftDates = [];
+    data.calendar.staleDates = [date];
+    expect(current(elective)).toBeUndefined();
+  });
+
   it("选修不能改时、批量换选或当作普通拉伸复制到下周", () => {
     const data = fixture(), cal = data.calendar, rows = [...walks, elective];
     const times = { start: "20:00", end: "20:20" };
@@ -113,6 +170,31 @@ describe("周五恢复选修是本人的独立选择", () => {
     expect([...verifiedDates({ ...sent, action: "save" }, saved)]).toEqual([date]);
   });
 
+  it("共用收尾按原项或替代切换名称、姿势和本段呼吸，不带入上一段的剂量", () => {
+    const seq = fixture().calendar.stretchGuides!.rest!;
+    const original = structuredClone(seq);
+    const regular = closingPreview(seq, false)!;
+    const standing = closingPreview(seq, true)!;
+    expect(regular[0].label).toBe("猫牛式");
+    expect(regular[0].text).toContain("四足跪姿");
+    expect(standing[0].label).toBe("站姿猫牛式");
+    expect(standing[0].text).toContain("双手扶长凳或桌沿、站着弯腰做");
+    expect(standing[0].text).not.toMatch(/跪姿|固定物/);
+    expect(regular[1]).toMatchObject({ label: "婴儿式", text: seq.steps[8].text });
+    expect(standing[1]).toMatchObject({ label: "背阔肌拉伸", text: seq.steps[5].text });
+    for (const [cat, relax] of [regular, standing]) {
+      expect(cat.text).toContain("先塌腰抬头、再弓背低头");
+      expect(cat.breathing).toContain("吸气塌腰抬头、呼气弓背低头");
+      expect(relax.breathing).toContain("拉进去时呼气，停住时慢慢自然呼吸");
+      expect(relax.breathing).not.toContain("猫牛式");
+      expect(JSON.stringify([cat, relax])).not.toMatch(/照上一项|30 秒|seconds|每侧/);
+    }
+    expect(seq).toEqual(original);
+    seq.steps[9].breathing = seq.steps[8].breathing;
+    expect(closingPreview(seq, false)).toBeUndefined();
+    expect(alternativePreview(seq)).toBeUndefined();
+  });
+
   it("四处替代只改图文，原九项和收尾都核对背阔肌，不沿用跪姿与倒数", () => {
     const seq = fixture().calendar.stretchGuides!.rest!;
     const original = structuredClone(seq);
@@ -120,8 +202,8 @@ describe("周五恢复选修是本人的独立选择", () => {
     expect(steps.map((s, i) => s.alternative ? i : -1).filter(i => i >= 0)).toEqual([3, 7, 8, 9]);
     expect(steps[3]).toMatchObject({ name: "髋屈肌 · 站姿弓步", alternative: "standing" });
     expect(steps[7]).toMatchObject({ name: "站姿穿针", alternative: "standing" });
-    expect(steps[8]).toMatchObject({ text: seq.steps[5].text, alternative: "lat", seconds: 30 });
-    expect(steps[9]).toMatchObject({ text: seq.steps[5].text, alternative: "ending", seconds: 240 });
+    expect(steps[8]).toMatchObject({ text: seq.steps[5].text, alternative: "lat", perSide: false, seconds: 30 });
+    expect(steps[9]).toMatchObject({ text: closingPreview(seq, true)![0].text, alternative: "ending", seconds: 240 });
     for (const step of steps.filter(s => s.alternative)) {
       expect(step.name + step.text).not.toMatch(/跪姿|婴儿式|四足|肩着地/);
       expect(step.breathing).toBeUndefined();

@@ -180,7 +180,7 @@ internal fun ScheduledTimer(
     var visit by remember(lifecycle) { mutableLongStateOf(0L) }
     val elective = slot?.isFridayRecovery == true
     val waitForNetwork = elective && actions.offline && slot?.activityState != "started"
-    if (item != null || elective) LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         visit++
         if (item != null) RelaxTimerService.leftPage(activity)
     }
@@ -188,7 +188,9 @@ internal fun ScheduledTimer(
         val clicked = visit
         fun launchFromPage() {
             if (item == null) {
-                if (elective && (slot == null || visit != clicked || lifecycle.currentState != Lifecycle.State.RESUMED ||
+                // 离页只取消这次打开引导的意图。已登记的原时段仍可由本人重新点开核对。
+                if (visit != clicked || lifecycle.currentState != Lifecycle.State.RESUMED) return
+                if (elective && (slot == null ||
                     displayed.state.appointments.none { it.id == slot.id && it.isFridayRecovery && it.activityState == "started" } ||
                     displayed.recoveryLesson(slot.id) == null)) return
                 currentStart() // 原拉伸引导

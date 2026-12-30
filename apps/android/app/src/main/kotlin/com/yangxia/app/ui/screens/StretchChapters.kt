@@ -4,15 +4,12 @@ import com.yangxia.app.day.REST_SEQUENCE
 import com.yangxia.app.day.Readiness
 import com.yangxia.app.day.StretchPosition
 import com.yangxia.app.day.StretchSequence
-import com.yangxia.app.day.dayJson
-import kotlinx.serialization.encodeToString
-import okio.ByteString.Companion.encodeUtf8
 
 // 18–39 岁居家起始版第七章。只在本版文字中显示原条件，不据此推断个人情况或增加站起步骤。
 internal const val STRETCH_RISE_NOTE = "有高血压（包括吃药控制住的）时，做完趴着、躺着的动作，先侧身坐起来，停两三口气再站起来。"
 
-internal fun showStretchRiseNote(chaptered: Boolean, index: Int, position: StretchPosition): Boolean =
-    chaptered && (index == 0 || when (position.step.name) {
+internal fun showStretchRiseNote(originalStretch: Boolean, index: Int, position: StretchPosition): Boolean =
+    originalStretch && (index == 0 || when (position.step.name) {
         "臀肌 · 仰卧 4 字", "婴儿式", "猫牛式和婴儿式", "收尾深呼吸" -> true
         "髋屈肌 · 跪姿弓步" -> position.side == 2
         else -> false
@@ -25,7 +22,7 @@ internal data class StretchChapter(val title: String, val startIndex: Int, val c
 
 // 原成品解码后的完整说明、限制、侧别、呼吸和用量。版本不明时沿用原引导，不猜章节。
 // 与独立读卡的校验各自生效。本映射不能用作打开读卡、判定适用或记录活动的依据。
-private const val LEG_SEQUENCE = "700e681e0dbd4f20d014f25d8e86233580b4039d261c39eb47b13dd2276180d0"
+internal const val LEG_SEQUENCE = "700e681e0dbd4f20d014f25d8e86233580b4039d261c39eb47b13dd2276180d0"
 
 internal fun stretchChapters(
     product: String?,
@@ -35,7 +32,7 @@ internal fun stretchChapters(
 ): List<StretchChapter> {
     if (product != "18-39岁-居家版" || spec.age != "a18" || spec.venue != "home" ||
         spec.version != 1 || spec.week !in 1..4 || spec.stretches[key] != sequence) return emptyList()
-    val hash = dayJson.encodeToString(sequence).encodeUtf8().sha256().hex()
+    val hash = sequence.guideDigest()
     val groups = when {
         key == "rest" && hash == REST_SEQUENCE -> listOf("下肢灵活性" to 5, "背部与手臂" to 4, "放松整理" to 1)
         key == "A" && hash == LEG_SEQUENCE -> listOf("腿臀拉伸" to 5, "收尾深呼吸" to 1)
