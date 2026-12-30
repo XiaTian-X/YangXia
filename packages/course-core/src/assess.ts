@@ -19,7 +19,7 @@ export const ASSESS_FORMAT = "yangxia.assessment/1";
 export const KINDS = ["入门", "段末", "触发", "周期末", "培训"] as const;
 export const REASONS = ["跨段", "满一年", "身体变化", "生病住院", "生病", "摔倒", "换场地", "中断", "看完医生回来", "回起始期", "跌倒自查到期"] as const;
 const SWITCH_REASONS = ["跨段", "换场地"];
-const TOP_KEYS = ["bodyBeforeStop", "wallSitWithoutHypertension", "schema", "date", "kind", "product", "segment", "start", "reasons", "base", "prereqs", "prereqsOnly", "body", "tests", "companion", "doctorCleared", "doctorDate",
+const TOP_KEYS = ["beforeEntryChange", "bodyBeforeStop", "wallSitWithoutHypertension", "schema", "date", "kind", "product", "segment", "start", "reasons", "base", "prereqs", "prereqsOnly", "body", "tests", "companion", "doctorCleared", "doctorDate",
   "eventDate", "eventDates", "dayEventIds", "fallAssessDone", "weightDrop", "doctorRestart", "fallRisk", "fallRiskSeen", "official", "goal", "eatingCheck", "goalConsent", "conclusion", "note", "entryEvidence"];
 const HANDS = ["不用手", "扶椅子", "手撑"];
 const STOPS = ["头晕", "腿软", "身体晃"];
@@ -161,6 +161,11 @@ export function validateAssessFields(p: Obj): Issue[] {
   if (p.boneKnownSince !== undefined && !isCalendarDate(p.boneKnownSince)) err("boneKnownSince", "骨量低或骨质疏松条件改成是的日期写成 YYYY-MM-DD");
   const sc = p.screening;
   if (isObj(sc)) {
+    if (sc.reviewedChanges !== undefined && (!Number.isSafeInteger(sc.reviewedChanges) || sc.reviewedChanges < 1))
+      err("screening.reviewedChanges", "同日身体变化核对记录无效，请重新筛查");
+    if (sc.fallReviewPending !== undefined && (!isObj(sc.fallReviewPending) || !isCalendarDate(sc.fallReviewPending.date) ||
+        !Number.isSafeInteger(sc.fallReviewPending.prior) || sc.fallReviewPending.prior < 0))
+      err("screening.fallReviewPending", "请核实身体变化后的跌倒风险自查记录");
     if (sc.annualFrom !== undefined && !(typeof sc.annualFrom==="string" && DATE.test(sc.annualFrom) && addDays(sc.annualFrom,0)===sc.annualFrom && sc.annualFrom<=sc.date)) err("screening.annualFrom","年度复评起算日期无效");
     if (!isCalendarDate(sc.date)) err("screening.date", "安全筛查要记日期 date（YYYY-MM-DD）：满一年要重做");
     if (sc.doctorCleared === true && !isCalendarDate(sc.doctorDate)) err("screening.doctorDate", "医生同意要记日期 doctorDate（YYYY-MM-DD）：重做筛查、摔倒以后要重新确认");
@@ -234,6 +239,10 @@ export function validateAssessment(raw: unknown): Issue[] {
     else if (typeof raw.date === "string" && ds.some((d: string) => d > raw.date)) err("eventDates", "摔倒的日期不能晚于这份评估的日期");
   }
   if (raw.base !== undefined && ![0, 1, 2].includes(raw.base)) err("base", "base 是最近 3 个月平均每周几天力量练习：0、1、2（2 及以上）");
+  if (raw.beforeEntryChange !== undefined && (raw.beforeEntryChange !== true || raw.kind !== "触发" ||
+      !Array.isArray(raw.reasons) || raw.reasons.length !== 1 || raw.reasons[0] !== "身体变化" ||
+      !isObj(raw.fallRisk) || raw.fallRisk.askedOn !== raw.date || raw.tests?.length))
+    err("beforeEntryChange", "仅标记长者首日入门前已核对的身体变化自查");
   if (raw.bodyBeforeStop !== undefined && (raw.bodyBeforeStop !== true || !raw.body))
     err("bodyBeforeStop", "仅保留同日停止记录前已存的身体测量");
   if (raw.wallSitWithoutHypertension !== undefined &&
@@ -936,6 +945,58 @@ export function annualFrom(profile:Obj, manifest:Manifest, rules:RulesData|null,
     ? addDays(old,days+1) : profile.screening?.annualFrom;
 }
 
+/** 评估按日期保存，同一天可以追加多份。重筛只覆盖完整答题时已登记的变化。 */
+export function reviewedChanges(assessments: AssessFile[], date: string): number | undefined {
+  return assessments.filter(a => hasReason(a, "身体变化") && a.raw.date === date).length || undefined;
+}
+
+/** 只收紧当前资格。医生意见的历史日期、旧题答案及已存评估原样保留。 */
+export function pauseForScreening(profile: Obj, report?: { date: string; assessments: AssessFile[] }) {
+  const sc = profile.screening = { ...profile.screening, recheckPending: true, doctorCleared: false };
+  if (profile.conditions?.有氧问过医生 === true) {
+    profile.conditions = { ...profile.conditions };
+    delete profile.conditions.有氧问过医生;
+  }
+  if (report && profile.age === "a65") {
+    sc.fallReviewPending = { date: report.date, prior: reviewedChanges(report.assessments, report.date) ?? 0 };
+  }
+}
+
+export function needsChangeAssessment(profile: Obj, assessments: AssessFile[]): boolean {
+  const pending = profile.screening?.fallReviewPending;
+  if (!pending) return false;
+  const same = (reviewedChanges(assessments, pending.date) ?? 0) > pending.prior;
+  return !assessments.some(a => hasReason(a, "身体变化") &&
+    (a.raw.date > pending.date || (same && a.raw.date === pending.date)) &&
+    (!a.raw.fallRisk || a.raw.fallRisk.askedOn >= (a.raw.eventDate ?? pending.date)));
+}
+
+/** 身体变化与训练条件分开判。既往情况补录不代表新发，也不能凭条件替人回答筛查。 */
+export function bodyChangeIssue(ctx: AssessContext): (Issue & { requirement: "changeScreen" | "changeAssessment" }) | undefined {
+  const sc = ctx.profile.screening;
+  const sd = sc?.date;
+  const changes = ctx.assessments.filter(a => hasReason(a, "身体变化"));
+  if (changes.some(a => !sd || a.raw.date > sd) ||
+      (sd && reviewedChanges(changes, sd) !== sc.reviewedChanges)) {
+    return { level: "error", code: "REASSESS_REQUIRED", requirement: "changeScreen", path: "档案.json screening.date",
+      message: "身体变化后还未完整重筛。请暂停训练和测试，按本人成品重新核对全部筛查题和所需医生意见。" };
+  }
+  // 长者复盘和主动报告都要核对触发评估。单独重筛不能代替跌倒自查。
+  const weeks: SegmentEntry[] = Array.isArray(ctx.profile.segments) ? ctx.profile.segments : [];
+  if (needsChangeAssessment(ctx.profile, changes) || weeks.some(week =>
+    isCalendarDate(week?.start) && ctx.reviewData[reviewDataName(week)]?.sickOrMeds === true &&
+    productInfo(ctx.manifest, week.product)?.age === "a65" && !changes.some(a => a.raw.date >= week.start))) {
+    return { level: "error", code: "REASSESS_REQUIRED", requirement: "changeAssessment", path: "档案.json screening.date",
+      message: "长者身体情况有变化，请先问医生，按成品核对身体变化触发评估、跌倒风险和安全筛查。" };
+  }
+}
+
+/** 允许先登记触发事实，未核清前不引导新的运动测试或开段。 */
+export function pendingChangeReason(ctx: AssessContext): string | undefined {
+  return bodyChangeIssue(ctx)?.message ?? (ctx.profile.screening?.recheckPending
+    ? "已报告身体变化，请先完整重筛，再核对本次所需的医生意见。" : undefined);
+}
+
 /** 会随档案本地日期改变的训练限制。导出和已发课复核共用，普通复盘缺项及提醒不作废课。 */
 export function courseTimeIssues(ctx: AssessContext): Issue[] {
   const out: Issue[] = [];
@@ -954,6 +1015,8 @@ export function courseTimeIssues(ctx: AssessContext): Issue[] {
     err("档案.json startDate", "第 1 周尚未开始或开始日期无效，请在档案当地开始当天核对后再启用", "ENTRY_NOT_STARTED");
   const A = ctx.assessments;
   const sd = typeof p.screening?.date === "string" && DATE.test(p.screening.date) ? p.screening.date : undefined;
+  const change = bodyChangeIssue(ctx);
+  if (change) out.push(change);
   if (curInfo) {
     const curStart = ss.find(s => s.n === last.n)!;
     const atNow = ageAt(p, today, ar.assess);
@@ -1452,7 +1515,12 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       const evWhy = AFTER_EVENT.find((x) => hasReason(a, x));
       if (evWhy && typeof ev === "string" && fr.askedOn < ev) err(`${a.name} fallRisk.askedOn`, `${evWhy}（${ev}）之后要重新做一次问卷：这份问卷是 ${fr.askedOn} 做的，在那之前`);
       // 照抄：和更早写的一份记录的问卷日期、内容都一样（只报后写的这一份）
-      const same = A.find((b) => b !== a && typeof b.raw?.date === "string" && (b.raw.date < d || (b.raw.date === d && b.name < a.name)) && sameJson(b.raw.fallRisk, fr));
+      // 同日文件名会把“入门”排在“触发”前面，不能据此认定先交的触发照抄了后交的入门。
+      // 只排除这一对。入门后再报变化、另一次触发或不同日期仍须重新核对。
+      const same = A.find((b) => b !== a && typeof b.raw?.date === "string" &&
+        (b.raw.date < d || (b.raw.date === d && b.name < a.name)) &&
+        !(d === firstStart && b.raw.date === d && a.raw.beforeEntryChange === true && b.raw.kind === "入门") &&
+        sameJson(b.raw.fallRisk, fr));
       if (same) err(`${a.name} fallRisk`, `${why}要重新做一次问卷：这份问卷和 ${same.name} 那份一模一样（${fr.askedOn}），不能照抄；两件事一起的，写成一份记录`);
     }
     const all = fallRiskList(ctx);

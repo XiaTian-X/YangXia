@@ -222,12 +222,43 @@ test("周复盘有不适锁定、个人进度照规则写；65 岁以上入门�
     await page.getByRole("button", { name: /推到第 2 周/ }).click();
     await expect(page.getByRole("button", { name: "保存复盘" })).toBeDisabled();
     await expect(page.getByText(/还有 \d+ 项没填：.*摔倒几次/)).toBeVisible();
-    await page.getByLabel("摔倒几次").fill("0");
-    await page.getByLabel("差点摔倒几次").fill("0");
+    await page.getByLabel("摔倒了几次", { exact: true }).fill("0");
+    await page.getByLabel("差点摔倒几次", { exact: true }).fill("0");
     await page.getByLabel("头晕几次").fill("1");
     await expect(page.getByRole("button", { name: /推到第 2 周/ })).toBeDisabled();
     await expect(page.getByText(/有摔倒、差点摔倒或头晕：不能推到下一周/)).toBeVisible();
     expect(await page.locator("main").innerText()).not.toMatch(CLI);
+
+    // 同一周更正为无头晕。先选推进再报告生病或换药时，只保存事实，不把旧选择带进请求。
+    await page.getByLabel("头晕几次").fill("0");
+    const advance = page.getByRole("button", { name: /推到第 2 周/ });
+    await advance.click();
+    await expect(advance).toHaveAttribute("aria-pressed", "true");
+    await page.locator("#rv-tr").fill("3");
+    for (const field of await page.locator('[data-review-field^="habits."] input').all()) await field.fill("4");
+    const changed = page.locator('[data-review-field="sickOrMeds"]');
+    await expect(changed.locator('[aria-pressed="true"]')).toHaveCount(0);
+    await changed.getByRole("button", { name: "是", exact: true }).click();
+    await expect(page.getByText(/请先只保存本周复盘/)).toBeVisible();
+    await expect(advance).toHaveCount(0);
+    const save = page.getByRole("button", { name: "保存复盘", exact: true });
+    await expect(save).toBeDisabled();
+    await page.getByRole("button", { name: /暂不安排下一周/ }).click();
+    await expect(save).toBeEnabled();
+    const post = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/reviews"));
+    await save.click();
+    const body = (await post).postDataJSON();
+    expect(body.next).toBeUndefined();
+    expect(body.reviewJson).toMatchObject({ sickOrMeds: true, symptoms: false });
+    await expect(page.getByText(/已保存复盘，未推进周次/)).toBeVisible();
+    const base = "/api/profiles/" + seniorId;
+    expect((await api(page, base)).profile.segments).toHaveLength(1);
+    expect((await api(page, base + "/reviews/form", {})).changeRequired).toBe("changeAssessment");
+    await page.getByRole("button", { name: "查看剩余限制" }).click();
+    await page.getByRole("button", { name: "去评估", exact: true }).first().click();
+    const reason = page.locator(".task-focus").filter({ hasText: "身体变化" });
+    await expect(reason).toBeFocused();
+    await expect(reason).toHaveAttribute("aria-pressed", "false");
   } finally {
     await srv.close();
   }

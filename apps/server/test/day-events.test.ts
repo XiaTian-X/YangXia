@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DECLARATION, DAY_FORMAT, ACTIVITY_FORMAT, ASSESS_FORMAT, buildReviewRecord, buildSession, courseIdFor, decideReadiness, evaluateAssessment, inspectEndSummary, type Course } from "@yangxia/course-core";
-import { createTestServer, extractSessionCookie, makeA13Profile, makeA18HomeProfile, makeA65Profile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
+import { createTestServer, extractSessionCookie, makeA13Profile, makeA18HomeProfile, makeA65Profile, screeningAllNo, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
 import { loadProfileState } from "../src/db/bundle.ts";
 import { putEntry } from "../src/db/calendar.ts";
 import { verifiedStretchGuides } from "../src/domain/calendar.ts";
@@ -22,7 +22,13 @@ async function fixture(bw = false, calendar = false, customReloadLoader?: () => 
       username: "admin", password: "AdminPassword123", setupCode: TEST_SETUP_CODE,
     })
   });
-  const cookie = extractSessionCookie(init);
+  let cookie = extractSessionCookie(init);
+  const loginAgain = async () => {
+    const auth = await s.req("/api/auth/login", { method: "POST", headers,
+      body: JSON.stringify({ username: "admin", password: "AdminPassword123", kind: "web" }) });
+    expect(auth.status).toBe(200);
+    cookie = extractSessionCookie(auth);
+  };
   async function request(path: string, body?: unknown, status = 200, method = body ? "POST" : "GET") {
     const r = await s.req(path, { prepareAdultFixture:true, method, headers, cookie, csrf: true, origin: "http://localhost", body: body ? JSON.stringify(body) : undefined });
     const result = await r.json();
@@ -61,7 +67,7 @@ async function fixture(bw = false, calendar = false, customReloadLoader?: () => 
       courseRecordId: r.id, courseSnapshotHash: r.snapshotHash, session
     }, 201);
   };
-  return { s, id, path, profile, request, get, post, publish, start, save, cookie, db: s.ctx.getDb() };
+  return { s, id, path, profile, request, get, post, publish, start, save, cookie, loginAgain, db: s.ctx.getDb() };
 }
 
 describe("同号无日期课按档案当地日核对练后整理", () => {
@@ -362,6 +368,173 @@ describe("旧手机没有开练编号时的原件核对", () => {
   });
 });
 
+describe("身体变化后重新筛查", () => {
+  const change = { conditions: { 高血压: true } };
+
+  it("缺少健康信息确认时不能收取新增条件、触发记录和长者生病或换药回答", async () => {
+    const { f, id } = await seniorReviewFixture();
+    const { version } = await f.request(f.path);
+    f.db.prepare("DELETE FROM consents WHERE profile_id IN (?,?) AND kind='健康信息'").run(f.id, id);
+    for (const conditionChange of ["changed", "correction"]) {
+      const result = await f.request(f.path, { expectedVersion: version, conditionChange, patch: change }, 409, "PATCH");
+      expect(result.code).toBe("CONSENT_REQUIRED");
+    }
+    expect((await f.request(f.path + "/assessments", {
+      record: { kind: "触发", date, reasons: ["身体变化"] },
+    }, 409)).code).toBe("CONSENT_REQUIRED");
+    expect((await f.request("/api/profiles/" + id + "/reviews", {
+      startDate: date, week: 1, reviewMd: DECLARATION, reviewJson: {
+        trainings: 0, symptoms: false, falls: 0, nearFalls: 0, dizzy: 0, moves: [], habits: { 散步: 0, 放松: 0 }, sickOrMeds: true,
+      },
+    }, 409)).code).toBe("CONSENT_REQUIRED");
+    expect((await f.request(f.path)).version).toBe(version);
+    expect(loadProfileState(f.db, id).bundle.reviewData).toEqual({});
+  });
+
+  it.each(["未标注", "changed"])("%s 的新条件撤销旧同意和已发课程，今天逐题重筛后另核医生意见", async mode => {
+    const f = await fixture();
+    const patch = (body: object, status = 200) => f.request(f.path, body, status, "PATCH");
+    const screening = screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date);
+    const prior = await patch({ patch: {
+      ...(mode === "changed" ? { conditions: {} } : {}),
+      screening: { ...screening, doctorCleared: true, doctorDate: date },
+    } });
+    expect(prior.profile.screening.doctorCleared).toBe(true);
+    await f.publish();
+    await f.request(f.path + "/plan-sheet", {}, 201);
+    const version = (await f.request(f.path)).version;
+    const changed = await patch({ patch: change, ...(mode === "changed" ? { conditionChange: mode, expectedVersion: version } : {}) });
+    expect(changed.profile.screening).toMatchObject({
+      recheckPending: true, doctorCleared: false, doctorDate: date, answers: screening.answers,
+    });
+    expect(changed.invalidatedCourses.length).toBeGreaterThan(0);
+    expect((await f.get()).activeCourses).toHaveLength(0);
+    const blocked = async () => {
+      await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 422);
+      await f.request(f.path + "/plan-sheet", {}, 422);
+    };
+    await blocked();
+
+    const check = { screeningReviewed: true, expectedVersion: changed.version, patch: { screening } };
+    await patch({ ...check, screeningReviewed: false }, 422);
+    await patch({ ...check, expectedVersion: undefined }, 422);
+    await patch({ ...check, expectedVersion: changed.version - 1 }, 409);
+    await patch({ ...check, patch: { screening: { ...screening, date: "2026-11-01" } } }, 409);
+    await patch({ ...check, patch: { screening: { ...screening, answers: screening.answers.slice(1) } } }, 422);
+    expect((await f.request(f.path)).profile.screening.recheckPending).toBe(true);
+
+    // 筛查项由本人另答。重筛不能顺带确认医生同意，也不能沿用同日的旧同意。
+    const answers = screening.answers.map((a, i) => i ? a : { ...a, answer: "是" });
+    const reviewed = await patch({ ...check, patch: {
+      screening: { ...screening, answers, doctorCleared: true, doctorDate: date },
+    } });
+    expect(reviewed.profile.screening.recheckPending).toBeUndefined();
+    expect(reviewed.profile.screening).toMatchObject({ answers, doctorCleared: false });
+    await blocked();
+    await patch({ expectedVersion: reviewed.version, patch: {
+      screening: { ...reviewed.profile.screening, doctorCleared: true, doctorDate: date },
+    } });
+    await f.request(f.path + "/plan-sheet", {}, 201);
+    await f.publish();
+  });
+
+  it("同版本网页更正既往条件不触发新变化，也不能用更正消除已知的待筛事项", async () => {
+    const f = await fixture();
+    const before = await f.request(f.path);
+    const correction = { expectedVersion: before.version, conditionChange: "correction", patch: change };
+    await f.request(f.path, { ...correction, expectedVersion: undefined }, 422, "PATCH");
+    const fixed = await f.request(f.path, correction, 200, "PATCH");
+    expect(fixed.profile.conditions.高血压).toBe(true);
+    expect(fixed.profile.screening).toEqual(before.profile.screening);
+    await f.request(f.path + "/plan-sheet", {}, 201);
+    await f.request(f.path, correction, 409, "PATCH");
+    await f.request(f.path, { patch: { conditions: {} } }, 200, "PATCH");
+    await f.request(f.path + "/assessments", { record: { kind: "触发", date, reasons: ["身体变化"] } }, 201);
+    const pending = await f.request(f.path);
+    expect(pending.profile.screening.recheckPending).toBe(true);
+    await f.request(f.path, {
+      conditionChange: "correction", expectedVersion: pending.version, screeningReviewed: true,
+      patch: { ...change, screening: screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date) },
+    }, 422, "PATCH");
+    const corrected = await f.request(f.path, {
+      ...correction, expectedVersion: pending.version,
+    }, 200, "PATCH");
+    expect(corrected.profile.screening.recheckPending).toBe(true);
+    await f.request(f.path + "/plan-sheet", {}, 422);
+  });
+
+  it("旧档只记了身体变化，不能预选原答案或继承旧有氧意见", async () => {
+    const f = await fixture();
+    const screening = screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date);
+    const record = { kind: "触发", date, reasons: ["身体变化"] };
+    const combined = await f.request(f.path + "/assessments", {
+      record: { ...record, reasons: ["身体变化", "看完医生回来"], doctorCleared: true, doctorDate: date },
+    }, 422);
+    expect(combined.code).toBe("SCREEN_AGAIN");
+    await f.request(f.path + "/assessments", { record }, 201);
+    const p = loadProfileState(f.db, f.id).bundle.profile;
+    p.screening = { ...screening, doctorCleared: true, doctorDate: date };
+    p.conditions = { ...p.conditions, 高血压: true, 有氧问过医生: true };
+    f.db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(p), f.id);
+    const form = await f.request(f.path + "/screening");
+    expect(form.missing).toEqual(form.items);
+    await f.request(f.path + "/plan-sheet", {}, 422);
+    const reviewed = await f.request(f.path, {
+      expectedVersion: form.version, screeningReviewed: true, patch: { screening },
+    }, 200, "PATCH");
+    expect(reviewed.profile.screening).toMatchObject({ doctorCleared: false, reviewedChanges: 1 });
+    expect(reviewed.profile.conditions.有氧问过医生).toBeUndefined();
+    expect(reviewed.profile.conditions.高血压).toBe(true);
+  });
+
+  it("同一账号在手机上不能按既往补录新条件，也不能替网页确认重筛", async () => {
+    const f = await fixture();
+    const headers = { "Content-Type": "application/json" };
+    const login = await f.s.req("/api/auth/login", { method: "POST", headers,
+      body: JSON.stringify({ username: "admin", password: "AdminPassword123", kind: "mobile_account" }),
+    });
+    const { token } = await login.json();
+    expect(token).toBeTruthy();
+    const mobile = (body: object) => f.s.req(f.path, { method: "PATCH", headers, token, body: JSON.stringify(body) });
+    const before = await f.request(f.path);
+    const correction = await mobile({ expectedVersion: before.version, conditionChange: "correction", patch: change });
+    expect(correction.status).toBe(422);
+    const pending = await f.request(f.path, { expectedVersion: before.version, patch: change }, 200, "PATCH");
+    const reviewed = await mobile({ expectedVersion: pending.version, screeningReviewed: true,
+      patch: { screening: screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date) },
+    });
+    expect(reviewed.status).toBe(422);
+    expect((await f.request(f.path)).profile.screening.recheckPending).toBe(true);
+  });
+
+  it("同日两次身体变化均撤课，重筛只覆盖本次核对时已收到的记录", async () => {
+    const f = await fixture();
+    const screening = screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date);
+    for (const count of [1, 2]) {
+      await f.publish();
+      const result = await f.request(f.path + "/assessments", {
+        record: { kind: "触发", date, reasons: ["身体变化"] },
+      }, 201);
+      expect(result.invalidatedCourses.length).toBeGreaterThan(0);
+      expect((await f.get()).activeCourses).toHaveLength(0);
+      const current = await f.request(f.path);
+      expect(current.profile.screening.recheckPending).toBe(true);
+      expect(current.missingScreening).toBe(screening.answers.length);
+      await f.request(f.path + "/plan-sheet", {}, 422);
+      await f.request(f.path, {
+        expectedVersion: current.version, patch: { screening: { ...screening, reviewedChanges: count } },
+      }, 422, "PATCH");
+      const reviewed = await f.request(f.path, {
+        expectedVersion: current.version, screeningReviewed: true, patch: { screening },
+      }, 200, "PATCH");
+      expect(reviewed.profile.screening.reviewedChanges).toBe(count);
+      expect(reviewed.profile.screening.recheckPending).toBeUndefined();
+      await f.request(f.path + "/plan-sheet", {}, 201);
+    }
+    await f.publish();
+  });
+});
+
 describe("当天状态按档案合并，记录与练习分开", () => {
   it.each([["15:59:59", 1], ["16:00:00", 0], [null, 0]] as const)(
     "次日保存按原结束时刻 %s 判断是否在开练日完成，重传不重复计数", async (end, completed) => {
@@ -485,6 +658,13 @@ describe("当天状态按档案合并，记录与练习分开", () => {
     expect((await f.get()).activeCourses).toHaveLength(0);
     await patch({ conditions: { 高血压: true } });
     await patch({ progressLog: [{ ...profile.progressLog[0], to: 2 }], progress: { "pike-pushup": { level: 2 } } }, 422);
+    const pending = await f.request(f.path);
+    expect(pending.profile.screening.recheckPending).toBe(true);
+    await f.request(f.path + "/courses/publish", { week: 1, day: "B" }, 422);
+    await f.request(f.path, {
+      expectedVersion: pending.version, screeningReviewed: true,
+      patch: { screening: screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date) },
+    }, 200, "PATCH");
     await f.request(f.path + "/courses/publish", { week: 1, day: "B" }, 201);
     for (const c of (await f.get()).activeCourses) {
       expect(c.envelope.course.blocks.flatMap((b: any) => b.items).some((x: any) => x.exercise === "pike-pushup")).toBe(false);
@@ -1194,6 +1374,133 @@ async function seniorReviewFixture(reload?: () => Promise<TemplatesSnapshot>) {
   }}, 201);
   return { f, profile, id };
 }
+
+it("两份独立变化报告都生效，重放同一份不再暂停，旧表不能清掉新限制", async () => {
+  const f = await fixture();
+  const a = await f.request(f.path);
+  f.s.setNow(new Date(f.s.getNow().getTime() + 1));
+  const b = await f.request(f.path);
+  expect(a.recheckTicket).not.toBe(b.recheckTicket);
+  const post = (x: typeof a) => f.request(f.path + "/entry-preparation/recheck", {
+    expectedVersion: x.version, recheckTicket: x.recheckTicket,
+  });
+  const first = await post(a);
+  const second = await post(b);
+  expect(second.version).toBe(first.version + 1);
+  const check = (expectedVersion: number, status: number) => f.request(f.path, {
+    expectedVersion, screeningReviewed: true,
+    patch: { screening: screeningAllNo(f.s.ctx.templates.current().manifest, "a18", date) },
+  }, status, "PATCH");
+  await check(first.version, 409);
+  const saved = await check(second.version, 200);
+  expect((await post(a)).version).toBe(saved.version);
+  expect((await post(b)).version).toBe(saved.version);
+  expect((await f.request(f.path)).profile.screening.recheckPending).toBeUndefined();
+});
+
+it.each(["2026-11-02", "2026-11-18"])("新建长者先报告变化，仍能交触发、重筛和入门，未入门不能出课 %s", async date => {
+  const f = await fixture();
+  f.s.setNow(new Date(date + "T06:00:00Z"));
+  await f.loginAgain();
+  const manifest = f.s.ctx.templates.current().manifest;
+  const profile = makeA65Profile(manifest);
+  profile.startDate = profile.segments[0].start = date;
+  profile.screening = screeningAllNo(manifest, "a65", date, true);
+  const { id } = await f.request("/api/profiles", { isManaged: true, profile }, 201);
+  const path = "/api/profiles/" + id;
+  const before = await f.request(path);
+  await f.request(path + "/entry-preparation/recheck", { expectedVersion: before.version, recheckTicket: before.recheckTicket });
+  const noSpace = { result: "没测成", reason: "场地不够" };
+  const fallRisk = date === "2026-11-02" ? undefined : {
+    askedOn: date, general: { fell: false, unsteady: false, fear: false }, needsSupport: false,
+    hardToStand: false, dizzy: false, walk4m: noSpace, tug: noSpace,
+  };
+  const assessed = { date, companion: true, doctorCleared: true, doctorDate: date, fallRisk };
+  const trigger = { ...assessed, kind: "触发", reasons: ["身体变化"] };
+  await f.request(path + "/assessments", { record: trigger }, 201);
+  const current = await f.request(path);
+  const screening = screeningAllNo(manifest, "a65", date);
+  const reviewed = await f.request(path, { expectedVersion: current.version, screeningReviewed: true, patch: { screening } }, 200, "PATCH");
+  await f.request(path, { expectedVersion: reviewed.version, patch: {
+    screening: { ...reviewed.profile.screening, doctorCleared: true, doctorDate: date },
+  } }, 200, "PATCH");
+  await f.request(path + "/plan-sheet", {}, 422);
+  await f.request(path + "/assessments", { record: { ...assessed, kind: "入门",
+    tests: [{ id: "chair-stand-30s", value: 10, hands: "扶椅子", done: true }] } }, 201);
+  await f.request(path + "/plan-sheet", {}, 201);
+  if (fallRisk) {
+    await f.request(path + "/assessments", { record: trigger }, 422);
+    await f.request(path + "/assessments", { record: { ...trigger, beforeEntryChange: true } }, 422);
+  }
+});
+
+it("重筛答是后须先取得本次医生同意才可推周，仍可只存复盘", async () => {
+  const f = await fixture();
+  const day = "2026-11-09";
+  f.s.setNow(new Date(day + "T06:00:00Z"));
+  await f.loginAgain();
+  await f.request(f.path + "/assessments", { record: { kind: "培训", date: "2026-11-08", segment: 1, start: date,
+    tests: ["covered", "breath", "form", "force"].map(id => ({ id, value: 1 })) } }, 201);
+  const p = await f.request(f.path);
+  const pending = await f.request(f.path + "/entry-preparation/recheck", { expectedVersion: p.version, recheckTicket: p.recheckTicket });
+  const screening = screeningAllNo(f.s.ctx.templates.current().manifest, "a18", day);
+  Object.assign(screening.answers[0], { answer: "是" });
+  const reviewed = await f.request(f.path, { expectedVersion: pending.version, screeningReviewed: true,
+    patch: { screening } }, 200, "PATCH");
+  const { form } = await f.request(f.path + "/reviews/form", {});
+  const reviewJson = buildReviewRecord(form, { trainings: 3, symptoms: false, ...Object.fromEntries(
+    form.sections.flatMap((s: any) => s.fields).filter((x: any) => x.key.startsWith("habits.")).map((x: any) => [x.key, 3])) });
+  const payload = { startDate: date, week: 1, reviewMd: DECLARATION, reviewJson };
+  expect((await f.request(f.path + "/reviews", { ...payload, next: "advance" }, 422)).code).toBe("DOCTOR_REQUIRED");
+  const held = await f.request(f.path + "/reviews", payload, 201);
+  const cleared = await f.request(f.path, { expectedVersion: held.version, patch: {
+    screening: { ...reviewed.profile.screening, doctorCleared: true, doctorDate: day },
+  } }, 200, "PATCH");
+  await f.request(f.path + "/reviews", { ...payload, expectedVersion: cleared.version, next: "advance" }, 201);
+});
+
+it("长者主动报告后仅重筛不能恢复，跌倒自查、重筛及本次医生同意核齐才恢复", async () => {
+  const { f, id } = await seniorReviewFixture();
+  const path = "/api/profiles/" + id;
+  const day = "2026-11-18"; // 使用跌倒自查生效后的日期，生效前的触发记录免查。
+  f.s.setNow(new Date(day + "T06:00:00Z"));
+  await f.loginAgain();
+  const old = await f.request(path);
+  await f.request(path + "/entry-preparation/recheck", { expectedVersion: old.version, recheckTicket: old.recheckTicket });
+  const fullScreen = async () => {
+    const form = await f.request(path + "/screening");
+    const screening = screeningAllNo(f.s.ctx.templates.current().manifest, "a65", day);
+    return f.request(path, { expectedVersion: form.version, screeningReviewed: true, patch: { screening } }, 200, "PATCH");
+  };
+  expect((await fullScreen()).profile.screening.fallReviewPending).toEqual({ date: day, prior: 0 });
+  await f.request(path + "/plan-sheet", {}, 422);
+  await f.request(path + "/assessments/form?kind=段末", undefined, 422);
+  const { form } = await f.request(path + "/assessments/form?kind=触发");
+  const fields = form.sections.flatMap((s: any) => s.fields.map((x: any) => x.key));
+  expect(fields).toEqual(expect.arrayContaining(["doctorCleared", "companion", "fallRisk.askedOn"]));
+  expect(fields.some((x: string) => x.startsWith("tests."))).toBe(false);
+  const record = { kind: "触发", date: day, reasons: ["身体变化"], companion: true, doctorCleared: true, doctorDate: day };
+  await f.request(path + "/assessments", { record }, 422);
+  const oldDay = "2026-11-17";
+  await f.request(path + "/assessments", { record: { ...record, doctorDate: oldDay, fallRisk: {
+    askedOn: oldDay, general: { fell: false, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,
+    walk4m: { seconds: 3.6, cane: false, siteOk: true, testedOn: oldDay },
+    tug: { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: oldDay },
+  } } }, 422);
+  await f.request(path + "/assessments", { record: { ...record, fallRisk: {
+    askedOn: day, general: { fell: false, unsteady: false, fear: false }, needsSupport: false, hardToStand: false, dizzy: false,
+    walk4m: { seconds: 3.6, cane: false, siteOk: true, testedOn: day },
+    tug: { seconds: 9, cane: false, siteOk: true, chairOk: true, testedOn: day },
+  } } }, 201);
+  expect((await f.request(path)).profile.screening.recheckPending).toBe(true);
+  const current = await fullScreen();
+  expect(current.profile.screening.fallReviewPending).toBeUndefined();
+  await f.request(path + "/plan-sheet", {}, 422);
+  await f.request(path, { expectedVersion: current.version, patch: {
+    screening: { ...current.profile.screening, doctorCleared: true, doctorDate: day },
+  } }, 200, "PATCH");
+  await f.request(path + "/plan-sheet", {}, 201);
+});
 
 it("长者换版后原机补传跨日事实，丢回执只认原件，收件不续课，身份和健康授权失效后拒收", async () => {
   let revised: TemplatesSnapshot;

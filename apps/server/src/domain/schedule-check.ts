@@ -357,7 +357,9 @@ export function checkSchedule(
     block(
       "SCREENING_REQUIRED",
       "screening",
-      requires("rescreen")
+      requires("changeScreen")
+        ? "身体情况有变化，请暂停训练，按本人成品重新核对全部筛查题和本次所需医生意见。"
+        : requires("rescreen")
         ? "筛查已到期。请重新核对全部原题，保存后再核对满一年触发评估。"
         : "筛查还有待核对的原题。请本人逐项核对并保存本次筛查。",
       { role: self, reason: has("screening_missing") ? "补题" : "重筛" },
@@ -366,6 +368,12 @@ export function checkSchedule(
     block("SCREENING_REQUIRED", "screening", pre.find(i => i.requirement === "gapScreen")!.message,
       { role: meta.age === "a13" ? "本人和家长" : self, reason: "重筛" });
   }
+  if (requires("changeScreen") && !has("screening_missing") && !requires("rescreen") && !fallScreen)
+    block("SCREENING_REQUIRED", "screening", pre.find(i => i.requirement === "changeScreen")!.message,
+      { ...stop, role: meta.age === "a13" ? "本人和家长" : self, reason: "重筛" });
+  if (requires("changeAssessment"))
+    block("BODY_CHANGE_REQUIRED", "assess", pre.find(i => i.requirement === "changeAssessment")!.message,
+      { ...stop, kind: "触发", reason: "身体变化" });
   if (has("FALL_FORMAL_REQUIRED"))
     block("FALL_FORMAL_REQUIRED", null, "先到医院或社区卫生服务中心做摔倒后的正式跌倒风险评估，并核对医生意见。", {
       ...stop,

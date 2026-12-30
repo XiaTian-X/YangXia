@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   addDays, ageAt, annualFrom, assessRules, assessmentForm, bedtimeFor, bedtimeNote, buildAssessmentRecord, buildAssessContext, checkProfileWithTemplates, doctorNeed, profileDayState,
   dateInZone, entryDayNotice, entryTestBlock, evaluateAssessment, missingFields, nextSegmentOptions, openNextSegment, productInfo,
-  choiceGroups, screeningFor, type AssessmentForm, type ProfileBundle,
+  bodyChangeIssue, reviewedChanges, choiceGroups, screeningFor, type AssessmentForm, type ProfileBundle,
 } from "@yangxia/course-core";
 import { assertGuardianIfMinor, minorAge, type AuthActor } from "../auth/permissions.ts";
 import type { ServerContext } from "../context.ts";
@@ -16,7 +16,7 @@ import { loadProfileState } from "../db/bundle.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { newId } from "../crypto/tokens.ts";
 import { assertConsent, assertNotWithdrawn, insertConsentInTx, mobileConsent, type ConfirmInput } from "./consent-ops.ts";
-import { checkEquipmentChoices, auditProfileForMutation, checkBeforeAdvance, invalidateAffectedCoursesInTx, retainConditionHistory, uniqueAssessmentPath } from "./profile-ops.ts";
+import { addedHealthCondition, checkEquipmentChoices, auditProfileForMutation, checkBeforeAdvance, invalidateAffectedCoursesInTx, retainConditionHistory, uniqueAssessmentPath } from "./profile-ops.ts";
 import { retainAssessmentFlags } from "../db/end-history.ts";
 
 type Obj = Record<string, any>;
@@ -118,8 +118,13 @@ export function changeQuestions(db: DatabaseSync, t: TemplatesSnapshot, meta: Pr
 
 function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, now: Date, d: z.infer<typeof ChangeDraft>) {
   const { before, ar } = target(t, meta, now, d.product);
-  if (before.screening?.recheckPending) return invalid("已报告安全情况有变化，请先在家庭与档案的设置中重新核对原筛查，再返回换版。");
   const q = changeQuestions(db, t, meta, now, d.product);
+  // 成年交接后只有本人可办理新年龄段的完整筛查，不再有旧档案的监护人补筛入口。
+  const adultScreen = meta.adult_pending && q.crossing && !q.preliminary && q.age === "a18" && d.screenDate === q.today;
+  if (before.screening?.recheckPending && !adultScreen)
+    return invalid("已报告身体变化，请先完整重筛。成年交接后请本人在换版时按今天的日期重新核对全部筛查题。");
+  if (!q.crossing && addedHealthCondition(before, d.conditions))
+    return invalid("请先在家庭与档案核对新增的训练条件和身体变化，再返回换场地。");
   if (d.asOf !== q.today) return invalid("已跨日，请重新核对今天的筛查、告知和开段条件");
   let p: Obj = { ...before, age: q.age, wake: d.wake, venue: t.manifest.products.find(x => x.name === d.product)!.venue };
   if (q.crossing && p.household?.length) p.householdNeedsReview = true;
@@ -167,6 +172,9 @@ function prepare(db: DatabaseSync, t: TemplatesSnapshot, meta: ProfileRowMeta, n
   const issues = checkProfileWithTemplates(q.preliminary ? p : { ...p, product: d.product }, t.manifest).filter(i => i.level === "error");
   if (issues.length) return invalid(issues[0].message);
   const bundle = loadProfileState(db, meta.id, { profile: p }).bundle;
+  const change = bodyChangeIssue(buildAssessContext({ ...bundle, profile: before }, t, { now }));
+  if (change && !(adultScreen && change.requirement === "changeScreen")) return invalid(change.message);
+  if (q.crossing && !q.preliminary) p.screening.reviewedChanges = reviewedChanges(bundle.assessments, p.screening.date);
   if (q.crossing) for (const doc of bundle.docs) if (doc.kind === "menu") doc.legacyReadonly = true;
   if (q.age === "a40" && p.conditions?.骨质疏松 && !before.conditions?.骨质疏松) {
     // 新增骨量条件会使之前的无关意见失效。先按正式写入的规则在副本上核对，再决定能否展示测试。

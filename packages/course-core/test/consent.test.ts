@@ -238,6 +238,8 @@ describe("告知文字", () => {
     },
     assessment: {
       entryEvidence: [ADULT, "本次医生意见覆盖的事项及日期"],
+      // 首日触发自查与入门的先后只用于核对现有跌倒自查，不增加问题或记录病名。
+      beforeEntryChange: ["a65", "跌倒风险自查"],
       bodyBeforeStop: [ADULT, "体重、腰围"],
       wallSitWithoutHypertension: [ADULT, "保留原来明确没有高血压的记录"],
       base: ["a13 a18 a40", "每周几天力量练习"], body: [ADULT, "身高"], companion: ["a65", "家人在不在场"], doctorCleared: [ALL, "医生同意"], doctorDate: [ALL, "医生同意的日期"],

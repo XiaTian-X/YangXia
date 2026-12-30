@@ -283,7 +283,8 @@ npm run server
 
 先完成[准备步骤](#开始)。以下尖括号表示要替换的内容，方括号表示可选项。操作个人数据前核对代号、授权和[数据约定](docs/数据约定.md)。整档检查、导入预检、列出评估项目或下一段选项都会读取指定档案的多份资料。只准看单份记录时，不能运行这些命令。
 
-- **本人操作**　确认只能由本人或监护人在自己开的终端完成。本地筛查前按[确认规则](docs/数据约定.md#三之三有记录的确认安全与适配-s1)核齐所需角色的 H3 健康信息确认。13–17 岁须监护人和本人各自完成，即使能列题也不能省略。先列缺题，确需重筛时由使用者在交互终端加 `--answer` 逐题回答。答完后将重写整份筛查、重置医生同意状态，再检查整档。事先核对读写范围，完成后重新核对医嘱和旧课。
+- **本人操作**　确认只能由本人或监护人在自己开的终端完成。本地筛查前按[确认规则](docs/数据约定.md#三之三有记录的确认安全与适配-s1)核齐所需角色的 H3 健康信息确认。13–17 岁须监护人和本人各自完成，即使能列题也不能省略。
+- **身体情况有变化或拿不准**　先暂停训练和测试，旧离线包不要再用。网页在「家庭与档案」报告变化。本地先保留原档并核对读写权限，报告会暂停原资格并撤销旧的医生同意，使用 `profile screen` 的 `--changed` 选项。按成品办理[触发评估](.claude/skills/assess/SKILL.md#触发)，再由本人在交互终端用 `--answer` 完整重筛。答完后将重写整份筛查并检查整档。核齐本次所需医生意见及其他限制后再生成计划单和课，不能仅修改训练条件。
 - **写入前**　开段先列选项，核对本人的选择和日期后再写。生成计划单和导出课程前核对既有文件，同名输出可能被替换，未重新生成课程包时也可能清理同名旧包。导入先核对归属并预演，实际导入可能部分成功。替换、认领旧记录的限制见[记录回收](.claude/skills/course-export/SKILL.md)。
 
 ```bash
@@ -299,7 +300,7 @@ npm run course -- check <课程.json> --profile <档案.json>  # 检查课程：
 npm run course -- summary <课程.json>                      # 总时长、动作、组数
 npm run course -- srt <课程.json>                          # 打印 SRT 字幕
 npm run course -- cases                                    # 跑模板 manifest 里的红线校验样例
-npm run profile -- screen profiles/<代号> [--answer]       # 默认只列缺题，完整重筛由使用者操作
+npm run profile -- screen profiles/<代号> [--changed|--answer]  # 默认只列缺题，报告变化和本人重筛分开办理
 npm run profile -- check profiles/<代号>                   # 档案、周次推进、进度日志、练习记录、课程、课程包、计划单、评估、复盘和菜单的检查
 npm run profile -- import profiles/<代号> <记录.json>… --dry-run   # 只预演，核准写入后才去掉 --dry-run
 npm run profile -- consent profiles/<代号> 健康信息 --by 本人 --age a18   # 成人本人操作示例。其他年龄和角色按确认规则办理
@@ -421,22 +422,38 @@ adb shell am instrument -w -r -e class "$caseName" -e coldStart verify "$runner"
 
 模板摘录、测试数据和代码中的官方资料保留原有权利与出处。养夏标志、安卓图标和第三方组件另有使用条件，见[资料来源与第三方授权](docs/第三方授权.md)及[保留清单](THIRD-PARTY.md)。许可不代表医疗或专业审核。
 
+下列九份文件在[动作图示更新后的固定版本](https://github.com/XiaTian-X/YangXia/tree/12c927237a7079ee0b44acba4727988310ab2ef4)中，夏 Xià 有权授权的原创部分同样适用上述选版声明，各文件的例外仍然保留。
+
+- `CHANGELOG.md`
+- `README.md`
+- `apps/server/src/domain/profile-ops.ts`
+- `apps/server/src/domain/review-history.ts`
+- `apps/server/src/routes/profiles.ts`
+- `apps/server/test/day-events.test.ts`
+- `apps/web/src/pages/ReviewPanel.tsx`
+- `docs/数据约定.md`
+- `packages/course-core/src/index.ts`
+
 同一选版声明也适用于[本次采用前的固定版本](https://github.com/XiaTian-X/YangXia/tree/3f6af70f3ac32ef4c79af86e7c41d5c1a3d930de)中随仓提供的 `.claude/`、`.githooks/`、`.ignore`、两份安卓 `.gitignore` 和 `deploy/.env.example` 的原创部分。个人档案、凭据和用户录音不在授权范围内。
 
 以下六份维护指引中，夏 Xià 有权授权的原创部分同样适用上述选版声明。
 
 | 维护指引 | 内容 SHA-256 |
 |---|---|
-| [建档](.claude/skills/onboard/SKILL.md) | `fb941b468c3595239d31c59edee8ca7d4fd5cfbb813f99fc3fdc8997870652af` |
-| [评估](.claude/skills/assess/SKILL.md) | `1162031cefdf70cd67b037861d74d14d2974453f51a8de812ab85647c5f7fabf` |
-| [课程导出](.claude/skills/course-export/SKILL.md) | `7b13f83ccca810bd6dd47bfea32049ef03869dbf2ed647659abd45ab10ba8f89` |
-| [周复盘](.claude/skills/weekly-review/SKILL.md) | `13ad29a73969525a8b6288d226c534bcd08e4a5af332945ccc2315caa9e29733` |
+| [建档](.claude/skills/onboard/SKILL.md) | `a862568d894b68ffbd449944577234a010590d84481272a5479a667bdf1f5044` |
+| [评估](.claude/skills/assess/SKILL.md) | `b387092342ccd939b8d8d8c2fe79635c250d0fee7b9daa6bd4db78010d434ecf` |
+| [课程导出](.claude/skills/course-export/SKILL.md) | `ce30ed63135efe5cc62bac8160b0f3437c16b6dd8e146f6f9ba4dab4ade9d20c` |
+| [周复盘](.claude/skills/weekly-review/SKILL.md) | `d9d64376683a4b5bde5fc4f941f9b0f49880bbf23913affa514fe0eebedbc5b6` |
 | [家庭菜单](.claude/skills/meal-plan/SKILL.md) | `672ff7f7a99bf72cb20e52c8610d92231593a4bdf33aad6aff51c7a05fdce680` |
 | [编排器开发](.claude/skills/sequencer-dev/SKILL.md) | `6d93a19e5277bf3e5c6c4f16411792a3009677be8039b9ac5fb457b7ceca989d` |
 
-以下两份旧版指引中已授权的原创部分继续适用原选版声明。上述固定版本的授权也继续有效。
+以下旧版指引中已授权的原创部分继续适用原选版声明。上述固定版本的授权也继续有效。
 
 | 维护指引 | 内容 SHA-256 |
 |---|---|
+| [建档](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/onboard/SKILL.md) | `fb941b468c3595239d31c59edee8ca7d4fd5cfbb813f99fc3fdc8997870652af` |
+| [评估](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/assess/SKILL.md) | `1162031cefdf70cd67b037861d74d14d2974453f51a8de812ab85647c5f7fabf` |
+| [课程导出](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/course-export/SKILL.md) | `7b13f83ccca810bd6dd47bfea32049ef03869dbf2ed647659abd45ab10ba8f89` |
+| [周复盘](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/weekly-review/SKILL.md) | `13ad29a73969525a8b6288d226c534bcd08e4a5af332945ccc2315caa9e29733` |
 | [建档](https://github.com/XiaTian-X/YangXia/blob/e9a65ded1715a3f3f1c507825b34f0cfde690ae6/.claude/skills/onboard/SKILL.md) | `da4448ef452e5b9d9c0103ff19556b9c127b7c8465605fcd59039224e6aa2aba` |
 | [评估](https://github.com/XiaTian-X/YangXia/blob/e9a65ded1715a3f3f1c507825b34f0cfde690ae6/.claude/skills/assess/SKILL.md) | `4c4fc9850eadeffe4a7b0885bd363c0ec3508a472674df34042c0bd373ca2f6b` |

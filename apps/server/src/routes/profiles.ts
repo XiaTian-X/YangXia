@@ -4,10 +4,10 @@ import { intakeClock } from "../domain/entry-receipts.ts";
 import { Hono } from "hono";
 import { z } from "zod";
 import { ConsentInputSchema, IntakeAnswersSchema, IntakeProfileSchema, CreateFromIntakeSchema } from "./intake-schema.ts";
-import { registerPreparationRoutes, preparationNotice, checkPreviewHealth } from "./preparations.ts";
+import { registerPreparationRoutes, preparationNotice, checkPreviewHealth, recheckTicket } from "./preparations.ts";
 import { assertPreparationCodeAvailable, loadPreparation, purgeExpiredPreparations } from "../domain/prepare-store.ts";
 import {
-  assessmentForm, ageAt,
+  assessmentForm, ageAt, bodyChangeIssue, buildAssessContext,
   presentAssessmentForm,
   assessRules,
   auditProfileBundle,
@@ -125,6 +125,7 @@ const CreateProfileSchema = z.object({
 });
 
 const UpdateProfileSchema = z.object({
+  conditionChange: z.enum(["changed", "correction"]).optional(),
   screeningReviewed:z.boolean().optional(),
   expectedVersion: z.number().int().positive().optional(),
   patch: z.record(z.string(), z.unknown()).optional(),
@@ -501,6 +502,7 @@ export function registerProfileRoutes(
       conflict: meta.conflict_json ? JSON.parse(meta.conflict_json) : null,
       withdrawRequestedAt: meta.withdraw_requested_at,
       canManage: true,
+      recheckTicket: recheckTicket(ctx, actor, id, meta.grant_id, meta.version),
       missingScreening: missingScreening(ctx.templates.current().manifest, profile).length,
       profile,
       updatedAt: meta.updated_at,
@@ -570,9 +572,13 @@ export function registerProfileRoutes(
     const meta = assertProfileAccess(db, c.get("actor"), id, "manage");
     assertConsent(db, t, meta, "收筛查");
     const profile = JSON.parse(meta.profile_json);
+    const now = ctx.now();
+    const items = screeningFor(t.manifest, profile.age)?.items ?? [];
+    const stale = bodyChangeIssue(buildAssessContext(loadProfileState(db, meta.id).bundle, t, { now }))?.requirement === "changeScreen";
     return c.json({
-      version: meta.version, date: dateInZone(ctx.now(), meta.timezone),
-      items: screeningFor(t.manifest, profile.age)?.items ?? [], missing: missingScreening(t.manifest, profile),
+      version: meta.version, date: dateInZone(now, meta.timezone),
+      recheckTicket: recheckTicket(ctx, c.get("actor"), id, meta.grant_id, meta.version),
+      items, missing: stale ? items : missingScreening(t.manifest, profile),
       notCovered: notCoveredItems(t.manifest, profile.age)
     });
   });
@@ -719,7 +725,7 @@ export function registerProfileRoutes(
       throw new AppError(422,"USE_CHANGE_PLAN","跨年龄请从换场地或年龄段入口核对新角色告知");
     const form = assessmentForm(state.bundle, ctx.templates.current(), c.req.query("kind") ?? "", {
       product: c.req.query("product") || undefined,
-      entryPrereqsOnly: true, now,
+      entryPrereqsOnly: true, handover: !!state.meta.adult_pending, now,
     });
     if ("error" in form) throw new AppError(422, "ASSESSMENT_FORM_UNAVAILABLE", form.error);
     // 汇总、说明换成界面说法（测试编号、年龄段代号、英文字段名、原始 JSON）；命令行打印的 lines 不给网页

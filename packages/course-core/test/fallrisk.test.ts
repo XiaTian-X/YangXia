@@ -3,7 +3,7 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
-import { ASSESS_FORMAT, type AssessContext, balanceHold, checkAssessments, courseTimeIssues, doctorNeed, validateAssessment } from "../src/assess.ts";
+import { ASSESS_FORMAT, type AssessContext, balanceHold, bodyChangeIssue, checkAssessments, courseTimeIssues, doctorNeed, pauseForScreening, validateAssessment } from "../src/assess.ts";
 import { fallRiskConclusion, fallRiskIssues, fallRiskRules } from "../src/fallrisk.ts";
 import { buildSheet } from "../src/sheet.ts";
 import { REVIEW_FORMAT } from "../src/progress.ts";
@@ -197,6 +197,22 @@ const errs = (c: AssessContext) => checkAssessments(c).filter((i) => i.level ===
 const warns = (c: AssessContext) => checkAssessments(c).filter((i) => i.level === "warning").map((i) => i.message).join("\n");
 
 describe("档案目录：什么时候要做", () => {
+  it("主动报告后只有新筛查和医生日期不能替代长者触发评估，同日旧自查也不能沿用", () => {
+    const p = profile();
+    const date = plus(START, 1);
+    const prior = trig(date, ["身体变化"], undefined);
+    const assessments = [prior];
+    pauseForScreening(p, { date, assessments });
+    Object.assign(p.screening, { recheckPending: undefined, date, reviewedChanges: 1, doctorDate: date, doctorCleared: true });
+    const requirement = () => bodyChangeIssue(ctx(p, assessments, date))?.requirement;
+    expect(requirement()).toBe("changeAssessment");
+    assessments.push(trig(date, ["身体变化"], undefined));
+    expect(requirement()).toBe("changeScreen");
+    p.screening.reviewedChanges = 2;
+    expect(requirement()).toBeUndefined();
+    // 仅测试了日期与顺序，未带跌倒问卷的记录仍由原有校验拒绝。
+    expect(errs(ctx(p, assessments, date))).toMatch(/跌倒风险自查/);
+  });
   it("65 岁以上建档（生效日期之后）没做自查：拦下；做了：放行", () => {
     expect(errs(ctx(profile(), [entry(undefined)]))).toMatch(/65 岁以上建档要做跌倒风险自查/);
     expect(errs(ctx(profile(), [entry(fr())]))).toBe("");

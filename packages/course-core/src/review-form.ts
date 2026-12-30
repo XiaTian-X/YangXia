@@ -190,6 +190,8 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
       { key: "falls", label: "摔倒了几次", required: true, input: { type: "int", min: daySummary.falls, max: 20 }, ...(daySummary.falls ? { value: daySummary.falls } : {}) },
       { key: "nearFalls", label: "差点摔倒几次", required: true, input: { type: "int", min: daySummary.nearFalls, max: 20 }, ...(daySummary.nearFalls ? { value: daySummary.nearFalls } : {}) },
       { key: "dizzy", label: "头晕几次", required: true, input: { type: "int", min: daySummary.dizzy, max: 20 }, ...(daySummary.dizzy ? { value: daySummary.dizzy } : {}) },
+      { key: "sickOrMeds", label: "这一周有生病或换药吗", required: false, input: { type: "yesno" },
+        note: "只记有没有，不写病名和药名。有变化先暂停训练，只保存复盘，按成品问医生并核对触发评估和重筛。" },
       { key: "weightDrop", label: "体重有没有明显下降（不记数字）", required: false, input: { type: "yesno" } },
     ] });
   }

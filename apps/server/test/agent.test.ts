@@ -380,6 +380,18 @@ describe("阶段 3：Mock LLM 全流程（确认卡评估 -> 排课 -> 周复盘
     });
     expect(expiredRes.status).toBe(410);
 
+    // 确认提交身体变化只记录事实。网页完成重筛前，同日的旧答案也不能用于发课。
+    const profilePath = "/api/profiles/" + profileId;
+    const pending = await (await srv.req(profilePath, { cookie })).json();
+    expect(pending.profile.screening.recheckPending).toBe(true);
+    expect((await post(profilePath + "/plan-sheet", {})).status).toBe(422);
+    expect((await post(profilePath + "/courses/publish", { week: 1, day: "腿臀训练" })).status).toBe(422);
+    const checked = await post(profilePath, {
+      expectedVersion: pending.version, screeningReviewed: true,
+      patch: { screening: screeningAllNo(manifest, "a18", "2026-11-02") },
+    }, { method: "PATCH" });
+    expect(checked.status, await checked.clone().text()).toBe(200);
+
     // 4. 确定性计划单生成 + 发布课程
     scriptStep = async function* (req) {
       const genPlan = req.tools.find((t) => t.name === "generate_plan_sheet")!;

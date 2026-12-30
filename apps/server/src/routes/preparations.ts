@@ -8,6 +8,7 @@ import {
   assessmentForm,
   assessRules,
   auditProfileBundle,
+  pauseForScreening,
   choiceGroups,
   conclusionLines,
   buildAssessContext,
@@ -295,6 +296,11 @@ function oldInput(profile: Obj) {
 }
 
 const changeScope = (id: string, grant: string | undefined, version: number) => ({ id, grant, version });
+
+/** 只用于报告变化、暂停资格，沿用补办页的本人会话、档案与授权版本绑定。 */
+export function recheckTicket(ctx: ServerContext, actor: AuthActor, id: string, grant: string | undefined, version: number) {
+  return actor.sessionKind === "web" ? issueProof(ctx, actor, "repair-change", changeScope(id, grant, version)) : undefined;
+}
 
 function repairInfo(ctx: ServerContext, actor: AuthActor, id: string) {
   const db = ctx.getDb(),
@@ -955,7 +961,7 @@ function handleLateChange(ctx: ServerContext, actor: AuthActor, id: string, vers
       throw new AppError(403, "FORBIDDEN", "请核对档案归属。");
     if (!meta.withdraw_requested_at && claimLateRecheck(db, actor, id, version, removing)) {
       const profile = JSON.parse(meta.profile_json);
-      profile.screening.recheckPending = true;
+      pauseForScreening(profile);
       db.prepare("UPDATE profiles SET profile_json=?,version=version+1,updated_at=? WHERE id=?").run(
         JSON.stringify(profile),
         now.toISOString(),
@@ -1007,9 +1013,11 @@ function reportRepairChange(ctx: ServerContext, actor: AuthActor, id: string, r:
     const digest = sha256Hex(JSON.stringify(["repair-change", id, actor.userId, r.recheckTicket]));
     const claim = db.prepare("INSERT OR IGNORE INTO preparation_receipts(digest,result) VALUES (?,'handled')").run(digest);
     const profile = JSON.parse(meta.profile_json);
-    if (!claim.changes || profile.screening?.recheckPending) return { ok: true, version: meta.version };
-    profile.screening.recheckPending = true;
-    profile.screening.doctorCleared = false;
+    // 仅同一回执重送可沿用结果。暂停期间的新报告也要使旧筛查表和此前的长者自查失效。
+    if (!claim.changes) return { ok: true, version: meta.version };
+    pauseForScreening(profile, profile.age === "a65"
+      ? { date: dateInZone(now, meta.timezone), assessments: loadProfileState(db, id).bundle.assessments }
+      : undefined);
     db.prepare("UPDATE profiles SET profile_json=?,version=version+1,updated_at=? WHERE id=?").run(
       JSON.stringify(profile),
       now.toISOString(),

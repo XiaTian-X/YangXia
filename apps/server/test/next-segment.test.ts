@@ -1303,6 +1303,16 @@ it.each([false,true])("成年交接核对双方，撤销原访问，保留限制
   }
   expect(state.questions?.needsBirth, JSON.stringify(state)).toBe(true);
   expect(state.questions.annual).toBe(true);
+  if (linked) {
+    const report = await adult(base + "/assessments", "POST", {
+      record: { kind: "触发", date: state.today, reasons: ["身体变化"] },
+    });
+    expect(report.status, await report.clone().text()).toBe(201);
+    const oldForm = await adult(base + "/assessments/form?kind=段末");
+    expect(oldForm.status, await oldForm.clone().text()).toBe(200);
+    expect((await oldForm.json()).form.sections.some((s: any) => s.id === "tests")).toBe(false);
+    expect((await adult(base + "/assessments/form?kind=入门")).ok).toBe(false);
+  }
   const saved = await adult(base + "/assessments", "POST", { record: endRec });
   expect(saved.status, await saved.clone().text()).toBe(201);
   state = await (await adult(url + "?product=" + product)).json();
@@ -1318,8 +1328,12 @@ it.each([false,true])("成年交接核对双方，撤销原访问，保留限制
   expect(after).toMatchObject({ age: "a18", product });
   expect(after.segments).toHaveLength(5);
   expect(after.screening.annualFrom).toBe(when(28));
+  if (linked) {
+    expect(after.screening.reviewedChanges).toBe(1);
+    expect(after.screening.recheckPending).toBeUndefined();
+  }
   const records=(await (await adult(base+"/assessments?kind=触发")).json()).assessments;
-  expect(records.find((a:{kind:string})=>a.kind==="触发").record.reasons).toEqual(["跨段","满一年"]);
+  expect(records.find((a:{kind:string; record:{reasons:string[]}})=>a.kind==="触发" && a.record.reasons.includes("跨段")).record.reasons).toEqual(["跨段","满一年"]);
   const current = await snapshot("after.db");
   s.ctx.restoreSqliteBytes(pending);
   adult = await login("adult", "NewSecretExample123");
@@ -1356,7 +1370,14 @@ it.each([1, 4])("稳定期第 %i 周满四十，先补开工前提，不改版�
   const patch = (patch: object) => call(base, "PATCH", { patch });
   const bone = await patch({ conditions: { ...current.conditions, 骨质疏松: true } });
   expect(bone.status, await bone.clone().text()).toBe(200);
-  const proof = await patch({ screening: { ...current.screening, doctorCleared: true, doctorDate: day(29) } });
+  const pending = await bone.json();
+  expect(pending.profile.screening.recheckPending).toBe(true);
+  const checked = await call(base, "PATCH", {
+    expectedVersion: pending.version, screeningReviewed: true,
+    patch: { screening: screeningAllNo(s.ctx.templates.current().manifest, "a18", day(29)) },
+  });
+  expect(checked.status, await checked.clone().text()).toBe(200);
+  const proof = await patch({ screening: { ...(await checked.json()).profile.screening, doctorCleared: true, doctorDate: day(29) } });
   expect(proof.status, await proof.clone().text()).toBe(200);
   expect((await call(base + "/courses/publish", "POST", { week, day: "A" })).ok).toBe(false);
   const url = base + "/change-plan", product = "40-64岁-纯徒手版";

@@ -391,6 +391,14 @@ describe("推进前的证据和已生成的计划单", () => {
     const changed = await ok(await call(base, "PATCH", { patch }), 200);
     expect(changed.invalidatedCourses).toHaveLength(1);
     expect(JSON.parse(rows()[0].assessment_json)).toMatchObject({ wallSitWithoutHypertension: true, tests: initialAssessment.tests });
+    if (made) {
+      expect(changed.profile.screening.recheckPending).toBe(true);
+      await ok(await call(base + "/plan-sheet", "POST", {}), 422);
+      await ok(await call(base, "PATCH", {
+        expectedVersion: changed.version, screeningReviewed: true,
+        patch: { screening: screeningAllNo(s.ctx.templates.current().manifest, "a18", day(0)) },
+      }), 200);
+    }
     const fresh = await ok(await call(base + "/plan-sheet", "POST", {}), 201);
     expect(fresh.contentMd).not.toContain("派克俯卧撑");
     await ok(await call(base + "/assessments", "POST", { record: { ...initialAssessment, wallSitWithoutHypertension: true } }), 422);
@@ -470,7 +478,13 @@ describe("推进前的证据和已生成的计划单", () => {
     expect(changed.profile.screening).toMatchObject({ doctorCleared: false, doctorDate: start });
     expect(changed.invalidatedCourses).toHaveLength(1);
     await ok(await publish(), 422);
-    const screening = { ...changed.profile.screening, doctorCleared: true, doctorDate: today };
+    expect(changed.profile.screening.recheckPending).toBe(true);
+    const checked = await ok(await call(base, "PATCH", {
+      expectedVersion: changed.version, screeningReviewed: true,
+      patch: { screening: screeningAllNo(manifest, "a18", today) },
+    }), 200);
+    await ok(await publish(), 422);
+    const screening = { ...checked.profile.screening, doctorCleared: true, doctorDate: today };
     await ok(await call(base, "PATCH", { patch: { screening } }), 200);
     await ok(await publish(), 201);
   });
@@ -497,6 +511,12 @@ describe("推进前的证据和已生成的计划单", () => {
     expect(changed.invalidatedCourses).toHaveLength(1);
     await ok(await publish(), 422);
     await ok(await call(base + "/plan-sheet", "POST", {}), 422);
+    expect(changed.profile.screening.recheckPending).toBe(true);
+    await ok(await call(base, "PATCH", {
+      expectedVersion: changed.version, screeningReviewed: true,
+      patch: { screening: screeningAllNo(manifest, "a40", day(1)) },
+    }), 200);
+    await ok(await publish(), 422);
     await ok(await call(base, "PATCH", { patch: { screening: screeningAllNo(manifest, "a40", day(1), true) } }), 200);
     await ok(await publish(), 201);
   });

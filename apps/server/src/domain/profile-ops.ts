@@ -15,6 +15,7 @@ import {
   param,
   productInfo,
   auditProfileBundle,
+  bodyChangeIssue, needsChangeAssessment, pauseForScreening, reviewedChanges,
   buildAssessContext,
   checkRecord,
   checkSheet,
@@ -84,6 +85,16 @@ type Obj = Record<string, any>;
 
 // 先补齐互相依赖的资料，出课、加量、推周和开段仍查全部错误。
 const needsFollowup = (i:Issue) => i.code==="TRANSITION_REQUIRED" || i.code==="REASSESS_REQUIRED";
+
+// 新报告的身体条件与补录原有事实分开核对。未确认的条件仍由训练单选择保守版本。
+export function addedHealthCondition(before: Obj, conditions: Obj | undefined): boolean {
+  return ["a18", "a40"].includes(before.age) && ["高血压", "骨质疏松"].some(
+    key => conditions?.[key] === true && before.conditions?.[key] !== true);
+}
+
+function pendingRecheck(i: Issue) {
+  return i.code === "screening_missing" && i.requirement === "changeScreen";
+}
 
 function onlyErrors(issues: Issue[]): Issue[] {
   return issues.filter((i) => i.level === "error");
@@ -255,6 +266,9 @@ export function checkBeforeAdvance(db: DatabaseSync, id: string, before: Obj, af
     newAdds.some((e: Obj) => e.action === "加");
   if (advances || changesLoad) {
     const state = loadProfileState(db, id);
+    // 正式换版有独立的新档筛查及医生意见核对。原档推周、加量不能靠随附修改补同意。
+    if (before.age === after.age && !doctorNeed(buildAssessContext(state.bundle, t, { now })).ok)
+      throw new AppError(422, "DOCTOR_REQUIRED", "请先核对本次所需的医生同意，再推进或增加训练量。仍可只保存本周复盘。");
     const today = dateInZone(now, state.bundle.timeZone);
     const day = profileDayState(state.bundle, t, today);
     if (newAdds.some((e:Obj)=>e.action==="加") && (day.blocked || day.medicalIds.length || day.fallIds.length || day.recoveries.length))
@@ -277,7 +291,8 @@ function expiredSheets(bundle: Bundle, t: TemplatesSnapshot, now: Date) {
   const plans = bundle.docs.filter(d => d.kind === "plan" && !d.archived && !d.legacyReadonly && sheetMark(d.text));
   if (!plans.length) return [];
   const ctx = buildAssessContext(bundle, t, { now });
-  const paused = bundle.calendar?.paused || !doctorNeed(ctx).ok || missingScreening(t.manifest, bundle.profile).length > 0 || bundle.dayConflict;
+  const paused = bundle.calendar?.paused || !doctorNeed(ctx).ok || bodyChangeIssue(ctx) ||
+    missingScreening(t.manifest, bundle.profile).length > 0 || bundle.dayConflict;
   return plans.filter(d => paused || checkSheet(ctx, d.name, d.text).length > 0);
 }
 
@@ -638,14 +653,16 @@ export function createProfileOp(
 
 export function isPreEntryOnboarding(bundle: {
   profile: Obj;
-  assessments: unknown[];
+  assessments: Bundle["assessments"];
   sessions: unknown[];
   courses: unknown[];
   reviewData: Record<string, unknown>;
 }): boolean {
   const segs = bundle.profile.segments;
   return (
-    bundle.assessments.length === 0 &&
+    // 首周仍未入门时可以先补安全事实，不能让补办与入门互相等待。
+    bundle.assessments.every(({ raw }) => bundle.profile.age === "a65" && raw?.kind === "触发" &&
+      Array.isArray(raw.reasons) && raw.reasons.includes("身体变化") && !raw.product && !raw.tests?.length) &&
     bundle.sessions.length === 0 &&
     bundle.courses.length === 0 &&
     Object.keys(bundle.reviewData).length === 0 &&
@@ -673,6 +690,7 @@ export function auditProfileForMutation(
 }
 
 export interface UpdateProfileInput {
+  conditionChange?: "changed" | "correction";
   screeningReviewed?: boolean;
   expectedVersion?: number;
   patch?: Obj;
@@ -752,19 +770,43 @@ export function updateProfileOp(
           !sameJson(before.screening.answers,candidate.screening?.answers)) &&
         candidate.screening?.date!==dateInZone(now,nextTz))
       throw new AppError(409,"DAY_CHANGED","档案所在地日期已变化。请重新打开筛查，按今天的实际情况核对。");
-    if (before.screening?.recheckPending) {
-      const reviewed = actor.sessionKind==="web" && input.screeningReviewed===true &&
-        input.expectedVersion===meta.version && !!patch?.screening && !input.replaceProfile;
-      if (reviewed) candidate.screening={...candidate.screening,recheckPending:undefined};
-      else if (candidate.screening?.recheckPending!==true)
-        throw new AppError(422,"SCREEN_AGAIN","请到家庭与档案打开筛查，逐项重新核对全部答案。");
+    const added = addedHealthCondition(before, candidate.conditions);
+    if (added) assertConsent(db, templates, meta, "收筛查");
+    if (input.conditionChange && (!added || actor.sessionKind !== "web" || input.expectedVersion !== meta.version ||
+        !patch?.conditions || input.replaceProfile))
+      throw new AppError(422, "CONDITION_SOURCE", "请在网页核对当前档案及训练条件的变化。");
+    const report = added && input.conditionChange !== "correction";
+    const reviewed = actor.sessionKind === "web" && input.screeningReviewed === true &&
+      input.expectedVersion === meta.version && !!patch?.screening && !input.replaceProfile &&
+      patch.screening.date === dateInZone(now, nextTz);
+    // 同日发生变化时，日期本身不能证明本次重筛在报告之后。只承认服务端按原档计算的覆盖次数。
+    const previous = reviewed || !sameJson(before.screening, candidate.screening)
+      ? loadProfileState(db, profileId).bundle : null;
+    const pending = before.screening?.recheckPending ||
+      (previous && bodyChangeIssue(buildAssessContext(previous, templates, { now }))?.requirement === "changeScreen");
+    if ((added && (input.screeningReviewed || (report && !sameJson(candidate.screening, before.screening)))) ||
+        ((report || pending) && candidate.conditions?.有氧问过医生 === true && before.conditions?.有氧问过医生 !== true))
+      throw new AppError(422, "SCREEN_SEPARATELY", "报告变化后请单独重筛，再核对本次医生意见。");
+    if (pending && !reviewed && !sameJson(candidate.screening, before.screening))
+      throw new AppError(422, "SCREEN_AGAIN", "请到家庭与档案打开筛查，逐项重新核对全部答案。");
+    if (reviewed && previous) {
+      // 旧档可能只有触发评估，没有上报时写入的暂停标记。重筛也要作废此前的有氧意见。
+      if (pending) pauseForScreening(candidate);
+      candidate.screening = { ...candidate.screening,
+        reviewedChanges: reviewedChanges(previous.assessments, candidate.screening.date) };
+      delete candidate.screening.recheckPending;
+      if (needsChangeAssessment(before, previous.assessments)) candidate.screening.fallReviewPending = before.screening.fallReviewPending;
+      else delete candidate.screening.fallReviewPending;
+    } else if (candidate.screening?.reviewedChanges !== before.screening?.reviewedChanges ||
+               !sameJson(candidate.screening?.fallReviewPending, before.screening?.fallReviewPending)) {
+      throw new AppError(422, "SCREEN_AGAIN", "同日变化记录由完整重筛时自动核对。");
     }
     if (!sameJson(before.screening, candidate.screening)) {
       assertConsent(db, templates, meta, "收筛查");
       const wasYes = new Set((before.screening?.answers ?? []).filter((a: Obj) => a.answer === "是").map((a: Obj) => a.item));
       const addedYes = (candidate.screening?.answers ?? []).some((a: Obj) => a.answer === "是" && !wasYes.has(a.item));
       const upgrading = missingScreening(templates.manifest, before).length > 0;
-      if (addedYes || upgrading || (candidate.screening?.date > before.screening?.doctorDate &&
+      if (addedYes || upgrading || (reviewed && pending) || (candidate.screening?.date > before.screening?.doctorDate &&
         candidate.screening?.doctorDate === before.screening?.doctorDate)) {
         if ((addedYes || upgrading) && candidate.screening?.date !== dateInZone(now, nextTz)) {
           throw new AppError(422, "SCREEN_AGAIN", "有新增的“是”，请今天重新核对全部筛查项并填写实际筛查日期");
@@ -787,6 +829,7 @@ export function updateProfileOp(
     if (input.memberUserId !== undefined) throw new AppError(400, "USE_MEMBER_CHANGE", "请从家庭与档案的关联入口核对本人账号");
 
     keepWeekHistory(before, candidate);
+    if (report) pauseForScreening(candidate);
     if (meta.has_conflict && (!Array.isArray(candidate.progressLog ?? []) ||
         !sameJson(before.progressLog ?? [], (candidate.progressLog ?? []).slice(0, before.progressLog?.length ?? 0))))
       throw new AppError(422, "REVIEW_HISTORY", "冲突核对期间保留实际进度记录");
@@ -799,12 +842,14 @@ export function updateProfileOp(
     // 其余全部规则（格式、条件、医生同意日期结构、进度、文档红线等）仍 100% 强制执行。
     const auditIssues = auditProfileForMutation(state.bundle, templates, now);
     const preparing = !input.replaceProfile && !input.memberUserId && nextTz===meta.timezone &&
-      Object.keys(patch??{}).every(k=>["screening","conditions","choices","wake","bedtime","body","bodyStopDate","household"].includes(k));
+      Object.keys(patch??{}).every(k => ["screening","conditions","choices","wake","bedtime","body","bodyStopDate","household"].includes(k) ||
+        (k === "boneKnownSince" && report)); // 日期由 updateConditionHistory 重算
     // 停止采集不应被此前尚未解决的冲突卡住。只接受原有错误，仍保留告警与停课。
     const stopOnly = preparing && before.body === "记" && ["不记", "停记"].includes(candidate.body) &&
       Object.entries(patch ?? {}).every(([k, v]) => k === "body" || k === "bodyStopDate" || sameJson(before[k], v));
     const priorIssues = stopOnly ? priorErrors() : heldIssues;
     const errs = onlyErrors(auditIssues).filter(i => {
+      if (pendingRecheck(i) && (preparing || reducing)) return false;
       if ((stopOnly || (heldChange && i.code !== "PROGRESS_RANGE")) && priorIssues.some(old => old.path === i.path && old.message === i.message)) return false;
       if (needsFollowup(i)) return !preparing && !reducing;
       if (i.code !== "PROGRESS_RANGE") return true;
@@ -998,9 +1043,14 @@ export function submitAssessmentOp(
       throw new AppError(409, "ASSESSMENT_TEMPLATE_CHANGED", "计划模板已更新，本次评估未保存。请按最新模板重新核对。");
     delete rawRecord.conclusion;
     const kind = String(rawRecord.kind ?? "");
+    const changed = kind === "触发" && Array.isArray(rawRecord.reasons) && rawRecord.reasons.includes("身体变化");
+    if (kind === "触发" && Array.isArray(rawRecord.reasons) && rawRecord.reasons.includes("看完医生回来") &&
+        (changed || state.bundle.profile.screening?.recheckPending))
+      throw new AppError(422, "SCREEN_AGAIN", "请先单独登记身体变化并完成重筛，再另办看完医生回来。");
 
     if (rawRecord.dayEventIds !== undefined) checkLinks(db, templates, meta, state.bundle, rawRecord, rawRecord.dayEventIds, now);
     if (meta.adult_pending) assertHandoverReview(db,templates,meta);
+    else if (changed) assertConsent(db, templates, meta, "收记录");
     else if (kind === "段末" || kind === "周期末") assertConsent(db, templates, meta, "出课");
     // 本人撤回了、还没删的：不再收新的身体测量；触发评估（摔倒、生病这类）照收
     else if (kind !== "触发") assertNotWithdrawn(meta);
@@ -1023,7 +1073,7 @@ export function submitAssessmentOp(
       db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(state.bundle.profile),profileId);
     }
     const logicalPath = uniqueAssessmentPath(db, profileId, String(rawRecord.date ?? ""), kind, input.logicalPath);
-    const ev = evaluateAssessment(state.bundle, templates, kind, { name: logicalPath, raw: rawRecord }, { now });
+    const ev = evaluateAssessment(state.bundle, templates, kind, { name: logicalPath, raw: rawRecord }, { now, handover: !!meta.adult_pending });
     if (ev.error) {
       throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", ev.error);
     }
@@ -1033,6 +1083,9 @@ export function submitAssessmentOp(
     }
 
     const finalRecord: Obj = { ...rawRecord, conclusion: ev.conclusion ?? {} };
+    if (changed && meta.age === "a65" && rawRecord.reasons.length === 1 && rawRecord.fallRisk?.askedOn === rawRecord.date &&
+        rawRecord.date === state.bundle.profile.startDate && rawRecord.date === dateInZone(now, meta.timezone) &&
+        isPreEntryOnboarding(state.bundle)) finalRecord.beforeEntryChange = true;
     const nextState = loadProfileState(db, profileId, {
       extraAssessments: [{ name: logicalPath, raw: finalRecord }],
     });
@@ -1042,7 +1095,11 @@ export function submitAssessmentOp(
       { now },
     );
     // 到换版或中断重开边界后，仍须先保存复盘和评估。该时间门禁对开课、推周及开段继续有效。
-    const fullErrs = onlyErrors(fullAudit).filter(i=>!needsFollowup(i));
+    const beforeEntry = changed && isPreEntryOnboarding(nextState.bundle);
+    const handoverEnd = meta.adult_pending && meta.age === "a13" && (kind === "段末" || kind === "周期末");
+    const fullErrs = onlyErrors(fullAudit).filter(i => !needsFollowup(i) &&
+      !((kind === "触发" || handoverEnd) && pendingRecheck(i)) &&
+      !(beforeEntry && i.code === "ENTRY_ASSESSMENT_MISSING"));
     const hold = linkedReviewHold(finalRecord, logicalPath, fullErrs, now);
     if (fullErrs.length && !hold) {
       throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "评估记录与档案整体规则冲突", { issues: fullAudit });
@@ -1064,6 +1121,10 @@ export function submitAssessmentOp(
       nowIso,
     );
     if (kind === "段末") witnessEnd(db, nextState.bundle, templates, id, nextVersion, actor, now);
+    if (changed && rawRecord.date >= state.bundle.profile.screening.date) {
+      pauseForScreening(state.bundle.profile);
+      db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(state.bundle.profile), profileId);
+    }
     db.prepare(
       "UPDATE profiles SET version = ?, has_conflict = ?, conflict_json = ?, updated_at = ? WHERE id = ?",
     ).run(nextVersion, hold ? 1 : 0, hold, nowIso, profileId);
@@ -1132,6 +1193,8 @@ export function submitReviewOp(
         (input.repeatInstead && meta.adult_pending))
       requireRunning(db, profileId);
     const safePatch: Obj = input.profilePatch ? { ...input.profilePatch } : {};
+    if (addedHealthCondition(beforeProfile, safePatch.conditions))
+      throw new AppError(422, "SCREEN_SEPARATELY", "请到家庭与档案单独核对身体变化，不要随复盘修改健康条件。");
     if ("segments" in safePatch || (meta.has_conflict && "progressLog" in safePatch))
       throw new AppError(422, "REVIEW_HISTORY", "请通过周复盘选择下一周，实际进度单独核对");
     if ("household" in safePatch || "householdNeedsReview" in safePatch)
@@ -1139,7 +1202,8 @@ export function submitReviewOp(
     if ("screening" in safePatch && !sameJson(safePatch.screening, beforeProfile.screening)) {
       throw new AppError(422, "SCREEN_SEPARATELY", "请先在家庭与档案中单独核对筛查和医生同意");
     }
-    if (!meta.adult_pending && Number(input.reviewJson?.minimumTrainings) > 0) assertConsent(db, templates, meta, "收记录");
+    if (!meta.adult_pending && (Number(input.reviewJson?.minimumTrainings) > 0 || input.reviewJson?.sickOrMeds !== undefined))
+      assertConsent(db, templates, meta, "收记录");
     // 禁止通过复盘附带 patch 修改档案元标识字段，避免与 profiles 表列漂移
     delete safePatch.schema;
     delete safePatch.code;
@@ -1291,7 +1355,9 @@ export function submitReviewOp(
       if (onlyErrors(auditIssues).some(knownEndError))
         throw new AppError(422, "END_EVIDENCE", "无法核对更新后的段末结论。请保留原评估，先查看原周。");
     }
-    const errs = onlyErrors(auditIssues).filter(i=>!needsFollowup(i) || !!nextEntry || Object.keys(safePatch).length > 0);
+    const blockingReview = (i: Issue) => !(needsFollowup(i) || pendingRecheck(i)) ||
+      !!nextEntry || Object.keys(safePatch).length > 0;
+    const errs = onlyErrors(auditIssues).filter(blockingReview);
     if (withdrawal && onlyErrors(auditIssues).length)
       throw new AppError(422,"CROSS_SEGMENT_BLOCKED","还有其他记录或资格需要核对。请先单独核对复盘更正，新段未撤回。",{issues:auditIssues});
     const onlyEndHold = correction?.state === "hold" && !!mismatches.length && errs.every(knownEndError) &&
@@ -1353,7 +1419,7 @@ export function submitReviewOp(
     const endRevision = correction && recordEndCorrection(db,meta,actor,templates,now,segMatch.start,state.bundle,correction,binding);
     if (endRevision?.state === "update") {
       const saved = loadProfileState(db, profileId).bundle;
-      const check = onlyErrors(auditProfileForMutation(saved, templates, now)).filter(i=>!needsFollowup(i));
+      const check = onlyErrors(auditProfileForMutation(saved, templates, now)).filter(blockingReview);
       if (!sameJson(check, errs)) throw new AppError(422, "END_EVIDENCE", "写入后段末核对不一致，本次更正未保存。");
     }
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);

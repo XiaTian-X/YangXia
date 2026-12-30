@@ -535,11 +535,26 @@ describe("实施审查后的修订（拦下 / 放行）", () => {
     expect(errs(ctx(p, rv, [e0, e1]))).toEqual([]);
     expect(errs(ctx(p, rv, [e0])).join()).toMatch(/BMI 29.1/);
   });
-  it("65 岁以上体重明显下降：要重做筛查；生病换药：提醒做触发评估", () => {
+  it.each(["13-17岁-纯徒手版", "18-39岁-居家版", "40-64岁-健身房版", "65岁以上-椅子辅助版"])("%s 身体变化须重筛，旧记录已被后续筛查覆盖则不重复拦截", product => {
+    const p = profile(product);
+    const change = rec(plus(START, 1), "触发", { reasons: ["身体变化"] });
+    const blocked = () => checkAssessments(ctx(p, [], [change])).some(i => i.requirement === "changeScreen");
+    expect(blocked()).toBe(true);
+    p.screening.date = plus(START, 2);
+    expect(blocked()).toBe(false);
+  });
+  it("65 岁以上体重明显下降：要重做筛查；生病换药：提示并暂停至触发评估", () => {
     const p = profile("65岁以上-椅子辅助版", [[1, 1], [1, 2]]);
     const c = ctx(p, [review(p, 0, { trainings: 3 }), review(p, 1, { trainings: 3, weightDrop: true, sickOrMeds: true })], [e65(p)]);
     expect(errs(c).join()).toMatch(/体重明显下降/);
     expect(warns(c).join()).toMatch(/生病或换了药/);
+    expect(checkAssessments(c)).toContainEqual(expect.objectContaining({ requirement: "changeAssessment", level: "error" }));
+    const afterWeek = plus(p.segments[1].start, 7);
+    const later = ctx({ ...p, screening: { ...p.screening, date: afterWeek, doctorDate: afterWeek } },
+      [review(p, 1, { sickOrMeds: true })], [e65(p)], afterWeek);
+    expect(checkAssessments(later)).toContainEqual(expect.objectContaining({ requirement: "changeAssessment", level: "error" }));
+    c.assessments.push(rec(p.segments[1].start, "触发", { reasons: ["身体变化"] }));
+    expect(checkAssessments(c)).toContainEqual(expect.objectContaining({ requirement: "changeScreen", level: "error" }));
   });
   it("65 岁以上没记散步时长：拦下；复盘里打卡项写错名字：拦下", () => {
     const p = profile("65岁以上-椅子辅助版");
