@@ -1,3 +1,5 @@
+import { useState } from "preact/hooks";
+import { RecoveryFigure } from "./RecoveryFigure.tsx";
 import type { ScheduleCalendar } from "../types.ts";
 import { protectedActivity, type Schedule } from "./week-planning.ts";
 import { activityBlock } from "./week-planning-view.ts";
@@ -56,7 +58,35 @@ function chapterTime(steps: Step[]) {
   return (minutes ? minutes + " 分 " : "") + remainder + " 秒";
 }
 
-function Chapter({ title, steps }: { title: string; steps: Step[] }) {
+// 仅切换预览内容，不能生成新训练单或把背阔肌原段的 30 秒带进共用收尾。
+type PreviewStep = Step & { alternative?: "standing" | "lat" | "ending" };
+
+export function alternativePreview(sequence: Sequence): PreviewStep[] | undefined {
+  const { steps, notes } = sequence;
+  const source = notes.find(text => text.includes("换站姿版"));
+  const lat = steps.find(s => s.name === "背阔肌");
+  if (!source || !lat || !filled(lat.text) || !source.includes("婴儿式跳过，换成背阔肌拉伸")) return;
+  const lunge = "后腿伸直、后侧屁股夹紧、髋往前送";
+  const support = "双手扶长凳或桌沿、站着弯腰做";
+  if (!source.includes("髋屈肌改成站姿弓步（" + lunge + "）") ||
+      !source.includes("猫牛式和穿针改成" + support)) return;
+  return steps.map((s): PreviewStep => {
+    const { perSide, seconds } = s;
+    switch (s.name) {
+      case "髋屈肌 · 跪姿弓步":
+        return { name: "髋屈肌 · 站姿弓步", text: lunge, perSide, seconds, alternative: "standing" };
+      case "胸椎旋转 · 穿针":
+        return { name: "站姿穿针", text: support, perSide, seconds, alternative: "standing" };
+      case "婴儿式":
+        return { name: "背阔肌拉伸（替代）", text: lat.text, perSide, seconds, alternative: "lat" };
+      case "猫牛式和婴儿式":
+        return { name: "站姿猫牛式和背阔肌拉伸", text: lat.text, perSide, seconds, alternative: "ending" };
+      default: return s;
+    }
+  });
+}
+
+function Chapter({ title, steps, elective }: { title: string; steps: PreviewStep[]; elective?: boolean }) {
   return <details class="stretch-chapter">
     <summary>{title} · {chapterTime(steps)}
       {(steps.length > 1 || steps[0].name !== title) && <small>{steps.map(s => s.name).join("、")}</small>}
@@ -64,26 +94,44 @@ function Chapter({ title, steps }: { title: string; steps: Step[] }) {
     {steps.map(s => <div key={s.name}>
       <strong>{s.name}{s.perSide && " · 每侧 " + s.seconds + " 秒"}</strong>
       {s.sideLabel && <div>{s.sideLabel}</div>}
+      {s.alternative === "ending" && <>
+        <div>两项共用 4 分钟，自行换项。站姿猫牛式按原文双手扶长凳或桌沿、站着弯腰做。</div>
+        <small>站姿猫牛式暂无对应图。</small>
+      </>}
+      {s.alternative === "standing" ? <small>站姿替代暂无对应图，请看本项原文。</small> :
+        elective && <>
+          {s.alternative === "ending" && <b>替代图示 · 背阔肌拉伸</b>}
+          <RecoveryFigure name={s.alternative ? "背阔肌" : s.name}/>
+        </>}
       <div>{s.text}</div>
-      <div class="muted">{s.breathing}</div>
+      {s.breathing && <div class="muted">{s.breathing}</div>}
     </div>)}
   </details>;
 }
 
-export function StretchChapters({ sequence, recovery }: { sequence: Sequence; recovery: boolean }) {
-  const { steps, notes } = sequence;
+export function StretchChapters({ sequence, recovery, elective }: { sequence: Sequence; recovery: boolean; elective?: boolean }) {
+  const [showAlternative, toggle] = useState(false);
+  const alternatives = elective && recovery ? alternativePreview(sequence) : undefined;
+  const alternative = !!alternatives && showAlternative;
+  const steps = showAlternative && alternatives ? alternatives : sequence.steps;
   return <div class="stretch-chapters">
-    <strong>{recovery ? "全身拉伸 · 主动恢复" : "腿臀训练 · 随课整理"}</strong>
-    <div>动作计时约 {chapterTime(steps)}，换姿和休息另留时间。需要上下地面和跪姿。</div>
+    <strong>{elective ? "全身拉伸 · 恢复选修" : recovery ? "全身拉伸 · 主动恢复" : "腿臀训练 · 随课整理"}</strong>
+    <div>动作计时约 {chapterTime(steps)}，换姿和休息另留时间。{alternative ? "仍需上下地面。" : "需要上下地面和跪姿。"}</div>
     <div>{recovery ? "在手机上核对当天状态，做完整套后再确认。只做一部分不记整套，不抵主课。" :
       "按手机上实际完成的部分整理，不另记一次训练。原文写 20–30 秒，跟练按每侧 20 秒计时。"}</div>
     <div class="week-issue">不适就停，按安全须知处理。回到安全姿势后再操作手机。</div>
     <div>有高血压（包括吃药控制住的）时，做完趴着、躺着的动作，先侧身坐起来，停两三口气再站起来。</div>
-    <Chapter title={recovery ? "下肢灵活性" : "腿臀拉伸"} steps={steps.slice(0, 5)}/>
-    {recovery && <Chapter title="背部与手臂" steps={steps.slice(5, 9)}/>}
-    <Chapter title={recovery ? "放松整理 · 两项共用" : "收尾深呼吸"} steps={steps.slice(-1)}/>
-    <strong>{sequence.source}</strong>
-    {notes.map((text, n) => <div key={n}>{text}</div>)}
+    {alternatives && <div>
+      <button type="button" class="btn small" aria-pressed={alternative} onClick={() => toggle(!alternative)}>
+        {alternative ? "返回原动作示意" : "查看原文的替代做法"}
+      </button>
+      {alternative && <p>这里只对照四处跪姿替代说明，不改课表。出现不适请先停下，不勉强继续。</p>}
+    </div>}
+    <Chapter elective={elective} title={recovery ? "下肢灵活性" : "腿臀拉伸"} steps={steps.slice(0, 5)}/>
+    {recovery && <Chapter elective={elective} title="背部与手臂" steps={steps.slice(5, 9)}/>}
+    <Chapter elective={elective} title={recovery ? "放松整理 · 两项共用" : "收尾深呼吸"} steps={steps.slice(-1)}/>
+    <strong>{alternative && "成品原文 · "}{sequence.source}</strong>
+    {sequence.notes.map((text, n) => <div key={n}>{text}</div>)}
   </div>;
 }
 

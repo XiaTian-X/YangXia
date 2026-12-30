@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { StretchDetails, stretchPreview } from "./StretchPreview.tsx";
 import type { CalendarEntry } from "../types.ts";
 import { Times, type Slot } from "./WeekComposer.tsx";
-import { activityChange, activityReplacement, focusWeekTarget, formalOf, plannedLesson, protectedActivity, type Hold, type Schedule } from "./week-planning.ts";
+import { activityChange, activityReplacement, focusWeekTarget, formalOf, isElective, electiveTitle, plannedLesson, protectedActivity, type Hold, type Schedule } from "./week-planning.ts";
 import { activityBlock, gapReason, repeatedDraftTimes } from "./week-planning-view.ts";
 
 export type ActivityTime = { id: string; slot: Slot };
@@ -18,10 +18,11 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
   const cal = data.calendar;
   const current = day ? choices(day) : [];
   const allowed = formalOf(current) ? cal.trainingOptions : cal.recoveryOptions;
-  const options = allowed.filter(o => !current.some(e => e.relaxId === o.id))
+  const reserved = day && [...current, ...cal.drafts, ...cal.published].some(r => r.date === day && isElective(r));
+  const options = allowed.filter(o => !reserved || o.id !== "ride" && o.id !== "stretch").filter(o => !current.some(e => e.relaxId === o.id))
     .filter(o => {
       const old = activityReplacement(cal, current, o.id);
-      return !old || !protectedActivity(cal, old);
+      return !old || !isElective(old) && !protectedActivity(cal, old);
     });
   const repeated = repeatedDraftTimes(data, days, choices, holds, blocked);
   const [id, choose] = useState(() => options.find(o => o.id === prior?.id)?.id ??
@@ -39,7 +40,7 @@ export function WeekActivityPicker({ data, days, day, choices, holds, disabled, 
   const oldTime = replace && { start: replace.start ?? "", end: replace.end ?? "" };
   const slot = edited[id] ?? oldTime ?? recent ?? reusable ?? { start: "", end: "" };
   const describe = (entry: CalendarEntry) => entry.kind === "formal" ? plannedLesson(data,entry).title :
-    allowed.find(o => o.id === entry.relaxId)?.label ?? "待核对的活动";
+    isElective(entry) ? electiveTitle : allowed.find(o => o.id === entry.relaxId)?.label ?? "待核对的活动";
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => { if (panel.current) focusWeekTarget(panel.current); }, []);
   const option = options.find(o => o.id === id);

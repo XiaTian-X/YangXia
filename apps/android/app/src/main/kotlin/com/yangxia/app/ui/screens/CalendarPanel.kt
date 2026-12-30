@@ -27,7 +27,7 @@ internal val Assignment.period get() = if (start.isBlank() || end.isBlank()) "" 
 /** 只比较本次办理前后的可见时段。重发相同内容不会显示第二项。 */
 private fun Assignment.sameSlot(other: Assignment) =
     date == other.date && start == other.start && end == other.end && kind == other.kind &&
-        day == other.day && relaxId == other.relaxId && half == other.half
+        day == other.day && relaxId == other.relaxId && half == other.half && elective == other.elective
 
 @Composable
 private fun ReadbackResult(v: DayView, plan: PlanCalendar, offline: Boolean, title: (Assignment) -> String) {
@@ -155,8 +155,7 @@ internal fun SchedulePreview(
         return
     }
     fun title(a: Assignment): String {
-        val label = if (a.kind == "formal") lessons[a.id] ?: UNKNOWN_LESSON else
-            "独立活动 · " + (v.scheduledOption(a)?.label ?: "需重新核对")
+        val label = v.slotTitle(a, lessons[a.id])
         if (!a.hasValidPeriod()) return "$label · 时段不完整，请联网刷新"
         val opened = v.state.starts.filter { it.batchId == a.batchId }
         val status = when {
@@ -208,7 +207,8 @@ internal fun SchedulePreview(
             Text(plan.emptyMessage(v.date, actions.offline, v.state.needsSync),
                 modifier = Modifier.testTag("calendar-empty"), fontWeight = FontWeight.Bold)
     } else if (today.all { it.kind == "recovery" } && today.any { !it.completed && it.activityState != "skipped" }) {
-        Text("今天没有主课。独立活动按时段分别记录，过了时间不会自动跳过。", color = C.Ink2)
+        Text(if (today.any { it.elective != null }) "今天没有主课。恢复选修与其他活动分开记录，过了时间不会自动跳过。"
+            else "今天没有主课。独立活动按时段分别记录，过了时间不会自动跳过。", color = C.Ink2)
     }
     if (slots.size > 1) Text("点要做的那一项，按当时的状态核对。", color = C.Ink2)
     var now by remember(v.identity) { mutableStateOf("") }
@@ -242,8 +242,25 @@ internal fun SchedulePreview(
             }
         } else Text(title(a), fontWeight = FontWeight.Bold,
             color = if (a.completed || a.activityState == "skipped") C.Muted else C.AccentStrong)
-        if (plan.pilot && !plan.pendingChange && a.kind == "recovery" && !a.completed && a.activityState != "skipped")
-            SkipActivity(v, a, actions, busy || pendingStart != null && a != pendingStart, pendingAdjustment = a == target && focus.dirty)
+        if (plan.pilot && !plan.pendingChange && a.kind == "recovery" && !a.completed && a.activityState != "skipped") {
+            if (a.elective != null && !v.state.cannotRelax && !v.restoreReview && pendingStart == null) {
+                val hint = when {
+                    !v.ownsFridayRecovery(a) && a.activityState == "started" ->
+                        "请用开始这节选修的原手机和本人账号联网刷新，核对结果。"
+                    v.ownsFridayRecovery(a) && a.activityState == "started" && plan.fridayRecoveryOn != v.date ->
+                        "这次选修已登记开始，当前只能结束，不记完成。请先核对原手机的记录，不用重做。"
+                    v.ownsFridayRecovery(a) && (v.state.decision != "照常" || v.state.halfReminder) ->
+                        if (a.activityState == "started") "今天的状态不适合继续。请结束这次选修，不记完成。"
+                        else "今天的状态不适合恢复选修。可以跳过，不用补练。"
+                    !v.canUseFridayRecovery(a) || profile.product != FRIDAY_PRODUCT || profile.trainingAfterMax ->
+                        "暂不能打开这节选修。请用本人账号联网刷新，仍不适用时到网页「排课 → 本周」核对。"
+                    else -> null
+                }
+                if (hint != null) Text(hint, color = C.WarnInk, modifier = Modifier.testTag("friday-unavailable"))
+            }
+            if (a.elective == null || v.ownsFridayRecovery(a) || actions.writes.checkFor(v, a) != null)
+                SkipActivity(v, a, actions, busy || pendingStart != null && a != pendingStart, pendingAdjustment = a == target && focus.dirty)
+        }
     }
     if (today.isNotEmpty()) Text(if (today.any { it.kind == "formal" }) "预留时段 · 热身 → 正式训练 → 练后整理"
         else "时间为预留时段，不会自动开练。", color = C.Ink2, fontSize = 14.sp)

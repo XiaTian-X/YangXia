@@ -10,6 +10,7 @@ import { trainingReadiness } from "../templates/readiness.ts";
 import { speechUpgrade } from "../auth/client-version.ts";
 import { assertProfileAccess, type AuthActor } from "../auth/permissions.ts";
 import { activityOwner, sameActivityDevice } from "./activity-device.ts";
+import { eligibleRecovery, priorRecovery, normalRecoveryDay } from "./friday-recovery.ts";
 import { actualAssignments, finishedActivities, pilotProduct, planState } from "../db/calendar.ts";
 import { loadProfileState, storedLessonTitle, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
 import { earlyCourseStart, isStart, noteDayConflict, readEvents, sessionKey } from "../db/day-data.ts";
@@ -104,7 +105,7 @@ function invalid(message: string): never {
 }
 
 export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, profileId: string,
-  raw: unknown, offline: boolean, now: Date, client: { singleActivity: boolean; teenSafety: boolean; speech: boolean }) {
+  raw: unknown, offline: boolean, now: Date, client: { singleActivity: boolean; teenSafety: boolean; speech: boolean; recovery?: boolean }) {
   assertProfileAccess(db, actor, profileId, "submit_session");
   return withProfileLock(db, profileId, undefined, meta => {
     assertConsent(db, t, meta, "收记录");
@@ -176,6 +177,13 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
           const item=assignments.find(a=>a.id===e.recoveryAssignmentId && a.kind==="recovery");
           if(item?.activityState==="started" && !sameActivityDevice(db,profileId,e.date,item.id,actor))
             reason="请回到原设备完成这次活动。";
+          if (item && !item.elective && (item.relaxId === "stretch" || item.relaxId === "ride") &&
+              priorRecovery(db, profileId, e.date, "ordinary", t.templateHash)) reason = "已有恢复选修记录，不能重复计入。";
+          // 仅在开始回执与原设备均吻合时，才把本人的完成确认记到选修。迟到报告照收。
+          if (item?.elective && (!client.recovery || !client.singleActivity || actor.sessionKind !== "mobile_account" ||
+              item.activityState !== "started" || e.decision !== "照常" || symptoms || !normalRecoveryDay(state) ||
+              eligibleRecovery(db, { meta, bundle }, t, actor, now)?.date !== e.date))
+            reason = "请在原手机核对这次恢复选修的开始记录和当天状态。";
           const restricted=state.decision==="按非训练日过" || e.decision==="按非训练日过";
           // 当天本人改答后，原训练日的活动时长不再适用。只重核这次实际选择的项目。
           const checkItems=restricted && item ? [item] : assignments;
@@ -210,6 +218,11 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       if (mismatch) invalid(mismatch);
       if (!offline && (e.allowedRelax ?? []).concat(e.relaxIds ?? []).some(id => !spec?.relax.some(x => x.id === id)))
         invalid("放松项目不在这份成品中");
+      // 即使后来改答成非训练日，也不能在同日选修之外再开一份临时拉伸或慢骑。
+      if (e.relaxIds?.some(k => k === "ride" || k === "stretch") &&
+          (actualAssignments(db, profileId, bundle, t.templateHash, e.date, e.date).some(a => a.elective) ||
+           priorRecovery(db, profileId, e.date, "ordinary", t.templateHash)))
+        reason = "周五已有恢复选修，不能再叠加临时拉伸或慢骑。";
       if (!offline && e.relax?.length && !e.relaxIds?.length) invalid("请按实际做过的放松项目登记");
       if (!offline && e.recovery && e.recovery !== (age === "a65" ? "senior" : age === "a13" ? "teen" : "adult"))
         invalid("病后恢复条件与成品不符");

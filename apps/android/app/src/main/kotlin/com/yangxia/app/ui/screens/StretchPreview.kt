@@ -25,13 +25,17 @@ internal fun stretchTime(seconds: Int): String = listOfNotNull(
 /** 只接收已核实的一套原文，无开始、计时、保存回调。预览和实际跟练分开。 */
 @Composable
 internal fun StretchPreview(
-    sequence: StretchSequence, chapters: List<StretchChapter>, afterPractice: Boolean,
+    sequence: StretchSequence, chapters: List<StretchChapter>, afterPractice: Boolean, elective: Boolean = false,
 ) {
-    var open by remember(sequence, afterPractice) { mutableStateOf(false) }
-    val title = if (afterPractice) "腿臀训练 · 练后整理" else "全身拉伸 · 主动恢复"
+    var open by remember(sequence, afterPractice, elective) { mutableStateOf(false) }
+    val title = when {
+        afterPractice -> "腿臀训练 · 练后整理"
+        elective -> FRIDAY_TITLE
+        else -> "全身拉伸 · 主动恢复"
+    }
     val duration = stretchTime(chapters.sumOf { it.seconds })
     Text("动作计时 $duration，换姿和休息另计。", color = C.Ink2, fontSize = 14.sp)
-    OutlinedButton({ open = true }, Modifier.testTag("stretch-preview-open")) { Text("先看动作说明") }
+    OutlinedButton({ open = true }, Modifier.testTag("stretch-preview-open")) { Text(if (elective) "先看动作和示意图" else "先看动作说明") }
     if (!open) return
     val positions = remember(sequence) { sequence.ordered() }
     AlertDialog(
@@ -63,12 +67,7 @@ internal fun StretchPreview(
                             Text("婴儿式的做法见上一章「背部与手臂」的最后一项。", color = C.Ink2)
                         }
                         for (step in chapter.originalSteps(positions)) {
-                            val time = stretchTime(requireNotNull(step.seconds))
-                            Text(step.name + (if (step.perSide) " · 每侧 " else " · ") + time,
-                                color = C.Ink, fontWeight = FontWeight.Bold)
-                            step.sideLabel?.let { Text(it, color = C.AccentStrong) }
-                            Text(step.text, color = C.Ink)
-                            Text(step.breathing, color = C.Ink2)
+                            key(index, step.name) { PreviewStep(sequence, step, elective) }
                         }
                     }
                 }
@@ -83,4 +82,25 @@ internal fun StretchPreview(
             }
         },
     )
+}
+
+@Composable
+private fun PreviewStep(sequence: StretchSequence, step: StretchStep, elective: Boolean) {
+    var alternative by remember { mutableStateOf(false) }
+    if (elective && step.hasRecoveryAlternative) {
+        TextButton({ alternative = !alternative }, Modifier.testTag("preview-alternative-" + step.name)) {
+            Text(if (alternative) "回到原动作" else "查看替代做法 · " + step.name)
+        }
+    }
+    if (alternative) {
+        RecoveryAlternative(sequence, step)
+    } else {
+        val time = stretchTime(requireNotNull(step.seconds))
+        Text(step.name + (if (step.perSide) " · 每侧 " else " · ") + time,
+            color = C.Ink, fontWeight = FontWeight.Bold)
+        step.sideLabel?.let { Text(it, color = C.AccentStrong) }
+        Text(step.text, color = C.Ink)
+        Text(step.breathing, color = C.Ink2)
+        if (elective) RecoveryFigure(step.name)
+    }
 }

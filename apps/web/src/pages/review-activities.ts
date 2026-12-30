@@ -1,4 +1,5 @@
-import { isCalendarDate, isLessonProduct, type ReviewForm } from "@yangxia/course-core";
+import { weekday, isCalendarDate, isLessonProduct, type ReviewForm } from "@yangxia/course-core";
+import { electiveTitle } from "./week-planning.ts";
 import type { ReviewFormResponse } from "../types.ts";
 
 const names: Record<string, string> = {
@@ -29,17 +30,22 @@ export function reviewActivities(
       ((row.start !== undefined || row.end !== undefined) &&
         (typeof row.start !== "string" || typeof row.end !== "string" ||
          !clock.test(row.start) || !clock.test(row.end) || row.start >= row.end))) return [];
+    if (row.elective !== undefined && (row.elective !== "full-stretch" || row.relaxId !== "stretch" ||
+        form.product !== "18-39岁-居家版" || weekday(row.date) !== 5 || row.start !== "20:00" || row.end !== "20:20")) return [];
     const key = row.date + "/" + row.relaxId;
     if (seen.has(key)) return [];
     seen.add(key);
   }
+  const electives = rows.filter(row => row.elective);
+  if (electives.length !== (calendar.electiveCount ?? 0) ||
+      electives.filter(row => row.status === "completed").length !== (calendar.electiveCompleted ?? 0)) return [];
   // 按服务端给出的档案当地日期判断。缺日期时不借用浏览器的今天引导办结。
   const localDay = today && isCalendarDate(today) ? today : undefined;
   return rows.slice().sort((a, b) => a.date.localeCompare(b.date) || (a.start ?? "").localeCompare(b.start ?? ""))
     .map(row => ({
       key: row.date + "/" + row.relaxId,
       when: row.date.slice(5).replace("-", "/") + (row.start ? " " + row.start + "–" + row.end : ""),
-      name: names[row.relaxId], status: row.status,
+      name: row.elective ? electiveTitle : names[row.relaxId], status: row.status, elective: row.elective,
       state: row.status === "scheduled" && localDay && row.date > localDay ? "已安排" : statuses[row.status],
       today: row.date === localDay,
       past: !!localDay && row.date < localDay,

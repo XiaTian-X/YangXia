@@ -847,6 +847,36 @@ class DailyChoiceDeviceTest {
         assertTrue(activityActions.isEmpty() && starts.isEmpty())
     }
 
+    @Test fun fridayRegistrationWaitsForTheStartedSlotThenOpensOnce() {
+        val date = "2026-11-06"
+        val slot = Assignment("friday", date, "recovery", relaxId = "stretch", start = "20:00",
+            end = "20:20", elective = "full-stretch")
+        val plan = pilot.copy(assignments = listOf(slot), templateHash = "sample", weekStart = "2026-11-02",
+            weekEnd = "2026-11-08", fridayRecoveryOn = date, fridayRecoveryOwnerOn = date)
+        fun snapshot(cal: PlanCalendar) = sample(week = 2, state = today.copy(date = date, calendar = cal))
+        val waiting = snapshot(plan.copy(pendingStartId = slot.id))
+        val started = snapshot(plan.copy(assignments = listOf(slot.copy(activityState = "started"))))
+        val receipt = kotlinx.coroutines.CompletableDeferred<DayView>()
+        show(snapshot(plan), activityReply = { _, item, action ->
+            check(item == slot && action == "start")
+            current = waiting
+            receipt.await()
+        })
+        tap("day-safe")
+        tap("day-arrange")
+        absent("calendar-recovery-done")
+        tap("stretch-open")
+        rule.onNodeWithTag("stretch-open").assertIsNotEnabled()
+        rule.runOnIdle { receipt.complete(started.view) }
+        rule.waitForIdle()
+        absent("stretch-timer", "recovery-manual", "calendar-recovery-done")
+        rule.runOnIdle { current = started }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("recovery-manual").fetchSemanticsNodes().size == 1 }
+        tap("stretch-exit")
+        assertEquals(listOf(slot.id to "start"), activityActions)
+        assertTrue(checkNotNull(current).events.isEmpty() && starts.isEmpty())
+    }
+
     @Test fun oneTapOpensStretchWhenTheStartedDayReachesTheScreenAfterTheReceipt() {
         val stretch = Assignment("stretch", today.date, "recovery", relaxId = "stretch", start = "12:00", end = "13:00")
         val plan = pilot.copy(assignments = listOf(stretch))

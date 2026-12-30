@@ -1131,7 +1131,8 @@ export function registerProfileRoutes(
     // 带日期的课程只交给管理端或按日期核对的手机接口。
     const showCourses = manager || (!mobileConsent(db, snap, actor, meta).blocked && !courseRows.some(r=>r.status==="active" && r.assignment_id));
     const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
-    const calendar = manager && meta.age !== "a06" ? scheduleCalendar(db, snap, id, now) : undefined;
+    const calendar = manager && meta.age !== "a06" ? scheduleCalendar(db, snap, id, now,
+      c.req.header("X-YangXia-Recovery") === "1" ? actor : undefined) : undefined;
     const dayPreview = !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now);
     // 只随可预览的本周管理页下发成品原文，不加入模型候选、手机协议或保存请求。
     if (calendar?.pilot && !calendar.paused && !calendar.entryRequired && !meta.has_conflict &&
@@ -1141,6 +1142,7 @@ export function registerProfileRoutes(
       calendar.stretchGuides = verifiedStretchGuides(readinessFor(snap, calendar.policy.product)?.stretches,
         calendar.recoveryOptions.some(r => r.id === "stretch" && r.seconds === 720));
     }
+    if (calendar && !calendar.stretchGuides?.rest) delete calendar.fridayRecovery;
     const recentSessions = db
       .prepare(
         "SELECT id, course_id, started_at, ended_at, has_symptoms, edited, stale_course, legacy_path, session_json FROM workout_sessions WHERE profile_id = ? ORDER BY started_at DESC LIMIT 30",
@@ -1191,7 +1193,8 @@ export function registerProfileRoutes(
     const grant = c.req.header("X-YangXia-Grant");
     if (grant !== undefined) requireDisplayedGrant(grant,
       assertProfileAccess(ctx.getDb(), c.get("actor"), c.req.param("id"), "read_basic").grant_id);
-    return c.json(changeCalendar(ctx.getDb(),ctx.templates.current(),c.get("actor"),c.req.param("id"),input,ctx.now()));
+    return c.json(changeCalendar(ctx.getDb(),ctx.templates.current(),c.get("actor"),c.req.param("id"),input,ctx.now(),
+      c.req.header("X-YangXia-Recovery") === "1"));
   });
 
   app.post("/api/profiles/:id/schedule/check", async (c) => {

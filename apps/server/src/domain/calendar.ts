@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { eligibleRecovery, priorRecovery, keepsRecoveryWindow } from "./friday-recovery.ts";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { activityLocks, moveBlocked } from "./activity-window.ts";
@@ -28,7 +28,7 @@ const itemSchema = z.discriminatedUnion("kind", [
     ...timed, kind: z.literal("formal"), day: z.string().min(1).max(12), half: z.boolean().optional(),
     picks: z.record(z.string().min(1).max(64), z.string().min(1).max(64)).optional()
   }).strict(),
-  z.object({ ...timed, kind: z.literal("recovery"), relaxId: z.string().min(1).max(24) }).strict(),
+  z.object({ ...timed, kind: z.literal("recovery"), relaxId: z.string().min(1).max(24), elective: z.literal("full-stretch").optional() }).strict(),
   z.object({ date: z.iso.date(), kind: z.literal("empty") }).strict()
 ]);
 export const CalendarSchema = z.object({
@@ -42,22 +42,7 @@ const refuse = (message: string): never => { throw new AppError(422, "CALENDAR_B
 const entryNotice = "请先按排课页的提示办理入门评估，再安排本周或更改计划状态。";
 const upgradeNotice = "请先更新配套模板并联网刷新，补齐青少年练前规则。目前只能暂停计划或撤回原安排。";
 
-// 仅供网页按已核过的原件标章节。摘要覆盖发布物的完整 JSON（安卓校验其解码后的表示）。
-// 即便总时长相同，动作、回位或保护说明变了也不能套旧章节。不同用途独立回退。
-const guideDigests = {
-  rest: "1e3ef831d03575cf38d95628495eb71f00af0d9354b91b7e0cf008ef547bd562",
-  A: "5987cfefd66918d96c2b57d634fe4f1bd73557726af2a2f6606f14307a738ac6",
-};
-
-export function verifiedStretchGuides(original: ScheduleCalendar["stretchGuides"], recovery: boolean) {
-  const result: NonNullable<ScheduleCalendar["stretchGuides"]> = {};
-  for (const key of ["rest", "A"] as const) {
-    const guide = original?.[key];
-    if (!guide || (key === "rest" && !recovery)) continue;
-    if (createHash("sha256").update(JSON.stringify(guide)).digest("hex") === guideDigests[key]) result[key] = guide;
-  }
-  return result.rest || result.A ? result : undefined;
-}
+export { verifiedStretchGuides } from "./friday-recovery.ts";
 
 /** 有实际开练或发布历史时仍须能暂停。此处只管排课入口，不替代补办时对设备、归属等的核对。 */
 export function entryRequiredForCalendar(db: DatabaseSync, { meta, bundle }: LoadedProfileState) {
@@ -65,7 +50,7 @@ export function entryRequiredForCalendar(db: DatabaseSync, { meta, bundle }: Loa
     !db.prepare("SELECT 1 FROM courses WHERE profile_id=? LIMIT 1").get(meta.id) && !hasCalendarHistory(db, meta.id);
 }
 
-export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date): ScheduleCalendar | undefined {
+export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date, recoveryActor?: AuthActor): ScheduleCalendar | undefined {
   const state = loadProfileState(db, id);
   const { meta, bundle } = state;
   const available = options(state, t);
@@ -97,7 +82,7 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
         r.entry.kind === "recovery" && !protectedSlots.some(a => a.entry.date === r.entry.date &&
           a.entry.relaxId === r.entry.relaxId)).map(r => r.entry),
       ...past.filter(r => completed.has(r.id) || (!draftDays.has(r.entry.date) && !r.activityState)).map(r => r.entry),
-    ].sort((a,b) => (a.date+a.start).localeCompare(b.date+b.start));
+    ].filter(entry => !entry.elective).sort((a,b) => (a.date+a.start).localeCompare(b.date+b.start));
   }
   const locked = [...locks].filter(d => d >= today && d <= through);
   const draftRows = intents(db, id, "draft", today, through);
@@ -145,8 +130,18 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
   const resume = status.paused && !entryRequired ? resumeCheck(db, t, state, now)
     : { resumeIssues: status.paused ? [entryNotice] : [], resumeNotes: [] };
   notes.push(...resume.resumeNotes);
+  let fridayRecovery: ScheduleCalendar["fridayRecovery"];
+  if (recoveryActor && pilot && policy && !status.paused && !entryRequired) {
+    const window = eligibleRecovery(db, state, t, recoveryActor, now);
+    if (window && window.date >= today && window.date <= through && !locks.has(window.date) &&
+        !pending.some(r => r.entry.date === window.date) &&
+        !occupied.some(([date]) => date === window.date) &&
+        [...draftRows, ...saved].every(r => r.entry.date !== window.date || r.templateHash === t.templateHash &&
+          r.product === policy.product && keepsRecoveryWindow(r.entry))) fridayRecovery = window;
+  }
   return {
     ...(pilot ? {pilot, currentWeekActivities, ...protections} : {}),
+    ...(fridayRecovery ? { fridayRecovery } : {}),
     savedDraftDates: [...drafted],
     outdatedDraftDates: [...new Set(draftRows.filter(r => r.templateHash !== t.templateHash ||
       r.product !== available?.seg.product).map(r => r.entry.date))],
@@ -157,6 +152,7 @@ export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: str
     withdrawableDates: [...new Set(saved.filter(r => r.entry.kind !== "empty").map(r => r.entry.date))],
     staleDates: [...new Set(pending.map(r => r.entry.date))], managed: status.managed, paused: status.paused, pauseDate: status.pauseDate, ...window,
     weekStart, weekEnd, target: policy?.target ?? 0, completed: summary?.completed ?? 0, recoveryCompleted: summary?.recoveryCompleted ?? 0,
+    ...(summary?.electiveCount ? { electiveCount: summary.electiveCount, electiveCompleted: summary.electiveCompleted } : {}),
     recoveryOptions: available?.spec.relax.filter(r => schedule?.recoveries.includes(r.id)).map(duration) ?? [],
     trainingOptions: schedule?.trainingOptions.map(duration) ?? [], exclusiveGroups: schedule?.exclusiveGroups ?? [],
     published, drafts, ...(unknownFormalDates.length ? { unknownFormalDates } : {}), locked, notes, suggestions, ...resume
@@ -178,7 +174,7 @@ function confirm(input: Input) {
 
 function sameEntry(left: CalendarEntry, right: CalendarEntry) {
   // 表单可能省略整量标记或传入空轮换。只有语义相同的项目才能沿用原编号。
-  const shape = (e: CalendarEntry) => [e.kind,e.date,e.start,e.end,e.day,e.relaxId,!!e.half,e.picks ?? {}];
+  const shape = (e: CalendarEntry) => [e.kind,e.date,e.start,e.end,e.day,e.relaxId,e.elective,!!e.half,e.picks ?? {}];
   return isDeepStrictEqual(shape(left),shape(right));
 }
 
@@ -194,7 +190,7 @@ export function validatePilotEntries(db: DatabaseSync,t: TemplatesSnapshot,actor
   applyEntries(db,t,actor,state,{...input,confirmReplace:true},now,true);
 }
 
-function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, state: LoadedProfileState, input: Input, now: Date, previewOnly=false) {
+function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, state: LoadedProfileState, input: Input, now: Date, previewOnly=false, recoveryClient=false) {
   const { meta, bundle } = state;
   const id = meta.id;
   requireRunning(db, id);
@@ -219,6 +215,36 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
   const formal = knownFormal(db, state, t, policy);
   const end = addDays(policy.start, 6);
   const actionDates = [...byDate.keys()];
+  const dayIntents = (status: "draft" | "published") => intents(db, id, status, today, through)
+    .filter(row => byDate.has(row.entry.date));
+  const currentDraft = dayIntents("draft");
+  const currentPublished = dayIntents("published");
+  const originals = [...currentDraft, ...currentPublished];
+  const choosingRecovery = input.entries.some(e => "elective" in e && e.elective);
+  if (choosingRecovery || originals.some(r => r.entry.elective)) {
+    if (previewOnly) refuse("全身拉伸选修由本人单独选择，不能交给模型调换。");
+    if (!partial || !recoveryClient)
+      throw new AppError(426, "UPGRADE_REQUIRED", "本日涉及周五恢复选修，请刷新新版网页，核对后再办理。");
+    if (choosingRecovery) assertConsent(db, t, meta, "出课");
+    const window = choosingRecovery ? eligibleRecovery(db, state, t, actor, now) : undefined;
+    for (const [date, items] of byDate) {
+      const day = originals.filter(r => r.entry.date === date);
+      const existing = day.some(r => r.entry.elective);
+      if (!items.some(e => "elective" in e && e.elective)) {
+        if (existing && items.some(e => e.kind === "formal" || e.kind === "recovery" && (e.relaxId === "stretch" || e.relaxId === "ride")))
+          refuse("请先移除原恢复选修，核对后再安排主课、普通拉伸或慢骑。");
+        continue;
+      }
+      if (!window || window.date !== date || formal.has(date) ||
+          day.some(r => !keepsRecoveryWindow(r.entry) || r.templateHash !== t.templateHash || r.product !== seg.product ||
+            (r.weekStart !== null && !published.some(a => a.id === r.id))))
+        refuse("这个周五暂不能选择全身拉伸。请核对本人当前训练周、当天状态和原有安排。");
+      // 从首次选修草稿到首次发布，都不得顺带删除或挪动原活动，包括被草稿遮住的原发布。
+      if (!currentPublished.some(r => r.entry.date === date && r.entry.elective) &&
+          day.some(r => !items.some(e => sameEntry(r.entry, e))))
+        refuse("添加恢复选修时请保留周五原活动及时段，如需调整请先单独核对并发布。");
+    }
+  }
   if (actionDates.some(d => d < today || d > through)) refuse("只能选择今天至本周日。档案当地周六 18:00 起可预排下周。");
   const releasing = publish && input.entries.some(i => i.kind !== "empty");
   if (releasing) {
@@ -237,6 +263,8 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
       refuse(`${date} 早于本训练周。请从 ${policy.start} 起选择日期，原意向可以保留。`);
     if (publish && date > end && !(empty && replacing))
       refuse(`${date} 对应的处方周尚未放行，请先保存意向并完成复盘。`);
+    if (entries.some(e => e.kind === "recovery" && !e.elective && (e.relaxId === "stretch" || e.relaxId === "ride")) &&
+        priorRecovery(db, id, date, "ordinary", t.templateHash)) refuse("这天已有恢复选修记录。请保留原记录，不重复安排拉伸或慢骑。");
     const original=published.filter(a=>a.date===date);
     const frozen=finishedActivities(original);
     for (const item of original) {
@@ -325,7 +353,7 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
   }
 }
 
-export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, input: Input, now: Date) {
+export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, input: Input, now: Date, recoveryClient = false) {
   if (actor.sessionKind !== "web") throw new AppError(403, "FORBIDDEN", "请在管理端办理排课。");
   // 先核身份，不能让无管理权的请求从版本冲突中获知档案状态。
   assertProfileAccess(db, actor, id, "manage");
@@ -358,7 +386,7 @@ export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       }
     } else if (input.action === "resume") {
       resumePlan(db, t, state, now, input.next);
-    } else applyEntries(db, t, actor, state, input, now);
+    } else applyEntries(db, t, actor, state, input, now, false, recoveryClient);
     if (input.action !== "save") invalidateAffectedCoursesInTx(db, id, t, now);
     db.prepare("UPDATE profiles SET version=version+1,updated_at=? WHERE id=?").run(now.toISOString(), id);
     writeAuditLog(db, {

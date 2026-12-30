@@ -10,7 +10,7 @@ import { ScheduleStatus } from "../components/ScheduleStatus.tsx";
 import { usePreparations } from "./PreparationList.tsx";
 import type { DocumentHint } from "./DocsMealPage.tsx";
 import { DayPanel, MoveSearch } from "./DayPanel.tsx";
-import { byDate, cardioNotice, directPublication, focusWeekTarget, missingFollow, pickupRows, plannedLesson, requestedDay, resetFormalChoice, verifiedDates, withdrawalOnly, type CalendarReceipt, type DirectRequest, type Hold } from "./week-planning.ts";
+import { byDate, cardioNotice, directPublication, electiveTitle, isElective, focusWeekTarget, missingFollow, pickupRows, plannedLesson, requestedDay, resetFormalChoice, verifiedDates, withdrawalOnly, type CalendarReceipt, type DirectRequest, type Hold } from "./week-planning.ts";
 import { allCalendarDays, publicationDays, publishedDay, weekCounts } from "./week-planning-view.ts";
 import { matchesDestination, reviewDestination, type ReviewHandoff } from "./review-handoff.ts";
 import { WeeklySchedule, type CalendarWrite, type CalendarEdits } from "./WeeklySchedule.tsx";
@@ -74,7 +74,7 @@ function PhonePickup({ data, receipt, hasEdits, pair }: {
   const cal = data.calendar!;
   const { rows, changed, kept, removed } = pickupRows(receipt, cal);
   const describe = (row: typeof rows[number], calendar = cal) => {
-    const name = row.kind === "formal" ? plannedLesson(data, row).text :
+    const name = isElective(row) ? electiveTitle : row.kind === "formal" ? plannedLesson(data, row).text :
       [...calendar.trainingOptions, ...calendar.recoveryOptions].find(o => o.id === row.relaxId)?.label ?? "独立活动";
     return `${row.date} ${row.start}–${row.end} ${name}`;
   };
@@ -110,7 +110,12 @@ function PhonePickup({ data, receipt, hasEdits, pair }: {
       <summary>另有 {more.length} 项调整、{kept.length} 项原样保留</summary>
       <div class="stack">{details}</div>
     </details> : details}
-    {first && !rows.some(row => row.kind === "formal") && <span>本次只发布了独立活动。</span>}
+    {rows.some(isElective) && <span>恢复选修单独记录，不抵主课。</span>}
+    {first && !rows.some(row => row.kind === "formal" || isElective(row)) && <span>本次只发布了独立活动。</span>}
+  </>;
+  if (rows.some(isElective)) return <>{result}
+    <span>恢复选修需要本人账号。请在新版养夏用本人账号登录，选择「{data.code}」，到“今天 → 刷新”核对。扫码绑定不能开始这节选修。{futureHint}</span>
+    <small>首次开始要联网。已开始请回到原手机核对，网页发布不会自动打卡。</small>
   </>;
   if (!pair) return <>{result}<span>网页已发布，还要在原手机取回。请回手机“养夏 → 今天 → 刷新”核对新安排。{futureHint}开练前再按当时状态选择。{data.age === "a65" && "还要核对陪护要求。"}</span></>;
   return <>
@@ -799,7 +804,7 @@ export function SchedulePage({
           <strong>已发布日期安排</strong>
           {!delivery.publication && <span>已核对目前已发布的安排，不能确认是否由上次提交产生。</span>}
           {received && deliveredDays && <span>服务器当前发布 · {deliveredDays[0]} 至 {deliveredDays.at(-1)} · {received.days} 天有安排，
-            {received.formal} 节主课，{received.activities} 项独立活动，主动留空 {received.blank} 天。</span>}
+            {received.formal} 节主课，{received.electives && <>{received.electives} 节恢复选修，</>}{received.activities} 项独立活动，主动留空 {received.blank} 天。</span>}
           <PhonePickup data={data} receipt={delivery} hasEdits={Object.keys(edits).length > 0}
             pair={(self || profile.age === "a13") && canChangePlan ? () => onOpenTask("profiles", {code:"PAIR_DEVICE",
               role:profile.age === "a13" ? "登记监护人" : "本人", target:"profile", level:"notice", affects:[], message:"核对原档并绑定手机"}) : undefined}/>

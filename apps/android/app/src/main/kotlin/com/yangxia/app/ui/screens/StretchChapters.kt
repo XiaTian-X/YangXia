@@ -1,5 +1,6 @@
 package com.yangxia.app.ui.screens
 
+import com.yangxia.app.day.REST_SEQUENCE
 import com.yangxia.app.day.Readiness
 import com.yangxia.app.day.StretchPosition
 import com.yangxia.app.day.StretchSequence
@@ -24,7 +25,6 @@ internal data class StretchChapter(val title: String, val startIndex: Int, val c
 
 // 原成品解码后的完整说明、限制、侧别、呼吸和用量。版本不明时沿用原引导，不猜章节。
 // 与独立读卡的校验各自生效。本映射不能用作打开读卡、判定适用或记录活动的依据。
-private const val REST_SEQUENCE = "21ef1b3b84de2d143b8ff09e5058f4792ee8caabc4c47061d336a5bf6a6c0e0f"
 private const val LEG_SEQUENCE = "700e681e0dbd4f20d014f25d8e86233580b4039d261c39eb47b13dd2276180d0"
 
 internal fun stretchChapters(

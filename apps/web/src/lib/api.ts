@@ -69,6 +69,7 @@ export async function apiRequest<T = any>(
 ): Promise<T> {
   const method = (opts.method ?? "GET").toUpperCase();
   const headers = new Headers();
+  headers.set("X-YangXia-Recovery", "1");
   if (opts.grantId) headers.set("X-YangXia-Grant", opts.grantId);
   if (method !== "GET" && method !== "HEAD") {
     headers.set("X-YangXia-CSRF", "1");

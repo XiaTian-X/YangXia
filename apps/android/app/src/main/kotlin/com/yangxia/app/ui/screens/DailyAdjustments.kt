@@ -47,11 +47,17 @@ internal fun DayView.recommendation(
     hot: Boolean = false,
 ): DayRecommendation {
     val rest = "按非训练日过"
+    val elective = state.appointments.singleOrNull { it.id == assignment && it.isFridayRecovery }
+    if (activityOnly && elective != null) {
+        if (result.decision == "照常" && recoveryLesson(elective.id) != null)
+            return DayRecommendation(FRIDAY_TITLE, "查看恢复选修")
+        return DayRecommendation("今天先不做恢复选修", "保留今天的限制", "原安排保留，不用补练。其他时段按当天限制分别核对。")
+    }
     if (state.decision == rest || result.decision == rest) {
         val possible = when {
             state.cannotRelax -> false
-            result.decision == "照常" -> !state.allowedRelax.isNullOrEmpty()
-            else -> result.relax.any { state.allowedRelax?.contains(it) != false }
+            result.decision == "照常" -> state.allowedRelax?.any { !state.reservedForFridayRecovery(it) } == true
+            else -> result.relax.any { state.allowedRelax?.contains(it) != false && !state.reservedForFridayRecovery(it) }
         }
         return if (possible) DayRecommendation(rest, "查看今天可做的活动", "今天不练正式课。只保留符合所有条件的活动。")
         else DayRecommendation(rest, "今天休息", "今天没有共同允许的放松项目，暂停引导。")

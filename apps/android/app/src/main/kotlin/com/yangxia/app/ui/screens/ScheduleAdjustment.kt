@@ -34,7 +34,7 @@ internal fun ScheduleAdjustment(
     request: () -> Unit, cancel: () -> Unit,
 ) {
     val slot = view.state.training ?: view.state.appointments.firstOrNull {
-        it.kind == "recovery" && !it.completed && it.activityState == null
+        it.kind == "recovery" && it.elective == null && !it.completed && it.activityState == null
     } ?: return
     val main = slot.kind == "formal"
     val context = LocalContext.current
@@ -71,6 +71,8 @@ internal fun ScheduleAdjustment(
                 else if (url != null && browser != null) Text("请核对原站点 $url 和网页账号，再选原档案。")
                 else Text("请用浏览器登录原站点。仅支持从手机直接打开已核对的 HTTPS 站点。")
                 Text(if (main) "排课中心 → 本周 → 选原日期 → 改日期。" else "排课中心 → 本周 → 选原日期 → 调整未开始活动的时段。")
+                if (!main && view.state.appointments.any { it.isFridayRecovery })
+                    Text("恢复选修保留在周五 20:00–20:20，只调整其他活动。")
                 Text("先同步所有使用过的设备，发布后回“今天”刷新。")
                 if (view.state.appointments.any { (it.completed || it.activityState == "skipped") && it.kind == "recovery" })
                     Text("已完成或跳过的活动会保留。同步后请在 10 分钟内核对，过期请重新同步。")
@@ -138,7 +140,7 @@ internal fun SkipActivity(view: DayView, slot: Assignment, actions: DayActions, 
     }
     if (asking) AlertDialog(
         onDismissRequest = { asking = false },
-        title = { Text((if (ending) "结束" else "跳过") + slot.period + (view.scheduledOption(slot)?.label ?: "这次活动") + "？") },
+        title = { Text((if (ending) "结束" else "跳过") + slot.period + (if (slot.isFridayRecovery) FRIDAY_TITLE else view.scheduledOption(slot)?.label ?: "这次活动") + "？") },
         text = { Text((if (resolve) "确认后放弃这次未保存的完成填写。已保存的限制和不适记录会保留。" else "") +
             (if (pendingAdjustment) "将放弃这次未采用的调整，已保存的限制保留。" else "") +
             "不记完成，不改变其他时段和主课。若有不适，请在今天页报告。") },
@@ -176,16 +178,21 @@ internal fun ScheduledTimer(
     val displayed by rememberUpdatedState(view)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var visit by remember(lifecycle) { mutableLongStateOf(0L) }
-    if (item != null) LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+    val elective = slot?.isFridayRecovery == true
+    val waitForNetwork = elective && actions.offline && slot?.activityState != "started"
+    if (item != null || elective) LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         visit++
-        RelaxTimerService.leftPage(activity)
+        if (item != null) RelaxTimerService.leftPage(activity)
     }
     OutlinedButton({
         val clicked = visit
         fun launchFromPage() {
             if (item == null) {
+                if (elective && (slot == null || visit != clicked || lifecycle.currentState != Lifecycle.State.RESUMED ||
+                    displayed.state.appointments.none { it.id == slot.id && it.isFridayRecovery && it.activityState == "started" } ||
+                    displayed.recoveryLesson(slot.id) == null)) return
                 currentStart() // 原拉伸引导
-                if (actions.offline && slot != null && view.state.calendar?.pilot == true)
+                if (!elective && actions.offline && slot != null && view.state.calendar?.pilot == true)
                     writes.localStarts[view.identity] = writes.localStarts[view.identity].orEmpty() + slot.id
                 return
             }
@@ -203,7 +210,7 @@ internal fun ScheduledTimer(
                     val updated = actions.activity(view, slot, "start")
                     // 回执写入与今天页重组有先后。引导必须从页面实际看到的已开始状态进入。
                     check(updated.identity == view.identity && updated.state.appointments.any {
-                        it.id == slot.id && it.activityState == "started" && !it.completed
+                        it.id == slot.id && it.elective == slot.elective && it.activityState == "started" && !it.completed
                     })
                     val shown = withTimeoutOrNull(8_000L) {
                         snapshotFlow { displayed }.first {
@@ -216,7 +223,7 @@ internal fun ScheduledTimer(
                 }
             }
         }
-    }, enabled = enabled && !sending && attempt?.pending != true, modifier = modifier) {
+    }, enabled = enabled && !sending && !waitForNetwork && attempt?.pending != true, modifier = modifier) {
         Text(when {
             sending -> "正在核对这一次…"
             attempt?.pending == true -> "正在启动计时…"

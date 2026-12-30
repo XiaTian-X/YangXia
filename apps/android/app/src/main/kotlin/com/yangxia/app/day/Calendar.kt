@@ -18,6 +18,7 @@ data class CalendarRules(
     val manualAfter: Map<String, String> = emptyMap(),
     val specific: String? = null,
     val specificMoves: List<String> = emptyList(),
+    val fridayRecovery: FridayRecoverySpec? = null,
 )
 
 @Serializable
@@ -28,6 +29,7 @@ data class Assignment(
     val start: String = "", val end: String = "",
     val activityState: String? = null,
     val half: Boolean = false,
+    val elective: String? = null,
 )
 
 internal val DayState.pendingActivityStart: Assignment?
@@ -66,6 +68,10 @@ data class PlanCalendar(
     val listeningOn: String? = null,
     // 仅保存在本机原档案的当天缓存，不能据此判定已开始或已完成。
     val pendingStartId: String? = null,
+    // 仅适用当天，由服务端按本人和已登记开始的设备核发。
+    val fridayRecoveryOn: String? = null,
+    // 可以跳过或在原机结束，不代表可以开始或确认完成。
+    val fridayRecoveryOwnerOn: String? = null,
 ) {
     internal fun beforeStart(date: String) = weekStart != null && date < weekStart
     internal val unverifiedStart get() = !managed && weekStart == null && expectedRows.isNotEmpty()
@@ -117,6 +123,7 @@ data class PlanCalendar(
         }
         for (a in assignments) {
             require(a.activityState == null || pilot && a.kind == "recovery" && a.activityState in setOf("started", "skipped"))
+            require(a.elective == null || a.kind == "recovery")
             require(a.hasValidPeriod())
             require(a.id.isNotBlank() && LocalDate.parse(a.date).toString() == a.date)
             require(when (a.kind) {
@@ -160,6 +167,7 @@ internal fun DayView.permitsCourse(c: CachedCourseEntity) = c.status == "active"
 
 /** 同名的活动在有正式训练和没有正式训练的日子可有不同做法和时长。 */
 internal fun DayView.scheduledOption(a: Assignment): Relax? {
+    if (a.elective != null && !a.isFridayRecovery) return null
     val rules = spec.schedule ?: return null
     val sameDay = state.calendar?.on(a.date).orEmpty()
     if (rules.exclusiveGroups.any { group -> sameDay.count { it.relaxId in group } > 1 }) return null
@@ -177,6 +185,7 @@ private fun DayView.permittedRecovery(a: Assignment): Relax? {
         starts.size != starts.first().parts)) return null
     if (state.calendar?.managed != true || a.kind != "recovery" || !a.hasValidPeriod() || a.completed || a.activityState == "skipped" ||
         state.cannotRelax || spec.age == "a65") return null
+    if (a.elective != null && !canUseFridayRecovery(a)) return null
     if (state.allowedRelax?.contains(a.relaxId) == false) return null
     when (state.decision) {
         "照常" -> if (state.blocked) return null
@@ -213,7 +222,7 @@ internal fun DayView.durationMismatch(slot: Assignment): String {
 }
 
 internal fun DayView.permitsTemporary(id: String): Boolean {
-    if (state.decision != "按非训练日过" || !permitsRelax(id)) return false
+    if (state.decision != "按非训练日过" || state.reservedForFridayRecovery(id) || !permitsRelax(id)) return false
     val slot = state.appointments.singleOrNull { it.relaxId == id } ?: return true
     return slot.activityState != "skipped" && needsMoreTime(slot)
 }
@@ -221,6 +230,8 @@ internal fun DayView.permitsTemporary(id: String): Boolean {
 /** 计时器可属于独立课或个人临时放松。换课和撤课后不得退回普通计时器继续。 */
 internal fun DayView.permitsTimer(id: String, assignmentId: String?, seconds: Int? = null): Boolean {
     if (assignmentId != null) {
+        // 恢复选修只能逐项引导，不能按总时长启动普通后台计时器。
+        if (seconds != null && state.appointments.any { it.id == assignmentId && it.elective != null }) return false
         val item = recoveryLesson(assignmentId) ?: return false
         return item.id == id && (seconds == null || item.duration(spec.week ?: 1) == seconds)
     }
@@ -232,7 +243,8 @@ internal fun DayView.permitsTimer(id: String, assignmentId: String?, seconds: In
 internal fun DayView.verifyPhase(event: DayEvent, rows: List<CachedCourseEntity>) {
     val slot = event.recoveryAssignmentId
     if (slot != null) {
-        check(recoveryLesson(slot) != null && state.decision == event.decision) {
+        val original = state.appointments.singleOrNull { it.id == slot }
+        check(original != null && permitsRecoveryConfirmation(original) && state.decision == event.decision) {
             "今天的恢复安排或限制已变化，请重新核对"
         }
         return

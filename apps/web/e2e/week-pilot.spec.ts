@@ -1342,19 +1342,24 @@ test("重开六天草稿，周四只沿用同一活动的草稿时段，修改�
   } finally { await srv.close(); }
 });
 
+async function weekTwo(page: Page, srv: Awaited<ReturnType<typeof startLiveTestServer>>) {
+  srv.setNow(new Date("2026-10-26T03:00:00Z"));
+  const { path, read } = await fixture(page, srv, "2026-10-26");
+  srv.setNow(new Date("2026-11-02T03:00:00Z"));
+  await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });
+  const mastery = await api(page, path + "/assessments/form?kind=" + encodeURIComponent("培训"));
+  const answers = { "tests.covered.value": true, "tests.breath.value": true, "tests.form.value": true, "tests.force.value": true };
+  await api(page, path + "/assessments", { record: buildAssessmentRecord(mastery.form, answers, "2026-11-01") });
+  const { form } = await api(page, path + "/reviews/form", { symptoms: false });
+  await api(page, path + "/reviews", { startDate: form.start, week: 1, next: "advance", reviewMd: DECLARATION + "\n\n第 1 周",
+    reviewJson: buildReviewRecord(form, { "habits.散步": 5, "habits.冥想": 5, trainings: 4, symptoms: false }) });
+  return { path, read };
+}
+
 test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原记录，腿臀整理只随主课", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
-    srv.setNow(new Date("2026-10-26T03:00:00Z"));
-    const { path, read } = await fixture(page, srv, "2026-10-26");
-    srv.setNow(new Date("2026-11-02T03:00:00Z"));
-    await api(page, "/api/auth/login", { username: "admin", password: "AdminPass123!", kind: "web" });
-    const mastery = await api(page, path + "/assessments/form?kind=" + encodeURIComponent("培训"));
-    const answers = { "tests.covered.value": true, "tests.breath.value": true, "tests.form.value": true, "tests.force.value": true };
-    await api(page, path + "/assessments", { record: buildAssessmentRecord(mastery.form, answers, "2026-11-01") });
-    const { form } = await api(page, path + "/reviews/form", { symptoms: false });
-    await api(page, path + "/reviews", { startDate: form.start, week: 1, next: "advance", reviewMd: DECLARATION + "\n\n第 1 周",
-      reviewJson: buildReviewRecord(form, { "habits.散步": 5, "habits.冥想": 5, trainings: 4, symptoms: false }) });
+    const { path, read } = await weekTwo(page, srv);
     const start = await read(), date = "2026-11-04";
     expect(start.currentSegment?.week).toBe(2);
     await api(page, path + "/calendar", { action: "publish", expectedVersion: start.version, templateHash: start.templateHash,
@@ -1373,6 +1378,7 @@ test("拉伸预览 · 第 2 周周三可先看整轮，保留午间和整套原�
     const guide = detail.locator(".stretch-details");
     const rising = "有高血压（包括吃药控制住的）时，做完趴着、躺着的动作，先侧身坐起来，停两三口气再站起来。";
     await expect(guide.getByText(rising, { exact: true })).toBeVisible();
+    await expect(guide.getByRole("button", { name: "查看原文的替代做法" })).toHaveCount(0);
     await expect(guide).toContainText("只做一部分不记整套");
     await expect(guide).toContainText("换站姿版");
     const chapters = guide.locator(".stretch-chapter > summary");
@@ -1454,5 +1460,88 @@ test("拉伸预览 · 旧端无原件或共用段不符回到旧说明，拆课�
       }
       await expect(phone).toContainText("换站姿版");
     }
+  } finally { await srv.close(); }
+});
+
+test("周五恢复选修 · 保留午晚两次散步，按日存稿、丢回执核对与单独撤下", async ({ page }) => {
+  const srv = await startLiveTestServer();
+  try {
+    const { path, read } = await weekTwo(page, srv);
+    const start = await read(), date = "2026-11-06";
+    await api(page, path + "/calendar", { action: "publish", expectedVersion: start.version, templateHash: start.templateHash,
+      pilotRevision: 1, date: start.date, entries: [
+        { date, kind: "recovery", relaxId: "lunch", start: "12:30", end: "12:45" },
+        { date, kind: "recovery", relaxId: "walk", start: "19:10", end: "19:30" },
+      ] });
+    const before = await read();
+    await page.setViewportSize({ width: 320, height: 820 });
+    await page.reload();
+    // 先等档案与周课表加载结束，再检验选项；连接和页面加载不算加入选修的一部分。
+    await page.getByRole("region", { name: "按日期安排课程" }).waitFor();
+    await expect(day(page, 6)).toContainText("可选 · 全身拉伸");
+    await expect(day(page, 4)).not.toContainText("可选 · 全身拉伸");
+    await day(page, 6).click();
+    const choice = page.getByRole("region", { name: "周五恢复选修" });
+    await choice.getByText("查看选修动作和示意图").click();
+    await expect(choice).toContainText("两项共用 · 4 分钟");
+    await choice.locator(".stretch-chapter > summary").first().click();
+    await expect(choice.getByText("股四头肌 · 每侧 30 秒", { exact: true })).toBeVisible();
+    const chapters = choice.locator(".stretch-chapter");
+    await chapters.nth(1).locator("summary").click();
+    await chapters.nth(2).locator("summary").click();
+    await expect(chapters.nth(2).getByRole("figure", { name: "猫牛式动作示意" })).toBeVisible();
+    await choice.getByRole("button", { name: "查看原文的替代做法" }).click();
+    await expect(chapters.getByRole("figure", { name: /跪姿|穿针|婴儿式|猫牛式/ })).toHaveCount(0);
+    await expect(chapters.nth(0)).toContainText("站姿弓步");
+    await expect(chapters.nth(1)).toContainText("站姿穿针");
+    await expect(chapters.nth(1).getByRole("figure", { name: "背阔肌动作示意" })).toHaveCount(2);
+    await expect(chapters.nth(2).getByRole("figure", { name: "背阔肌动作示意" })).toBeVisible();
+    await expect(chapters.nth(2)).toContainText("站姿猫牛式暂无对应图");
+    await expect(chapters.nth(2)).toContainText("两项共用 4 分钟");
+    await expect(chapters.nth(2)).not.toContainText("四足跪姿");
+    await choice.getByRole("button", { name: "返回原动作示意" }).click();
+    await expect(chapters.nth(1).getByRole("figure", { name: "婴儿式动作示意" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await button(page, "加入周五预览").click();
+    await expect(day(page, 6)).toContainText("全身拉伸 · 恢复选修");
+    await expect(page.getByLabel("全身拉伸 · 恢复选修开始时间")).toBeDisabled();
+    await expect(page.locator("#week-preview")).toContainText("恢复选修 1 节");
+    await expect(page.locator("#week-preview")).toContainText("独立恢复 2 项");
+    expect((await read()).version).toBe(before.version);
+    await button(page, "只保存当天草稿").click();
+    await button(page, "确认保存草稿").click();
+    await expect(page.getByText("已保存草稿，未发布到手机。")).toBeVisible();
+    await day(page, 6).click();
+    await button(page, "按日发布").click();
+    const confirm = page.getByRole("region", { name: "核对调整" });
+    await expect(confirm).toContainText("本次新增 · 20:00–20:20 全身拉伸 · 恢复选修");
+    await expect(confirm).not.toContainText("没有正式课");
+    let requests = 0;
+    await page.route("**" + path + "/calendar", async route => {
+      requests++;
+      expect(route.request().headers()["x-yangxia-recovery"]).toBe("1");
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    }, { times: 1 });
+    await button(page, "确认发布").click();
+    await expect(page.getByText(/发布待核对 · 2026-11-06/)).toBeVisible();
+    await button(page, "重新读取并检查").click();
+    const pickup = page.getByRole("status").filter({ hasText: "已发布日期安排" });
+    await expect(pickup).toContainText("不能确认是否由上次提交产生");
+    await expect(pickup).toContainText("1 节恢复选修，2 项独立活动");
+    await expect(pickup).toContainText("恢复选修需要本人账号");
+    await expect(pickup).toContainText("扫码绑定不能开始这节选修");
+    await expect(pickup.getByText("手机还没连接")).toHaveCount(0);
+    await expect(pickup.getByRole("button", { name: "去本档案的手机绑定入口" })).toHaveCount(0);
+    await expect(pickup).not.toContainText("本次只发布了独立活动");
+    await expect(pickup).toContainText("原样保留 · 2026-11-06 19:10–19:30 晚餐后散步");
+    expect(requests).toBe(1);
+    await day(page, 6).click();
+    await button(page, "移除这节选修").click();
+    await button(page, "按日发布").click();
+    await expect(confirm).toContainText("撤下原时段 · 20:00–20:20 全身拉伸 · 恢复选修");
+    await button(page, "确认发布").click();
+    await expect(pickup).toContainText("本次撤下 · 2026-11-06 20:00–20:20 全身拉伸 · 恢复选修");
+    expect((await read()).calendar!.published).toEqual(before.calendar!.published);
   } finally { await srv.close(); }
 });

@@ -692,7 +692,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const activityStarts = activities?.filter(a => a.status === "started") ?? [];
   const startedToday = activityStarts.filter(a => a.today).length;
   const startedEarlier = activityStarts.filter(a => a.past).length;
-  const activityEnds = activities?.filter(a => a.status === "skipped").length ?? 0;
+  const activityEnds = activities?.filter(a => !a.elective && a.status === "skipped").length ?? 0;
   const canKeepReview = (pilotReview || endOnly) && dirty && !uncertain && !awaitingAssessment && !comparison && !differences.length;
   const syncActivities = "请在原手机「今天 → 刷新」同步已有记录，再回到这个标签核对原周。" +
     (canKeepReview ? "如果提示档案有新记录，点「核对原周并保留填写」。" : "");
@@ -879,7 +879,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
                 未能核对最新记录{masteryWeek ? "和档案日期" : ""}，以下是上次读取的结果。联网后切回这个标签页重试。
               </div>}
               <strong>主课安排 {calendar.formal} 节 · 按记录核得 {form.minTrainings} 次训练</strong>
-              <span>独立活动安排 {calendar.recovery} 项 · 已收到完成记录 {calendar.recoveryCompleted} 项
+              {!!calendar.electiveCount && <strong>恢复选修 {calendar.electiveCount} 节 · 已收到完成记录 {calendar.electiveCompleted} 节，不补主课，不重复计习惯。</strong>}
+              <span>独立活动安排 {calendar.recovery - (calendar.electiveCount ?? 0)} 项 · 已收到完成记录 {calendar.recoveryCompleted - (calendar.electiveCompleted ?? 0)} 项
                 {activityEnds > 0 && <> · 已结束未计 {activityEnds} 项</>}</span>
               {startedToday > 0 && <strong>今天有 {startedToday} 项已开始，结果待核对。请回原手机「今天」查看这次活动。</strong>}
               {startedEarlier > 0 && <strong>往日有 {startedEarlier} 项已开始，结果待核对。{syncActivities}仍无法核实的活动暂不记完成。不用重做，也不要记到今天。</strong>}
@@ -902,7 +903,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
             {calendar?.managed && !activities && <div class="banner info">
               <strong>这个训练周的安排和记录</strong>
               <span>正式课安排 {calendar.formal} 次，有正式训练记录 {calendar.completed} 天</span>
-              <span>独立恢复安排 {calendar.recovery} 次，记录完成 {calendar.recoveryCompleted} 次。次数不能直接折算为习惯达标天数。</span>
+              {!!calendar.electiveCount && <span>恢复选修 {calendar.electiveCount} 节，记录完成 {calendar.electiveCompleted} 节。</span>}
+              <span>独立恢复安排 {calendar.recovery - (calendar.electiveCount ?? 0)} 次，记录完成 {calendar.recoveryCompleted - (calendar.electiveCompleted ?? 0)} 次。次数不能直接折算为习惯达标天数。</span>
               <span>下面只填实际正式训练。单做热身、拉伸或恢复不计训练，没有正式训练就填 0。</span>
               {!paused && !data?.historical && trainings === 0 && <span>本周没有正式训练时，建议先保留当前进度，再按复盘结果选择下一步。</span>}
             </div>}
