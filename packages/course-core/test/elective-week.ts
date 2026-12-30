@@ -12,7 +12,8 @@ import { loadTemplates } from "../src/node.ts";
 export const product = "18-39岁-居家版";
 const names = { "steady-walk": "稳态步行", flexibility: "下肢灵活性" };
 type Candidate = keyof typeof names;
-const start = "2026-11-02", week = 2;
+export const start = "2026-11-02";
+const week = 2;
 const dates = (first: string, n: number) => Array.from({ length: n }, (_, i) => addDays(first, i));
 const daysOfWeek = dates(start, 7);
 export const wednesday = daysOfWeek[2];
@@ -38,7 +39,7 @@ export function baseline(t: TemplateBundle) {
   // 文本仅用来确认这个成品的低强度窗口。缺原件时不能推断该时段可用。
   const lowOnly = t.readProduct(product)?.split("\n").some(line =>
     line.startsWith("| 20:00–20:20 | **主动恢复**") && line.includes("只做低强度")) ?? false;
-  return { policy, spec, original, lowOnly };
+  return { policy, spec, original, lowOnly, templateHash: t.templateHash };
 }
 
 /** 用同一批原活动对照两种现行日型。小时位置仅供枚举，不能用作推荐时段。 */
@@ -78,6 +79,8 @@ export function dayImpact(spec: ReadinessSpec) {
 export function placements(policy: WeekRules, candidate: Candidate) {
   const slots = new Map<string, string>();
   let tried = 0, compatible = 0, ordered = 0, orderedCompatible = 0;
+  const afterTuesday = { tried: 0, compatible: 0 };
+  let minConflicts = Infinity;
   function visit(remaining: string[]) {
     if (remaining.length) {
       for (const date of daysOfWeek) {
@@ -92,12 +95,26 @@ export function placements(policy: WeekRules, candidate: Candidate) {
     const order = daysOfWeek.map(d => slots.get(d)).filter(key => key && key !== candidate);
     const inOrder = policy.days.every((day, i) => day === order[i]);
     if (inOrder) ordered++;
-    for (const [date, day] of slots) if (adjacentFormalProblem(policy, slots, date, day)) return;
+    const fixedFirstTwo = inOrder && slots.get(daysOfWeek[0]) === policy.days[0] &&
+      slots.get(daysOfWeek[1]) === policy.days[1];
+    if (fixedFirstTwo) afterTuesday.tried++;
+    // 逐日只与已排的前一日比，避免一对冲突从两个方向重复计数。
+    const earlier = new Map<string, string>();
+    let conflicts = 0;
+    for (const date of daysOfWeek) {
+      const day = slots.get(date);
+      if (!day) continue;
+      if (adjacentFormalProblem(policy, earlier, date, day)) conflicts++;
+      earlier.set(date, day);
+    }
+    minConflicts = Math.min(minConflicts, conflicts);
+    if (conflicts) return;
     compatible++;
     if (inOrder) orderedCompatible++;
+    if (fixedFirstTwo) afterTuesday.compatible++;
   }
   visit([...policy.days, candidate]);
-  return { tried, compatible, ordered, orderedCompatible };
+  return { tried, compatible, ordered, orderedCompatible, minConflicts, afterTuesday };
 }
 
 type Appointment = TimedEntry & {
