@@ -10,7 +10,7 @@ import { buildAssessContext, type ProfileBundle, type TemplateBundle } from "./e
 import { bodyStateOn, effectiveGoal, GOAL_REVERT, goalCardioHint, goalIssues, goalRules, severeObese, weekGoal } from "./goals.ts";
 import { productCode, type Manifest } from "./manifest.ts";
 import { sessionLessonTitle, hasTraining, maxWeek, ordinaryChoice, planType, roundWeek, type PlansData, type RulesData, trainingCount } from "./plan.ts";
-import { localDate, pauseGapBlocksAdvance, pauseGapEvidence, REVIEW_FORMAT } from "./progress.ts";
+import { directResume, localDate, pauseGapBlocksAdvance, pauseGapEvidence, REVIEW_FORMAT, weekGapEvidence } from "./progress.ts";
 import { pausedWithoutTraining, trainingRules, trainingWeekOf, WEEK1_SYMPTOM_REASON, week1Decision, week1Passes } from "./training.ts";
 
 type Obj = Record<string, any>;
@@ -106,7 +106,10 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   const phase = e.phase ?? "起始";
   const type = planType(e);
   const end = addDays(e.start, 6);
-  const tz = bundle.timeZone;
+  const now = opts.now ?? new Date();
+  const tctx = buildAssessContext(bundle, t, { now });
+  const tz = tctx.timeZone;
+  const today = localDate(now, tz);
 
   // 这一周的练习记录
   const sessions: ReviewSessionSummary[] = bundle.sessions
@@ -137,9 +140,8 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   const daySummary = weekDaySummary(bundle, e.start);
   const symptomsLocked = hasSymptoms(daySummary.symptoms) || sessions.some((s) => s.symptoms.length > 0);
   const half = dated.some(({ raw }) => raw.course?.source?.half === true && hasTraining(raw));
-  const pauseGap = bundle.calendar?.paused && bundle.pausedWeekStarts?.includes(e.start)
-    ? pauseGapEvidence(e.start, localDate(opts.now ?? new Date(), tz), bundle.sessions, tz, bundle.dayEvents, bundle.assessments)
-    : undefined;
+  const direct = !bundle.calendar?.paused && directResume(tctx.profile.segments[idx], today, bundle);
+  const pauseGap = bundle.calendar?.paused || direct ? weekGapEvidence(tctx, idx) : undefined;
   const symptoms = symptomsLocked || opts.symptoms === true;
   const sections: FormSection[] = [];
 
@@ -213,7 +215,6 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
 
   // 减脂的人：每周的有氧分钟、练完有没有没力气、体重（这一周"记"时，每周最多一次）
   const ar = assessRules(rules);
-  const today = localDate(opts.now ?? new Date(), tz);
   const nowSenior = ar && ageAt(p, today, ar.assess).age === "a65";
   const gr = goalRules(rules);
   if (effectiveGoal(p, idx, gr, code) === "减脂") {
@@ -252,7 +253,6 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   }
 
   // 阶段 9 培训期：第 1 周照放行表（掌握了才进第 2 周，没掌握最多再练 maxRepeats 遍，用完次数照 afterMax）
-  const tctx = buildAssessContext(bundle, t, { now: opts.now });
   const tw = trainingWeekOf(tctx, idx);
   const d0 = tw.training ? week1Decision(tctx, idx) : null;
   // 放行表照存下的复盘算；这一周的复盘还没存，表单上答的不适（本人答有、练习记录锁定的、65 岁以上的摔倒头晕由网页带上）
@@ -263,6 +263,9 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   } else if (d && !d.symptoms && pauseGap && pausedWithoutTraining(tctx, tctx.profile.segments[idx])) {
     // 间隔练习不能消耗原周暂停所保留的培训尝试。
     d = { ...d, next: "repeat", reason: "原周暂停且没有正式训练，恢复后保留本次培训尝试", refer: undefined };
+  } else if (d && d.next !== "repeat" && pauseGap && pauseGapBlocksAdvance(pauseGap, d)) {
+    // 掌握与放行分开。只调整本次可选去向，不将间隔不适记成原周回答。
+    d = { ...d, next: "repeat", reason: "原周结束后另有练习或不适，先核对限制，再重练第 1 周", refer: undefined };
   }
   const tbp = trainingRules(rules)?.byProduct[code];
   const training: ReviewForm["training"] = d
@@ -288,7 +291,7 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
     for (const choice of next) {
       if (choice.value === "advance" && pauseGapBlocksAdvance(pauseGap, d)) {
         choice.allowed = false;
-        choice.reason = "暂停跨周后另有记录，保留原周复盘，不直接推周";
+        choice.reason = direct ? "原周结束后另有记录，保留原周复盘，不直接推周" : "暂停跨周后另有记录，保留原周复盘，不直接推周";
       } else if (choice.value === "advance" && choice.allowed) {
         choice.label = "核对间隔练习后进第 2 周，保留培训提示";
       }
@@ -304,14 +307,13 @@ export function reviewForm(bundle: ProfileBundle, t: TemplateBundle, opts: { sym
   const seniorSwitch = nowSenior && info.age !== "a65";
   const pi = productInfo(t.manifest, product);
   if (pi && !seniorSwitch) {
-    const ctx = buildAssessContext(bundle, t, { now: opts.now });
-    const cm = cardioMode(rules, p, pi, e.n, e.week, bundle.reviewData, { severe: severeObese(ctx, e.start, pi.code) });
+    const cm = cardioMode(rules, p, pi, e.n, e.week, bundle.reviewData, { severe: severeObese(tctx, e.start, pi.code) });
     if (cm) cardio.push(cardioText(cm));
-    const gh = goalCardioHint(ctx, idx);
+    const gh = goalCardioHint(tctx, idx);
     if (gh) cardio.push(gh);
   }
   return {
-    segment: e.n, week: e.week, start: e.start, nextStart: addDays(e.start, 7), perWeek, cardio, training,
+    segment: e.n, week: e.week, start: e.start, nextStart: direct && e.week < max ? today : addDays(e.start, 7), perWeek, cardio, training,
     end, phase, type, product, age: info.age, sessions, pauseGap, minTrainings: counted, symptomsLocked, half, sections, next,
     ...(seniorSwitch ? { seniorSwitch: true as const, next: [], training: null } : {}),
   };

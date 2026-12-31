@@ -44,7 +44,10 @@ export function crossSegmentReview(db: DatabaseSync, meta: ProfileRowMeta, b: Pr
     session && Number.isFinite(Date.parse(String(session.started_at))) ?
       dateInZone(new Date(String(session.started_at)),meta.timezone) : undefined;
   const inWeek = date && date >= original.start && date <= addDays(original.start,6);
-  const reportDate = inWeek && (event ? hasSymptoms(event.symptoms) : session && session.has_symptoms===1) ? date : undefined;
+  const after = ss[ss.findIndex(s => s.start === original.start) + 1];
+  const inGap = date && after && (b.resumeWeekStarts?.includes(original.start) || b.pausedWeekStarts?.includes(original.start)) &&
+    date > addDays(original.start,6) && date < after.start && date < dateInZone(now,meta.timezone);
+  const reportDate = (inWeek || inGap) && (event ? hasSymptoms(event.symptoms) : session && session.has_symptoms===1) ? date : undefined;
   const base = {segment,start,corrected,reportDate};
   const block = (reason:string):CrossSegment => ({...base,blocked:true,
     message:reason + `。不能随本次更正撤回第 ${segment} 段。原记录保留，请查看受影响记录。`});
@@ -87,7 +90,7 @@ export function crossSegmentReview(db: DatabaseSync, meta: ProfileRowMeta, b: Pr
       ...b.assessments.filter(a=>a.raw.kind==="段末" && a.raw.segment===prev.n).map(a=>a.name+" conclusion")]);
     const live = collectProgressIssues(b,t,{now}).filter(i=>i.level==="error" && paths.has(i.path));
     if (conflict.kind !== "late_session_conflict" || focus !== original.start ||
-        !Array.isArray(conflict.issues) || !conflict.issues.length || !(corrected || inWeek) ||
+        !Array.isArray(conflict.issues) || !conflict.issues.length || !(corrected || inWeek || inGap && reportDate) ||
         !conflict.issues.every((x:{path?:string;message?:string})=>live.some(i=>
           (i.path===x?.path || cleanText(i.path)===x?.path) && (i.message===x.message || cleanText(i.message)===x.message))))
       return block("请先到「排课」核对其他冲突");

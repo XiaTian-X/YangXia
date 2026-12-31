@@ -11,7 +11,7 @@ import { fallRiskConclusion, fallRiskIssues, fallRiskRules, validateFallRisk, va
 import { bodyStateOn, clearValidityDays, cycleGoals, goalRules, lastWeighed, validateGoalFields, validateGoalRecord } from "./goals.ts";
 import { validateAddFields } from "./senior.ts";
 import { triggerLinkProblem, triggerLinkShape } from "./trigger-links.ts";
-import { gapBefore, longGapDays, reviewDataName, type SegmentEntry, type SessionFile, trainingDates } from "./progress.ts";
+import { gapBefore, longGapDays, resumeProduct, reviewDataName, type ResumeBoundaries, type SegmentEntry, type SessionFile, trainingDates, weekGapEvidence } from "./progress.ts";
 import type { Issue } from "./types.ts";
 
 type Obj = Record<string, any>;
@@ -369,12 +369,13 @@ export interface EndConclusion {
  * 段末结论：照 nextRound 从上往下取第一条符合的；这一段有不适，往上的结论降为"原样"（SYMPTOM_CARRY）；
  * 附加行符合就同时生效。下一段的习惯目标：先按 HABIT_RESTORE 恢复做到了的，再按附加行降没达标的。
  */
-export function segmentEnd(profile: Obj, n: number, reviewData: Record<string, Obj>, rules: NonNullable<ReturnType<typeof assessRules>>, code: string, extra?: { dizzy?: number; afterDoctor?: boolean }): EndConclusion | { error: string } {
+export function segmentEnd(profile: Obj, n: number, reviewData: Record<string, Obj>, rules: NonNullable<ReturnType<typeof assessRules>>, code: string, extra?: { dizzy?: number; afterDoctor?: boolean; gapSymptoms?: boolean }): EndConclusion | { error: string } {
   const ss = (profile.segments as SegmentEntry[]).filter((s) => s.n === n);
   if (!ss.length) return { error: `没有第 ${n} 段` };
   const type = ss[0].type;
   const habitRules = rules.habits.filter((h) => h.products.includes(code) && h.segments.includes(type));
   const nums = segmentNumbers(profile, n, reviewData, rules.assess, code, extra, habitRules);
+  if (extra?.gapSymptoms) nums.symptoms = true;
   if (nums.missing.length) return { error: `第 ${n} 段缺 ${nums.missing.join("；")}：段末算不出来，先补问再写进复盘数据` };
   const cur: Record<string, Obj> = (ss[0] as Obj).habitTargets ?? {};
   const sick = nums.sickInWeeks;
@@ -460,9 +461,16 @@ function extrasStep(next: NextRule[], code: string, habit: string): number | und
 
 // ---------- 整个档案目录的评估核对 ----------
 
-export interface AssessFile { pausedBeforeResume?:boolean; name: string; raw: Obj; archived?: boolean; archivedSegment?: number }
-export interface AssessContext {
-  pausedWeekStarts?: string[];
+export interface AssessFile {
+  /** 存储层逐份核实的原件先后关系。不得写进评估正文或从导入文件读取。 */
+  pausedBeforeResume?: boolean;
+  beforeResume?: boolean;
+  name: string;
+  raw: Obj;
+  archived?: boolean;
+  archivedSegment?: number;
+}
+export interface AssessContext extends ResumeBoundaries {
   pausedWithinWeek?: string[];
   calendar?: {paused:boolean; entries:import("./calendar.ts").TimedEntry[]};
   dayEvents?: import('./day.ts').DayEvent[];
@@ -475,6 +483,14 @@ export interface AssessContext {
   assessments: AssessFile[];
   now?: Date;
   timeZone?: string;
+}
+
+/** 任何一遍之后的间隔不适都参与整段保护。原七天的次数、习惯和不适回答不改写。 */
+export function segmentEndFor(ctx: AssessContext, n: number, rules: NonNullable<ReturnType<typeof assessRules>>, code: string,
+  extra?: { dizzy?: number; afterDoctor?: boolean }) {
+  const gapSymptoms = (ctx.profile.segments as SegmentEntry[]).some((s, i) =>
+    s.n === n && resumeProduct(s) && weekGapEvidence(ctx, i)?.restricted);
+  return segmentEnd(ctx.profile, n, ctx.reviewData, rules, code, { ...extra, gapSymptoms });
 }
 
 const sameJson = (x: unknown, y: unknown) => JSON.stringify(sortKeys(x ?? {})) === JSON.stringify(sortKeys(y ?? {}));
@@ -811,7 +827,7 @@ export function recordConclusion(ctx: AssessContext, f: AssessFile, product: str
   }
   if (r.kind === "段末" && Number.isInteger(r.segment)) {
     const dizzy = ((r.tests ?? []) as Obj[]).filter((t) => t.stopReason === "头晕").length;
-    const end = segmentEnd(ctx.profile, r.segment, ctx.reviewData, ar, info.code, { dizzy });
+    const end = segmentEndFor(ctx, r.segment, ar, info.code, { dizzy });
     if ("error" in end) return out;
     out.result = end.result;
     out.next = end.next;
@@ -927,7 +943,7 @@ export function seniorSwitchEnd(ctx: AssessContext, prev: SegmentEntry, product:
   const stable = phaseOf(prev) === "稳定";
   if (prev.week !== (stable ? ctx.rules?.stable?.cycleWeeks ?? 12 : 4) ||
       lastEndRecord(ctx.assessments, stable ? "周期末" : "段末", prev.n)) return null;
-  const c = stable ? cycleEnd(ctx, prev.n) : segmentEnd(ctx.profile, prev.n, ctx.reviewData, ar, old.code);
+  const c = stable ? cycleEnd(ctx, prev.n) : segmentEndFor(ctx, prev.n, ar, old.code);
   if ("error" in c) return c;
   const next = typeof c.next === "string" ? c.next : c.next.phase;
   if (next === "不开") return { error: "旧段结论要求先看医生，核对后才能换版" };
@@ -1292,7 +1308,7 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
         if (sameFam) {
           // 65 岁以上：这个周期里生病住院的，也要回起始期（不用另写"回起始期"）
           const limit = prevInfo ? stableParam(ctx.rules,prevInfo.code,"回起始期的中断天数")?.number : undefined;
-          const trained = trainingDates(ss,ctx.sessions,ctx.reviewData,today,ctxTz(ctx));
+          const trained = trainingDates(ss, ctx.sessions, ctx.reviewData, today, ctxTz(ctx), ctx);
           const back = A.some((a) => (hasReason(a, "回起始期") || (prevInfo?.age === "a65" && hasReason(a, "生病住院")) ||
             (hasReason(a,"看完医生回来") && a.raw.doctorCleared === true && a.raw.doctorRestart === true && a.raw.doctorDate <= a.raw.date) ||
             (hasReason(a,"中断") && limit !== undefined && gapBefore(trained,gapBase(ctx),a.raw.date) >= limit))
@@ -1318,14 +1334,14 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       if (!end) { err(`segments[${i}]`, `第 ${prev.n} 段练完了，开第 ${s.n} 段之前要做段末评估（评估/<日期>-段末.json）`); continue; }
       if (end.raw.date < prev.start || end.raw.date > s.start) err(end.name, `段末评估的日期要在第 4 周开始（${prev.start}）之后、下一段开始（${s.start}）之前`);
       const dizzy = ((end.raw.tests ?? []) as Obj[]).filter((t) => t.stopReason === "头晕").length;
-      const c = prevInfo ? segmentEnd(p, prev.n, ctx.reviewData, ar, prevInfo.code, { dizzy }) : null;
+      const c = prevInfo ? segmentEndFor(ctx, prev.n, ar, prevInfo.code, { dizzy }) : null;
       if (!c || "error" in c) { if (c) err(end.name, c.error); continue; }
       if (c.next === "不开") {
         const back = A.find((a) => hasReason(a, "看完医生回来") && a.raw.date >= end.raw.date && a.raw.date <= s.start
           && a.raw.doctorCleared === true && typeof a.raw.doctorDate === "string" && a.raw.doctorDate >= end.raw.date);
         if (!back) err(`segments[${i}]`, `第 ${prev.n} 段段末的结论是"先看医生"：要有一份触发评估（看完医生回来，医生同意的日期在段末之后）才能开下一段`);
         // 医生同意以后：跳过"先看医生"照后面几条走（往上的降级）
-        const c2 = prevInfo ? segmentEnd(p, prev.n, ctx.reviewData, ar, prevInfo.code, { dizzy, afterDoctor: true }) : null;
+        const c2 = prevInfo ? segmentEndFor(ctx, prev.n, ar, prevInfo.code, { dizzy, afterDoctor: true }) : null;
         if (c2 && !("error" in c2)) {
           const want = c2.next === "减量" ? "减量" : "标准";
           if (s.type !== want) err(`segments[${i}].type`, `第 ${prev.n} 段段末"先看医生"、医生同意以后照后面几条走（"${c2.result}"），下一段要是${want}段，写的是${s.type}段`);
@@ -1650,7 +1666,7 @@ export function checkAssessments(ctx: AssessContext): Issue[] {
       // 6–12 岁没有"训练"这一项：升初中以后，那几周不出这条提醒（CROSS_FAMILY_RESET）
       if (rv && rv.trainings === 0 && productInfo(ctx.manifest, s.product)?.age !== "a06") warn(`复盘/${reviewDataName(s)}`, "这一周没有训练：回来第一次只做一半的量（course export 加 --half）");
     });
-    const trained = trainingDates(ss, ctx.sessions, ctx.reviewData, today, ctxTz(ctx));
+    const trained = trainingDates(ss, ctx.sessions, ctx.reviewData, today, ctxTz(ctx), ctx);
     const longDays = ctx.rules ? longGapDays(ctx.rules, code) : 28;
     for (const a of A.filter((x) => hasReason(x, "中断"))) {
       const d = gapBefore(trained, gapBase(ctx), a.raw.date);
@@ -1697,10 +1713,6 @@ function productAt(ss: SegmentEntry[], date: string): string | undefined {
   return (hit ?? ss[0])?.product;
 }
 
-/**
- * 最后一次训练：练习记录，和"训练数 > 0 的周复盘覆盖的那一周的最后一天"（下一项开始的前一天；拖长的周也算到那天）里较晚的；
- * 还没练过就按第一段开始那天。
- */
 /** 中断从哪天起算：第一项不是 6–12 岁成品的那一段开始那天（6–12 岁没有"训练"这一项）；都是的按第一段。 */
 function gapBase(ctx: AssessContext): string {
   const ss = ctx.profile.segments as SegmentEntry[];
@@ -1715,7 +1727,7 @@ export function gap(ctx: AssessContext, code: string, today: string): { last: st
   if (remindDays === undefined || longDays === undefined) return null;
   const ss = ctx.profile.segments as SegmentEntry[];
   // 这一周有练习记录的，以练习记录为准；没有的，按这一周开始后的第 7 天算（trainingDates）；6–12 岁那几段不算（CROSS_FAMILY_RESET）
-  const trained = trainingDates(ss, ctx.sessions, ctx.reviewData, today, ctxTz(ctx));
+  const trained = trainingDates(ss, ctx.sessions, ctx.reviewData, today, ctxTz(ctx), ctx);
   const last = [gapBase(ctx), ...trained].sort().pop()!;
   const days = daysBetween(today, last);
   return { last, fromStart: !trained.includes(last), days, remindDays, longDays, long: days >= longDays };

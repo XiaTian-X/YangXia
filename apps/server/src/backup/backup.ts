@@ -29,6 +29,7 @@ import { discardVoiceIndex, revokeRestoredSessions } from "../domain/identity.ts
 import type { AssessmentDbRow } from "../db/bundle.ts";
 import { runMigrations } from "../db/database.ts";
 import { completeOperations, endHistories } from "../db/end-history.ts";
+import { validResumeHistory } from "../db/resume-evidence.ts";
 import { REVISION_TRIGGERS } from "../db/schema.ts";
 import { AppError, withTransaction } from "../db/lock.ts";
 
@@ -63,6 +64,7 @@ const REQUIRED_TABLES = [
   "review_versions",
   "assessment_revisions",
   "end_review_receipts",
+  "resume_evidence",
   "entry_start_changes",
   "entry_repair_progress",
   "intake_preparations",
@@ -79,6 +81,9 @@ function checkTables(db: DatabaseSync) {
   }
   if (!validAssessmentHistory(db)) {
     throw new AppError(400, "BACKUP_CORRUPTED", "备份数据库的段末修订记录或保护机制不完整。");
+  }
+  if (!validResumeHistory(db)) {
+    throw new AppError(400, "BACKUP_CORRUPTED", "备份数据库的接续记录、原件或保护机制不完整。");
   }
 }
 

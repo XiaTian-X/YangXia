@@ -100,7 +100,7 @@ function daySnapshot(c: Context, ctx: ServerContext, actor: AuthActor, source: s
   purpose: "read" | "receipt" | "verified" = "read", request?: "today" | { courseId: string }) {
   const db = ctx.getDb();
   const t = ctx.templates.current();
-  const { meta, bundle, activeCourseRows } = typeof source === "string" ? loadProfileState(db, source) : source;
+  const { meta, bundle, activeCourseRows } = typeof source === "string" ? loadProfileState(db, source, { now:ctx.now() }) : source;
   const id = meta.id;
   const now = ctx.now();
   const screeningRequired = missingScreening(t.manifest, bundle.profile).length > 0;
@@ -455,14 +455,14 @@ export function registerMobileRoutes(
         entryAction = "history_locked";
       }
     }
-    const state = loadProfileState(db, profileId);
+    const state = loadProfileState(db, profileId, { now:ctx.now() });
     const daily = daySnapshot(c, ctx, actor, state, "read", "today");
     const conflict = manages(actor, meta) && meta.conflict_json ? JSON.parse(meta.conflict_json) : null;
     const previous = conflict && !consent.blocked && daily.dayState?.calendar.canManage
       ? previousReviewNotice(db, state, ctx.templates.current(), new Date(daily.serverNow)) : undefined;
     if (previous) conflict.message = previous;
     else if (conflict && !consent.blocked && pilotEnd(state.bundle, ctx.templates.current())) {
-      const focus = conflictStart(db, state);
+      const focus = conflictStart(db, state, new Date(daily.serverNow));
       const repair = pendingEndRepair(db,state,ctx.templates.current(),new Date(daily.serverNow));
       if (focus) conflict.message = (repair?.message ?? conflict.message ?? "请先同步所有设备，再核对原周。") +
         ` 用浏览器打开原站点，在「更多」核对账号，右上角核对档案代号。到手机网页「评估复盘 → 周复盘与个人进度」选 ${focus} 开始的训练周，核对后回「今天」刷新。`;

@@ -67,6 +67,7 @@ import { verifiedDayFigures } from "./friday-recovery.ts";
 import type { AuthActor } from "../auth/permissions.ts";
 import { withInitialMembership } from "./membership.ts";
 import { isTeenMemberAccount } from "../auth/permissions.ts";
+import { previewResumeEvidence, recordResumeEvidence } from "../db/resume-evidence.ts";
 import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { writeAuditLog } from "../db/audit.ts";
 import { loadProfileState, sessionFileName, type CourseDbRow, type SessionDbRow } from "../db/bundle.ts";
@@ -265,7 +266,7 @@ export function checkBeforeAdvance(db: DatabaseSync, id: string, before: Obj, af
     nextLog.slice(oldLog.length).some((entry: Obj) => !["退回", "减量"].includes(entry.rule)) ||
     newAdds.some((e: Obj) => e.action === "加");
   if (advances || changesLoad) {
-    const state = loadProfileState(db, id);
+    const state = loadProfileState(db, id, { now });
     // 正式换版有独立的新档筛查及医生意见核对。原档推周、加量不能靠随附修改补同意。
     if (before.age === after.age && !doctorNeed(buildAssessContext(state.bundle, t, { now })).ok)
       throw new AppError(422, "DOCTOR_REQUIRED", "请先核对本次所需的医生同意，再推进或增加训练量。仍可只保存本周复盘。");
@@ -278,7 +279,7 @@ export function checkBeforeAdvance(db: DatabaseSync, id: string, before: Obj, af
     }
   }
   if (!last || last.week !== 1 || (currentWeekStart(after) === last.start && after.segments.at(-1)?.week === 1)) return;
-  const ctx = buildAssessContext(loadProfileState(db, id).bundle, t, { now });
+  const ctx = buildAssessContext(loadProfileState(db, id, { now }).bundle, t, { now });
   const issues = onlyErrors(ctx.assessments
     .filter(a => a.raw.kind === "培训" && a.raw.start === last.start && a.raw.segment === last.n)
     .flatMap(a => checkRecord(ctx, a, last.product, false)));
@@ -376,14 +377,14 @@ export function invalidateAffectedCoursesInTx(
   now: Date,
   stats?: { retiredSheets: number; progressConflict?: boolean },
 ): InvalidatedCourse[] {
-  const state = loadProfileState(db, profileId);
+  const state = loadProfileState(db, profileId, { now });
   const retired = retireExpiredSheets(db, profileId, state.bundle, templates, now);
   if (stats) stats.retiredSheets = retired;
   // 只收到开练、尚未交练习也会影响加量。升级前已存的替代同样在启动、恢复和取课时复核。
   const b = state.bundle;
   const lost = b.publishedProgress && templates.plans && templates.rules
     ? checkProgressLog(b.profile, templates.plans, templates.rules, b.sessions, b.reviewData, now,
-      b.assessments, b.timeZone, b.dayEvents, b.publishedProgress).filter(i => i.code === "GYM_SWAP_EVIDENCE")
+      b.assessments, b.timeZone, b.dayEvents, b.publishedProgress, b).filter(i => i.code === "GYM_SWAP_EVIDENCE")
     : [];
   if (lost.length && !state.meta.has_conflict) {
     db.prepare("UPDATE profiles SET has_conflict=1, conflict_json=? WHERE id=?").run(JSON.stringify({
@@ -748,7 +749,7 @@ export function updateProfileOp(
     const heldChange = ["progress", "progressLog", "segments", "addOnLog"].some(k => !sameJson(before[k], candidate[k])) &&
       planState(db, profileId).paused;
     // 暂停中仅纠正收紧条件后原有的超限项，不能改动历史值、推进周次或顺带调整其他动作。
-    const priorErrors = () => onlyErrors(auditProfileForMutation(loadProfileState(db, profileId).bundle, templates, now));
+    const priorErrors = () => onlyErrors(auditProfileForMutation(loadProfileState(db, profileId, { now }).bundle, templates, now));
     const heldIssues = heldChange && reducing ? priorErrors() : [];
     if (heldChange) {
       const validReduction = reducing && templates.plans && templates.rules &&
@@ -781,7 +782,7 @@ export function updateProfileOp(
       patch.screening.date === dateInZone(now, nextTz);
     // 同日发生变化时，日期本身不能证明本次重筛在报告之后。只承认服务端按原档计算的覆盖次数。
     const previous = reviewed || !sameJson(before.screening, candidate.screening)
-      ? loadProfileState(db, profileId).bundle : null;
+      ? loadProfileState(db, profileId, { now }).bundle : null;
     const pending = before.screening?.recheckPending ||
       (previous && bodyChangeIssue(buildAssessContext(previous, templates, { now }))?.requirement === "changeScreen");
     if ((added && (input.screeningReviewed || (report && !sameJson(candidate.screening, before.screening)))) ||
@@ -834,7 +835,7 @@ export function updateProfileOp(
         !sameJson(before.progressLog ?? [], (candidate.progressLog ?? []).slice(0, before.progressLog?.length ?? 0))))
       throw new AppError(422, "REVIEW_HISTORY", "冲突核对期间保留实际进度记录");
     checkBeforeAdvance(db, profileId, before, candidate, templates, now);
-    const state = loadProfileState(db, profileId, { profile: candidate });
+    const state = loadProfileState(db, profileId, { now, profile: candidate });
     state.bundle.timeZone = nextTz;
     updateConditionHistory(db, profileId, before, state.bundle, templates, now);
     // 在改档案本身的门禁中，旧活跃课程（如刚刚降级或改筛查导致的过重旧课）将由下方 detectInvalidatedCourses 自动作废，
@@ -1003,10 +1004,10 @@ export function linkExistingAssessment(db: DatabaseSync, t: TemplatesSnapshot, a
     const row = db.prepare("SELECT logical_path,assessment_json FROM assessments WHERE id=? AND profile_id=? AND kind='触发' AND archived_segment IS NULL").get(assessmentId, profileId);
     if (!row) throw new AppError(404, "ASSESSMENT_NOT_FOUND", "找不到这份触发评估");
     const record = JSON.parse(String(row.assessment_json));
-    checkLinks(db, t, meta, loadProfileState(db, profileId).bundle, record, ids, now);
+    checkLinks(db, t, meta, loadProfileState(db, profileId, { now }).bundle, record, ids, now);
     record.dayEventIds = [...new Set([...(record.dayEventIds ?? []), ...ids])];
     db.prepare("UPDATE assessments SET assessment_json=? WHERE id=?").run(JSON.stringify(record), assessmentId);
-    const after = loadProfileState(db, profileId).bundle;
+    const after = loadProfileState(db, profileId, { now }).bundle;
     const issues = onlyErrors(auditProfileForMutation(after, t, now));
     const hold = linkedReviewHold(record, String(row.logical_path), issues, now);
     if (issues.length && !hold) throw new AppError(422, "ASSESSMENT_VALIDATION_FAILED", "关联后未通过核对", { issues });
@@ -1036,8 +1037,15 @@ export function submitAssessmentOp(
   input: SubmitAssessmentInput,
   now = new Date(),
 ) {
-  return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
-    const state = loadProfileState(db, profileId);
+  return withProfileLock(db, profileId, input.expectedVersion, meta =>
+    submitAssessmentInTx(db, templates, actor, meta, input, now));
+}
+
+// 恢复训练联办在外层持有同一档案锁，整笔操作只增加一次版本。
+export function submitAssessmentInTx(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor,
+    meta: ProfileRowMeta, input: SubmitAssessmentInput, now: Date, deferVersion = false) {
+    const profileId = meta.id;
+    const state = loadProfileState(db, profileId, { now });
     const rawRecord: Obj = { ...input.record, schema: ASSESS_FORMAT };
     if (input.templateHash !== undefined && input.templateHash !== templates.templateHash)
       throw new AppError(409, "ASSESSMENT_TEMPLATE_CHANGED", "计划模板已更新，本次评估未保存。请按最新模板重新核对。");
@@ -1087,6 +1095,7 @@ export function submitAssessmentOp(
         rawRecord.date === state.bundle.profile.startDate && rawRecord.date === dateInZone(now, meta.timezone) &&
         isPreEntryOnboarding(state.bundle)) finalRecord.beforeEntryChange = true;
     const nextState = loadProfileState(db, profileId, {
+      now,
       extraAssessments: [{ name: logicalPath, raw: finalRecord }],
     });
     const fullAudit = auditProfileBundle(
@@ -1107,7 +1116,7 @@ export function submitAssessmentOp(
 
     const id = newId();
     const nowIso = now.toISOString();
-    const nextVersion = meta.version + 1;
+    const nextVersion = deferVersion ? meta.version : meta.version + 1;
     db.prepare(
       `INSERT INTO assessments (id, profile_id, kind, assess_date, logical_path, assessment_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1149,10 +1158,12 @@ export function submitAssessmentOp(
       invalidatedCourses,
       warnings: onlyWarnings([...ev.issues, ...fullAudit]),
     };
-  });
+
 }
 
 export interface SubmitReviewInput {
+  templateHash?: string;
+  expectedDate?: string;
   undoNextSegment?: boolean;
   repeatInstead?: boolean;
   confirmation?: string;
@@ -1177,7 +1188,17 @@ export function submitReviewOp(
   now = new Date(),
   previewOnly = false,
 ) {
-  return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
+  return withProfileLock(db, profileId, input.expectedVersion, meta =>
+    submitReviewInTx(db, templates, actor, meta, input, now, previewOnly));
+}
+
+// 恢复训练联办在外层持有同一档案锁，整笔操作只增加一次版本。
+export function submitReviewInTx(db: DatabaseSync, templates: TemplatesSnapshot, actor: AuthActor,
+    meta: ProfileRowMeta, input: SubmitReviewInput, now: Date, previewOnly = false, deferVersion = false) {
+    const profileId = meta.id;
+    if (input.templateHash !== undefined && input.templateHash !== templates.templateHash ||
+        input.expectedDate !== undefined && input.expectedDate !== dateInZone(now,meta.timezone))
+      throw new AppError(409,"REVIEW_CONTEXT_CHANGED","日期或模板已变化，原周复盘未保存。请重新核对。");
     // 预览也运行同一套整档校验、历史保留、计划退役及撤课，只回滚这次写入。
     if (previewOnly) db.exec("SAVEPOINT review_preview");
     assertNotWithdrawn(meta);
@@ -1226,17 +1247,17 @@ export function submitReviewOp(
       throw new AppError(409, "VERSION_CONFLICT", "请先读取这一周保存的复盘和档案版本，再更正或推进");
     if (!isCurrentWeek && (input.nextSegmentEntry || Object.keys(safePatch).length))
       throw new AppError(422, "REVIEW_HISTORY_ONLY", "历史更正不能附带修改档案或推进下一周");
-    const original = loadProfileState(db, profileId);
+    const original = loadProfileState(db, profileId, { now });
     let current = original.bundle;
     keepWeekHistory(beforeProfile, candidateProfile);
     if (input.undoNextSegment) {
-      const cross = crossSegmentReview(db,meta,current,templates,now,segMatch,conflictStart(db,original));
+      const cross = crossSegmentReview(db,meta,current,templates,now,segMatch,conflictStart(db,original,now));
       if (!cross || cross.blocked || !existing || existing.archived_segment)
         throw new AppError(422,"CROSS_SEGMENT_BLOCKED",cross?.message ?? "请重新读取原周记录和新段状态，暂不能一起办理。");
       assertConsent(db,templates,meta,"出课");
       candidateProfile = previousProfile(beforeProfile,templates,now,meta.timezone);
       assertConsent(db,templates,{...meta,product:candidateProfile.product,profile_json:JSON.stringify(candidateProfile)},"出课");
-      current = loadProfileState(db,profileId,{profile:candidateProfile}).bundle;
+      current = loadProfileState(db,profileId,{now,profile:candidateProfile}).bundle;
     }
     if (input.repeatInstead) {
       const symptoms = !!advanceBlockedBy(input.reviewJson);
@@ -1250,6 +1271,9 @@ export function submitReviewOp(
     if (input.next && !isCurrentWeek) {
       throw new AppError(422, "REVIEW_NOT_CURRENT_WEEK", "只有现在这一周的复盘才能决定下一周怎么走");
     }
+    if ((input.next || input.nextSegmentEntry) && isCurrentWeek && segMatch.week < 4 &&
+        current.resumeWeekStarts?.includes(segMatch.start))
+      throw new AppError(409, "RETURN_TRAINING_REQUIRED", "这一周已过期。请在排课中心选择“恢复训练”，从今天接续。原周复盘仍可单独保存。");
     const nextEntry = input.next ? nextWeekEntry(beforeProfile, input.next) : input.nextSegmentEntry ?? null;
     if (nextEntry) {
       const baseSegs = Array.isArray(candidateProfile.segments) ? candidateProfile.segments : [];
@@ -1310,6 +1334,7 @@ export function submitReviewOp(
     const legacyMdPath = existing?.legacy_md_path ?? `${dir}/${reviewName(segRef)}`;
 
     const loadCandidate = () => loadProfileState(db, profileId, {
+      now,
       profile: candidateProfile,
       extraReviews: [
         {
@@ -1404,7 +1429,7 @@ export function submitReviewOp(
       );
     }
 
-    const nextVersion = meta.version + 1;
+    const nextVersion = deferVersion ? meta.version : meta.version + 1;
     const unresolved = errs.map(({ path, message }) => ({ path, message }));
     const conflict = unresolved.length ? JSON.stringify({
       kind: "late_session_conflict", reviewStart: segMatch.start, detectedAt: nowIso,
@@ -1418,13 +1443,13 @@ export function submitReviewOp(
       ...(withdrawal ? [last, meta.conflict_json, original.bundle.profile.segments, existing?.review_json, existing?.review_md] : [])]));
     const endRevision = correction && recordEndCorrection(db,meta,actor,templates,now,segMatch.start,state.bundle,correction,binding);
     if (endRevision?.state === "update") {
-      const saved = loadProfileState(db, profileId).bundle;
+      const saved = loadProfileState(db, profileId, { now }).bundle;
       const check = onlyErrors(auditProfileForMutation(saved, templates, now)).filter(blockingReview);
       if (!sameJson(check, errs)) throw new AppError(422, "END_EVIDENCE", "写入后段末核对不一致，本次更正未保存。");
     }
     const invalidatedCourses = invalidateAffectedCoursesInTx(db, profileId, templates, now);
     if (conflict || input.repeatInstead || endRevision?.state === "update") {
-      for (const c of loadProfileState(db, profileId).activeCourseRows) {
+      for (const c of loadProfileState(db, profileId, { now }).activeCourseRows) {
         const reason = conflict ? "周复盘仍有待核限制，暂停跟练" : endRevision?.state === "update"
           ? "段末结论已更新，请核对当前可选安排" : "已撤回未练的错误安排，按重练周重新发课";
         for (const name of invalidateCourseDayInTx(db, profileId, c.id, reason, nowIso))
@@ -1460,7 +1485,7 @@ export function submitReviewOp(
       goalReverted,
       warnings: onlyWarnings(auditIssues),
     };
-  });
+
 }
 
 export interface ProgressLogEntry {
@@ -1514,7 +1539,7 @@ export function generatePlanSheetOp(
 ) {
   return withProfileLock(db, profileId, expectedVersion, (meta) => {
     assertConsent(db, templates, meta, "出课");
-    const state = loadProfileState(db, profileId);
+    const state = loadProfileState(db, profileId, { now });
     requireRunning(db,profileId);
     const res = generateProfileSheet(state.bundle, templates, { now });
     const errs = onlyErrors(res.issues);
@@ -1612,6 +1637,7 @@ export function saveDocumentOp(
     const legacyPath = input.docType === "monthly_summary" ? `复盘/月度总结-${cleanTitle}.md` : `菜单/${cleanTitle}.md`;
 
     const state = loadProfileState(db, profileId, {
+      now,
       extraDocs: [{ name: legacyPath, title: cleanTitle, text: input.contentMd, kind: input.docType }],
     });
     const auditIssues = auditProfileBundle(
@@ -1717,7 +1743,12 @@ export function publishInTx(db: DatabaseSync,templates:TemplatesSnapshot,actor:A
 
     assertConsent(db, templates, meta, "出课");
 
-    const state = loadProfileState(db, profileId);
+    const state = loadProfileState(db, profileId, { now });
+    const last: SegmentEntry | undefined = state.bundle.profile.segments?.at(-1);
+    if (!assignmentId && last && state.bundle.resumeWeekStarts?.includes(last.start))
+      throw new AppError(422,"RETURN_TRAINING_REQUIRED",last.week === 4
+        ? "原周已结束，请先到评估与复盘核对段末和下一段。"
+        : "原周已过期，请在排课中心选择“恢复训练”，接续后再发布。");
     if (state.bundle.profile.age === "a65" && input.confirmedNoFall !== true) {
       // 首次按日期发布时也要指向本次周课表的确认区。
       const location = assignmentId
@@ -1887,7 +1918,7 @@ export function invalidateCourseOp(
  * 开下一段（阶段 9-0）：现在能怎么开（只读）。整档核对和改档案的门禁同一口径（不核还在用的课，写入以后照旧作废）。
  */
 export function nextSegmentOptionsOp(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), start?: string) {
-  const state = loadProfileState(db, profileId);
+  const state = loadProfileState(db, profileId, { now });
   const r = nextSegmentOptions(state.bundle, templates, { now, start, audit: (b) => auditProfileForMutation(b, templates, now) });
   const entries = state.bundle.profile.segments;
   const last = Array.isArray(entries) && entries.at(-1);
@@ -1947,7 +1978,7 @@ function checkedUndo(db: DatabaseSync, templates: TemplatesSnapshot, meta: Profi
       receipt + `请先核对第 ${prev.n} 段和后续安排，暂不能撤回第 ${last.n} 段。请到「排课」查看待办。`);
   }
   const candidate = previousProfile(before, templates, now, meta.timezone);
-  const state = loadProfileState(db, profileId, { profile: candidate });
+  const state = loadProfileState(db, profileId, { now, profile: candidate });
   const auditIssues = auditProfileForMutation(state.bundle, templates, now);
   if (onlyErrors(auditIssues).length) {
     throw new AppError(422, "PROFILE_VALIDATION_FAILED", "上一段仍有记录需要核对，暂不能撤回。请到「排课」查看待办。", { issues: auditIssues });
@@ -1999,13 +2030,14 @@ export function openNextSegmentOp(
   return withProfileLock(db, profileId, input.expectedVersion, (meta) => {
     assertConsent(db, templates, meta, "出课");
     const before = JSON.parse(meta.profile_json) as Obj;
-    const state = loadProfileState(db, profileId);
+    const state = loadProfileState(db, profileId, { now });
     if ((input.expectedDate !== undefined && input.expectedDate !== dateInZone(now, meta.timezone)) ||
         (input.templateHash !== undefined && input.templateHash !== templates.templateHash))
       throw new AppError(409, "SEGMENT_CONTEXT_CHANGED", "日期或计划模板已更新。请重新核对下一段的日期和选项。");
     if (meta.age === "a13" && input.outsideExamWeek !== true)
       throw new AppError(422, "EXAM_WEEK", "请与本人核对开始日期，避开考试周");
-    const r = openNextSegment(state.bundle, templates, {
+    const expired = state.bundle.resumeWeekStarts?.includes(before.segments.at(-1)?.start);
+    const r = openNextSegment(expired ? previewResumeEvidence(db, state, now) : state.bundle, templates, {
       optionId: input.optionId,
       start: input.start,
       trainingChoice: input.trainingChoice,
@@ -2019,6 +2051,10 @@ export function openNextSegmentOp(
     checkBeforeAdvance(db, profileId, before, r.profile, templates, now);
     const nowIso = now.toISOString();
     const nextVersion = meta.version + 1;
+    if (expired) recordResumeEvidence(db, state, {
+      profile: r.profile, actorId: actor.userId, operationId: newId(), templateHash: templates.templateHash,
+      now, version: nextVersion, requestHash: sha256Hex(JSON.stringify(input)), receipt: { action: "segment" },
+    });
     db.prepare("UPDATE profiles SET profile_json = ?, version = ?, has_conflict = 0, conflict_json = NULL, updated_at = ? WHERE id = ?").run(
       JSON.stringify(r.profile),
       nextVersion,
@@ -2184,7 +2220,7 @@ export function archiveSegmentOp(
 
     if (db.prepare("SELECT total_changes() AS n").get()!.n === priorChanges)
       return { archivedSegment: segmentNumber, version: meta.version };
-    const afterState = loadProfileState(db, profileId);
+    const afterState = loadProfileState(db, profileId, { now });
     const auditIssues = auditProfileBundle(afterState.bundle, templates, { now });
     const errs = onlyErrors(auditIssues);
     if (errs.length) {
@@ -2291,7 +2327,7 @@ export function submitMobileSessionOp(
       };
     }
 
-    const state = loadProfileState(db, profileId);
+    const state = loadProfileState(db, profileId, { now });
     const starts = readEvents(db, profileId).filter(isStart);
     const start = starts.find(e => e.id === input.startEventId);
     let courseRecord: CourseDbRow | undefined;
@@ -2501,7 +2537,7 @@ export function submitMobileSessionOp(
     // 3. 落库后安全联动：
     //    (a) 完整复用 collectProgressIssues（覆盖周复盘、进度日志、评估、目标、65+ 加项）检测所有冲突；
     //    (b) 若本次记录含不适（含迟到不适！）或触发任意规则冲突，立即强制作废所有在本次入库前已发布的活跃课！
-    const postState = loadProfileState(db, profileId);
+    const postState = loadProfileState(db, profileId, { now });
     const conflictIssues = onlyErrors(collectProgressIssues(postState.bundle, templates, { now }));
 
     const invalidatedCourses: InvalidatedCourse[] = [];
@@ -2568,7 +2604,7 @@ export function submitMobileSessionOp(
  * 不是培训期的周返回 null。
  */
 export function trainingWeekNow(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date()): { segment: number; week: number; attempt: number; afterMax: boolean } | null {
-  const state = loadProfileState(db, profileId);
+  const state = loadProfileState(db, profileId, { now });
   const ss = (state.bundle.profile as Obj).segments as Obj[] | undefined;
   if (!Array.isArray(ss) || !ss.length) return null;
   const idx = ss.length - 1;
@@ -2581,7 +2617,7 @@ export function trainingWeekNow(db: DatabaseSync, templates: TemplatesSnapshot, 
 export function schedulePreview(db: DatabaseSync, templates: TemplatesSnapshot, profileId: string, now = new Date(), choice?: { day: string; half?: boolean; picks?: Record<string, string> }, includeFigures = false): Record<string, DayPreview> {
   const out: Record<string, DayPreview> = {};
   if (!templates.plans || !templates.rules) return out;
-  const state = loadProfileState(db, profileId);
+  const state = loadProfileState(db, profileId, { now });
   const p = state.bundle.profile as Obj;
   const seg = currentSegment(p);
   const plan = templates.plans.products[String(seg?.product ?? p.product ?? "")];

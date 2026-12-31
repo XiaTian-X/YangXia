@@ -59,6 +59,9 @@ import { AppError } from "../db/lock.ts";
 import { backupSettings } from "../db/settings.ts";
 import { removeRestoreLeftovers } from "../backup/backup.ts";
 import { ChangeDraft, ChangeSubmit, ChangeTarget, changeQuestions, changeNotice, confirmChange, changeForm, changePlan } from "../domain/change-plan.ts";
+import {
+  ReturnClock, ReturnReceipt, ReturnRequest, checkReturnStarts, returnCalendar, returnReceipt, returnTraining,
+} from "../domain/return-training.ts";
 import { reviewWorkspace } from "../domain/review-history.ts";
 import { CalendarSchema, changeCalendar, scheduleCalendar, verifiedStretchGuides } from "../domain/calendar.ts";
 import { checkSchedule } from "../domain/schedule-check.ts";
@@ -142,6 +145,8 @@ const SubmitAssessmentSchema = z.object({
 });
 
 const SubmitReviewSchema = z.object({
+  templateHash: z.string().min(1).optional(),
+  expectedDate: z.iso.date().optional(),
   undoNextSegment: z.boolean().optional(),
   repeatInstead: z.boolean().optional(),
   preview: z.boolean().optional(),
@@ -588,7 +593,7 @@ export function registerProfileRoutes(
     const meta = assertProfileAccess(db, c.get("actor"), id, "read_detail", true);
     assertHandoverReview(db,t,meta);
     assertNotWithdrawn(meta);
-    const { bundle } = loadProfileState(db, id);
+    const { bundle } = loadProfileState(db, id, { now: ctx.now() });
     const spec = readinessFor(t, productOf(bundle));
     const weeks = [...new Set<string>((bundle.profile.segments ?? []).map((s: { start: string }) => s.start))].reverse();
     const { count, key } = pendingMedical(bundle, t, dateInZone(ctx.now(), meta.timezone));
@@ -619,7 +624,7 @@ export function registerProfileRoutes(
     const meta = assertProfileAccess(db, c.get("actor"), id, "read_basic");
     assertNotWithdrawn(meta);
     const { query } = z.object({ query: z.string().trim().min(1).max(60) }).strict().parse(await c.req.json());
-    const { bundle } = loadProfileState(db, id);
+    const { bundle } = loadProfileState(db, id, { now: ctx.now() });
     return c.json({ matches: queryExternalMoves(t, productOf(bundle), query) });
   });
 
@@ -643,7 +648,7 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     assertProfileAccess(db, actor, id, "read_detail");
-    const state = loadProfileState(db, id);
+    const state = loadProfileState(db, id, { now: ctx.now() });
     const issues = auditProfileBundle(state.bundle, ctx.templates.current(), { now: ctx.now() });
     const logs = db
       .prepare(
@@ -715,10 +720,10 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
-    const state = loadProfileState(db, id);
+    const now = ctx.now();
+    const state = loadProfileState(db, id, { now });
     const grant = c.req.header("X-YangXia-Grant");
     if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
-    const now = ctx.now();
     assertNonEntryRoute(state.meta.age,{kind:c.req.query("kind")});
     const requested = c.req.query("product");
     if (requested && ctx.templates.current().manifest.products.find(p=>p.name===requested)?.age !== state.meta.age)
@@ -752,7 +757,7 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "read_detail", true));
-    const state = loadProfileState(db, id);
+    const state = loadProfileState(db, id, { now: ctx.now() });
     const grant = c.req.header("X-YangXia-Grant");
     if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
     const snap = ctx.templates.current();
@@ -859,10 +864,11 @@ export function registerProfileRoutes(
     const id = c.req.param("id");
     assertHandoverReview(db,ctx.templates.current(),assertProfileAccess(db, actor, id, "manage", true));
     const body = ReviewFormSchema.parse(await c.req.json().catch(() => ({})));
-    const state = loadProfileState(db, id);
+    const now = ctx.now();
+    const state = loadProfileState(db, id, { now });
     const grant = c.req.header("X-YangXia-Grant");
     if (grant !== undefined) requireDisplayedGrant(grant, state.meta.grant_id);
-    const now = ctx.now(), t = ctx.templates.current();
+    const t = ctx.templates.current();
     const result = reviewWorkspace(db, state, t, now, { ...body, actorId:actor.userId, webActivities:actor.sessionKind === "web" });
     return c.json({ declaration: DECLARATION, ...result,
       today: dateInZone(now, state.meta.timezone), templateHash: t.templateHash } satisfies ReviewFormResponse);
@@ -874,7 +880,7 @@ export function registerProfileRoutes(
     const db = ctx.getDb();
     const id = c.req.param("id");
     assertProfileAccess(db, actor, id, "manage");
-    const state = loadProfileState(db, id);
+    const state = loadProfileState(db, id, { now: ctx.now() });
     const form = progressForm(state.bundle, ctx.templates.current(), { now: ctx.now() });
     if ("error" in form) throw new AppError(422, "PROGRESS_FORM_UNAVAILABLE", form.error);
     if (state.bundle.calendar?.paused) {
@@ -1148,6 +1154,7 @@ export function registerProfileRoutes(
     const clock = manager ? intakeClock(ctx, meta.timezone, now) : undefined;
     const calendar = manager && meta.age !== "a06" ? scheduleCalendar(db, snap, id, now,
       c.req.header("X-YangXia-Recovery") === "1" ? actor : undefined) : undefined;
+    if (calendar && grant) returnCalendar(db, snap, actor, meta, now, calendar);
     const allowFigures = manager && canShowDayFigures(ctx, actor, meta, calendar);
     const dayPreview = !manager || meta.age === "a06" ? {} : schedulePreview(db, snap, id, now, undefined, allowFigures);
     // 只随可预览的本周管理页下发成品原文，不加入模型候选、手机协议或保存请求。
@@ -1200,6 +1207,31 @@ export function registerProfileRoutes(
         return { ...summary, displayTitle: storedLessonTitle(db, id, summary.id, JSON.parse(session_json)) };
       }) : [],
     } satisfies ScheduleResponse);
+  });
+
+  app.post("/api/profiles/:id/return-training", async (c) => {
+    const input = ReturnRequest.parse(await c.req.json());
+    return c.json(returnTraining(ctx.getDb(), ctx.templates.current(), c.get("actor"), c.req.param("id"),
+      c.req.header("X-YangXia-Grant"), input, ctx.now()));
+  });
+
+  app.post("/api/profiles/:id/return-training/check-starts", async (c) => {
+    const input = ReturnClock.parse(await c.req.json());
+    return c.json(checkReturnStarts(ctx.getDb(), ctx.templates.current(), c.get("actor"), c.req.param("id"),
+      c.req.header("X-YangXia-Grant"), input, ctx.now()));
+  });
+
+  app.post("/api/profiles/:id/return-training/receipt", async (c) => {
+    const input = ReturnReceipt.parse(await c.req.json());
+    return c.json(returnReceipt(ctx.getDb(), c.get("actor"), c.req.param("id"), c.req.header("X-YangXia-Grant"), input));
+  });
+
+  app.post("/api/profiles/:id/calendar/preview", async (c) => {
+    const input = CalendarSchema.parse(await c.req.json());
+    const db = ctx.getDb(), actor = c.get("actor"), id = c.req.param("id");
+    requireDisplayedGrant(c.req.header("X-YangXia-Grant"), assertProfileAccess(db, actor, id, "manage").grant_id);
+    return c.json(changeCalendar(db,ctx.templates.current(),actor,id,input,ctx.now(),
+      c.req.header("X-YangXia-Recovery") === "1", true));
   });
 
   app.post("/api/profiles/:id/calendar", async (c) => {

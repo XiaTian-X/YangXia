@@ -329,12 +329,19 @@ for (const result of ["retry", "stillMissing", "matchedOnExit"] as const) {
   });
 }
 
-test("逾期补第 1 周后只打开已到期的第 2 周复盘，不再推周或排课", async ({ page }) => {
+test("普通交接写入后才跨日，回执只打开已到期的第 2 周复盘，不再推周或排课", async ({ page }) => {
   const srv = await startLiveTestServer();
   try {
-    const { path, read } = await fixture(page, srv, false, "2026-12-30");
+    const { path, read } = await fixture(page, srv, false, "2026-12-29");
     await open(page);
     await complete(page);
+    // 办理时普通下一周还覆盖今天。回读前跨日，已写入的原周和下一周仍保留。
+    await page.route("**/api/profiles/*/reviews", async route => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      srv.setNow(new Date("2026-12-30T00:05Z"));
+      await route.fulfill({ response });
+    }, { times:1 });
     let writes = 0;
     page.on("request", req => { if (req.url().endsWith(path + "/reviews")) writes++; });
     await button(page, "保存并进入第 2 周").click();
@@ -358,6 +365,35 @@ test("逾期补第 1 周后只打开已到期的第 2 周复盘，不再推周�
     await expect(page.locator(".next-opt[aria-pressed=true]")).toHaveCount(0);
     expect((await read()).version).toBe(state.version);
     expect(writes).toBe(1);
+  } finally { await srv.close(); }
+});
+
+test("次周已过才回来，旧复盘只保存原周，恢复时本人选择从今天进入第 2 周", async ({page}) => {
+  const srv = await startLiveTestServer();
+  try {
+    const {read} = await fixture(page,srv,false,"2026-12-30");
+    await button(page,"查看原周记录").click();
+    await expect(page.getByRole("button",{name:/^进入第 2 周/})).toHaveCount(0);
+    await expect(page.locator("#rv-tr")).toHaveValue("");
+    await page.getByText(/看记录或补充实际次数/).click();
+    await page.locator("#rv-tr").fill("1");
+    await symptoms(page).getByRole("button",{name:"没有"}).click();
+    await walk(page).fill("4");
+    await mind(page).fill("0");
+    await button(page,"只保存本周复盘").click();
+    await expect(page.locator(".review-receipt")).toContainText("尚未创建新周");
+    expect((await read()).calendar?.weekStart).toBe(startDate);
+    await button(page,"去排课中心恢复训练").click();
+    await button(page,"恢复训练").click();
+    await expect(page.getByText(/正式训练 1 次/)).toBeVisible();
+    await button(page,"没有遗漏").click();
+    await button(page,"查看恢复安排").click();
+    await expect(button(page,"保存并从今天重练")).toBeVisible();
+    await expect(button(page,"保存并进入第 2 周")).toBeVisible();
+    expect((await read()).calendar?.weekStart).toBe(startDate);
+    await button(page,"保存并进入第 2 周").click();
+    await expect(page.getByText(/已从 2026-12-30 恢复/)).toBeVisible();
+    expect((await read()).calendar).toMatchObject({weekStart:"2026-12-30",weekEnd:"2027-01-05"});
   } finally { await srv.close(); }
 });
 

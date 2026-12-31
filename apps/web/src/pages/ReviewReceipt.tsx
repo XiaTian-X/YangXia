@@ -16,6 +16,7 @@ export interface SavedWeek {
   templateHash?: string;
   destination?: { start: string; week: number; attempt?: number };
   keepTraining?: boolean;
+  returnDue?: boolean;
   checkEnd?: boolean;
   endRevision?: ReviewFormResponse["endReceipt"];
   withdrawal?: Withdrawal;
@@ -46,7 +47,7 @@ export function ReviewReceipt({ profile, saved, inspect, schedule, onCheckNextSe
     if (!check) return;
     const request = new AbortController();
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15000)]);
-    apiRequest<ScheduleResponse>(`/api/profiles/${profile.id}/schedule`, { signal })
+    apiRequest<ScheduleResponse>(`/api/profiles/${profile.id}/schedule`, { signal, grantId: profile.grantId })
       .then(async data => {
         if (request.signal.aborted) return;
         const next = reviewDestination(data, profile.id, profile.code, saved.version,
@@ -56,7 +57,7 @@ export function ReviewReceipt({ profile, saved, inspect, schedule, onCheckNextSe
         if (next.today <= addDays(next.start, 6)) return setHandoff(next);
         // 补交后目标周可能也已结束。只按同一份服务端日历与待办打开对应周，不自动提交。
         const status = await apiRequest<ScheduleCheckResponse>(`/api/profiles/${profile.id}/schedule/check`, {
-          method: "POST", signal, body: { expectedVersion: next.version, date: next.today, templateHash: next.templateHash, week: next.week },
+          method: "POST", signal, grantId:profile.grantId, body: { expectedVersion: next.version, date: next.today, templateHash: next.templateHash, week: next.week },
         });
         const due = status.profileId === profile.id && status.version === next.version && status.date === next.today &&
           status.templateHash === next.templateHash && status.items.some(item => item.target === "review" &&
@@ -115,6 +116,9 @@ export function ReviewReceipt({ profile, saved, inspect, schedule, onCheckNextSe
       </> : saved.paused ? <>
         <strong>训练计划仍暂停。请核对中断期间的记录和恢复条件。</strong>
         <div><button class="btn primary" onClick={() => schedule()}>到排课中心核对恢复条件</button></div>
+      </> : saved.returnDue ? <>
+        <p>本次只保存了原周，尚未创建新周。回排课中心核对恢复条件和日期。</p>
+        <div><button class="btn primary" onClick={() => schedule()}>去排课中心恢复训练</button></div>
       </> : !destination ? <p>暂未推进训练周。下次在「周复盘与个人进度」打开 {saved.start} 开始的原周，继续决定下一步。</p> : <>
         <strong>{destination.week === saved.week ? "重练" : "进入"}第 {destination.week} 周{destination.attempt && ` · 第 ${destination.attempt} 遍`} · {destination.start} 至 {addDays(destination.start, 6)}</strong>
         {saved.keepTraining && <p>本段保留开头呼吸练习、全程领呼吸和动作讲解，不再做掌握评估。</p>}

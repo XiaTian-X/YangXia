@@ -1,9 +1,10 @@
 // 个人进度怎么改（不配大模型也能照成品规则改：v2 第一轮审查 P0-7）：能改哪些动作、哪几项、现在是多少，
 // 有哪些规则、各要什么依据、依据可以选哪几份记录。改不改、改成多少由使用者照规则定；写入后由 checkProgressLog 重放核对，不合规则的拒。
 import type { ProfileBundle, TemplateBundle } from "./engine.ts";
+import { resolveTimeZone } from "./date.ts";
 import { productCode } from "./manifest.ts";
 import { sessionLessonTitle, ordinaryChoice, planType, type PlansData, type RulesData } from "./plan.ts";
-import { localDate, progressOn, reviewDataName, UP_RULES } from "./progress.ts";
+import { localDate, progressGapWeek, progressOn, reviewDataName, type SegmentEntry, UP_RULES } from "./progress.ts";
 
 type Obj = Record<string, any>;
 type Field = "level" | "reps" | "weight";
@@ -59,7 +60,10 @@ export function progressForm(bundle: ProfileBundle, t: TemplateBundle, opts: { n
   const info = t.manifest.products.find((x) => x.name === (e.product ?? p.product));
   const gym = info ? productCode(info).endsWith("·gym") : false;
   const type = planType(e);
-  const state = progressOn(p, plans, t.rules as RulesData, "9999-12-31", opts.now ?? new Date(), bundle.timeZone) as Record<string, Obj>;
+  const now = opts.now ?? new Date();
+  const zone = resolveTimeZone(bundle.timeZone, p);
+  const today = localDate(now, zone);
+  const state = progressOn(p, plans, t.rules as RulesData, "9999-12-31", now, zone) as Record<string, Obj>;
   const name = (id: string) => {
     const ex = t.manifest.exercises.find((x) => x.id === id);
     return ex ? ex.short || ex.name : id;
@@ -84,7 +88,14 @@ export function progressForm(bundle: ProfileBundle, t: TemplateBundle, opts: { n
     .filter((s) => typeof s.raw?.startedAt === "string")
     .sort((a, b) => (a.raw.startedAt < b.raw.startedAt ? 1 : -1))
     .slice(0, 30)
-    .map((s) => ({ value: s.name, label: `${localDate(new Date(s.raw.startedAt), bundle.timeZone)} · ${s.displayTitle ?? (sessionLessonTitle(s.raw) || "练习记录")}${s.raw.edited || s.raw.course?.source?.variant ? "（不当加量依据）" : ""}` }));
+    .map((s) => {
+      const date = localDate(new Date(s.raw.startedAt), zone);
+      const title = s.displayTitle ?? (sessionLessonTitle(s.raw) || "练习记录");
+      const gap = progressGapWeek(ss as SegmentEntry[], date, today, bundle, true);
+      const notice = gap ? "（原周后练习，先核对实际周次）" : "";
+      const adjusted = s.raw.edited || s.raw.course?.source?.variant ? "（不当加量依据）" : "";
+      return { value: s.name, label: `${date} · ${title}${notice}${adjusted}` };
+    });
   const reviews = (ss as { n: number; start: string; week: number }[]).filter((x) => bundle.reviewData[reviewDataName(x)])
     .map((x) => ({ value: `复盘/${reviewDataName(x)}`, label: `第 ${x.n} 段第 ${x.week} 周（${x.start} 起）的复盘` }))
     .reverse();

@@ -8,9 +8,10 @@ import { FinishTime, MorningNotice, WeekComposer, weekSuggestion } from "./WeekC
 import { DailyActivities, NextWeekActivities } from "./DailyActivities.tsx";
 import { MoveLesson } from "./MoveLesson.tsx";
 import { ModelSchedule } from "./ModelSchedule.tsx";
+import { DateSubset, monthDay, ReturnPublication, usePublicationCheck } from "./ReturnPublication.tsx";
 import {
-  activityReplacement, adjacentNotice, byDate, cardioNotice, conflictsWithRecord, copy, editableDrafts, empty, electiveTitle, isElective, focusWeekTarget, formalConflict, formalOf, group, inPrescription, lockedReason, missingFollow, normalize, on, overlaps, plannedLesson,
-  preserveActivities, protectedActivity, protectedOn, publicationKey, recoveryOf, requestedDay, sameEntries, savedDraft, skipMainToday, sortTime, timeIssues, withdrawalOnly,
+  activityReplacement, adjacentNotice, byDate, cardioNotice, conflictsWithRecord, copy, editableDrafts, empty, electiveTitle, isElective, focusWeekTarget, formalConflict, formalOf, group, halfOnly, inPrescription, lockedReason, missingFollow, normalize, on, overlaps, plannedLesson,
+  needsDateReview, preserveActivities, protectedActivity, protectedOn, publicationKey, recoveryOf, requestedDay, sameEntries, savedDraft, skipMainToday, sortTime, timeIssues, withdrawalOnly,
   type CalendarEdits, type CalendarReceipt, type Hold, type Schedule,
 } from "./week-planning.ts";
 import type { ReviewHandoff } from "./review-handoff.ts";
@@ -39,6 +40,9 @@ type Proposal = {
 };
 interface Props {
   data: ScheduleResponse;
+  grantId: string;
+  returnToWeek?: () => void;
+  halfNotice?: string;
   firstLesson?: boolean;
   awaiting?: CalendarReceipt & { withdrawing: boolean };
   checkAgain?: () => void;
@@ -62,7 +66,6 @@ interface Props {
 }
 
 const shortDate = (date: string) => date.slice(5).replace("-", "/");
-const monthDay = (date: string) => Number(date.slice(5, 7)) + " 月 " + Number(date.slice(8)) + " 日";
 function reviewDates(cal: ScheduleCalendar) {
   return [...new Set([...(cal.staleDates ?? []), ...(cal.outdatedDraftDates ?? [])])].sort();
 }
@@ -115,8 +118,8 @@ function protectedLabel(item: ScheduleCalendar["published"][number]) {
 const timing = (row: CalendarEntry) => row.kind === "empty" ? "" : row.start && row.end ? row.start + "–" + row.end + " " : "时间待填 ";
 
 // 日期仅代表安排意向。当前周以外及已失效的日型不能借用本周的动作和时长。
-function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked, stretchLink, electiveNotice, disabled }: {
-  data: Schedule; entry: CalendarEntry; inWeek: boolean; trainingDay: boolean; unplanned: boolean;
+function PhonePreview({ data, grantId, entry, inWeek, trainingDay, unplanned, blocked, stretchLink, electiveNotice, disabled }: {
+  data: Schedule; grantId: string; entry: CalendarEntry; inWeek: boolean; trainingDay: boolean; unplanned: boolean;
   blocked: boolean; stretchLink?: string; electiveNotice?: string; disabled: boolean;
 }) {
   const [stage, setStage] = useState(0);
@@ -132,7 +135,7 @@ function PhonePreview({ data, entry, inWeek, trainingDay, unplanned, blocked, st
     const request = new AbortController();
     setResult(undefined);
     apiRequest<{ version: number; preview: Preview | null }>(`/api/profiles/${data.profileId}/schedule/preview`, {
-      method: "POST", body: JSON.parse(choice), signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
+      method: "POST", grantId, body: JSON.parse(choice), signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
     }).then(response => {
       if (request.signal.aborted) return;
       if (response.version !== data.version) throw Error("档案已变化，请刷新后重新核对。");
@@ -268,7 +271,8 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
     const initial = editBasis.get(props.edits[d]);
     return initial && publicationKey(initial, d) !== publicationKey(cal, d);
   }) : [];
-  const changedDraft = !local && !withdrawing ? dates.filter(d => {
+  const singleHalf = publishing && !proposal.moving && !changedBefore.length && halfOnly(data, entries);
+  const changedDraft = !local && !withdrawing && !singleHalf ? dates.filter(d => {
     const draft = savedDraft(cal, d);
     return draft.length && !sameEntries(on(drafts, d), on(entries, d));
   }) : [];
@@ -304,7 +308,7 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
     void (async () => {
       for (const [i, body] of JSON.parse(checks).entries()) {
-        const checked = await apiRequest<ScheduleCheckResponse>(`/api/profiles/${profileId}/schedule/check`, { method: "POST", body, signal });
+        const checked = await apiRequest<ScheduleCheckResponse>(`/api/profiles/${profileId}/schedule/check`, { method: "POST", body, signal, grantId:props.grantId });
         if (checked.profileId !== profileId || checked.version !== version || checked.date !== date || checked.templateHash !== templateHash)
           throw Error("档案、日期或成品已变，请刷新后重试。");
         if (checked.publish !== "checked") {
@@ -319,7 +323,11 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
     return () => request.abort();
   }, [checks, needsVerification]);
   const result = needsVerification && !waiting ? verification : undefined;
+  const preflight = publishing && !!cal.returnStart && !future.length && !problems.length && !props.blocked &&
+    !waiting && !result?.failed && !result?.error && entries.some(e => e.kind !== "empty");
+  const verified = usePublicationCheck(data,props.grantId,preflight ? entries : undefined,legacy || withdraw.length > 0);
   const invalid = future.length || problems.length || changedBefore.length && !checkedChanges || changedDraft.length && !discardDraft || noFall && !props.confirmedNoFall || waiting || result?.error || result?.failed ||
+    preflight && (!verified || verified.error) ||
     resuming && cal.resumeIssues.length || requiresNext && !next || publishing && entries.some(e => e.kind !== "empty") && props.blocked;
   return <div class="week-confirm stack" ref={box} tabIndex={-1} role="region" aria-label="核对调整">
     <h3 class="h2">{proposal.title}</h3>
@@ -346,6 +354,7 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
       </div>}
     {withdrawing ? <div>只撤回这一天的原发布，其他日期不变。同日已保存的草稿会保留，不发到手机。</div> :
       publishing && <div>仅发布下列安排，其他日期不变。任一项未通过，本次全部不发布。</div>}
+    {singleHalf && <strong>{dates[0]} · 常规草稿改为半量，其他日期的草稿保留。</strong>}
     {publishing && cal.pilot && !proposal.moving && <div class="stack">
       <strong>本次发布 {dates.length} 个日期 · 发布后预计 {total.days} 天有安排，{total.formal} 节主课，{total.electives && <>{total.electives} 节恢复选修，</>}{total.activities} 项独立活动</strong>
       {retained.length > 0 && <small>保留原发布 · {retained.map(d =>
@@ -411,6 +420,8 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
         return <div key={d}>{shortDate(d)}
           <div>编辑前发布 · {describeAll(publishedDay(prev, d))}</div>
           <div>最新发布 · {describeAll(publishedDay(cal, d))}</div>
+          <div>编辑前草稿 · {describeAll(savedDraft(prev,d))}</div>
+          <div>最新草稿 · {describeAll(savedDraft(cal,d))}</div>
           <div>本次修改 · {describeAll(on(entries, d))}</div>
         </div>;
       })}
@@ -430,7 +441,7 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
     </div>}
     {problems.length > 0 && <div class="banner warn">{problems.map(issue => <span key={issue}>{issue}</span>)}</div>}
     {future.length > 0 && <div class="banner warn">
-      {future.map(shortDate).join("、")} 尚未放行。请先保存草稿，或改为按日发布已放行的课。
+      {future.map(shortDate).join("、")} 尚未放行。请先保存草稿，再核对训练周和日期。
     </div>}
     {publishing && entries.some(e => e.kind !== "empty") && props.blocked &&
       <div class="banner warn">请先处理排课中心上方的待办，完成后再发布。</div>}
@@ -440,6 +451,10 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
       本人或家人确认最近未发生摔倒、差点摔倒或头晕
     </label>}
     {waiting && <div role="status">正在逐日核对发布条件…</div>}
+    {preflight && !verified && <div role="status">正在核对时段和同日安排…</div>}
+    {verified?.error && <div class="banner warn" role="alert">{verified.error}
+      <div><button class="btn small" onClick={cancel}>返回核对日期和时段</button></div>
+    </div>}
     {result?.error && <div class="banner warn">{result.error}</div>}
     {result?.failed && <>
       <strong>{result.at} 的发布条件未通过，请重新核对。</strong>
@@ -456,6 +471,7 @@ function Confirmation({ data, proposal, describe, current, locked, props, cancel
           else void props.submit({ action, ...(entries.length ? { entries } : {}), ...(requiresNext ? { next } : {}),
             ...((pausing || publishing) && (legacy || withdraw.length || pausing) ? { confirmReplace: true } : {}) });
         }}>{local ? "应用到草稿" : withdrawing ? "确认撤回" : publishing ? proposal.moving ? "确认改这两天并发布" :
+          singleHalf ? "改为半量并只发布 " + monthDay(dates[0]) :
           props.reviewReturn && dates.length === 1 ? "确认发布 " + shortDate(dates[0]) : "确认发布" : pausing ? "确认暂停" : resuming ? "确认恢复" : "确认保存草稿"}</button>
     </div>
   </div>;
@@ -698,15 +714,27 @@ export function WeeklySchedule(props: Props) {
   // 只显示服务端实际给出的建议，且不覆盖草稿或明确留空。用户选择后才在本页填入。
   const back = props.reviewReturn;
   const returning = !!back && !back.draft && !back.published && !Object.keys(edits).length;
-  const starting = returning || props.firstLesson && weekKnown && !next && !forWeek.length;
+  const resumed = !!cal.returnStart && weekKnown && !!cal.weekEnd && today <= cal.weekEnd;
+  const issued = cal.published.some(row => row.kind === "formal" && within(row.date));
+  const starting = returning || (props.firstLesson || resumed && !issued) && weekKnown && !next && !forWeek.length;
   const first = starting && suggestions.find(e => within(e.date) && e.day && data.days.includes(e.day) && unplanned(e.date) &&
     (!back || e.date === back.suggestion));
   const manualDate = starting && bulkDays.find(d => within(d) && (d !== today || !skipMainToday(cal)) && unplanned(d));
   const conflict = formalConflict(cal, forWeek.filter(e => within(e.date)));
   const notReleased = byDate(forWeek.filter(e => draftOnly(cal, e)));
+  const regular = resumed && cal.returnHalf ? byDate(forWeek.filter(e => within(e.date) && e.kind === "formal" && !e.half &&
+    !cal.published.some(prior => sameEntries([prior],[e])))) : [];
+  const permittedDays = forWeek.filter(e => !notReleased.includes(e.date) && !regular.includes(e.date));
+  const released = !props.blocked && permittedDays.some(e => e.kind !== "empty" &&
+    !timeIssues(on(permittedDays,e.date),cal,holds).length && !formalConflict(cal,on(permittedDays,e.date)));
+  // 已明确选择半量的首日不能被后一天的常规草稿抢走。其他日期仍可按日核对。
+  const firstMain = forWeek.find(e => e.kind === "formal" && within(e.date));
+  const firstRegular = firstMain && !firstMain.half ? regular[0] : undefined;
+  const firstHalf = firstRegular && !issued && !needsDateReview(cal, firstRegular) && !kept(firstRegular) &&
+    (firstRegular !== today || !skipMainToday(cal)) ? firstRegular : undefined;
   const outsideWeek = editable.filter(d => !within(d));
   const withdrawable = outsideWeek.filter(d => cal.withdrawableDates?.includes(d));
-  const ready = weekKnown && !notReleased.length && !!forWeek.length;
+  const ready = weekKnown && !notReleased.length && !regular.length && !!forWeek.length;
   // 模型不能变更选修日，包括预览中刚移除、仍在发布或另存草稿里的选修。
   const electiveDates = new Set([...forWeek, ...cal.published, ...cal.drafts].filter(isElective).map(e => e.date));
   const counts = weekCounts(week, d => pendingDate(d) ? publishedDay(cal,d) : activityChoices(d));
@@ -819,6 +847,24 @@ export function WeeklySchedule(props: Props) {
         <button class="btn small" disabled={disabled} onClick={() => propose("暂停这份训练计划", "pause")}>暂停计划</button>
       </div>}
     </div>
+    {resumed && !cal.paused && !moving && <div class="banner info">
+      <strong>已恢复训练 · 当前训练周 {cal.weekStart} 至 {cal.weekEnd}</strong>
+      {cal.weekEnd! > week.at(-1)! && <span>本页只排到 {week.at(-1)}。下周的日期开放预排后再核对。</span>}
+      <span>请按原日期核对时段。已过日期不会移到今天，请勿重复发布已发课程。</span>
+      {cal.returnHalf && <span>{issued
+        ? "本周已有主课发布，无需重复发布。练后同步，再核对其余日期的用量。"
+        : "第一练须核对半量。常规主课可以先存草稿，独立活动按各自的条件核对。"}</span>}
+      {props.halfNotice && <details><summary>为什么首练要半量？</summary>{props.halfNotice}</details>}
+    </div>}
+    {firstHalf && !moving && !cal.paused && !proposal && !props.awaiting && !props.blocked &&
+      <ReturnPublication data={schedule} grantId={props.grantId} day={firstHalf} week={week} rows={entries(firstHalf)}
+        holds={holds} edited={Object.keys(edits)} disabled={disabled || !!picking} choose={() => changeDate(firstHalf)}
+        publish={items => {
+          // 若提交时另一端刚改过草稿，保留本人刚确认的量和原时段，按原编辑基准逐日比较。
+          applyEdits(group(items));
+          void props.submit({action:"publish",entries:items});
+        }}
+        check={items => propose("核对首节和当天全部安排","publish",items)} refresh={props.refresh}/>}
     {!!affected.length && !cal.paused && !moving && !canOnlyWithdraw && weekKnown &&
       <section class="banner warn stack" aria-label="换版后核对日期">
         <strong>有 {affected.length} 天安排需要核对</strong>
@@ -869,6 +915,27 @@ export function WeeklySchedule(props: Props) {
       <span>已完成独立恢复 <b>{cal.recoveryCompleted - (cal.electiveCompleted ?? 0)}</b> 次</span>
     </div>}
     {cal.notes.length > 0 && <div class="muted">{cal.notes.map((note, i) => <div key={i}>{note}</div>)}</div>}
+    {resumed && week.map(d => {
+      const basis = editBasis.get(edits[d]);
+      if (!basis || publicationKey(basis,d) === publicationKey(cal,d) || props.awaiting) return null;
+      const show = (rows:CalendarEntry[]) => rows.map(item => timing(item) + describe(item)).join("、") || "未安排";
+      return <section class="banner warn" role="region" aria-label={d + " 的最新安排"} key={d}>
+        <strong>{d} · 本页修改后，服务器上的安排有变化</strong>
+        <span>编辑前草稿 · {show(savedDraft(basis,d))}</span>
+        <span>最新草稿 · {show(savedDraft(cal,d))}</span>
+        <span>本页未保存 · {show(edits[d])}</span>
+        <span>最新发布 · {show(publishedDay(cal,d))}</span>
+        <div class="row">
+          <button class="btn" disabled={disabled} onClick={() => {
+            const remaining = { ...edits };
+            delete remaining[d];
+            edit(remaining);
+            changeDate(d);
+          }}>放弃当天修改，查看最新安排</button>
+          <button class="btn" disabled={disabled} onClick={() => changeDate(d)}>核对本页时段和用量</button>
+        </div>
+      </section>;
+    })}
     {moving && <div hidden={!!props.awaiting}>
       {props.blocked && <div class="banner warn">请先处理排课中心上方的待办，完成后再核对日期。</div>}
       <MoveLesson key={moving} data={schedule} from={moving} dates={dates.filter(d => !conflictDates.includes(d))} edits={edits} holds={holds} halfOption={halfOption}
@@ -918,11 +985,14 @@ export function WeeklySchedule(props: Props) {
           {dates.includes(cal.weekStart) ? `可在「${firstTab}」选 ${shortDate(cal.weekStart)} 提前安排。到当天再回手机刷新。` : "请在预排开放后再来安排。"}
         </span>}
         {week.some(d => !!cal.weekEnd && d > cal.weekEnd) && <>
-        <span>第 {data.currentSegment?.week} 训练周为 {cal.weekStart} 至 {cal.weekEnd}。请按提醒核对这一周的记录。复盘后还需回来发布。</span>
+        <span>第 {data.currentSegment?.week} 训练周为 {cal.weekStart} 至 {cal.weekEnd}。{props.returnToWeek
+          ? "下一周也已结束。核对上次记录后，可查看从今天恢复的安排。"
+          : "请按提醒核对这一周的记录。复盘后还需回来发布。"}</span>
+        {props.returnToWeek ? <div><button class="btn small" onClick={props.returnToWeek}>核对恢复条件</button></div> :
         <div><button class="btn small" disabled={disabled} onClick={() => props.openTask({
           target: "review", start: cal.weekStart, code: "WEEK_REVIEW", role: "有管理权限的人", level: "notice", affects: [],
           message: "核对训练周的记录",
-        })}>查看复盘条件</button></div>
+        })}>查看复盘条件</button></div>}
         </>}
       </div>}
       <div class="week-layout" onInput={() => setReview(undefined)}>
@@ -979,6 +1049,7 @@ export function WeeklySchedule(props: Props) {
               <button type="button" class="btn small" onClick={showSettings}>回到整周设置</button>
             </div>}
           {weekKnown && forWeek.length > 0 && !conflict && <small>{notReleased.length ? "含未放行日期，请先保存草稿。" :
+            regular.length ? "请先核对恢复后的半量课，常规安排可存为草稿。" :
             "点日期可调整。核对后可直接发布，无需先保存草稿。"}</small>}
           {cal.pilot && <small>{cal.policy?.reduced && "本周减量，上肢推拉合练算一节主课。"}独立活动另计，不补主课次数。可同时安排午间和晚间散步。</small>}
           <div class="week-grid">
@@ -1044,7 +1115,21 @@ export function WeeklySchedule(props: Props) {
           if (!items.some(e => e.elective || electiveDates.has(e.date))) applySuggestion(items);
         }} holds={holds}/>}
       {weekKnown && conflict && <div class="banner warn" role="alert">{conflict}。请点日期调整，或先保存草稿。</div>}
-      {weekKnown && !!notReleased.length && <div class="week-issue">{notReleased.map(shortDate).join("、")} 尚未放行。请先保存草稿，或改为按日发布已放行的课。</div>}
+      {weekKnown && !!notReleased.length && <div class="week-issue">{notReleased.map(shortDate).join("、")} 尚未放行。
+        {released ? "请先保存草稿，或改为按日发布已放行的课。" :
+          "这些安排只能存为草稿。请先核对训练周和发布条件。"}
+      </div>}
+      {props.returnToWeek && <div class="row">
+        <span>本页日期还不能发布新课。可以先保存修改，恢复后再核对。</span>
+        <button class="btn" onClick={props.returnToWeek}>回到恢复训练</button>
+      </div>}
+      {!!regular.length && <div class="row">
+        <span>{regular.map(shortDate).join("、")} 的常规主课暂不能发布。{firstHalf ? "请先核对首节半量安排。" : "请按日期核对半量与时段。"}</span>
+        {regular.map(d => <button class="btn small" key={d} disabled={disabled} onClick={() => changeDate(d,"half")}>核对 {shortDate(d)} 用量</button>)}
+      </div>}
+      {cal.pilot && (resumed || !!notReleased.length) && !!permittedDays.length && !props.blocked &&
+        <DateSubset key={JSON.stringify([weekKey,permittedDays])} entries={permittedDays} disabled={disabled || !!picking}
+          review={items => propose("核对所选日期", "publish", items)}/>}
       <div class="row-between week-actions">
         <div class="row">
           <button class="btn primary" disabled={disabled || !!picking || !ready || !!conflict}
@@ -1339,7 +1424,7 @@ export function WeeklySchedule(props: Props) {
             {rows.map((entry, i) => <button class="btn small" key={i} aria-pressed={entry === preview}
               onClick={() => setPreviewId(entry.day ?? entry.relaxId)}>{describe(entry)}</button>)}
           </div>}
-          <PhonePreview data={schedule} disabled={disabled || locked(selected)} electiveNotice={electiveNotice}
+          <PhonePreview data={schedule} grantId={props.grantId} disabled={disabled || locked(selected)} electiveNotice={electiveNotice}
             stretchLink={stretch ? (stretchId ? "查看动作和示意图" : "查看全身拉伸说明") : undefined}
             blocked={props.blocked} key={JSON.stringify([scope, !!formal, preview])} trainingDay={!!formal}
             entry={preview} inWeek={within(selected)} unplanned={unplanned(selected)}/>
@@ -1349,7 +1434,9 @@ export function WeeklySchedule(props: Props) {
           {!fromSettings && <button class="btn" onClick={showOverview}>返回整周预览</button>}
           {(back || cal.pilot) && edits[selected] && <button class="btn" disabled={!weekKnown || readOnly || error}
             onClick={() => propose("保存当天修改", "save", rows)}>只保存当天草稿</button>}
-          <button class={back ? "btn primary" : "btn"} disabled={!weekKnown || readOnly || error || !!needsChoice || onlyDraft || (!edits[selected] && !drafts[selected])}
+          {onlyDraft && props.returnToWeek && <button class="btn" onClick={props.returnToWeek}>核对原周和恢复日期</button>}
+          {regular.includes(selected) && <button class="btn" disabled={readOnly} onClick={() => changeDate(selected,"half")}>先核对半量安排</button>}
+          <button class={back ? "btn primary" : "btn"} disabled={!weekKnown || readOnly || error || !!needsChoice || onlyDraft || regular.includes(selected) || (!edits[selected] && !drafts[selected])}
             onClick={() => propose("发布当天安排", "publish", rows)}>按日发布</button>
         </div>
       </details>

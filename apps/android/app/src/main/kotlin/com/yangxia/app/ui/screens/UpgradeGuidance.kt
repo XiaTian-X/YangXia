@@ -4,6 +4,7 @@ import com.yangxia.app.consent.ConsentStatusDto
 import com.yangxia.app.data.ScheduleNotice
 import com.yangxia.app.data.SyncReceipt
 import com.yangxia.app.day.*
+import com.yangxia.app.player.DeliveryEnvelopeDto
 import com.yangxia.app.storage.CachedCourseEntity
 import com.yangxia.app.storage.PendingDay
 import java.time.LocalDate
@@ -59,25 +60,43 @@ internal fun DayView.showScheduleNotice(notice: ScheduleNotice?, offline: Boolea
         notice.date == date && !reviewRestricted && !state.cannotStart && state.appointments.isEmpty() &&
         state.starts.isEmpty() && state.calendar?.managed == true
 
+internal data class PickupNotice(val text: String, val complete: Boolean)
+
 /** 只核这台手机收到的本日原课，不把草稿、试听、部分下载或可练资格混进来。 */
-internal fun DayView.pickupMessage(courses: List<CachedCourseEntity>): String? {
+internal fun DayView.pickupNotice(courses: List<CachedCourseEntity>): PickupNotice? {
     val plan = state.calendar ?: return null
     val slot = state.training ?: return null
-    if (!plan.managed || plan.paused || plan.pendingChange || plan.awaitingWeek || slot.completed ||
+    if (!plan.managed || plan.templateHash.isBlank() || plan.awaitingStart || slot.completed ||
         state.starts.isNotEmpty() || state.cannotStart || reviewRestricted || state.decision != "照常" ||
         plan.beforeStart(date) || !slot.hasValidPeriod() || plan.weekEnd?.let { date > it } == true) return null
     // 收到相同数量或同名的行不能证明已取齐。清单内每一行都要能归到本次日历中的有效批次。
     val active = courses.filter { it.profileId == profileId && it.status == "active" }
     val expected = plan.expectedRows.toSet()
-    if (expected.isEmpty() || expected.size != plan.expectedRows.size || active.size != expected.size ||
-        active.map { it.courseRecordId }.toSet() != expected || active.any { row ->
-            plan.assignments.none { it.kind == "formal" && it.batchId == row.batchId && it.day == row.day && it.half == row.half }
-        } || plan.missingRows(active)) return null
+    if (expected.isEmpty() || expected.size != plan.expectedRows.size || active.distinctBy { it.courseRecordId }.size != active.size ||
+        active.any { row -> row.courseRecordId !in expected || plan.assignments.none {
+            it.kind == "formal" && it.batchId == row.batchId && it.day == row.day && it.half == row.half
+        } }) return null
     val rows = active.filter { permitsCourse(it) && it.variant.isEmpty() && it.half == slot.half }
-    val first = rows.singleOrNull { it.part == 1 }
-    if (first == null || rows.any { !it.sameGroup(first) } ||
-        runCatching { checkEnvelope(first, rows, spec).course.age }.getOrNull() != spec.age) return null
+    val first = rows.firstOrNull() ?: return null
+    // 缺首部分时也只按同批正文已标明的总数指路。没有共同的模板、用量和分部依据就不猜。
+    if (first.parts !in 1..9 || rows.distinctBy { it.part }.size != rows.size) return null
+    for (row in rows) {
+        if (!row.sameGroup(first) || row.parts != first.parts || row.part !in 1..first.parts) return null
+        val env = runCatching { dayJson.decodeFromString<DeliveryEnvelopeDto>(row.envelopeJson) }.getOrNull() ?: return null
+        val source = env.course.source
+        val part = env.course.coaching?.part
+        if (env.templateHash != plan.templateHash || env.course.age != spec.age || env.course.id != row.courseId ||
+            source.day != row.day || source.week != row.week || (source.half == true) != row.half ||
+            (part?.n ?: 1) != row.part || (part?.of ?: 1) != row.parts) return null
+    }
+    val missing = (1..first.parts) - rows.map { it.part }.toSet()
+    if (missing.isNotEmpty()) return PickupNotice(
+        "本机还缺第 ${missing.joinToString("、")} 部分。请联网点「刷新」。仍不齐时，请管理人在网页「排课 → 本周 → $date」核对发布结果。",
+        complete = false,
+    )
+    if (plan.missingRows(active) || runCatching { checkEnvelope(first, rows, spec) }.isFailure) return null
     val count = if (first.parts == 1) "本机已取齐课程。" else "本机已取齐 ${first.parts} 部分。请按顺序练，保留原讲解。"
-    return count + if (spec.age == "a65") "开练前还要核对今天状态和陪护。暂停后继续也要核对陪护。"
+    val check = if (spec.age == "a65") "开练前还要核对今天状态和陪护。暂停后继续也要核对陪护。"
         else "开练前还要核对今天状态。"
+    return PickupNotice(count + check, complete = true)
 }

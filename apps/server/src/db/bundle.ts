@@ -1,7 +1,7 @@
 // 从 SQLite 组装 @yangxia/course-core 的存储无关 ProfileBundle，确保服务端与 CLI 规则 100% 同源。
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, dateInZone, sessionLessonTitle,
+  addDays, dateInZone, sameJson, sessionLessonTitle,
   resolveTimeZone,
   reviewDataName,
   reviewName,
@@ -16,6 +16,7 @@ import type { ProfileRowMeta } from "./lock.ts";
 import { intents, planState } from "./calendar.ts";
 import { dayData } from "./day-data.ts";
 import { endHistories } from "./end-history.ts";
+import { resumeBoundaries } from "./resume-evidence.ts";
 
 export interface CourseDbRow {
   id: string;
@@ -151,6 +152,7 @@ export function loadProfileState(
   db: DatabaseSync,
   profileId: string,
   overrides?: {
+    now?: Date;
     profile?: Record<string, any>;
     extraSessions?: SessionFile[];
     extraAssessments?: AssessFile[];
@@ -163,6 +165,15 @@ export function loadProfileState(
 
   const profile = overrides?.profile ?? (JSON.parse(meta.profile_json) as Record<string, any>);
   const timeZone = resolveTimeZone(meta.timezone, profile);
+  // 新增或修改进度时只认库中未变的连续前缀。原周结束后不能把新依据回填为原周内的加量。
+  let existingProgressCount: number | undefined;
+  if (overrides?.profile && Array.isArray(profile.progressLog)) {
+    const stored = JSON.parse(meta.profile_json).progressLog;
+    const prior = Array.isArray(stored) ? stored : [];
+    existingProgressCount = 0;
+    while (existingProgressCount < Math.min(prior.length, profile.progressLog.length) &&
+        sameJson(prior[existingProgressCount], profile.progressLog[existingProgressCount])) existingProgressCount++;
+  }
 
   const sessionRows = db
     .prepare("SELECT * FROM workout_sessions WHERE profile_id = ? ORDER BY started_at ASC, created_at ASC")
@@ -245,11 +256,12 @@ export function loadProfileState(
   }
 
   const assessRows = db
-    .prepare("SELECT * FROM assessments WHERE profile_id = ? ORDER BY assess_date ASC, created_at ASC")
+    .prepare("SELECT * FROM assessments WHERE profile_id = ? ORDER BY assess_date ASC, created_at ASC, rowid")
     .all(profileId) as unknown as AssessmentDbRow[];
   const histories = endHistories(db, profileId, assessRows);
+  const resumed = resumeBoundaries(db, meta, profile, assessRows, overrides?.now);
   const damaged = [...histories.values()].some(h => h.broken);
-  if (damaged) meta.has_conflict = 1;
+  if (damaged || resumed.issue) meta.has_conflict = 1;
   // 只认服务端保存时刻，不能用客户端回填的评估日期延长培训截止日。
   // 未开始的旧档补办后，原来的空暂停仍有效。只在读入时按已确认的首次开始日计算，
   // 原暂停日期、原周起日、补办凭据都保留。已经恢复的历史暂停不挪动。
@@ -263,6 +275,7 @@ export function loadProfileState(
   const inPause=db.prepare(`${pauseWeeks} SELECT 1 FROM pauses WHERE profile_id=? AND week_start=?
     AND started_at<=? AND (resumed_at IS NULL OR resumed_at>=?)`);
   const assessments: AssessFile[] = assessRows.map((r) => ({
+    ...(resumed.ids.has(r.id) && { beforeResume: true }),
     ...(r.kind==="培训" && inPause.get(profileId,JSON.parse(r.assessment_json).start??null,r.created_at,r.created_at)
       ? {pausedBeforeResume:true} : {}),
     name: r.logical_path,
@@ -341,6 +354,7 @@ export function loadProfileState(
     meta,
     bundle: {
       pausedWeekStarts, pausedWithinWeek, calendar,
+      resumeWeekStarts: resumed.starts, existingProgressCount,
       profile,
       timeZone,
       sessions,
@@ -351,7 +365,10 @@ export function loadProfileState(
       reviewData,
       courses,
       assessments,
-      ...(damaged && { extraIssues: [{ level: "error" as const, path: "段末评估", message: "无法核实原件和修订记录。请查看评估历史，暂不能开段或发课。" }] }),
+      ...(damaged || resumed.issue ? { extraIssues: [
+        ...(damaged ? [{ level: "error" as const, path: "段末评估", message: "无法核实原件和修订记录。请查看评估历史，暂不能开段或发课。" }] : []),
+        ...(resumed.issue ? [resumed.issue] : []),
+      ] } : {}),
       docs,
     },
     activeCourseRows,

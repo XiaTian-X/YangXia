@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   ageAt, assessRules, buildAssessContext, dateInZone, productInfo, recordConclusion,
-  reviewDataName, sameJson, type AssessFile, type ProfileBundle, type SegmentEntry,
+  reviewDataName, sameJson, weekGapEvidence, type AssessFile, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
 import type { AuthActor } from "../auth/permissions.ts";
 import { sha256Hex } from "../crypto/tokens.ts";
@@ -37,12 +37,14 @@ function endRows(db: DatabaseSync, profileId: string, n: number) {
     AND json_extract(assessment_json,'$.segment')=? ORDER BY assess_date,logical_path`).all(profileId, n) as unknown as AssessmentDbRow[];
 }
 
-// 只记原周的身份及当时数据摘要。更正旧周时，原始复盘随原服务端版本保存在 review_versions。
-function source(bundle: ProfileBundle, segment: number, reviews = bundle.reviewData) {
-  return (bundle.profile.segments as SegmentEntry[]).filter(s => s.n === segment).map(s => ({
+// 原七天的复盘按版本保存在 review_versions。另记本次核定时已知的间隔限制，不改复盘回答。
+function source(bundle: ProfileBundle, segment: number, now: Date, reviews = bundle.reviewData) {
+  const ctx = { ...bundle, now };
+  return (bundle.profile.segments as SegmentEntry[]).flatMap((s, i) => s.n !== segment ? [] : [{
     start: s.start, week: s.week, n: s.n, product: s.product, type: s.type ?? "标准",
     digest: reviewHash(reviews[reviewDataName(s)]),
-  }));
+    ...(weekGapEvidence(ctx, i)?.restricted ? { gapRestricted: true } : {}),
+  }]);
 }
 
 export function witnessEnd(db: DatabaseSync, bundle: ProfileBundle, t: TemplatesSnapshot, id: string,
@@ -53,7 +55,7 @@ export function witnessEnd(db: DatabaseSync, bundle: ProfileBundle, t: Templates
   const raw = JSON.parse(row.assessment_json);
   if (raw.segment !== last.n || raw.kind !== "段末") return;
   appendEndRevision(db, row, undefined, { actorId: actor.userId, at: now.toISOString(), version, templateHash: t.templateHash,
-    operationId: id, source: source(bundle, last.n), conclusion: raw.conclusion });
+    operationId: id, source: source(bundle, last.n, now), conclusion: raw.conclusion });
 }
 
 function calculated(bundle: ProfileBundle, t: TemplatesSnapshot, now: Date, file: AssessFile, product: string,
@@ -100,13 +102,22 @@ function replay(db: DatabaseSync, row: AssessmentDbRow, chain: Revision[], bundl
       old[reviewDataName({ start:String(v.start_date), week:Number(v.week) })] = JSON.parse(String(v.review_json));
       version = Number(v.profile_version);
     }
-    const snapshot = source(bundle, last.n, old);
-    if (entry && !sameJson(JSON.parse(entry.source_json), snapshot)) {
-      const original = JSON.parse(entry.source_json);
-      const week = Array.isArray(original) && snapshot.find((w,i) => !sameJson(original[i],w));
+    // 仅重放已核实的历史版本时排除后来才补到的间隔不适。曾记入的限制仍须有实际记录印证。
+    const original: unknown = entry ? JSON.parse(entry.source_json) : [];
+    if (!Array.isArray(original)) return "原训练周与保存的历史不符";
+    const excluded = new Set(original.filter(w => w?.gapRestricted !== true).map(w => w?.start));
+    const historical = excluded.size ? {
+      ...bundle,
+      resumeWeekStarts: bundle.resumeWeekStarts?.filter(start => !excluded.has(start)),
+      pausedWeekStarts: bundle.pausedWeekStarts?.filter(start => !excluded.has(start)),
+    } : bundle;
+    const snapshot = source(historical, last.n, now, old);
+    if (!entry && snapshot.some(w => w.gapRestricted)) return "缺少原评估当时间隔限制的核对依据";
+    if (entry && !sameJson(original, snapshot)) {
+      const week = snapshot.find((w,i) => !sameJson(original[i],w));
       return week ? `无法核实 ${week.start} 开始的原复盘版本` : "原训练周与保存的历史不符";
     }
-    const expected = calculated(bundle, t, now, file, last.product, old);
+    const expected = calculated(historical, t, now, file, last.product, old);
     const prior = entry ? { ...otherFields(file.raw.conclusion), ...JSON.parse(entry.conclusion_json) } : file.raw.conclusion;
     if (!expected?.result || !sameJson(expected, prior)) return "保留的复盘历史无法还原原评估的结论";
     if (!entry) return { source: snapshot, version };
@@ -182,7 +193,8 @@ export function recordEndCorrection(db: DatabaseSync, meta: ProfileRowMeta, acto
   const members = revisions.map(r => {
     const base = { actorId:actor.userId, at:now.toISOString(), templateHash:t.templateHash, operationId };
     const prev = r.prior ?? appendEndRevision(db, r.row, undefined, { ...base, ...r.reconstructed!, conclusion:r.before });
-    return appendEndRevision(db, r.row, prev, { ...base, version, source:source(proposed,JSON.parse(r.row.assessment_json).segment), conclusion:r.after });
+    return appendEndRevision(db, r.row, prev, { ...base, version,
+      source: source(proposed, JSON.parse(r.row.assessment_json).segment, now), conclusion: r.after });
   });
   db.prepare(`INSERT INTO end_review_receipts(profile_id,profile_version,week_start,operation_id,state,message,actor_id,grant_id,members_json)
     VALUES(?,?,?,?,?,?,?,?,?)`).run(meta.id,version,start,operationId,state,message,actor.userId,meta.grant_id ?? "",operationMembers(members));

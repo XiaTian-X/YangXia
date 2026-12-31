@@ -81,6 +81,8 @@ export function runMigrations(db: DatabaseSync): void {
   }
   // 连接能力只对本次打开有效，旧程序不能在已升级的库上忽略段末修订继续写。
   db.function("yangxia_assessment_revisions", () => 1);
+  // 防止升级前已打开的 019 连接在不识别接续凭据的情况下推周或发布。
+  db.function("yangxia_assessment_revisions_020", () => 1);
   for (const m of MIGRATIONS) {
     if (applied.has(m.version)) continue;
     // 按 SQLite 官方 12-step 规范：涉及重建表的迁移须在事务外部临时关闭 foreign_keys，防止 DROP TABLE 级联删历史子表

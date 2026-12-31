@@ -1,4 +1,4 @@
-import { reviewValues, type NextChoice } from "@yangxia/course-core";
+import { fieldVisible, partialMoveFields, reviewValues, type NextChoice, type ReviewForm } from "@yangxia/course-core";
 import type { ReviewFormResponse as Workspace } from "../types.ts";
 import type { MasterySubmission } from "./mastery-receipt.ts";
 
@@ -31,18 +31,55 @@ export interface ReviewTransfer {
 
 export function originalReview(data: Workspace): ReviewEdits {
   const { form, saved } = data;
+  const values = reviewValues(form, saved?.record);
+  // 搁置的原周没有手机记录，须由本人明确填次数，不能默认认作零练。
+  if (data.returnDue && !saved && !form.minTrainings) delete values.trainings;
   return {
-    values: reviewValues(form, saved?.record),
+    values,
     symptoms: form.symptomsLocked || saved?.record.symptoms ? "有" : saved ? "没有" : "",
     md: saved?.md ?? "",
-    next: data.historical || form.seniorSwitch || data.calendar?.paused ? "save" : "",
+    next: data.historical || form.seniorSwitch || data.calendar?.paused || data.returnDue ? "save" : "",
   };
+}
+
+// 原周复盘和恢复训练共用核对。已记录的普通训练不能被补报的最低可行次数抵掉。
+export function reviewFields(form: ReviewForm | null, values: ReviewEdits["values"], symptoms: SymptomAnswer, recorded: number) {
+  const minimum = values.minimumTrainings;
+  const floor = (form?.minTrainings ?? 0) + (typeof minimum === "number" && Number.isInteger(minimum) &&
+    minimum <= 14 ? Math.max(0, minimum - recorded) : 0);
+  const missing: { key: string; label: string }[] = [];
+  if (form) {
+    const partial = new Set(partialMoveFields(form, values).map(f => f.key));
+    for (const f of form.sections.flatMap(s => s.fields)) {
+      if (f.readonly || !fieldVisible(f, values)) continue;
+      if (f.key === "symptoms") {
+        if (!form.symptomsLocked && !symptoms) missing.push({ key: "symptoms", label: "本周不适情况" });
+        continue;
+      }
+      const v = values[f.key], spec = f.input;
+      const blank = v === undefined || v === "";
+      const invalid = !blank && (spec.type === "int" || spec.type === "decimal") &&
+        (typeof v !== "number" || !Number.isFinite(v) || v < spec.min || (spec.max !== undefined && v > spec.max) ||
+          spec.type === "int" && !Number.isInteger(v) || f.key === "trainings" && v < floor);
+      const recordedMinimum = f.key === "minimumTrainings" && spec.type === "int" && spec.min > 0;
+      if ((blank && (f.required || recordedMinimum || partial.has(f.key))) || invalid) missing.push({ key: f.key,
+        label: f.key.startsWith("habits.") ? f.key.slice(7) + "天数" : f.label });
+    }
+  }
+  return { floor, missing };
 }
 
 /** 后到的事实会改变表单的默认值，但不代表原周已完成更正。 */
 export function needsReviewCorrection({form, saved, evidence}: Workspace) {
   return !!saved && (form.symptomsLocked && !saved.record.symptoms ||
     form.half && !saved.record.half || evidence.minimumTrainings > (saved.record.minimumTrainings ?? 0));
+}
+
+// 分开间隔后只核原件。若有本地改动、迟传下限或安全信息变化，仍走普通更正流程。
+export function returnOriginal(data: Workspace | null, originalSaved: boolean) {
+  if (!data?.returnRecheck || !data.returnDue || data.historical || data.calendar?.paused ||
+      !originalSaved || !data.saved || data.saved.legacy || needsReviewCorrection(data) || data.saved.record.trainings < data.form.minTrainings) return;
+  return data.saved;
 }
 
 export function editedReview(data: Workspace, edits: ReviewEdits) {

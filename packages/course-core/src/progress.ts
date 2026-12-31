@@ -143,7 +143,7 @@ function periodIndex(ss: SegmentEntry[], t: number, timeZone?: string): number {
  * 这样算出的中断会少几天——找级、"不算长时间中断"这类往上的放得更紧，"满 28 天先做触发评估"会晚几天报；没有练习记录就只能这样）。
  * 升序、不重复。
  */
-export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], reviewData: Record<string, Obj>, today: string, timeZone?: string): string[] {
+export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], reviewData: Record<string, Obj>, today: string, timeZone?: string, boundaries?: ResumeBoundaries): string[] {
   const dates = new Set<string>();
   const sessionDates: string[] = [];
   for (const s of sessions) {
@@ -154,8 +154,10 @@ export function trainingDates(ss: SegmentEntry[], sessions: SessionFile[], revie
   ss.forEach((s, i) => {
     const rv = reviewData[reviewDataName(s)];
     if (!(rv && rv.trainings > 0)) return;
-    const next = i + 1 < ss.length ? ss[i + 1].start : "9999-12-31";
-    if (sessionDates.some((d) => d >= s.start && d < next)) return;
+    const next = ss[i + 1]?.start;
+    const until = boundaries && resumeProduct(s) && separateGap(s, next ?? today, boundaries)
+      ? addDays(s.start, 7) : next ?? "9999-12-31";
+    if (sessionDates.some((d) => d >= s.start && d < until)) return;
     const end = addDays(s.start, 6);
     dates.add(end < today ? end : today);
   });
@@ -178,7 +180,55 @@ export function seniorReviewIssues(week: SegmentEntry, rv: Obj, summary: ReturnT
   return issues;
 }
 
-/** 暂停跨周没有开启新周。第八天起的事实按原日期留存，不能逼使用者改写前七天的复盘。 */
+/** 仅由存储层提供。直接接续与真实暂停分开，只有后者可能保留培训遍次。 */
+export interface ResumeBoundaries {
+  pausedWeekStarts?: string[];
+  resumeWeekStarts?: string[];
+  /** 仅在拟写进度时，服务端逐条比对得到的未改动日志前缀长度。不能豁免已经生效的间隔限制。 */
+  existingProgressCount?: number;
+}
+
+export function resumeProduct(week: Pick<SegmentEntry, "product" | "phase">): boolean {
+  return (week.phase ?? "起始") === "起始" && typeof week.product === "string" && /^(18-39|40-64)岁-(居家|纯徒手)版$/.test(week.product);
+}
+
+/** 仅判断是否符合试点成品及日历条件，不代表有权接续。 */
+export function resumeEligible(week: Pick<SegmentEntry, "product" | "phase" | "start"> | undefined, until: string): boolean {
+  return !!week && resumeProduct(week) && isCalendarDate(week.start) && isCalendarDate(until) && until >= addDays(week.start, 14);
+}
+
+/** 还须由服务端核实该周仍为末项，或曾按此方式办理过接续。 */
+export function directResume(week: Pick<SegmentEntry, "product" | "phase" | "start">, until: string, source: ResumeBoundaries): boolean {
+  return Array.isArray(source.resumeWeekStarts) && source.resumeWeekStarts.includes(week.start) && resumeEligible(week, until);
+}
+
+function separateGap(week: SegmentEntry, until: string, source: ResumeBoundaries) {
+  return source.pausedWeekStarts?.includes(week.start) || directResume(week, until, source);
+}
+
+/** 尚未交接时，先别让新加量依赖第八天以后的练习。常规交接后按实际新周重新归属。 */
+export function progressGapWeek(weeks: SegmentEntry[], day: string, today: string, source: ResumeBoundaries, writing: boolean) {
+  const index = periodIndexForDate(weeks, day);
+  const week = weeks[index];
+  if (!week || !resumeProduct(week) || day < addDays(week.start, 7)) return;
+  const next = weeks[index + 1];
+  if ((!next && writing) || separateGap(week, next?.start ?? today, source)) return week;
+}
+
+/** 未开新周时只核到昨天，开周后固定在实际新起日之前。 */
+export function weekGapEvidence(ctx: ResumeBoundaries & {
+  profile: Obj; sessions: SessionFile[]; timeZone?: string; dayEvents?: DayEvent[]; assessments: { raw: Obj }[]; now?: Date;
+}, index: number) {
+  const weeks = ctx.profile.segments as SegmentEntry[];
+  const week = weeks?.[index];
+  if (!week || !(ctx.pausedWeekStarts?.includes(week.start) || ctx.resumeWeekStarts?.includes(week.start))) return;
+  const tz = resolveTimeZone(ctx.timeZone, ctx.profile);
+  const until = weeks[index + 1]?.start ?? localDate(ctx.now ?? new Date(), tz);
+  if (separateGap(week, until, ctx))
+    return pauseGapEvidence(week.start, until, ctx.sessions, tz, ctx.dayEvents, ctx.assessments);
+}
+
+/** 暂停或接续前没有开启新周。第八天起的事实按原日期留存，不能逼使用者改写前七天的复盘。 */
 export function pauseGapEvidence(start: string, until: string, sessions: SessionFile[], timeZone?: string,
   events: DayEvent[] = [], assessments: { raw: Obj }[] = []) {
   const from = addDays(start, 7);
@@ -208,14 +258,15 @@ export function pauseGapBlocksAdvance(gap: ReturnType<typeof pauseGapEvidence>, 
  * - 练习记录练的周次比当时高：提醒。
  */
 export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: string[], now = new Date(), reviewData: Record<string, Obj> = {}, timeZone?: string, dayEvents: DayEvent[] = [], assessments: { raw: Obj }[] = [], manifest?: Manifest, pausedWeekStarts: string[] = [],
-  trainingDecision?: (index: number) => Week1Decision | null): Issue[] {
+  trainingDecision?: (index: number) => Week1Decision | null, resumeWeekStarts?: string[]): Issue[] {
   const tz = resolveTimeZone(timeZone, profile);
   const out: Issue[] = [];
   const ss = profile.segments as SegmentEntry[];
   if (!Array.isArray(ss) || validateSegments(profile, now, tz).some((i) => i.level === "error")) return out;
   const sick = new Set<number>();
-  const paused = new Set(pausedWeekStarts);
-  const inGap = (i: number, date: string) => i >= 0 && paused.has(ss[i].start) && date >= addDays(ss[i].start, 7);
+  const today = localDate(now, tz);
+  const separate = ss.map((week, i) => separateGap(week, ss[i + 1]?.start ?? today, { pausedWeekStarts, resumeWeekStarts }));
+  const inGap = (i: number, date: string) => separate[i] && date >= addDays(ss[i].start, 7);
   for (const e of adverseDays(dayEvents)) if (hasSymptoms(e.symptoms)) {
     const i = periodIndexForDate(ss, e.date);
     if (!inGap(i, e.date)) sick.add(i);
@@ -277,10 +328,11 @@ export function checkProgress(profile: Obj, sessions: SessionFile[], reviews: st
       if (data.symptoms === true) sick.add(i);
     }
     const next = ss[i + 1];
-    if (paused.has(e.start) && next.start > addDays(e.start, 7) && next.n === e.n && next.week > e.week) {
+    if (separate[i] && next.start > addDays(e.start, 7) && next.n === e.n && next.week > e.week) {
       const gap = pauseGapEvidence(e.start, next.start, sessions, tz, dayEvents, assessments);
       if (pauseGapBlocksAdvance(gap, trainingDecision?.(i)))
-        out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: "暂停跨周期间新增训练或不适，请核对后续安排。保留原周复盘，不直接推周" });
+        out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message:
+          (pausedWeekStarts.includes(e.start) ? "暂停跨周期间" : "原周结束至恢复前") + "新增训练或不适，请核对后续安排。保留原周复盘，不直接推周" });
     }
     if (data && ["falls", "nearFalls", "dizzy"].some(k => Number(data[k]) > 0) && next.n === e.n && next.week > e.week)
       out.push({ level: "error", reviewStart: e.start, path: `segments[${i + 1}]`, message: `${e.start} 起这一周有摔倒、差点摔倒或头晕，不能推到第 ${next.week} 周，先按成品核对` });
@@ -392,8 +444,8 @@ export function retainProgressConditions(before: Obj, after: Obj, plans: PlansDa
  * - 练习记录当依据：日期不晚于这条改动，在规定的周里，不是手改过的课程（edited），这个动作练过（setsDone > 0）；
  * - 复盘数据当依据：必须是紧挨着的上一周的复盘，那一周不能有不适。
  */
-export function checkProgressLog(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now = new Date(), assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = [], publishedProgress?: ReadonlyMap<string, number>): Issue[] {
-  return replayProgress(profile, plans, rules, sessions, reviewData, now, false, assessments, timeZone, dayEvents, publishedProgress).issues;
+export function checkProgressLog(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now = new Date(), assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = [], publishedProgress?: ReadonlyMap<string, number>, boundaries?: ResumeBoundaries): Issue[] {
+  return replayProgress(profile, plans, rules, sessions, reviewData, now, false, assessments, timeZone, dayEvents, publishedProgress, boundaries).issues;
 }
 
 /** 重放到某一天为止的进度（不核对规则），给"档案进度变了，旧课程是按哪一天的进度导出的"用。 */
@@ -445,7 +497,7 @@ function gymEvidence(args: {
   }
 }
 
-function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now: Date, quiet = false, assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = [], publishedProgress?: ReadonlyMap<string, number>): { issues: Issue[]; state: Obj } {
+function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessions: SessionFile[], reviewData: Record<string, Obj>, now: Date, quiet = false, assessments: { name?: string; raw: Obj }[] = [], timeZone?: string, dayEvents: DayEvent[] = [], publishedProgress?: ReadonlyMap<string, number>, boundaries?: ResumeBoundaries): { issues: Issue[]; state: Obj } {
   const tz = resolveTimeZone(timeZone, profile);
   const today = dateInZone(now, tz);
   const tomorrow = addDays(today, 1);
@@ -479,7 +531,7 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
     const idx = (y: SegmentEntry) => (stableOf(y) ? Math.floor((y.week - 1) / ROUND_WEEKS) : 0);
     return ss.findIndex((y) => y.n === x.n && idx(y) === idx(x));
   };
-  const trained = trainingDates(ss, sessions, reviewData, today, tz);
+  const trained = trainingDates(ss, sessions, reviewData, today, tz, boundaries);
   const lateUp = new Set<string>();               // 40–64 岁"下一轮升级"：这一轮已经按上一轮的复盘升过的动作
   const sessionAt = (name: string) => sessions.find((s) => s.name === name || s.name.endsWith(`/${name}`));
   const sessionDate = (s: SessionFile) => {
@@ -562,6 +614,15 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
     // 依据
     const ev = typeof e.evidence === "string" ? e.evidence : "";
     const sess = ev ? sessionAt(ev) : undefined;
+    // 比较原日志序号，不能用本人填写的改动日期或按日期排序后的下标识别历史。
+    const writing = boundaries?.existingProgressCount !== undefined && i >= boundaries.existingProgressCount;
+    const gapWeek = (day: string) => boundaries && progressGapWeek(ss, day, today, boundaries, writing);
+    const reportGap = (week: SegmentEntry, day: string) => {
+      const detail = writing ? "请先到「评估与复盘」核对实际周次，再选择该周的加量依据。" :
+        "请保留原记录，由管理人核对这次加量的历史依据。";
+      out.push({ level: "error", code: "PROGRESS_GAP_EVIDENCE", reviewStart: week.start, path: `progressLog[${i}]`,
+        message: `${day} 的练习晚于 ${week.start} 至 ${addDays(week.start, 6)} 的训练周。间隔练习不能作为原周加量依据。${detail}` });
+    };
     const itemOf = (raw: Obj) => (raw?.items ?? []).find((it: Obj) => it.exercise === e.move || (ladder ?? []).some((l) => l.exercise === it.exercise));
     const sessOk = (weeksRule?: string): string | null => {
       if (!sess) return `依据要写这个动作的练习记录（evidence 写 打卡/… 的文件名）`;
@@ -569,6 +630,8 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       if (!sd || sd > e.date) return "依据的练习记录要早于这条改动";
       const si = sessionPeriod(sess);
       if (si < 0 || ss[si].n !== period.n || si < pi - 1) return "依据的练习记录要是这一周或上一周的";
+      const gap = gapWeek(sd);
+      if (gap && (before === undefined || to > before)) reportGap(gap, sd);
       if (weeksRule) {
         const v = ruleValue(rules, p.code, weeksRule);
         if (!v || wk(ss[si]) < v.min || wk(ss[si]) > v.max) return `依据的练习记录要在${weeksRule === "找级周" ? "找级" : "调重量"}的那几周里`;
@@ -590,7 +653,11 @@ function replayProgress(profile: Obj, plans: PlansData, rules: RulesData, sessio
       const records = sessions.filter(s => sessionPeriod(s) === index);
       if (!records.some(s => s.raw.edited || (isVariantSession(s) && hasTraining(s.raw))) && !(rv.minimumTrainings > 0)) return true;
       const needed = rv.moves?.find((x: Obj) => x.move === e.move)?.easyTwice ? 2 : 1;
-      return new Set(records.filter(completedOrdinary).map(sessionDate)).size >= needed;
+      const days = [...new Set(records.filter(completedOrdinary).map(sessionDate))].filter((day): day is string => !!day);
+      if (days.length < needed) return false;
+      const valid = days.filter(day => !gapWeek(day));
+      if (valid.length < needed) reportGap(ss[index], days.find(day => !valid.includes(day))!);
+      return true;
     };
     const prevReview = () => {
       if (pi < 1) return { error: "依据要写上一周的复盘数据（evidence 写 复盘/….json），第一周之前没有复盘" };

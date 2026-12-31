@@ -404,10 +404,11 @@ describe("手机今日详情只向独立成年本人提示原周", () => {
     expect((await f.today()).reviewGuide).toEqual({ start: addDays(start, 21), date: addDays(start, 27), week: 4, kind: "check" });
   });
 
-  it("历史复盘缺失、档案冲突和触发评估未办只指向排课中心，暂停时不催办", async () => {
+  it("仅中断指向接续，历史复盘缺失或档案冲突只指向核对，暂停时不催办", async () => {
     const f = await mobile();
     await f.move("2026-12-16");
-    expect((await f.today()).reviewGuide?.kind).toBe("check");
+    expect((await f.today()).reviewGuide?.kind).toBe("return");
+    expect(await f.today(f.session(f.userId,true).token)).not.toHaveProperty("reviewGuide");
     await f.move("2026-11-15");
     f.db.prepare("UPDATE profiles SET has_conflict=1 WHERE id=?").run(f.id);
     expect((await f.today()).reviewGuide?.kind).toBe("check");
@@ -617,10 +618,13 @@ describe("排课前按本次操作和选择核对", () => {
       await f.request(f.path + "/courses/publish", { week: 1, day: "A", half }, 422);
     }
     await f.request(f.path + "/assessments", { record: { schema: ASSESS_FORMAT, kind: "触发", date: "2026-12-16", reasons: ["中断"] } }, 201);
-    expect((await f.check()).items).toContainEqual(expect.objectContaining({ code: "HALF_REQUIRED", target: "half" }));
-    expect(await f.check({ half: true })).toMatchObject({ publish: "checked", plan: "checked" });
-    await f.request(f.path + "/courses/publish", { week: 1, day: "A" }, 422);
-    await f.request(f.path + "/courses/publish", { week: 1, day: "A", half: true }, 201);
+    // 做完中断评估也不能把 11 月的原周重新当作今天的周次。
+    for (const half of [false,true]) {
+      const stale = await f.check({ half });
+      expect(stale).toMatchObject({ publish:"blocked", plan:"checked" });
+      expect(stale.items).toContainEqual(expect.objectContaining({ code:"RETURN_TRAINING_REQUIRED" }));
+      expect((await f.request(f.path + "/courses/publish", { week:1, day:"A", half },422)).code).toBe("RETURN_TRAINING_REQUIRED");
+    }
   });
 
   it("仅文字只有在完整检查无错误、确实没有可导出的动作时才提示", async () => {

@@ -120,6 +120,8 @@ internal fun ReviewPath(week: ReviewWeek, profile: CachedProfileEntity, actions:
         if (!primary) Text(week.period, color = C.Ink2)
         val site = serverBase(actions.webAddress)?.takeIf { it.startsWith("https://") }
         Text("1　先同步用过的设备", fontWeight = FontWeight.Bold)
+        if (week.kind == "return")
+            Text("有待传记录时，在原手机「今天」点「立即同步」或待传记录旁的同步按钮。同步后回网页重新核对。")
         Text(if (site == null) "用浏览器打开平常使用的可信养夏网页。"
             else "用浏览器打开原站点\n$site")
         val account = actions.webAccount.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
@@ -127,6 +129,7 @@ internal fun ReviewPath(week: ReviewWeek, profile: CachedProfileEntity, actions:
         Text("3　核对 ${week.start} 开始的第 ${week.week} 周", fontWeight = FontWeight.Bold)
         Text(when (week.kind) {
             "check" -> "点底栏「排课」，先处理列出的事项。"
+            "return" -> "点底栏「排课 → 恢复训练」，核对原周和间隔。若待办有变化，按页首提示办理。恢复后还需另行发布。"
             else -> "点底栏「评估复盘 → 周复盘与个人进度」，选 ${week.start} 开始的训练周。" +
                 when {
                     week.week == 4 -> "保存本周复盘后，按网页提示核对段末评估。也可只保存本周。"

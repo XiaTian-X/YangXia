@@ -77,6 +77,30 @@ class ReviewGuidanceTest {
             identity = MobileIdentity("site", id))))
     }
 
+    @Test fun onlyTheCurrentOriginalWeekCanPointToReturnEvenDuringAGapHold() {
+        val original = week.copy(kind = "return", start = "2026-12-22")
+        val plan = calendar.copy(weekStart = original.start, weekEnd = "2026-12-28")
+        val hold = state.copy(calendar = plan, recheckOn = date)
+        fun read(w: ReviewWeek = original, day: DayState = hold) = guide(response.copy(
+            reviewGuide = dayJson.encodeToJsonElement(w), dayState = dayJson.encodeToJsonElement(day).jsonObject,
+            profile = response.profile.copy(week = w.week, training = if (w.week == 1) response.profile.training else null),
+        ))
+        val current = view.copy(state = hold, queued = 1)
+        val notice = checkNotNull(read())
+        assertEquals(original, notice.forProfile(login, profile, current, 101))
+        assertTrue("恢复训练" in original.title && current.state.cannotStart)
+        assertNull(notice.forProfile(login.copy(sessionId = "different"), profile, current, 101))
+        assertNull(notice.forProfile(login, profile, current, 1100))
+        for (s in listOf(hold.copy(pendingIds = listOf("prior")), hold.copy(blocked = true),
+            hold.copy(calendar = plan.copy(weekStart = "2026-12-21")), hold.copy(calendar = plan.copy(paused = true)))) {
+            assertNull(notice.forProfile(login, profile, current.copy(state = s), 101))
+        }
+        assertNull(read(original.copy(week = 4, attempt = null)))
+        assertNull(read(original.copy(start = "2026-12-23"), hold.copy(calendar =
+            plan.copy(weekStart = "2026-12-23", weekEnd = "2026-12-29"))))
+        assertNull(read(day = hold.copy(calendar = plan.copy(weekEnd = "2026-12-29"))))
+    }
+
     @Test fun invalidatedByNewLoginProfileGrantCacheTemplateDateAndReceipt() {
         val original = checkNotNull(guide())
         for (next in listOf(null, login.copy(sessionId = "new"), login.copy(sessionId = null),

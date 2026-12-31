@@ -21,13 +21,15 @@ data class ReviewWeek(
     internal val title get() = when (kind) {
         "review" -> "这一周还没复盘"
         "decide" -> "复盘已保存，下一周还没定"
+        "return" -> "原训练周已结束，请到网页「排课」核对恢复训练"
         else -> "请先到手机网页「排课」核对条件"
     }
     internal fun matches(view: DayView): Boolean {
         val plan = view.state.calendar ?: return false
         return plan.pilot && plan.canManage && !plan.paused && !plan.awaitingWeek && !plan.pendingChange &&
             plan.hintDate == date && view.date == date && !view.reviewRestricted &&
-            (!view.state.needsSync || kind == "check")
+            (!view.state.needsSync || kind == "check" || kind == "return") &&
+            (kind != "return" || plan.weekStart == start)
     }
 }
 
@@ -72,10 +74,12 @@ internal class ReviewGuidance private constructor(
                 val local = time.atZone(ZoneId.of(p.timezone)).toLocalDate()
                 val start = LocalDate.parse(week.start)
                 if (!plan.pilot || !plan.canManage || plan.templateHash.isBlank() || plan.paused ||
-                    week.kind !in setOf("review", "decide", "check") || week.date != local.toString() ||
+                    week.kind !in setOf("review", "decide", "check", "return") || week.date != local.toString() ||
                     week.date != day.date || plan.hintDate != week.date || week.start != start.toString() ||
                     start.plusDays(6) > local || week.week !in 1..4 || week.week != p.week ||
-                    week.kind == "decide" && week.week == 4 ||
+                    week.kind in setOf("decide", "return") && week.week == 4 ||
+                    week.kind == "return" && (plan.weekStart != week.start || plan.weekEnd != start.plusDays(6).toString() ||
+                        start.plusDays(14) > local) ||
                     week.attempt != p.training?.takeUnless { it.afterMax }?.attempt ||
                     week.attempt != null && (week.week != 1 || week.attempt <= 0 || p.training?.week != 1)) return null
                 val midnight = local.plusDays(1).atStartOfDay(ZoneId.of(p.timezone)).toInstant().toEpochMilli()

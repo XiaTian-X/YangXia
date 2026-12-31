@@ -136,6 +136,10 @@ async function endReviewCase(product = starterProducts[0], trainings?: number[],
   }, trainings?.length === 5 ? -7 : 0, { trainings, managed });
   const base = "/api/profiles/" + id;
   const db = s.ctx.getDb();
+  const at = async (n: number) => {
+    s.setNow(new Date(day(n) + "T02:00Z"));
+    await env.relogin();
+  };
   const originals = () => db.prepare("SELECT * FROM assessments WHERE profile_id=? ORDER BY id").all(id);
   const post = async (path: string, data: object, status = 201) => {
     const r = await call(base + path, "POST", data);
@@ -174,7 +178,7 @@ async function endReviewCase(product = starterProducts[0], trainings?: number[],
     const response = await call("/api/mobile/day-events", "POST", { profileId: id, event, offline: true });
     expect(response.status, await response.clone().text()).toBe(201);
   };
-  return { env, db, id, base, post, originals, next, ends, week, draft, preview, correct, pain };
+  return { env, db, id, base, at, post, originals, next, ends, week, draft, preview, correct, pain };
 }
 
 async function openFuture(product = starterProducts[0], trainings?: number[], managed = false) {
@@ -223,6 +227,42 @@ describe.each(starterProducts)("开段后更正原周 · %s", { timeout: 20_000 
 });
 
 describe("跨段联办边界", {timeout:20_000},()=>{
+  it.each([
+    { symptom: 31, received: 36, blocked: false },
+    { symptom: 31, received: 37, blocked: true },
+    { symptom: 36, received: 36, blocked: true },
+  ])("原末周过期接续，只有间隔不适且新段未开始才联办撤回（不适 +$symptom 天，收到 +$received 天）", async ({ symptom, received, blocked }) => {
+    const { db, id, at, next, post, originals, week, draft, pain } = await endReviewCase();
+    await at(36);
+    const old = await week(), raw = originals();
+    await post("/next-segment", { optionId: "enter-stable", start: day(37), expectedVersion: (await next()).version });
+    if (received === 37) await at(received);
+    await pain(day(symptom));
+    const held = await week();
+    expect(held.focus).toBe(day(21));
+    expect(held.form).toMatchObject({ symptomsLocked: false, pauseGap: { restricted: true } });
+    expect(held.crossSegment).toMatchObject({ segment: 2, start: day(37), blocked });
+    expect(held.crossSegment.reportDate).toBe(symptom < received ? day(symptom) : undefined);
+    const data = { ...await draft({}), undoNextSegment: true };
+    if (blocked) {
+      expect((await post("/reviews", { ...data, preview: true }, 422)).code).toBe("CROSS_SEGMENT_BLOCKED");
+      expect((await week()).weeks).toHaveLength(5);
+    } else {
+      const { preview } = await post("/reviews", { ...data, preview: true }, 200);
+      expect(preview.withdrawal).toEqual({ segment: 2, start: day(37) });
+      expect(preview.endRevision.changes).toMatchObject([{ from: "添装备", to: "原样" }]);
+      await post("/reviews", { ...data, confirmation: preview.confirmation });
+      const read = await week();
+      expect(read.weeks).toHaveLength(4);
+      expect(read.endReceipt).toMatchObject({ state: "update" });
+      expect(read.history).toEqual(old.history);
+      expect(db.prepare("SELECT undone_by FROM resume_evidence WHERE profile_id=?").get(id)?.undone_by).toBe(read.version);
+      expect((await next()).options).not.toContainEqual(expect.objectContaining({ id: "enter-stable" }));
+    }
+    expect((await week()).saved).toEqual(old.saved);
+    expect(originals()).toEqual(raw);
+  });
+
   it("原周补填动作表现时预览列出动作和实际值，预览不会修改复盘", async () => {
     const { post, week, draft } = await openFuture();
     const before = await week();
@@ -479,6 +519,112 @@ function legacyEnd(c: Awaited<ReturnType<typeof endReviewCase>>, audited: boolea
 }
 
 describe("段末后更正复盘 · 原件和确认", { timeout: 20_000 }, () => {
+  it("过期末周今天收到的不适，次日进入间隔时重新核定，原周不用改成有不适",async()=>{
+    const c = await endReviewCase();
+    const before = await c.week(), raw = c.originals();
+    await c.at(36);
+    await c.pain(day(36));
+    await c.at(37);
+    expect((await c.next()).options).toEqual([]);
+    expect(await c.week()).toMatchObject({focus:day(21),endRepair:{start:day(21),canRepair:true}});
+    const saved = await c.correct({},"update");
+    expect(saved.saved).toEqual(before.saved);
+    expect(saved.endRepair).toBeUndefined();
+    expect(c.originals()).toEqual(raw);
+    expect((await c.ends())[0].record.conclusion.result).toBe("原样");
+  });
+
+  it.each([false, true])("原段末评估后补传间隔不适，保留原周和原件，修订后仍能重放（已暂停 %s）", async paused => {
+    const { env, at, week, pain, next, correct, originals, ends, post } = await endReviewCase(starterProducts[2]);
+    const raw = originals(), old = await week(), [before] = await ends();
+    if (paused) await post("/calendar", { action: "pause", date: day(28), expectedVersion: old.version,
+      templateHash: env.s.ctx.templates.current().templateHash, confirmReplace: true }, 200);
+    await at(paused ? 33 : 36);
+    if (!paused) expect((await next()).options).toContainEqual(expect.objectContaining({ id: "enter-stable" }));
+    await pain(day(31));
+    expect((await next()).options).toEqual([]);
+    const held = await week();
+    expect(held).toMatchObject({ focus: day(21), endRepair: { start: day(21), canRepair: true } });
+    expect(held.form).toMatchObject({ symptomsLocked: false, pauseGap: { restricted: true, trained: false } });
+    const saved = await correct({}, "update");
+    expect(saved.endRepair).toBeUndefined();
+    expect(saved.saved).toEqual(old.saved);
+    expect(saved.history).toEqual(old.history);
+    expect((await ends())[0]).toMatchObject({ id: before.id, date: day(28), originalConclusionText: before.conclusionText,
+      record: { conclusion: { result: "原样", downgraded: true } }, revisions: [{ from: "添装备", to: "原样" }] });
+    // 第 0 版尚未收到间隔事实，第 1 版已据此降级。两版都要核实，继续更正不能清除限制。
+    await correct({ trainings: 3 }, "unchanged");
+    expect(originals()).toEqual(raw);
+    if (paused) return;
+    const current = await next();
+    expect(current.options.map((o: { id: string }) => o.id)).toEqual(["repeat-standard"]);
+    expect(current.options[0].tell.join()).toContain("一周没有不适的复盘");
+  });
+
+  it("同日旧件缺少间隔记录的历史依据，不猜测原评估当时是否已知", async () => {
+    const c = await endReviewCase();
+    legacyEnd(c, true);
+    const raw = c.originals();
+    await c.at(36);
+    await c.pain(day(31));
+    expect(await c.week()).toMatchObject({ focus: day(21), endRepair: { start: day(21), canRepair: false } });
+    const held = await c.preview(await c.draft({}), "hold");
+    expect(held.endRevision.message).toContain("间隔限制");
+    expect((await c.next()).options).toEqual([]);
+    expect(c.originals()).toEqual(raw);
+  });
+
+  it("末周已过期才补传原七天内的不适，仍须本人更正原周", async () => {
+    const { at, pain, week, post, draft, correct } = await endReviewCase();
+    await at(36);
+    await pain(day(27));
+    const held = await week();
+    expect(held.focus).toBe(day(21));
+    expect(held.endRepair).toBeUndefined();
+    expect(held.form).toMatchObject({ symptomsLocked: true, pauseGap: { restricted: false } });
+    expect((await post("/reviews", { ...await draft({}), preview: true }, 422)).code).toBe("REVIEW_SYMPTOMS_MISMATCH");
+    const saved = await correct({ symptoms: true }, "update");
+    expect(saved.history).toMatchObject([{ record: { symptoms: false } }]);
+  });
+
+  it("实际接续后再做段末，保留重练前已知的间隔限制并逐版核实", async () => {
+    const { env, db, id, base, at, post, week, pain, next, correct, originals, ends } = await endReviewCase();
+    const { s } = env;
+    await post("/next-segment", { optionId: "repeat-standard", trainingChoice: false, start: day(28),
+      expectedVersion: (await next()).version });
+    await at(43);
+    await pain(day(38));
+    const { form, version } = await week(28);
+    expect(form).toMatchObject({ symptomsLocked: false, pauseGap: { restricted: true } });
+    const request = { startDate: day(28), week: 1, next: "repeat", date: day(43), intervalChecked: true,
+      expectedVersion: version, templateHash: s.ctx.templates.current().templateHash, operationId: crypto.randomUUID(),
+      reviewJson: buildReviewRecord(form, fill(form, { trainings: 3, symptoms: false })), reviewMd: DECLARATION };
+    const resume = async (confirmation?: string) => {
+      const r = await s.req(base + "/return-training", { method: "POST", cookie: env.cookie(), csrf: true,
+        origin: "http://localhost", headers: { "Content-Type": "application/json", "X-YangXia-Calendar": "1",
+          "X-YangXia-Grant": loadProfileState(db, id).meta.grant_id! },
+        body: JSON.stringify({ ...request, preview: !confirmation, confirmation }) });
+      expect(r.status, await r.clone().text()).toBe(200);
+      return r.json();
+    };
+    const preview = await resume();
+    expect(await resume(preview.confirmation)).toMatchObject({ start: day(43), week: 1 });
+    await finishStarter(env, id, 43);
+    const raw = originals();
+    expect((await week(28)).saved.record).toMatchObject({ trainings: 3, symptoms: false });
+    expect((await next()).basis.result).toBe("原样");
+    // 13 练本就保持原样，恢复 16 练后仍因间隔不适降为原样。两次修订的差异在降级依据。
+    await correct({ trainings: 1 }, "update", 64);
+    const currentEnd = async () => (await ends()).find((a: { date: string }) => a.date === day(71));
+    expect((await currentEnd()).record.conclusion.downgraded).toBeUndefined();
+    await correct({ trainings: 4 }, "update", 64);
+    expect(await currentEnd()).toMatchObject({
+      record: { conclusion: { result: "原样", downgraded: true } },
+      revisions: [{ from: "原样", to: "原样" }, { from: "原样", to: "原样" }],
+    });
+    expect(originals()).toEqual(raw);
+  });
+
   it("同一条旧审计不能证明额外的同日原件", async () => {
     const c = await endReviewCase();
     legacyEnd(c, true);

@@ -6,7 +6,7 @@ import type { AssessContext, AssessFile } from "./assess.ts";
 import { dateInZone, resolveTimeZone } from "./date.ts";
 import { productCode, type Manifest } from "./manifest.ts";
 import { dayRows, hasTraining, planDays, type PlansData, type RulesData, type TrainingExport } from "./plan.ts";
-import { pauseGapEvidence, reviewDataName, type SegmentEntry } from "./progress.ts";
+import { directResume, reviewDataName, type SegmentEntry, weekGapEvidence } from "./progress.ts";
 import type { Issue } from "./types.ts";
 
 type Obj = Record<string, any>;
@@ -250,7 +250,7 @@ export interface Week1Decision {
 }
 
 /** 只有服务端核实的暂停区间和已保存的零练复盘才能豁免。迟到的练习记录立即使豁免失效。 */
-export function pausedWithoutTraining(ctx: AssessContext, week: SegmentEntry): boolean {
+export function pausedWithoutTraining(ctx: Pick<AssessContext, "pausedWithinWeek" | "reviewData" | "timeZone" | "profile" | "sessions">, week: SegmentEntry): boolean {
   if (!ctx.pausedWithinWeek?.includes(week.start) || ctx.reviewData[reviewDataName(week)]?.trainings !== 0) return false;
   const zone = resolveTimeZone(ctx.timeZone, ctx.profile);
   const end = addDays(week.start, 6);
@@ -448,8 +448,13 @@ export function masteryIssues(ctx: AssessContext, f: AssessFile): Issue[] {
   if (typeof r.date === "string" && r.date < addDays(r.start, 6)) err("date", `掌握评估在这一周的周末复盘时做（${addDays(r.start, 6)} 起）`);
   // 已经往后走了（下一项排上了）还补做这一遍的评估：最晚到下一周结束（不然用完次数照 afterMax 进了第 2 周以后，补一份"掌握"就撤掉了培训期提示）
   const next = (ctx.profile.segments as SegmentEntry[])[at.index + 1];
-  // 暂停期间已经保存的评估不因恢复追加周而变成事后补做。证明由服务端附在记录外。
-  const retained = f.pausedBeforeResume && ctx.pausedWeekStarts?.includes(r.start) && next && r.date <= next.start;
+  // 仅豁免追加所致的日期上限。已核实的暂停期间原件和直接接续前原件分别核对，正文不能自证。
+  const original = (ctx.profile.segments as SegmentEntry[])[at.index];
+  const retained = next && r.date <= next.start && (
+    (f.pausedBeforeResume === true && ctx.pausedWeekStarts?.includes(r.start)) ||
+    (f.beforeResume === true && ctx.assessments.includes(f) && (r.product === undefined || r.product === original.product) &&
+      next.n === original.n && next.product === original.product && directResume(original, next.start, ctx))
+  );
   if (next && !retained && typeof r.date === "string" && r.date > addDays(r.start, 13)) err("date", `这一周之后已经排了下一周：掌握评估最晚 ${addDays(r.start, 13)} 做，之后不能补`);
   const bp = mr.byProduct[code];
   if (bp?.companion && r.companion !== true) err("companion", "65 岁以上的掌握评估要家人在场（没有家人在场的按没做评估算）");
@@ -506,8 +511,7 @@ export function trainingIssues(ctx: AssessContext): Issue[] {
       const d = week1Decision(ctx, seg.first + j);
       if (nxt.week >= 2 && d && d.next === "repeat") err(`segments[${seg.first + j + 1}]`, `培训期第 ${d.attempt} 遍之后不能进第 ${nxt.week} 周：${d.reason}`);
       // 用完次数（第 1 周最多练 1 + maxRepeats 遍）：只能照 afterMax 进第 2 周，不能再练第 1 周（有不适的那一遍照旧只能重来）
-      if (nxt.week === 1 && d && d.next === "afterMax" && ctx.pausedWeekStarts?.includes(cur.start)
-          && pauseGapEvidence(cur.start, nxt.start, ctx.sessions, ctx.timeZone, ctx.dayEvents, ctx.assessments).restricted) continue;
+      if (nxt.week === 1 && d && d.next === "afterMax" && weekGapEvidence(ctx, seg.first + j)?.restricted) continue;
       if (nxt.week === 1 && d && d.next === "afterMax") err(`segments[${seg.first + j + 1}]`, `培训期第 1 周已经练了 ${d.attempt} 遍（最多 ${1 + d.maxRepeats} 遍）：照规则进第 2 周，保留培训期提示，不能再练第 1 周`);
     }
   });

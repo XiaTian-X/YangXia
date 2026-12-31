@@ -52,6 +52,21 @@ export function savedDraft(cal: ScheduleCalendar, date: string) {
   return on(cal.drafts, date);
 }
 
+// 仅当量是这一天唯一的变化时，明确写出日期和半量的发布按钮可同时确认替换草稿。
+export function halfOnly(data: Schedule, proposed: CalendarEntry[]) {
+  const { calendar: cal } = data;
+  const [row] = proposed;
+  if (!cal.pilot || !cal.returnHalf || !cal.managed || !cal.returnStart || cal.paused || cal.entryRequired ||
+      data.hasConflict || proposed.length !== 1 || row.kind !== "formal" || !row.half || !row.day ||
+      !data.days.includes(row.day) || !row.start || !row.end || !inPrescription(cal, row.date) ||
+      row.date < data.date || row.date > cal.through || cal.locked.includes(row.date) ||
+      cal.clearedDates?.includes(row.date) || cal.unknownFormalDates?.includes(row.date) ||
+      cal.withdrawableDates?.includes(row.date) || needsDateReview(cal,row.date) ||
+      cal.stalePublished?.some(e => e.date === row.date) || cal.published.some(e => e.date === row.date)) return false;
+  const original = savedDraft(cal,row.date);
+  return original.length === 1 && !original[0].half && sameEntries(original,[{ ...row, half:false }]);
+}
+
 /** 旧青少年模板仅提供原训练周边界以便撤回，不提供新排课规则。 */
 export function withdrawalOnly({ age, calendar }: Pick<ScheduleResponse, "age" | "calendar">) {
   return age === "a13" && !!calendar?.weekStart && !!calendar.weekEnd && !calendar.policy;

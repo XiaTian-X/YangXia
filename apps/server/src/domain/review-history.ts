@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, bodyChangeIssue, buildAssessContext, cleanText, doctorNeed, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
-  week1Decision, weekDaySummary, type AssessContext, type ProfileBundle, type SegmentEntry,
+  addDays, collectProgressIssues, bodyChangeIssue, buildAssessContext, cleanText, doctorNeed, dateInZone, pauseGapEvidence, pausedWithoutTraining, reviewDataName, reviewForm,
+  week1Decision, weekDaySummary, weekGapEvidence, type AssessContext, type ProfileBundle, type SegmentEntry,
 } from "@yangxia/course-core";
 import { calendarTotals, intents, performed, pilotProduct } from "../db/calendar.ts";
 import { trainingReadiness } from "../templates/readiness.ts";
@@ -42,7 +42,7 @@ export function weekBundle(bundle: ProfileBundle, i: number): ProfileBundle {
 
 export function historicalPauseGap(bundle: ProfileBundle,i:number) {
   const from=bundle.profile.segments[i], to=bundle.profile.segments[i+1];
-  if(!to || !bundle.pausedWeekStarts?.includes(from.start) || to.start<=addDays(from.start,7)) return;
+  if(!to || !(bundle.pausedWeekStarts?.includes(from.start) || bundle.resumeWeekStarts?.includes(from.start)) || to.start<=addDays(from.start,7)) return;
   return pauseGapEvidence(from.start,to.start,bundle.sessions,bundle.timeZone,bundle.dayEvents,bundle.assessments);
 }
 
@@ -50,7 +50,7 @@ export function repeatBlocked(bundle: ProfileBundle, i: number): string | null {
   const ss: SegmentEntry[] = bundle.profile.segments;
   const from = ss[i], to = ss[i + 1];
   if (!to || to.n !== from.n || to.week <= from.week) return "没有紧接着的同段推周安排";
-  const resumed = bundle.pausedWeekStarts?.includes(from.start) && to.start>addDays(from.start,7);
+  const resumed = (bundle.pausedWeekStarts?.includes(from.start) || bundle.resumeWeekStarts?.includes(from.start)) && to.start>addDays(from.start,7);
   if (i + 2 !== ss.length || (!resumed && to.start !== addDays(from.start, 7))) return "已有多周或跨段安排，须逐周核对";
   if (bundle.sessions.some(s => !Number.isFinite(Date.parse(s.raw.startedAt)) ||
       dateInZone(new Date(s.raw.startedAt), bundle.timeZone) >= to.start) ||
@@ -115,7 +115,15 @@ export function reviewChanges(before: Obj, after: Obj, templates: TemplatesSnaps
   return changes;
 }
 
-export function conflictStart(db: DatabaseSync, state: LoadedProfileState): string | undefined {
+function reportDay(db: DatabaseSync, {bundle,meta}: LoadedProfileState, conflict:Obj) {
+  const event = bundle.dayEvents?.find(e => e.id === conflict.dayEventId);
+  const session = conflict.sessionId && db.prepare("SELECT started_at FROM workout_sessions WHERE profile_id=? AND id=?")
+    .get(meta.id, conflict.sessionId);
+  return event ? ("priorDate" in event && event.priorDate) || event.date :
+    session ? dateInZone(new Date(String(session.started_at)), meta.timezone) : conflict.reviewStart;
+}
+
+export function conflictStart(db: DatabaseSync, state: LoadedProfileState, now: Date): string | undefined {
   const { meta, bundle } = state;
   const ss: SegmentEntry[] = bundle.profile.segments;
   if (!meta.has_conflict) return;
@@ -123,30 +131,49 @@ export function conflictStart(db: DatabaseSync, state: LoadedProfileState): stri
   const hit = ss.find(s => conflict.issues?.some((x: Obj) => x.path?.includes(reviewDataName(s))));
   if (hit) return hit.start;
   if (ss.some(s => s.start === conflict.reviewStart)) return conflict.reviewStart;
-  const event = bundle.dayEvents?.find(e => e.id === conflict.dayEventId);
-  const session = conflict.sessionId && db.prepare("SELECT started_at FROM workout_sessions WHERE profile_id=? AND id=?")
-    .get(meta.id, conflict.sessionId);
-  const day = event ? ("priorDate" in event && event.priorDate) || event.date :
-    session ? dateInZone(new Date(String(session.started_at)), meta.timezone) : conflict.reviewStart;
-  // 暂停间隔的冲突应在原周核对后续安排。只定位表单，不更改练习归日或原周次数。
-  return ss.find((s, i) => s.start <= day && (day <= addDays(s.start, 6) ||
-    (bundle.pausedWeekStarts?.includes(s.start) && ss[i + 1] && day < ss[i + 1].start)))?.start;
+  const day = reportDay(db,state,conflict);
+  if (!day) return;
+  // 间隔的冲突定位原周，不能把间隔实练或不适改记到原七天。
+  const today = dateInZone(now,meta.timezone);
+  return ss.find((s,i) => s.start <= day && (day <= addDays(s.start,6) ||
+    ((bundle.pausedWeekStarts?.includes(s.start) || bundle.resumeWeekStarts?.includes(s.start)) &&
+      day < (ss[i + 1]?.start ?? today))))?.start;
 }
 
 /** 先定位到需更正的实际周。旧版已保存事实的档案直接续办，避免再填写同一周。 */
 export function pendingEndRepair(db: DatabaseSync, state: LoadedProfileState, t: TemplatesSnapshot, now: Date) {
   const { meta, bundle } = state;
-  if (!meta.has_conflict || !pilotEnd(bundle, t)) return;
+  const last = pilotEnd(bundle,t);
+  if (!last) return;
+  // 当天收到时尚不属于间隔。跨日后按实际记录核对，不能只靠上传当时写入的冲突标记。
+  if (!meta.has_conflict) {
+    const weeks: SegmentEntry[] = bundle.profile.segments;
+    const gap = weeks.find((s,i) => s.n === last.n && weekGapEvidence({ ...bundle, now },i)?.restricted);
+    if (!gap) return;
+    const mismatch = collectProgressIssues(bundle,t,{now}).filter(i => i.level === "error" && i.code === "CONCLUSION_MISMATCH");
+    if (!mismatch.length) return;
+    const repair = planEndCorrection(db,meta,bundle,bundle,t,now,gap.start);
+    if (!repair || repair.state === "unchanged" || !mismatch.every(i => repair.mismatchPaths.includes(i.path))) return;
+    return { canRepair:repair.state === "update",start:gap.start,
+      message:repair.state === "update" ? "间隔中的实际记录影响段末结论，请核对。原周复盘不用重填。" : repair.message };
+  }
   const conflict = JSON.parse(meta.conflict_json ?? "{}");
-  const focus = conflictStart(db, state);
-  if (!focus || conflict.reviewStart !== focus || !conflict.issues?.length ||
+  const focus = conflictStart(db, state, now);
+  // 间隔补传会直接改变段末去向，但原七天的真实复盘不需要伪造一次更正。
+  const date = reportDay(db,state,conflict);
+  const lateGap = date && conflict.kind === "late_session_conflict" && !conflict.reviewStart &&
+    !!focus && date > addDays(focus,6) && (bundle.resumeWeekStarts?.includes(focus) || bundle.pausedWeekStarts?.includes(focus)) &&
+    !!(conflict.sessionId || conflict.dayEventId);
+  if (!focus || (!lateGap && conflict.reviewStart !== focus) || !conflict.issues?.length ||
       !conflict.issues.every((i: Obj) => i.path?.endsWith(" conclusion"))) return;
   const repair = planEndCorrection(db,meta,bundle,bundle,t,now,focus);
   // 历史冲突既有原始路径也有当时给网页的日期标题。此处只定位，提交时仍按每份原件和实际错误逐项核对。
   if (!repair || repair.state === "unchanged" || !conflict.issues.every((i: Obj) =>
     repair.mismatchPaths.some(path => path === i.path || cleanText(path) === i.path))) return;
   return { canRepair:repair.state === "update", start:focus,
-    message:repair.state === "update" ? "原周更正已保存。请核对更新后的段末结论，不用重填复盘。" : repair.message };
+    message:repair.state === "update" ? lateGap
+      ? "已收到补传记录。请按实际日期核对段末结论，原周复盘不用重填。"
+      : "原周更正已保存。请核对更新后的段末结论，不用重填复盘。" : repair.message };
 }
 
 /** 只为有管理权的网页核对原周已发布的各项。汇总另算，不能用同名、同日或草稿替代完成编号。 */
@@ -173,7 +200,8 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   opts: { symptoms?: boolean; startDate?: string; focusConflict?: boolean; actorId?:string; receiptOperationId?:string; webActivities?:boolean }) {
   const { bundle, meta } = state;
   const ss: SegmentEntry[] = bundle.profile.segments ?? [];
-  const focus = conflictStart(db, state);
+  const endRepair = pendingEndRepair(db,state,t,now);
+  const focus = conflictStart(db, state, now) ?? endRepair?.start;
   const start = opts.startDate ?? (opts.focusConflict ? focus : undefined) ?? ss.at(-1)?.start;
   const i = ss.findIndex(s => s.start === start);
   if (i < 0) throw new AppError(422, "REVIEW_WEEK_UNKNOWN", "找不到对应的训练周，请刷新后核对开始日期");
@@ -215,14 +243,21 @@ export function reviewWorkspace(db: DatabaseSync, state: LoadedProfileState, t: 
   const evidence = weekDaySummary(bundle, s.start);
   const issues: { path: string; message: string }[] = meta.has_conflict ? JSON.parse(meta.conflict_json ?? "{}").issues ?? [] : [];
   const end = pilotEnd(bundle, t);
-  const endRepair = pendingEndRepair(db,state,t,now);
   const activities = opts.webActivities && opts.actorId && !meta.withdraw_requested_at && !meta.adult_pending
     ? reviewActivities(db, state, t, s) : undefined;
   const calendar = { ...calendarTotals(db,meta.id,bundle,s.start), ...(activities ? {activities} : {}) };
   const context = buildAssessContext(bundle, t, { now });
   const changeRequired = bodyChangeIssue(context)?.requirement ??
     (bundle.profile.screening?.recheckPending ? "changeScreen" as const : undefined);
-  return { form, calendar, version: meta.version, saved, history, weeks, historical, focus, issues, changeRequired, doctorRequired: !doctorNeed(context).ok,
+  const returnDue = !historical && !bundle.calendar?.paused && s.week < 4 && !!bundle.resumeWeekStarts?.includes(s.start);
+  const returnWeek = bundle.resumeWeekStarts?.includes(s.start) && !bundle.pausedWeekStarts?.includes(s.start) && (historical || returnDue);
+  // 当第八天的迟传在接续前曾触发原周计数冲突，按七天重算后可能已无需改动数字。
+  // 不主动清除锁，由本人核对原件后照正式保存路径重新检查。
+  const returnRecheck = returnDue && saved && !saved.legacy && focus === s.start && issues.length > 0 &&
+    JSON.parse(meta.conflict_json ?? "{}").kind === "late_session_conflict" &&
+    issues.every(i => i.path?.includes(reviewDataName(s))) &&
+    !collectProgressIssues(bundle,t,{now}).some(i => i.level === "error" && i.path.includes(reviewDataName(s)));
+  return { form, calendar, ...(returnRecheck ? { returnRecheck:true } : {}), ...(returnWeek ? { returnWeek } : {}), ...(returnDue ? { returnDue } : {}), version: meta.version, saved, history, weeks, historical, focus, issues, changeRequired, doctorRequired: !doctorNeed(context).ok,
     hasEndAssessment: !!end && s.n === end.n, endRepair,
     crossSegment: historical ? crossSegmentReview(db, meta, bundle, t, now, s, focus) : undefined,
     endReceipt:bundle.extraIssues?.length ? undefined : endReceipt(db, meta, s.start, opts.actorId, opts.receiptOperationId),
