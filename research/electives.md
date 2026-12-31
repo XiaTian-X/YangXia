@@ -21,9 +21,9 @@
 
 ## 旧稿的证据边界
 
-- [早期成品第六章](https://github.com/XiaTian-X/YangXia-templates/blob/5f5c6c42ddddc617d0dc068afb1b12ed0069f13a/dist/18-39岁-居家版.md#L697-L701)只用来追溯原五项的分侧保持。[准备时间参照](https://www.mayoclinic.org/healthy-lifestyle/fitness/in-depth/stretching/art-20047931)和[其他体位示例](https://hr.umich.edu/benefits-wellness/health-well-being/mhealthy/faculty-staff-well-being/health-conditions/back-pain-care/about-back-pain-self-care-practices/back-care-guide/stretching)限于旧稿比较，不能拼接为新的剂量或整课时间。原恢复时段也不能证明候选适用。
+- [早期成品第六章](https://github.com/XiaTian-X/YangXia-templates/blob/d6e2d352a4b69c8eedd5b8a02af498a498d04cc2/dist/18-39岁-居家版.md#L697-L701)只用来追溯原五项的分侧保持。[准备时间参照](https://www.mayoclinic.org/healthy-lifestyle/fitness/in-depth/stretching/art-20047931)和[其他体位示例](https://hr.umich.edu/benefits-wellness/health-well-being/mhealthy/faculty-staff-well-being/health-conditions/back-pain-care/about-back-pain-self-care-practices/back-care-guide/stretching)限于旧稿比较，不能拼接为新的剂量或整课时间。原恢复时段也不能证明候选适用。
 - 三站两坐的两版以手位区分。第二版的对照来自[昆士兰步骤](https://hw.qld.gov.au/physical-activity/seated-figure-4-stretch/)及[配图](https://hw.qld.gov.au/wp-content/uploads/2026/09/HWQld-Exercise-SeatedFigure4Pose-1240x750px-1.jpg)，保留[教材第 16 页的适用限制](https://www.rushu.rush.edu/sites/default/files/2025-09/reboot-4-move-muscles.pdf#page=16)。图示不能证明实际承重或握力。旧版的手位、讲解计时和开练号均不能移给另一版。
-- 早期补传及原训练日校验已由主仓 `9fe24aa` 及后续版本维护。此处只保留额外反例。模拟账本只由测试在临时库建立，不增加服务端接口或数据库迁移。两次试排都不得把候选写作主课、普通活动或现行的全身拉伸。
+- 早期补传及原训练日校验已由主仓 `9675f4c` 及后续版本维护。此处只保留额外反例。模拟账本只由测试在临时库建立，不增加服务端接口或数据库迁移。两次试排都不得把候选写作主课、普通活动或现行的全身拉伸。
 
 ## 复验方式
 

@@ -16,7 +16,7 @@ export const textOnly = ["升温", "关节绕环", "收尾深呼吸"];
 export const pendingGuides = ["空蹲", "臀桥", "站姿弓步", "站姿穿针"];
 export const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 export type Bindings = Record<string, string>;
-// e581116 的整套模板摘要及交接表（含所有 SVG、文档与级别）。它可以验证旧课退路，
+// 07344d8 的整套模板摘要及交接表（含所有 SVG、文档与级别）。它可以验证旧课退路，
 // 但缺少新站姿图，不能拿这份旧件为当前交付签收。混搭旧清单和新图也不适用。
 export function previousEdition(templateHash: string, bindings: Bindings) {
   return templateHash === "b71a9079c2630a48faf71869d0014b0d1aa19c215eec1877b6f207d1517d439d" &&

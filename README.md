@@ -422,7 +422,7 @@ adb shell am instrument -w -r -e class "$caseName" -e coldStart verify "$runner"
 
 模板摘录、测试数据和代码中的官方资料保留原有权利与出处。养夏标志、安卓图标和第三方组件另有使用条件，见[资料来源与第三方授权](docs/第三方授权.md)及[保留清单](THIRD-PARTY.md)。许可不代表医疗或专业审核。
 
-下列九份文件在[动作图示更新后的固定版本](https://github.com/XiaTian-X/YangXia/tree/12c927237a7079ee0b44acba4727988310ab2ef4)中，夏 Xià 有权授权的原创部分同样适用上述选版声明，各文件的例外仍然保留。
+下列九份文件在[动作图示更新后的固定版本](https://github.com/XiaTian-X/YangXia/tree/4557418c2cee2ebdba2bbc74e897a9ed25d28df9)中，夏 Xià 有权授权的原创部分同样适用上述选版声明，各文件的例外仍然保留。
 
 - `CHANGELOG.md`
 - `README.md`
@@ -434,7 +434,7 @@ adb shell am instrument -w -r -e class "$caseName" -e coldStart verify "$runner"
 - `docs/数据约定.md`
 - `packages/course-core/src/index.ts`
 
-同一选版声明也适用于[本次采用前的固定版本](https://github.com/XiaTian-X/YangXia/tree/3f6af70f3ac32ef4c79af86e7c41d5c1a3d930de)中随仓提供的 `.claude/`、`.githooks/`、`.ignore`、两份安卓 `.gitignore` 和 `deploy/.env.example` 的原创部分。个人档案、凭据和用户录音不在授权范围内。
+同一选版声明也适用于[本次采用前的固定版本](https://github.com/XiaTian-X/YangXia/tree/aa4e4ea0b6dc60f7f9f7b8cfc6c76e0c92204e57)中随仓提供的 `.claude/`、`.githooks/`、`.ignore`、两份安卓 `.gitignore` 和 `deploy/.env.example` 的原创部分。个人档案、凭据和用户录音不在授权范围内。
 
 以下六份维护指引中，夏 Xià 有权授权的原创部分同样适用上述选版声明。
 
@@ -451,9 +451,9 @@ adb shell am instrument -w -r -e class "$caseName" -e coldStart verify "$runner"
 
 | 维护指引 | 内容 SHA-256 |
 |---|---|
-| [建档](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/onboard/SKILL.md) | `fb941b468c3595239d31c59edee8ca7d4fd5cfbb813f99fc3fdc8997870652af` |
-| [评估](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/assess/SKILL.md) | `1162031cefdf70cd67b037861d74d14d2974453f51a8de812ab85647c5f7fabf` |
-| [课程导出](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/course-export/SKILL.md) | `7b13f83ccca810bd6dd47bfea32049ef03869dbf2ed647659abd45ab10ba8f89` |
-| [周复盘](https://github.com/XiaTian-X/YangXia/blob/6450850bd472a630661356e4e5b910975ceda6d2/.claude/skills/weekly-review/SKILL.md) | `13ad29a73969525a8b6288d226c534bcd08e4a5af332945ccc2315caa9e29733` |
-| [建档](https://github.com/XiaTian-X/YangXia/blob/e9a65ded1715a3f3f1c507825b34f0cfde690ae6/.claude/skills/onboard/SKILL.md) | `da4448ef452e5b9d9c0103ff19556b9c127b7c8465605fcd59039224e6aa2aba` |
-| [评估](https://github.com/XiaTian-X/YangXia/blob/e9a65ded1715a3f3f1c507825b34f0cfde690ae6/.claude/skills/assess/SKILL.md) | `4c4fc9850eadeffe4a7b0885bd363c0ec3508a472674df34042c0bd373ca2f6b` |
+| [建档](https://github.com/XiaTian-X/YangXia/blob/b0f95f87842798b7a5df820210b183afb8eb0f39/.claude/skills/onboard/SKILL.md) | `fb941b468c3595239d31c59edee8ca7d4fd5cfbb813f99fc3fdc8997870652af` |
+| [评估](https://github.com/XiaTian-X/YangXia/blob/b0f95f87842798b7a5df820210b183afb8eb0f39/.claude/skills/assess/SKILL.md) | `1162031cefdf70cd67b037861d74d14d2974453f51a8de812ab85647c5f7fabf` |
+| [课程导出](https://github.com/XiaTian-X/YangXia/blob/b0f95f87842798b7a5df820210b183afb8eb0f39/.claude/skills/course-export/SKILL.md) | `7b13f83ccca810bd6dd47bfea32049ef03869dbf2ed647659abd45ab10ba8f89` |
+| [周复盘](https://github.com/XiaTian-X/YangXia/blob/b0f95f87842798b7a5df820210b183afb8eb0f39/.claude/skills/weekly-review/SKILL.md) | `13ad29a73969525a8b6288d226c534bcd08e4a5af332945ccc2315caa9e29733` |
+| [建档](https://github.com/XiaTian-X/YangXia/blob/f8fb41a91767cf210de02a7467b64142efc77d55/.claude/skills/onboard/SKILL.md) | `da4448ef452e5b9d9c0103ff19556b9c127b7c8465605fcd59039224e6aa2aba` |
+| [评估](https://github.com/XiaTian-X/YangXia/blob/f8fb41a91767cf210de02a7467b64142efc77d55/.claude/skills/assess/SKILL.md) | `4c4fc9850eadeffe4a7b0885bd363c0ec3508a472674df34042c0bd373ca2f6b` |
