@@ -13,7 +13,7 @@
 - 交付范围：养夏 GitHub 仓库中的源码、文档、样例和随仓素材。仅及许可人有权授权的原创部分。官方资料、其他权利人的内容、第三方组件及品牌标识保留原有权利和条件。维护文件的补充范围见 README.md。
 - 接收者：公开仓库的接收者
 
-采用日期：2026-12-30
+采用日期：2026-12-31
 
 - 版本策略：明示跟随后续版本
 - 基准版：`yunxia-license` / `2026.12.12`，正文 SHA-256 `c58c3cd1ae0ab10ee31dc8df7ca03c772d738b65a4d17c69ef84f5e4357be6c7`，[首次正式交付](https://github.com/XiaTian-X/YunXia-Agreements/releases/tag/yunxia-license/v2026.12.12)为北京时间 2026.12.12。
@@ -33,7 +33,7 @@
 | AGENTS.md | e9932b6d70296cff768a72f17f6952e637ce84b25ecd1b3710a65072aff16dbc | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | CHANGELOG.md | 40f9366e73816a86567c30b746ff4cd2026152e2cea491b0143b866d9d4edb99 | 所选协议范围 |
 | CLAUDE.md | 336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49 | 所选协议范围 |
-| README.md | 257cbce121574553e0a0e489db4fa50a1aeb99dc1015d6db58166d35bf81396b | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名 夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
+| README.md | 694b425f857c58add1c36e12b15b76bccac783dd33f0f3ac60944a7dfcf3bc86 | 所选协议范围<br>公开说明：只授权原创说明。养夏标志署名 夏 Xià，沿用标识原声明。官方资料和第三方内容按原条件使用。 |
 | apps/android/app/build.gradle.kts | 673cdb0705cd89593acfc2baf0d6468fc6d9759e57b7179c03cc01001ea70091 | 所选协议范围 |
 | apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/2.json | 4b3dcbf34d945e5fc9f9afbd615af63b665bfc0fb7aeb5faec2567e803c2cda4 | 所选协议范围 |
 | apps/android/app/schemas/com.yangxia.app.storage.YangXiaDatabase/3.json | d9a3b6a7956052dc33e3aab69df5370846f59c40f66001bcfc99c549c3200015 | 所选协议范围 |
@@ -778,7 +778,7 @@
 | docs/文案与播报/界面设计总览.png | c606e05ff7232ca714d62de89ffd1454b5d5ede296c1c61d7ebdd0bc2dec77e3 | 所选协议范围<br>公开说明：仅及有权授权的原创设计部分。品牌标识、图中第三方内容及其他独立权利按原条件保留。 |
 | docs/文案与播报/讲解原文与候选.md | 86e0a31eece6b69da83279a6cd7a726c165f1f87b29cebc4114d21fce2e9ed7f | 所选协议范围<br>公开说明：仅及有权授权的原创说明和编排。模板原文、引用、第三方内容和独立授权的声音素材保留原有条件。 |
 | docs/文案与播报/语音素材取舍.md | b62dee9877636f4dabfb786969edcee83cdb1096b6f5ce8582bd1806ba609c05 | 所选协议范围<br>公开说明：仅及有权授权的原创评审说明和编排。保留原文的素材分发限制，旧脚本、录音和样音不因本表取得分发授权。 |
-| docs/每周排课与跟练衔接方案.md | 3c02e41b4abe72ce30b50fb43c6099b0e817c469f168edb7fa8feecad0ca04fd | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
+| docs/每周排课与跟练衔接方案.md | 30536cf69bffc4468089b498b6929e48c8900c46dd44281baf813de3660210a8 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/第三方授权.md | f90f9998651aab990b80ed1486a91b964345f190853f78179e7c59e23b3dc79c | 保留原许可 |
 | docs/编排器功能清单.md | e46789b5a5493d1ab62b38ef96f51e6a522a86e1366c18d35e25de34dbcefe47 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/自托管版修复方案（第一轮审查）.md | 179854647d485137ebb195314e3c298282661cbbe458d4da38a2f51fa515652a | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
@@ -788,7 +788,7 @@
 | docs/身份归属与权限管理方案.md | d4154966dade3164036760d478c888a96352bd10735ccad1c81795c0d6435114 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/重构方案-v3（agent驱动）.md | f107fe976013fc375ab8a38c7d11bc8e1497254e489df10187e09a538d3e4073 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | docs/重构方案-v4（结构化模板与分阶段计划）.md | 99a9d1742564b4cbfb7fba66a14131b3f388f66ee9ed624248d4547b4a0aebab | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
-| docs/风险告知、文案与语音播报重构方案.md | 435456d60f45a535697344140f18d2c150641d3ab70aaa1f8587d87215742733 | 所选协议范围<br>公开说明：仅及有权授权的原创说明和编排。模板原文、引用、第三方内容和独立授权的声音素材保留原有条件。 |
+| docs/风险告知、文案与语音播报重构方案.md | c895405b4b7fb4904f4aa64df01c34cc591af5ae3a2f8db97b8bf7fbf9cd58fe | 所选协议范围<br>公开说明：仅及有权授权的原创说明和编排。模板原文、引用、第三方内容和独立授权的声音素材保留原有条件。 |
 | package-lock.json | 6bf83573769538d8b5e653a305926dd88bee04347ae2c914458d84612a8d2e6d | 所选协议范围<br>公开说明：只及本项目的原创配置。各依赖及其元数据保留原有权利。 |
 | package.json | 426ddba821486f4240ea84b179105b269dd9b82f40737e540f718669f6ef1ddd | 所选协议范围 |
 | packages/course-core/package.json | 602beb931573fb991595bb42ff33520a6d0a57e27b3cbee3a67784a2952c5780 | 所选协议范围 |
@@ -915,13 +915,13 @@
 | packages/course-core/test/voice.test.ts | bac5726949261711d345811c133a3a333a63602a99be0bc15c550c405ad7c87f | 所选协议范围 |
 | packages/course-core/tsconfig.json | a45a888a98ad363581267cf1c61e4a9cf598d459664d230cf9bae6333c2ed665 | 所选协议范围 |
 | packages/course-core/vite.player.config.ts | bfe017d6d212781f8ecfd2368ef02925418fd58e565859d363db2bd8a3cacf95 | 所选协议范围 |
-| research/electives.md | 71169c77e14d8043dfe3de92ed1b2f1a396219456139048778efed8b7f82f54d | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
+| research/electives.md | 02a94e5b89d31040530d349408d445b3955f4c6955cb7e8ad2ced7a285dcbe60 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | research/vitest.config.ts | 1039befdba9be858e3f30c903b198c7e06cb9449a9937f1ab5fa0e6b6485c564 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | research/voice.md | 652bbb5f122db897c36e46302adc9e5be630308368fca14d7a44e14f6a787e0c | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | scripts/motion-coverage-approved.json | 5fb4f3b1242926991e4017cfdb517357f7e4cd6e218430efcb67256f0a3fb978 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | scripts/motion-coverage-guides.ts | 1e54dc8008616f4fa228ac11a2405b345922b5e1ef4780ab9eba474cf466e044 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | scripts/motion-coverage-preview.ts | 1984326407a10522bf6c6509d4421239c0102ead0242db92c71f021dd9ec30e9 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
-| scripts/motion-coverage-source.ts | 77582715c2569ec3a73034c23f522308e120659bebec4e1a8bda86125444d7b0 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
+| scripts/motion-coverage-source.ts | 00e6eae7d1ad73070a765dcfc2c712c1a33ec0351251dab2b877f180defc28d7 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | scripts/motion-coverage-sweep.ts | 5d43f5ad7a9966241dfdd5938df7866ed57f4639b30b1c22f8b4361790942656 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | scripts/motion-coverage.ts | 4291299d372b7a92994d2c0daf8c48d1b76eefd90411494789066dd5a6e27836 | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
 | scripts/recovery-figures.py | 2b357c2d23fcfc88ad21b8fa74574a292d6f924bfdccc039c4e13dcd05d6fdac | 所选协议范围<br>公开说明：仅及原创部分。官方资料、所引标准、量表和第三方内容保留原有权利。 |
