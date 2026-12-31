@@ -26,7 +26,7 @@ import {
   gap,
   productInfo,
   recordConclusion,
-  segmentEnd,
+  segmentEndFor,
   validateAssessment,
 } from "./assess.ts";
 import { checkCourse } from "./check.ts";
@@ -38,7 +38,7 @@ import { isLessonDay, isLessonProduct, lessonLabel } from "./lesson-label.ts";
 import type { Manifest } from "./manifest.ts";
 import { checkNote, coursePartOf, currentSegment, exportCourse, type ExportResult, type PlansData, type RulesData } from "./plan.ts";
 import { checkDeclaration, checkNotes, DECLARATION, validateProfile, validateSession } from "./profile.ts";
-import { checkProgress, checkProgressLog, progressOn, reviewDataName, seniorReviewIssues, seniorWeek, REVIEW_FORMAT, type SessionFile, validateReview } from "./progress.ts";
+import { checkProgress, checkProgressLog, directResume, progressOn, reviewDataName, seniorReviewIssues, seniorWeek, REVIEW_FORMAT, type ResumeBoundaries, type SegmentEntry, type SessionFile, validateReview } from "./progress.ts";
 import { dayContext, weeklyCardio } from "./day-context.ts";
 import { currentAddOns, addOnIssues, STEP_CONDITION, STEP_HINT } from "./senior.ts";
 import { buildSheet, checkSheet, sheetFile } from "./sheet.ts";
@@ -92,8 +92,7 @@ export interface ProfileDocItem {
   legacyReadonly?: boolean;
 }
 
-export interface ProfileBundle {
-  pausedWeekStarts?: string[];
+export interface ProfileBundle extends ResumeBoundaries {
   pausedWithinWeek?: string[];
   calendar?: {paused:boolean; entries:import("./calendar.ts").TimedEntry[]};
   dayEvents?: import('./day.ts').DayEvent[];
@@ -229,6 +228,7 @@ export function buildAssessContext(bundle: ProfileBundle, templates: TemplateBun
     profile: bundle.profile,
     calendar: bundle.calendar && {...bundle.calendar,entries:bundle.calendar.entries.filter(e=>e.templateHash===templates.templateHash)},
     pausedWeekStarts: bundle.pausedWeekStarts,
+    resumeWeekStarts: bundle.resumeWeekStarts,
     pausedWithinWeek: bundle.pausedWithinWeek,
     manifest: templates.manifest,
     plans: templates.plans,
@@ -312,9 +312,9 @@ export function collectProgressIssues(bundle: ProfileBundle, templates: Template
   const reviews = reviewNamesOf(bundle);
   const ctx = buildAssessContext(bundle, templates, { now });
   const out = checkProgress(bundle.profile, bundle.sessions, reviews, now, bundle.reviewData, tz, bundle.dayEvents,
-    bundle.assessments, templates.manifest, bundle.pausedWeekStarts, i => week1Decision(ctx, i));
+    bundle.assessments, templates.manifest, bundle.pausedWeekStarts, i => week1Decision(ctx, i), bundle.resumeWeekStarts);
   if (templates.plans && templates.rules) {
-    out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents, bundle.publishedProgress)
+    out.push(...checkProgressLog(bundle.profile, templates.plans, templates.rules, bundle.sessions, bundle.reviewData, now, bundle.assessments, tz, bundle.dayEvents, bundle.publishedProgress, bundle)
       .map((i) => ({ ...i, path: `档案.json ${i.path}` })));
   } else {
     out.push({ level: "warning", path: "档案.json", message: "模板还没有训练单（dist/data/）：个人进度没核对，先更新模板" });
@@ -888,6 +888,12 @@ export function evaluateAssessment(
   if (!info) return { conclusion: null, issues: [], error: `模板里没有成品「${product}」` };
   const today = dateInZone(opts?.now ?? new Date(), resolveTimeZone(bundle.timeZone, bundle.profile));
   if (file.raw.kind !== kind) return { conclusion: null, issues: [], error: "评估种类和记录不一致" };
+  if (kind === "培训") {
+    const weeks = (bundle.profile.segments ?? []) as SegmentEntry[];
+    const index = weeks.findIndex(s => s.start === file.raw.start && s.n === file.raw.segment);
+    if (index >= 0 && weeks[index + 1] && directResume(weeks[index], weeks[index + 1].start, bundle))
+      return { conclusion: null, issues: [], error: "原周已经接续，不能再补交该遍的掌握评估。请查看原记录并核对当前进度。" };
+  }
   const baseCtx = buildAssessContext(bundle, templates, { now: opts?.now });
   const change = pendingChangeReason(baseCtx);
   const pendingFall = bundle.profile.screening?.fallReviewPending;
@@ -932,7 +938,7 @@ export function evaluateAssessment(
     if (rule === "beforeHeight") return { conclusion: null, issues: [], error: "评估日早于首次记录身高，不能重复登记或用后来的身高补算。请核对已存记录。" };
   }
   // checkRecord 按对象身份排除这次评估。结论只补在同一份副本上，不改传入的原件。
-  const candidate = { ...file, raw: { ...file.raw } };
+  const candidate = { name: file.name, raw: { ...file.raw } };
   const ctx: AssessContext = {
     ...baseCtx,
     assessments: [...prior, candidate],
@@ -961,7 +967,7 @@ export function inspectEndSummary(bundle: ProfileBundle, templates: TemplateBund
     const info = productInfo(templates.manifest, seg.product);
     if (!info) return null;
     const n = seg.week === 4 || seg.n === 1 ? seg.n : seg.n - 1;
-    return { segment: n, summary: segmentEnd(bundle.profile, n, ctx.reviewData, ar, info.code) };
+    return { segment: n, summary: segmentEndFor(ctx, n, ar, info.code) };
   }
   const segs = bundle.profile.segments as any[];
   const stableNs = [...new Set(segs.filter((x) => x.phase === "稳定").map((x) => x.n))] as number[];

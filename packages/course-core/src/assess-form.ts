@@ -1,7 +1,7 @@
 // 评估要问、要测什么（入门、段末、周期末、触发）：命令行 course assess 列项和网页评估表单用同一份。
 // 每一项都从模板规则层（rules.assess、fallRisk、goals）推出来，不另写一套；结论照旧由 evaluateAssessment 重算。
 // lines 是命令行逐行打印的文字（和下沉之前逐字一致），sections 是给网页渲染的结构化字段。
-import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, endBodyRule, firstHeightDate, lineFor, param, pendingChangeReason, productInfo, REASONS, segmentEnd } from "./assess.ts";
+import { type AssessContext, ageAt, ASSESS_FORMAT, assessRules, cycleEnd, endBodyRule, firstHeightDate, lineFor, param, pendingChangeReason, productInfo, REASONS, segmentEndFor } from "./assess.ts";
 import { addDays, dateInZone, isCalendarDate } from "./date.ts";
 import { dayContext } from "./day-context.ts";
 import { entryMethod, type EntryMethod } from "./entry-method.ts";
@@ -423,7 +423,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
   if (kind === "段末" && seg) {
     const n = seg.week === 4 || seg.n === 1 ? seg.n : seg.n - 1;
     if (n !== seg.n) summary.push(`（第 ${seg.n} 段已经开了，这里算的是第 ${n} 段的段末）`);
-    const end = segmentEnd(profile, n, ctx.reviewData, ar, info.code);
+    const end = segmentEndFor(ctx, n, ar, info.code);
     if ("error" in end) summary.push(`段末结论：${end.error}`);
     else {
       const capW = param(ar.assess, seg.type === "减量" ? "减量段每周排的训练" : "每周排的训练", info.code)?.value;
@@ -452,7 +452,7 @@ export function assessmentForm(bundle: ProfileBundle, t: TemplateBundle, kind: s
         summary.push(only ? `若进入稳定期，目标为保持。${only}` : `若进入稳定期，可以先记目标意向。每次开段仍需核对。${note}`);
       }
       if (end.next === "不开") {
-        const after = segmentEnd(profile, n, ctx.reviewData, ar, info.code, { afterDoctor: true });
+        const after = segmentEndFor(ctx, n, ar, info.code, { afterDoctor: true });
         if (!("error" in after)) summary.push(`医生同意、做了"看完医生回来"的触发评估以后：照后面几条走——${after.result}${after.downgraded ? "（往上的降级）" : ""}；下一段：${after.next}${Object.keys(after.habitTargets).length ? `；习惯目标 ${JSON.stringify(after.habitTargets)}` : ""}`);
       }
     }

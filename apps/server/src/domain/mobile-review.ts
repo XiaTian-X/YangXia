@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  addDays, assessRules, buildAssessContext, dateInZone, hasSymptoms, isCalendarDate, maxWeek, preExportErrors,
+  addDays, directResume, assessRules, buildAssessContext, dateInZone, hasSymptoms, isCalendarDate, maxWeek, preExportErrors,
   productInfo, type DayState, type SegmentEntry,
 } from "@yangxia/course-core";
 import { canPerformOnProfile, isTeenMemberAccount, type AuthActor } from "../auth/permissions.ts";
@@ -20,7 +20,7 @@ export function previousReviewNotice(
   const weeks: SegmentEntry[] = bundle.profile.segments;
   const current = weeks.at(-1);
   if (!current || current.n < 2) return;
-  const focus = conflictStart(db, state);
+  const focus = conflictStart(db, state, now);
   const original = weeks.find(s => s.start === focus);
   if (!original || original.n + 1 !== current.n || !isCalendarDate(original.start)) return;
   const info = productInfo(t.manifest, original.product);
@@ -72,9 +72,13 @@ export function mobileReviewGuide(
         (current.phase ?? "起始") !== info.phase || !t.plans?.products[product] || !assessRules(t.rules) ||
         !isCalendarDate(start) || !Number.isInteger(week) || week < 1 || week > maxWeek(info.phase, t.rules)) return;
     // 历史缺项、冲突及段末只指向排课中心，不能把它们当成本周可直接推进的依据。
+    const errors = preExportErrors(bundle, t, { now });
+    // 仅提示本人回到同一网页。四份起始期只有中断时可在接续页合办，其余限制仍先核对。
+    const returning = week < 4 && directResume(current,date,bundle) && !meta.has_conflict &&
+      errors.every(i => i.requirement === "gap");
     const check = meta.has_conflict || !day.recheckOn || day.recheckOn <= date ||
-      (saved && week === maxWeek(info.phase, t.rules)) || preExportErrors(bundle, t, { now }).length > 0;
-    const kind = check ? "check" : saved ? "decide" : "review";
+      (saved && week === maxWeek(info.phase, t.rules)) || errors.length > 0;
+    const kind = returning ? "return" : check ? "check" : saved ? "decide" : "review";
     return { kind, start, week, date, ...(mastery ? { attempt: mastery.attempt } : {}) };
   } catch {
     return;

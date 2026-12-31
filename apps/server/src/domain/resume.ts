@@ -6,6 +6,8 @@ import {
   reviewDataName, reviewForm, weekGoal, type SegmentEntry,
 } from "@yangxia/course-core";
 import type { LoadedProfileState } from "../db/bundle.ts";
+import { previewResumeEvidence, recordResumeEvidence } from "../db/resume-evidence.ts";
+import { newId, sha256Hex } from "../crypto/tokens.ts";
 import { planState } from "../db/calendar.ts";
 import { AppError } from "../db/lock.ts";
 import type { TemplatesSnapshot } from "../templates/manager.ts";
@@ -44,8 +46,11 @@ export function pauseEndStatus(db: DatabaseSync, t: TemplatesSnapshot, state: Lo
 }
 
 // 预览与提交共用同一个核对函数。候选档案留在服务端，不能从请求体带入下一周。
-function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedProfileState, now: Date) {
-  const { meta, bundle } = state;
+export function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedProfileState, now: Date, direct = false) {
+  const { meta } = state;
+  const last = state.bundle.profile.segments?.at(-1);
+  const expired = last && state.bundle.resumeWeekStarts?.includes(last.start);
+  const bundle = expired ? previewResumeEvidence(db, state, now) : state.bundle;
   const candidates = new Map<Choice, LoadedProfileState["bundle"]["profile"]>();
   const today = dateInZone(now, meta.timezone);
   const pause = planState(db, meta.id);
@@ -53,7 +58,11 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
   const resumeNotes: string[] = [];
   const resumeChoices: ResumeCheck["resumeChoices"] = [];
   const result = (pauseNeedsEnd = false) => ({ check: { resumeIssues: [...issues], resumeNotes, resumeChoices }, candidates, pauseNeedsEnd });
-  if (!pause.paused || !pause.pauseDate || pause.pauseDate > today) {
+  if (direct && (pause.paused || !expired || last.week >= 4)) {
+    issues.add("原周或计划状态已变化，请返回排课中心重新核对。");
+    return result();
+  }
+  if (!direct && (!pause.paused || !pause.pauseDate || pause.pauseDate > today)) {
     issues.add("未找到有效的计划暂停记录，请刷新后核对。");
     return result();
   }
@@ -104,7 +113,7 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
   if (form.pauseGap?.restricted || form.pauseGap?.trained)
     resumeNotes.push("原周结束后另有训练或不适记录。请按实际日期分别核对，不能计入前七天的复盘。");
   if (issues.size) return result();
-  const noTraining = review.trainings === 0 && form.minTrainings === 0 && bundle.pausedWithinWeek?.includes(current.start);
+  const noTraining = !direct && review.trainings === 0 && form.minTrainings === 0 && bundle.pausedWithinWeek?.includes(current.start);
   const options: ResumeCheck["resumeChoices"] = [];
   if (noTraining) {
     options.push({ value: "repeat", label: "保留本周" });
@@ -155,13 +164,16 @@ function evaluateResume(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedPro
 }
 
 /** 只在单档案事务内调用。恢复与新周、历史暂停区间一次写入，任何一项失败全部回滚。 */
-export function resumePlan(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedProfileState, now: Date, next?: Choice) {
+export function resumePlan(db: DatabaseSync, t: TemplatesSnapshot, state: LoadedProfileState, now: Date, actorId: string, next?: Choice) {
   const { meta } = state;
   const { check, candidates } = evaluateResume(db, t, state, now);
   if (check.resumeIssues.length) throw new AppError(409, "RESUME_BLOCKED", check.resumeIssues.join(" "), check);
   if ((next || check.resumeChoices.length) && !check.resumeChoices.some(o => o.value === next))
     throw new AppError(422, "RESUME_CHOICE", "请按已保存的周复盘选择允许的进度。");
   const profile = candidates.get(next ?? "repeat");
+  if (profile && state.bundle.resumeWeekStarts?.includes(state.bundle.profile.segments.at(-1).start))
+    recordResumeEvidence(db, state, { profile, actorId, operationId: newId(), templateHash: t.templateHash,
+      now, version: meta.version + 1, requestHash: sha256Hex(JSON.stringify([meta.version, next])), receipt: { action: "resume" } });
   if (profile) db.prepare("UPDATE profiles SET profile_json=? WHERE id=?").run(JSON.stringify(profile), meta.id);
   db.prepare("UPDATE plan_pauses SET resumed_on=?, resumed_at=? WHERE profile_id=? AND resumed_at IS NULL")
     .run(dateInZone(now, meta.timezone), now.toISOString(), meta.id);

@@ -12,9 +12,9 @@ import { emergencyFor } from "../lib/emergency.ts";
 import { focusWeekTarget } from "./week-planning.ts";
 import { masteryMismatch, reviewIssue, ReviewHistory } from "./ReviewHistory.tsx";
 import { DayPanel } from "./DayPanel.tsx";
-import { addDays, fieldVisible, dateInZone, advanceBlockedBy, buildReviewRecord, isCalendarDate, partialMoveFields, scheduleWindow, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
+import { addDays, dateInZone, advanceBlockedBy, buildReviewRecord, isCalendarDate, scheduleWindow, type NextChoice, type ProgressForm, type ReviewForm } from "@yangxia/course-core";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { editedReview, needsReviewCorrection, originalReview, resumeReview, type ReviewDraft, type ReviewTransfer } from "./review-draft.ts";
+import { editedReview, needsReviewCorrection, originalReview, resumeReview, returnOriginal, reviewFields, type ReviewDraft, type ReviewTransfer } from "./review-draft.ts";
 import { FormRenderer, type FormValues } from "../components/FormRenderer.tsx";
 import { DocumentPreview } from "../components/DocumentPreview.tsx";
 import { Pills } from "../components/Pills.tsx";
@@ -231,7 +231,8 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
         setMd(edits.md);
         setNewText(!!resumed?.newText);
         const unconfirmed = transfer?.unconfirmedStart === r.form.start;
-        setNext(unconfirmed ? "" : edits.next);
+        // 原周只能单独保存时，没有下一步选项。未核评估仍保留提示，不把它当作推进依据。
+        setNext(r.returnDue ? "save" : unconfirmed ? "" : edits.next);
         setDifferences(resumed?.conflicts ?? []);
         const matched = assessed?.start === r.form.start && assessed.version <= r.version;
         setReturnNote(saved && !resumed ? "这周的成品、段次或遍次已有变化，未套用原来的填写。请重新核对。" :
@@ -293,7 +294,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
 
   // 同周同版重算会替换 data 对象。按原周和版本订阅，避免取消已经发出的午夜核对。
   const masteryWeek = !!data?.form.training && !("afterMax" in data.form.training);
-  const watchDate = (!!data?.calendar?.activities?.length || masteryWeek) && !stale && !formError && !receipt;
+  const watchDate = (!!data?.calendar?.activities?.length || masteryWeek || pilotReview) && !stale && !formError && !receipt;
   const checkedLoad = useRef(0);
   useLayoutEffect(() => {
     if (!watchDate || !data) return;
@@ -335,12 +336,14 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
         setActivityDay(matched ? read.today : null);
         if (!matched) return;
         checkSkew(read.today);
-        if (read.form.seniorSwitch && !original.seniorSwitch) {
+        if (read.form.seniorSwitch && !original.seniorSwitch || read.returnDue && !data?.returnDue) {
           beforeSeniorSwitch.current = request.current;
           setReviewVersion(read.version);
           setData(read);
           setForm(read.form);
-          setNext(value => value === "save" ? value : "");
+          setNext(value => read.returnDue || value === "save" ? "save" : "");
+          if (read.returnDue && !read.saved && !read.form.minTrainings)
+            setValues(values => values.trainings === 0 ? { ...values, trainings: undefined } : values);
           setRepeatInstead(false);
           setPending(null);
         }
@@ -373,41 +376,22 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   }, [selfSymptoms, eventSym]);
 
   const trainings = typeof values.trainings === "number" ? values.trainings : undefined;
-  // 已记录的普通训练不能被新补的最低可行次数抵掉。只核对下限，不代改实填总数。
-  const minimum = values.minimumTrainings;
-  const recorded = data?.evidence.minimumTrainings ?? 0;
-  const floor = (form?.minTrainings ?? 0) + (typeof minimum === "number" && Number.isInteger(minimum) &&
-    minimum <= 14 ? Math.max(0, minimum - recorded) : 0);
+  const returnDue = !!data?.returnDue && !data.historical && !paused && !segmentEnd;
+  const { floor, missing } = reviewFields(form, values, selfSymptoms, data?.evidence.minimumTrainings ?? 0);
   const retained = form?.retainedAttempt && trainings === 0;
   const canRepeatInstead = !endOnly && !(paused && profile.adultPending) && data?.historical && !!data.saved && !data.repeatBlocked &&
     (noAdvance || (form?.retainedAttempt ? retained : gapEvidence));
   const newReview = data?.saved && !newText ? null : newDocumentDraft(md);
-  const missing: { key: string; label: string }[] = [];
   if (form) {
-    const partial = new Set(partialMoveFields(form, values).map(f => f.key));
-    for (const f of form.sections.flatMap(s => s.fields)) {
-      if (f.readonly || !fieldVisible(f, values)) continue;
-      if (f.key === "symptoms") {
-        if (!form.symptomsLocked && !selfSymptoms) missing.push({ key: "symptoms", label: "本周不适情况" });
-        continue;
-      }
-      const v = values[f.key], spec = f.input;
-      const blank = v === undefined || v === "";
-      const invalid = !blank && (spec.type === "int" || spec.type === "decimal") &&
-        (typeof v !== "number" || !Number.isFinite(v) || v < spec.min || (spec.max !== undefined && v > spec.max) ||
-          spec.type === "int" && !Number.isInteger(v) || f.key === "trainings" && v < floor);
-      const recordedMinimum = f.key === "minimumTrainings" && spec.type === "int" && spec.min > 0;
-      if ((blank && (f.required || recordedMinimum || partial.has(f.key))) || invalid) missing.push({ key: f.key,
-        label: f.key.startsWith("habits.") ? f.key.slice(7) + "天数" : f.label });
-    }
     if (newReview?.error) missing.push({ key: "md", label: "复盘正文开头的声明" });
-    if (!endOnly && (!next || next !== "save" && (paused || changeHold || !form.next.some(o => o.value === next && o.allowed) ||
+    if (!endOnly && (!next || next !== "save" && (paused || returnDue || changeHold || !form.next.some(o => o.value === next && o.allowed) ||
         next === "advance" && noAdvance))) missing.push({ key: "next", label: "下一步" });
   }
   const tooEarly = !!form?.training && !("afterMax" in form.training) && (!activityDay || activityDay < form.end);
   const countChanged = !!data?.saved && data.saved.record.trainings < data.form.minTrainings;
   const correctionDue = !!data && (needsReviewCorrection(data) || countChanged);
   const originalSaved = !!data?.saved && !dirty && !correctionDue;
+  const returnRecord = returnDue && !endOnly && next === "save" ? returnOriginal(data, originalSaved) : undefined;
   // 补核只重放已保存的原件。若另有修改，先走事实更正的预览，不能把草稿当原件。
   const repairing = endOnly && originalSaved && (cross ? cross.corrected && !cross.blocked : endRepair?.canRepair === true);
   const crossActive = !!cross && (!originalSaved || cross.corrected || data?.focus === form?.start && !!data?.issues.length);
@@ -420,7 +404,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const reassess = trainingReceipt && !!data?.issues.some(masteryMismatch);
   const awaitingReassessment = reassess && originalSaved;
   const ready = !comparison && !awaitingAssessment && !(tooEarly && next !== "save") && !uncertain && !stale && reviewVersion !== undefined && !!form && !differences.length &&
-    (repairing || !missing.length && !(endOnly && originalSaved) &&
+    (repairing || !!returnRecord || !missing.length && !(endOnly && originalSaved) &&
       !((trainingReceipt || simple) && originalSaved && next === "save") && !(reassess && next !== "save"));
   const locate = (key = missing[0]?.key) => {
     if (!key) return;
@@ -435,8 +419,9 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
 
   const draft: ReviewSubmission | null = form && reviewVersion !== undefined && (next || endOnly) ? {
     expectedVersion: reviewVersion, startDate: form.start, week: form.week,
-    reviewJson: repairing ? data!.saved!.record : buildReviewRecord(form, { ...values, trainings, symptoms }, data?.saved?.record),
-    reviewMd: repairing ? data!.saved!.md : newReview?.content ?? md,
+    ...(returnDue && { expectedDate:data?.today, templateHash:data?.templateHash }),
+    reviewJson: repairing ? data!.saved!.record : returnRecord?.record ?? buildReviewRecord(form, { ...values, trainings, symptoms }, data?.saved?.record),
+    reviewMd: repairing ? data!.saved!.md : returnRecord?.md ?? newReview?.content ?? md,
     next: endOnly || !next || next === "save" || paused || changeHold ? undefined : next, repeatInstead: !!canRepeatInstead && repeatInstead,
   } : null;
   const key = JSON.stringify(draft);
@@ -448,7 +433,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       body: { startDate: sent.startDate, receiptOperationId: revision?.operationId }, signal: AbortSignal.timeout(20000),
     });
     if (token !== request.current) return;
-    const match = data.templateHash === original.templateHash || revision && original.version > sent.expectedVersion + 1
+    // 已保存的原件可按内容和当次版本核对；换版前的下一周、撤回或段末预演不能沿用。
+    const changedAfterSave = data.templateHash !== original.templateHash && !!data.templateHash &&
+      !!original.templateHash && data.returnDue && !data.historical && !original.historical &&
+      !revision && !sent.next && !sent.repeatInstead && !sent.undoNextSegment &&
+      original.version === sent.expectedVersion + 1;
+    const match = changedAfterSave || data.templateHash === original.templateHash || revision && original.version > sent.expectedVersion + 1
       ? reviewMatch(data, sent, original, revision) : "different";
     setLatestRead(match === "compareLatest" ? original : undefined);
     if (match === "unchanged" && uncertain && !acknowledged.current) {
@@ -481,6 +471,12 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       return;
     }
     onChanged();
+    if (changedAfterSave) {
+      setNotice("已核实原周复盘。模板已有变化，尚未创建新周。请按最新记录重新核对。");
+      await loadForm(undefined, sent.startDate, true);
+      await loadProgress();
+      return;
+    }
     if (data.crossSegment) {
       setNotice(original.issues.length || original.crossSegment?.corrected
         ? `只保存了原周复盘更正。段末仍需核对，第 ${data.crossSegment.segment} 段未撤回。请先按成品处理不适和其他限制。`
@@ -508,7 +504,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
     }
     const current = original.weeks.at(-1)!;
     setReceipt({ start: form.start, segment: form.segment, week: form.week, version: original.version,
-      product: form.product, templateHash: data.templateHash,
+      product: form.product, templateHash: data.templateHash, returnDue: original.returnDue,
       destination: original.historical ? { start: current.start, week: current.week,
         attempt: sent.next === "repeat" && form.training && !("afterMax" in form.training) ? original.currentAttempt : undefined } : undefined,
       keepTraining: retainedHints || sent.next === "advance" && !!form.training && !("afterMax" in form.training) && form.training.next === "afterMax",
@@ -720,7 +716,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
   const actionText = !simple && !trainingReceipt ? "保存复盘"
     : next === "end" ? originalSaved ? "核对段末和下一段" : checkBeforeEnd || noAdvance ? "保存并核对限制" : "保存并做段末评估"
     : direction ? (originalSaved ? "确认" : "保存并") + direction : next === "save" ? "只保存本周复盘" : "保存复盘";
-  const directionTitle = endOnly ? "核对本周复盘与段末结论" : segmentEnd ? "本周保存后做什么" : "下一周怎么走";
+  const directionTitle = endOnly ? "核对本周复盘与段末结论" : segmentEnd ? "本周保存后做什么" : returnDue ? "核对原周复盘" : "下一周怎么走";
   const saveOnly = segmentEnd ? "只保存本周" : "暂不安排下一周";
 
   return (
@@ -821,12 +817,21 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
       </div>}
       {masteryWeek && activityDay === null && !stale && !formError && !activities?.length &&
         <div class="notice warn" role="status">未能核对档案日期，联网后切回这个标签页重试。已填写的内容仍在。</div>}
+      {returnDue && onOpenPlan && !awaitingAssessment && <section class="notice plain stack" aria-label="原周已结束">
+        <strong>上次训练周已结束</strong>
+        <span>原训练周为 {form.start} 至 {form.end}，之后的七天也已过去。请到排课中心核对原周和恢复日期，无需补填中间的空白周。</span>
+        {returnRecord ? <div class="stack">
+          <span>原周结束后的练习另计。按已保存的原文和数字重新核对，不会推进或改变其他限制。</span>
+          {!preview && <div><button class="btn primary" disabled={busy || !ready} onClick={() => void save()}>按原记录重新核对</button></div>}
+        </div> : <div><button type="button" class="btn primary" disabled={busy || uncertain || stale} onClick={onOpenPlan}>去排课中心恢复训练</button></div>}
+        <span>{originalSaved ? "已保存的复盘不用重填。" : "已在这里填写？先在下方只保存原周复盘，再继续恢复。"}</span>
+      </section>}
       {gate && !awaitingAssessment && <section class="section stack">
         {tooEarly ? <span>{form.end} 起再核对能否评估。可先查看原周记录。</span> : <>
           <div class="row">
             <button type="button" class="btn primary" disabled={busy || uncertain || stale || !!differences.length}
               onClick={() => onGoAssess("培训")}>{tr.mastery === "没掌握" ? "重新做掌握评估" : "去做掌握评估"}</button>
-            {!awaitingReassessment && <button type="button" class="btn" disabled={busy || uncertain || !!differences.length}
+            {!awaitingReassessment && !(returnDue && originalSaved) && <button type="button" class="btn" disabled={busy || uncertain || !!differences.length}
               onClick={() => locate(originalSaved ? "next" : "trainings")}>{originalSaved ? "去选下一步" : "先填本周复盘"}</button>}
           </div>
           <span>{reassess ? "请先核对补传的变化，再重新做掌握评估。" : tr.next === "afterMax" ? "这一遍仍未掌握时，按原规则保留培训提示。" :
@@ -993,7 +998,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
               if (node) focusWeekTarget(node);
             }}>回到上方核对更正</button>
           </div> : <section class="section">
-            <h2>{directionTitle} {!endOnly && !segmentEnd && <span class="muted">{tr ? "照培训期的放行规则排" : "由服务端照规则排"}</span>}</h2>
+            <h2>{directionTitle} {!endOnly && !segmentEnd && !returnDue && <span class="muted">{tr ? "照培训期的放行规则排" : "由服务端照规则排"}</span>}</h2>
             {!changeHold && data?.doctorRequired && !data.historical && <p class="notice warn" role="status">
               请先核对所需的医生同意，再推进周次或增加训练量。可以先保存复盘。
             </p>}
@@ -1008,12 +1013,13 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
               {!preview && (originalSaved ? <p>本段已有段末评估。{endRepair ? endRepair.message : "要更正这周的记录，请先修改上面的内容。"}</p> :
                 <p class="notice warn">{correctionDue && "补传记录与原复盘不同。"}更正还没保存。请预览对原段末结论的影响。不会自动开段或解除限制。</p>)}
             </> : <>
-            {correctionDue && (trainingReceipt || simple) && <p class="notice warn">补传记录与原复盘不同。选「{saveOnly}」可先更正本周，核对后再决定下一步。</p>}
+            {correctionDue && (trainingReceipt || simple) && <p class="notice warn">补传记录与原复盘不同。{returnDue ?
+              "请按实际情况更正原周，再到排课中心核对。" : "选「" + saveOnly + "」可先更正本周，核对后再决定下一步。"}</p>}
             {trainingReceipt && gate && !tooEarly && !awaitingAssessment && <div>
               <button type="button" class="btn small" disabled={stale} onClick={() => onGoAssess("培训")}>返回做掌握评估</button>
             </div>}
-            {(trainingReceipt || simple && !paused) && originalSaved && <p>原周复盘已保存。{changeHold ? "请先到排课中心核对待办。" : reassess ? "请先重新做掌握评估。" : "选好后点下方确认按钮，也可以稍后回来决定。"}</p>}
-            {!tooEarly && tr && tr.next === "week2" && !paused && !noAdvance && !form.pauseGap?.restricted &&
+            {(trainingReceipt || simple && !paused) && originalSaved && <p>原周复盘已保存。{returnRecord ? "请在上方按原记录重新核对。" : changeHold || returnDue ? "请先到排课中心核对待办。" : reassess ? "请先重新做掌握评估。" : "选好后点下方确认按钮，也可以稍后回来决定。"}</p>}
+            {!returnDue && !tooEarly && tr && tr.next === "week2" && !paused && !noAdvance && !form.pauseGap?.restricted &&
               form.next.some(o => o.value === "advance" && o.allowed) && <div class="notice ok">{tr.reason}</div>}
             {paused && !data?.historical && tr?.next === "afterMax" && !noAdvance && form.pauseGap?.trained &&
               !form.pauseGap.restricted && form.next.some(o => o.value === "advance" && o.allowed) && (
@@ -1022,17 +1028,17 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
                 到“排课中心 → 恢复计划”核对之后的练习。确认后进入第 2 周，保留培训提示。
               </div>
             )}
-            {!tooEarly && tr && tr.next === "afterMax" && !noAdvance && !form.pauseGap?.restricted && (
+            {!returnDue && !tooEarly && tr && tr.next === "afterMax" && !noAdvance && !form.pauseGap?.restricted && (
               <div class="tr-refer" role="note">
                 <strong>{tr.reason}</strong>
                 {tr.refer && <span>建议{tr.refer.startsWith("告诉") ? "" : "找"}{tr.refer}。计划单上也写这一句。</span>}
               </div>
             )}
             <div class="next-opts" data-review-field="next" role="group" aria-label={directionTitle}>
-              {!((trainingReceipt || simple && !paused) && originalSaved) && <button type="button" class="next-opt" aria-pressed={next === "save"} onClick={() => setNext("save")}>
+              {!returnDue && !((trainingReceipt || simple && !paused) && originalSaved) && <button type="button" class="next-opt" aria-pressed={next === "save"} onClick={() => setNext("save")}>
                 <span class="t">{saveOnly}</span><span class="s">{changeHold ? "先记本周复盘，再核对身体变化" : segmentEnd ? paused ? "计划仍暂停，按保存后的提示继续" : "稍后再办段末评估" : "先记本周复盘，再决定换版、重开或下一周安排"}</span>
               </button>}
-              {!paused && !profile.adultPending && !changeHold && form.next.map((o) => (
+              {!paused && !returnDue && !profile.adultPending && !changeHold && form.next.map((o) => (
                 <button key={o.value} type="button" class="next-opt" aria-pressed={next === o.value} disabled={tooEarly || reassess || !o.allowed || (o.value === "advance" && noAdvance)}
                   onClick={() => setNext(o.value)}>
                   <span class="t">{compact && o.value === "advance" ? `进入第 ${form.week + 1} 周` :
@@ -1078,12 +1084,13 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
               <button type="button" class="btn small" onClick={() => setPending(null)}>返回核对</button>
             </div>}
             {reviewVersion === undefined && !formError && !busy && <span role="status">正在核对这周可选的安排…</span>}
-            {!ready && !(endOnly && originalSaved) && !busy && !uncertain && !formError && !stale && missing.length > 0 &&
+            {returnDue && !returnRecord && originalSaved && onOpenPlan && <button class="btn primary" onClick={onOpenPlan}>核对恢复日期</button>}
+            {!ready && !((endOnly || returnDue) && originalSaved) && !busy && !uncertain && !formError && !stale && missing.length > 0 &&
               !(awaitingReassessment && missing[0].key === "next") && <div class="row">
               <span class="muted" role="status">{simple ? `还差 ${missing.length} 项，` : `还有 ${missing.length} 项没填：`}{missing.slice(0, 4).map(f => f.label).join("、")}{missing.length > 4 ? "等" : ""}</span>
               <button type="button" class="btn small" onClick={() => locate()}>去第一项未填</button>
             </div>}
-            {(!endOnly || !originalSaved || !!preview) && <div class="row">
+            {(!(endOnly || returnDue) || !originalSaved || !!preview) && <div class="row">
               {preview && direction && !data?.historical && <strong>更正后将{direction}</strong>}
               <button class="btn primary big" disabled={busy || !ready} onClick={() => void save()}>{busy ? "正在核对…" : preview ? confirmationLabel(preview.endRevision, repairing) : data?.historical || endOnly ? "预览更正" : actionText}</button>
             </div>}
@@ -1214,7 +1221,7 @@ export function ReviewPanel({ profile, onChanged, onGoAssess, onOpenPlan, onSche
             {form.cardio.map((l, i) => <div key={i} class="muted" style={{ fontSize: "14px" }}>{l}</div>)}
             {!paused && !data?.historical && !form.seniorSwitch && onOpenPlan && <button type="button" class="btn small" style={{ alignSelf: "flex-start" }} onClick={onOpenPlan}>看这一周的计划单</button>}
             <div class="muted" style={{ fontSize: "14px" }}>
-              {paused ? "复盘保存后仍暂停。恢复时按实际情况重新核对。" : endOnly ? "本段已有段末评估，更正不会自动开下一段。" : next === "advance" ? `保存以后：第 ${form.week + 1} 周从 ${form.nextStart.slice(5)} 开始；到"排课中心"发布这一周的课程。`
+              {returnDue ? "这里只保存原周记录。到排课中心按实际日期核对恢复条件。" : paused ? "复盘保存后仍暂停。恢复时按实际情况重新核对。" : endOnly ? "本段已有段末评估，更正不会自动开下一段。" : next === "advance" ? `保存以后：第 ${form.week + 1} 周从 ${form.nextStart.slice(5)} 开始；到"排课中心"发布这一周的课程。`
                 : next === "repeat" && noAdvance ? `重来的这一周从 ${form.nextStart.slice(5)} 开始。不适记录仍有效，请先按成品要求处理，再到排课中心核对限制。`
                 : next === "repeat" ? `重来的这一周从 ${form.nextStart.slice(5)} 开始。保存后到排课中心核对第 ${form.week} 周的安排。`
                 : next === "end" ? `复盘后核对${form.phase === "稳定" ? "周期末" : "段末"}评估。可选日期以开段时的核对结果为准。`

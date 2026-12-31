@@ -41,7 +41,7 @@ export function recordMedicalDate(db: DatabaseSync, t: TemplatesSnapshot, actor:
   assertHandoverReview(db,t,assertProfileAccess(db,actor,profileId,"manage",true));
   return withProfileLock(db, profileId, version, meta => {
     if (!meta.adult_pending) assertConsent(db, t, meta, "收记录");
-    const { bundle } = loadProfileState(db, profileId);
+    const { bundle } = loadProfileState(db, profileId, { now });
     const today = dateInZone(now, bundle.timeZone);
     const pending = pendingMedical(bundle, t, today);
     if (!pending.count || pending.key !== key)
@@ -114,7 +114,7 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     if (errors.length) invalid(errors[0].message);
     const e = raw as DayEvent;
     if (/^(session|safety)-/.test(e.id)) invalid("记录编号使用了保留前缀");
-    const { bundle, activeCourseRows } = loadProfileState(db, profileId);
+    const { bundle, activeCourseRows } = loadProfileState(db, profileId, { now });
     // 取课和开练都要核对手机能力。已发生的练习、离线事实、原课整理和不适报告仍按原规则接收。
     if (!offline && !client.speech && e.schema === "yangxia.day/1" && (e.courseRecordId || e.guide === "warmup")) {
       const row = activeCourseRows.find(r => r.id === (e.courseRecordId ?? e.guideCourseRecordId));
@@ -278,7 +278,7 @@ export function submitDayEvent(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
       const errors = (b: ProfileBundle) => collectProgressIssues(b,t,{now}).filter(x => x.level === "error")
         .map(({path,message}) => ({path,message}));
       const old = new Set(errors(bundle).map(x => JSON.stringify(x)));
-      const issues = errors(loadProfileState(db,profileId).bundle).filter(x => !old.has(JSON.stringify(x)));
+      const issues = errors(loadProfileState(db,profileId,{now}).bundle).filter(x => !old.has(JSON.stringify(x)));
       if (issues.length && !meta.has_conflict) {
         db.prepare("UPDATE profiles SET has_conflict=1, conflict_json=? WHERE id=?").run(JSON.stringify({
           kind:"late_session_conflict", dayEventId:e.id, staleCourse:false, detectedAt:now.toISOString(), issues
@@ -342,8 +342,26 @@ export function resolveDayConflict(db: DatabaseSync, t: TemplatesSnapshot, actor
     if (selected.some(o => o.availableFrom)) invalid("提前开练的记录会保留，不计入训练。请取消勾选后再核对。");
     if (selected.length !== keep.length || new Set(selected.map(o => o.group)).size > 1 ||
       new Set(selected.map(o => o.part)).size !== keep.length) invalid("只能保留同一次训练，每部分最多保留一条");
+    // 核对前同日待选记录不计实练。保留后要再核对推周与段末，不能仅凭当天冲突已解锁恢复旧课。
+    const errors = (b: ProfileBundle) => collectProgressIssues(b,t,{now}).filter(i => i.level === "error");
+    const before = keep.length ? new Set(errors(loadProfileState(db,profileId,{now}).bundle)
+      .map(i => JSON.stringify([i.path,i.message]))) : undefined;
     db.prepare("UPDATE day_conflicts SET keep_ids=? WHERE profile_id=? AND local_day=?")
       .run(JSON.stringify(keep), profileId, issue.date);
+    if (before) {
+      const { bundle,activeCourseRows } = loadProfileState(db,profileId,{now});
+      const added = errors(bundle).filter(i => !before.has(JSON.stringify([i.path,i.message])));
+      if (added.length) {
+        const at = now.toISOString();
+        const row = db.prepare("SELECT id FROM workout_sessions WHERE profile_id=? AND coalesce(start_event_id,'legacy:'||id)=?")
+          .get(profileId,keep[0]);
+        if (!meta.has_conflict) db.prepare("UPDATE profiles SET has_conflict=1,conflict_json=? WHERE id=?").run(
+          JSON.stringify({kind:"late_session_conflict",sessionId:row?.id,detectedAt:at,
+            issues:added.map(({path,message}) => ({path,message}))}),profileId);
+        for (const course of activeCourseRows)
+          invalidateCourseDayInTx(db,profileId,course.id,"核对后保留的练习影响后续安排，请先核对原周。",at);
+      }
+    }
     invalidateAffectedCoursesInTx(db, profileId, t, now);
     changed(db, profileId, actor, now, "day.resolve");
     return { ok: true, version: meta.version + 1 };

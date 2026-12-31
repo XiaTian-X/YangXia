@@ -69,7 +69,7 @@ function location(item: ScheduleCheckItem, code: string, weekly?: boolean) {
       return "发布跟练课程到手机 → 65 岁以上发课前必确认";
   }
 }
-function Task({ item, open, inline, code, weekly, teen }: { item: ScheduleCheckItem; open: Action; inline?: boolean; code: string; weekly?: boolean; teen?: boolean }) {
+export function Task({ item, open, inline, code, weekly, teen }: { item: ScheduleCheckItem; open: Action; inline?: boolean; code: string; weekly?: boolean; teen?: boolean }) {
   const { target, message, role } = item;
   const teenRisk = !inline && teen && item.code === "CONSENT_REQUIRED" && item.kind === "风险告知" && item.by;
   const path = !inline && !teenRisk && location(item, code, weekly);
@@ -143,6 +143,7 @@ export function ScheduleStatus({
         ? action === "plan"
           ? "生成前请先核对"
           : "发布前请先核对"
+        : !blocked ? "排课与开练提醒"
         : check.plan === "blocked" && check.publish === "blocked"
           ? "暂不能生成计划单或发布课程"
           : check.publish === "blocked"

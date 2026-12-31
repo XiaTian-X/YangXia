@@ -9,7 +9,7 @@ import com.yangxia.app.storage.PendingSessionEntity
 import com.yangxia.app.ui.screens.WarmupConfirmation
 import com.yangxia.app.ui.screens.emptyMessage
 import com.yangxia.app.ui.screens.focusableSlots
-import com.yangxia.app.ui.screens.pickupMessage
+import com.yangxia.app.ui.screens.pickupNotice
 import com.yangxia.app.ui.screens.showScheduleNotice
 import com.yangxia.app.ui.screens.timerHint
 import com.yangxia.app.ui.screens.DayWrites
@@ -187,19 +187,54 @@ class CalendarRulesTest {
     }
 
     @Test fun pickupRequiresVerifiedOriginalPartsForThePublishedBatchAndDate() {
+        val envelope = env.copy(templateHash = "current")
+        val row = this.row.copy(envelopeJson = dayJson.encodeToString(envelope))
         val plan = calendar.copy(assignments = listOf(course.copy(start = "11:00", end = "12:00", batchId = row.batchId)),
-            expectedRows = listOf(row.courseRecordId))
+            templateHash = envelope.templateHash, expectedRows = listOf(row.courseRecordId))
         val arrived = day.copy(state = state.copy(calendar = plan))
-        assertTrue(checkNotNull(arrived.pickupMessage(listOf(row))).contains("开练前还要核对"))
+        val receipt = checkNotNull(arrived.pickupNotice(listOf(row)))
+        assertTrue(receipt.complete && "开练前还要核对" in receipt.text)
         for (stale in listOf(row.copy(status = "invalidated"), row.copy(batchId = "old"), row.copy(parts = 2),
-            row.copy(profileId = "other"), row.copy(envelopeJson = "{}"), row.copy(courseRecordId = "old"))) {
-            assertNull(arrived.pickupMessage(listOf(stale)))
+            row.copy(profileId = "other"), row.copy(envelopeJson = "{}"), row.copy(courseRecordId = "old"),
+            row.copy(envelopeJson = dayJson.encodeToString(envelope.copy(templateHash = "other"))))) {
+            assertNull(arrived.pickupNotice(listOf(stale)))
         }
-        val second = row.copy(courseRecordId = "second", part = 2, parts = 2)
+        fun part(n: Int, id: String) = row.copy(courseRecordId = id, part = n, parts = 2,
+            envelopeJson = dayJson.encodeToString(envelope.copy(course = env.course.copy(
+                coaching = CoachingDto(training = true, part = PartDto(n, 2))))))
+        val first = part(1, "record")
+        val second = part(2, "second")
         val split = arrived.copy(state = arrived.state.copy(calendar = plan.copy(expectedRows = listOf("record", "second"))))
-        assertNull(split.pickupMessage(listOf(row, second.copy(batchId = "old"))))
-        assertTrue(checkNotNull(split.pickupMessage(listOf(row.copy(parts = 2), second))).contains("已取齐 2 部分"))
-        assertNull(arrived.copy(state = arrived.state.copy(date = tomorrow)).pickupMessage(listOf(row)))
+        assertNull(split.pickupNotice(listOf(first, second.copy(batchId = "old"))))
+        assertNull(split.pickupNotice(listOf(first, second.copy(envelopeJson = first.envelopeJson))))
+        for (only in listOf(first, second)) {
+            val missing = checkNotNull(split.pickupNotice(listOf(only)))
+            assertFalse(missing.complete)
+            assertTrue("还缺第 ${3 - only.part} 部分" in missing.text && today in missing.text && "刷新" in missing.text)
+        }
+        val full = checkNotNull(split.pickupNotice(listOf(second, first)))
+        assertTrue(full.complete && "已取齐 2 部分" in full.text)
+        assertNull(arrived.copy(state = arrived.state.copy(date = tomorrow)).pickupNotice(listOf(row)))
+    }
+
+    @Test fun returnReceiptNeedsTheActualHalfSnapshotAndDoesNotDecideWhetherToStart() {
+        val plan = calendar.copy(templateHash = "hash", expectedRows = listOf(row.courseRecordId),
+            weekStart = today, assignments = listOf(course.copy(half = true)))
+        val current = state.copy(calendar = plan, halfReminder = true)
+        val full = env.copy(templateHash = plan.templateHash)
+        val half = row.copy(half = true, envelopeJson = dayJson.encodeToString(full.copy(
+            course = full.course.copy(source = full.course.source.copy(half = true)))))
+        val view = day.copy(state = current, queued = 1)
+        val text = checkNotNull(view.pickupNotice(listOf(half))).text
+        assertTrue("核对今天状态" in text && "已完成" !in text && "已同步" !in text)
+        assertNull(view.pickupNotice(listOf(half.copy(envelopeJson = dayJson.encodeToString(full)))))
+        assertNull(view.pickupNotice(listOf(half.copy(half = false))))
+        for (s in listOf(current.copy(starts = listOf(start.copy(half = true))), current.copy(blocked = true),
+            current.copy(recheckOn = today), current.copy(pendingIds = listOf("report")),
+            current.copy(calendar = plan.copy(pendingChange = true)), current.copy(calendar = plan.copy(paused = true)),
+            current.copy(calendar = plan.copy(assignments = listOf(course.copy(half = true, completed = true)))))) {
+            assertNull(view.copy(state = s).pickupNotice(listOf(half)))
+        }
     }
 
     @Test fun undatedBatchWaitsForTrainingWeekEvenWithOldRows() {

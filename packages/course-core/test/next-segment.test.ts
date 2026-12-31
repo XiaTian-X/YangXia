@@ -161,6 +161,36 @@ describe("开下一段：第三节的每一行", () => {
     }
   });
 
+  it("第 4 周后间隔不适停用旧进阶候选，进入后段再补报也不得绕过重放", () => {
+    const t = { manifest: fixtureManifest(), plans: fixturePlans(), rules: fixtureRules(), readProduct: fixtureReadProduct };
+    const { bundle } = flow(t, "a40");
+    const now = noon(day(35));
+    bundle.resumeWeekStarts = [day(21)];
+    const stable = openNextSegment(bundle, t, { optionId: "enter-stable", start: day(35), now });
+    if ("error" in stable) throw Error(stable.error);
+    expect(errs({ ...bundle, profile: stable.profile }, t, now)).toEqual([]);
+    const old = structuredClone(bundle.assessments);
+    bundle.dayEvents = [{ schema: DAY_FORMAT, id: "gap-pain", date: day(28), decision: "今天不练",
+      symptoms: { pain: true, chest: false, dizzy: false } }];
+    const result = nextSegmentOptions(bundle, t, { now });
+    expect(result.basis).toMatchObject({ result: "原样" });
+    expect(result.status).toBe("blocked");
+    expect(result.blocked?.issues.map(i => i.code)).toEqual(["CONCLUSION_MISMATCH"]);
+    expect(result.options).toEqual([]);
+    const revised = structuredClone(bundle);
+    revised.assessments = revised.assessments.filter(a => a.raw.kind !== "段末");
+    revised.assessments.push(record(revised, t, "段末", day(35)));
+    const options = nextSegmentOptions(revised, t, { now }).options;
+    expect(options.map(o => o.id)).toEqual(["repeat-standard"]);
+    expect(options[0].tell.join()).toContain("一周没有不适的复盘");
+    expect(options[0].rejected).toBeNull();
+    const after = errs({ ...bundle, profile: stable.profile }, t, now).join();
+    expect(after).toContain("才能进稳定期");
+    expect(after).toContain("写的结论和按规则重算的不一致");
+    expect(bundle.reviewData[day(21) + "-第4周.json"].symptoms).toBe(false);
+    expect(bundle.assessments).toEqual(old);
+  });
+
   it("真实模板：健身房进入下一阶段 → 能进健身房稳定期", async () => {
     if (!(await templatesDir())) return;
     const t = await loadTemplates();

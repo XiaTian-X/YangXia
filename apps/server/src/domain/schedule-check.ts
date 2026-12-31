@@ -209,8 +209,13 @@ export function checkSchedule(
   if (consentIssues(records, context, "出课").some((i) => i.code === "CONSENT_NO_SECTION"))
     block("CONSENT_NO_SECTION", null, "成品缺少训练安全须知，请部署者核对配套模板。", { role: "部署者" });
 
-  const state = loadProfileState(db, id);
+  const state = loadProfileState(db, id, { now });
   const { bundle } = state;
+  const unverifiedReturn = bundle.extraIssues?.find(i => i.code === "RESUME_EVIDENCE");
+  if (unverifiedReturn) {
+    block("RESUME_EVIDENCE","review",unverifiedReturn.message + " 请核对原评估和复盘历史，仍有问题请提供问题编号 RESUME_EVIDENCE 给维护人。");
+    return result;
+  }
   const endRepair = pendingEndRepair(db, state, t, now);
   if (endRepair) block("PROFILE_CONFLICT", "review", endRepair.start + " 起的复盘已保存。" +
       (endRepair.canRepair ? "请核对段末结论，无需重填。" : endRepair.message), { start:endRepair.start });
@@ -476,7 +481,7 @@ export function checkSchedule(
     }
   }
   if (meta.has_conflict && !endRepair) {
-    const start = conflictStart(db, state);
+    const start = conflictStart(db, state, now);
     const original = (p.segments as SegmentEntry[]).find(s=>s.start===start);
     const cross = original && crossSegmentReview(db,meta,bundle,t,now,original,start);
     block(
@@ -495,6 +500,10 @@ export function checkSchedule(
     const start = issue.reviewStart;
     if (!start || weeks.has(start) || !p.segments.some((s: SegmentEntry) => s.start === start)) continue;
     weeks.add(start);
+    if (issue.code === "PROGRESS_GAP_EVIDENCE") {
+      block(issue.code,"review",issue.message + " 在「周复盘与个人进度」核对相应日期。请勿改写实练日期或原周次数。",{start});
+      continue;
+    }
     const missing = issue.code === "REVIEW_MISSING";
     block(
       missing ? "REVIEW_MISSING" : "REVIEW_CONFLICT",
@@ -592,6 +601,11 @@ export function checkSchedule(
   if (result.publish === "blocked" || !product) return finish();
 
   const { day: chosen, week = seg.week, picks, half } = input;
+  if (chosen && bundle.resumeWeekStarts?.includes(weekStart)) {
+    block("RETURN_TRAINING_REQUIRED",null,seg.week === 4 ? "原周已结束，请先核对段末和下一段。" :
+      "原周已过期，请在排课中心选择“恢复训练”，接续后再发布。",{start:weekStart,affects:publish});
+    return finish();
+  }
   const available = planDays(product, planType(seg), week);
   if (!chosen || !available.includes(chosen)) {
     if (!available.length) block("NO_DAY", null, "这一周没有安排可发布的训练日。", { affects: publish });

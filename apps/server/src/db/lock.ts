@@ -31,6 +31,7 @@ export interface ProfileRowMeta {
   /** 本人在手机上撤回了同意、还没删的（S1b）：停课、停助手，等网页上删。 */
   adult_pending?: number;
   grant_id?: string;
+  resume_head?: string | null;
   grant_changed?: number;
   identity_state?: "active" | "review" | "history" | "relink";
   review_incomplete?: number;

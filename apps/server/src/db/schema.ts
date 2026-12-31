@@ -25,6 +25,13 @@ export const REVISION_TRIGGERS = [
   ...revisionWrites.map(write => write.name),
 ];
 
+const resumeWrites = revisionWrites.map(w => ({ ...w, name: w.name.replace("revisions", "resume") }));
+export const RESUME_TRIGGERS = [
+  ...resumeWrites.map(w => w.name),
+  "append_resume", "remember_resume", "keep_resume", "delete_resume_with_profile", "retire_resume", "check_retire_resume",
+  "freeze_resumed_assessment", "keep_resumed_assessment", "delete_resumed_assessment_with_profile",
+];
+
 export const MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -822,6 +829,84 @@ BEGIN SELECT RAISE(ABORT,'assessment_history_readonly'); END;`).join("\n")}
 ${revisionWrites.map(({ name, table, op }) => `
 CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
 BEGIN SELECT yangxia_assessment_revisions(); END;`).join("\n")}
+`,
+  },
+  {
+    version: 20,
+    name: "020_resume_evidence",
+    sql: `
+-- 不改写旧档正文，也不按周次差、日期差或暂停史给旧周补发凭据。
+ALTER TABLE profiles ADD COLUMN resume_head TEXT;
+CREATE TABLE resume_evidence (
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  profile_version INTEGER NOT NULL CHECK(typeof(profile_version)='integer' AND profile_version>0),
+  week_start TEXT NOT NULL,
+  next_start TEXT NOT NULL,
+  operation_id TEXT NOT NULL UNIQUE,
+  actor_id TEXT NOT NULL,
+  grant_id TEXT NOT NULL,
+  template_hash TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  source_json TEXT NOT NULL CHECK(json_valid(source_json) AND json_type(source_json)='object'),
+  receipt_json TEXT NOT NULL CHECK(json_valid(receipt_json) AND json_type(receipt_json)='object'),
+  digest TEXT NOT NULL,
+  undone_by INTEGER CHECK(undone_by>profile_version),
+  PRIMARY KEY(profile_id,profile_version)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX resume_by_week ON resume_evidence(profile_id,week_start) WHERE undone_by IS NULL;
+CREATE TRIGGER append_resume BEFORE INSERT ON resume_evidence
+WHEN NEW.undone_by IS NOT NULL OR EXISTS (
+  SELECT 1 FROM resume_evidence WHERE operation_id=NEW.operation_id OR
+    (profile_id=NEW.profile_id AND (profile_version>=NEW.profile_version OR (week_start=NEW.week_start AND undone_by IS NULL)))
+)
+BEGIN SELECT RAISE(ABORT,'duplicate_resume'); END;
+CREATE TRIGGER remember_resume AFTER INSERT ON resume_evidence
+BEGIN UPDATE profiles SET resume_head=NEW.digest WHERE id=NEW.profile_id; END;
+CREATE TRIGGER keep_resume BEFORE UPDATE OF profile_id,profile_version,week_start,next_start,operation_id,
+  actor_id,grant_id,template_hash,request_hash,created_at,source_json,receipt_json,digest ON resume_evidence
+BEGIN SELECT RAISE(ABORT,'resume_readonly'); END;
+CREATE TRIGGER delete_resume_with_profile BEFORE DELETE ON resume_evidence
+WHEN EXISTS (SELECT 1 FROM profiles WHERE id=OLD.profile_id)
+BEGIN SELECT RAISE(ABORT,'resume_readonly'); END;
+
+-- 只有现有撤回操作真的删去末尾新段时才注销其凭据，原件和回执均不删除。
+CREATE TRIGGER retire_resume AFTER UPDATE OF profile_json ON profiles
+WHEN OLD.resume_head IS NOT NULL AND json_array_length(NEW.profile_json,'$.segments')+1=json_array_length(OLD.profile_json,'$.segments')
+  AND json_extract(NEW.profile_json,'$.segments[#-1].n')+1=json_extract(OLD.profile_json,'$.segments[#-1].n')
+BEGIN
+  UPDATE resume_evidence SET undone_by=NEW.version WHERE profile_id=NEW.id AND undone_by IS NULL
+    AND week_start=json_extract(NEW.profile_json,'$.segments[#-1].start')
+    AND next_start=json_extract(OLD.profile_json,'$.segments[#-1].start');
+END;
+CREATE TRIGGER check_retire_resume BEFORE UPDATE OF undone_by ON resume_evidence
+WHEN OLD.undone_by IS NOT NULL OR NOT EXISTS (
+  SELECT 1 FROM profiles WHERE id=OLD.profile_id AND version=NEW.undone_by
+    AND json_extract(profile_json,'$.segments[#-1].start')=OLD.week_start
+    AND json_extract(OLD.source_json,'$.next.n')=json_extract(profile_json,'$.segments[#-1].n')+1
+)
+BEGIN SELECT RAISE(ABORT,'resume_readonly'); END;
+
+-- 同日或回填日期也不能追加培训评估。路径移入历史目录不改变原件。
+CREATE TRIGGER freeze_resumed_assessment BEFORE INSERT ON assessments
+WHEN EXISTS (SELECT 1 FROM resume_evidence r WHERE r.profile_id=NEW.profile_id AND r.undone_by IS NULL
+  AND NEW.kind='培训' AND r.week_start=json_extract(NEW.assessment_json,'$.start'))
+  OR EXISTS (SELECT 1 FROM assessments a JOIN resume_evidence r
+    ON r.profile_id=a.profile_id AND r.week_start=json_extract(a.assessment_json,'$.start')
+    WHERE a.kind='培训' AND (a.id=NEW.id OR (a.profile_id=NEW.profile_id AND a.logical_path=NEW.logical_path)))
+BEGIN SELECT RAISE(ABORT,'resumed_assessment_readonly'); END;
+CREATE TRIGGER keep_resumed_assessment BEFORE UPDATE OF id,profile_id,kind,assess_date,assessment_json,created_at ON assessments
+WHEN EXISTS (SELECT 1 FROM resume_evidence r WHERE
+  (r.profile_id=OLD.profile_id AND OLD.kind='培训' AND r.week_start=json_extract(OLD.assessment_json,'$.start')) OR
+  (r.profile_id=NEW.profile_id AND NEW.kind='培训' AND r.week_start=json_extract(NEW.assessment_json,'$.start')))
+BEGIN SELECT RAISE(ABORT,'resumed_assessment_readonly'); END;
+CREATE TRIGGER delete_resumed_assessment_with_profile BEFORE DELETE ON assessments
+WHEN OLD.kind='培训' AND EXISTS (SELECT 1 FROM profiles p JOIN resume_evidence r ON r.profile_id=p.id
+  WHERE p.id=OLD.profile_id AND r.week_start=json_extract(OLD.assessment_json,'$.start'))
+BEGIN SELECT RAISE(ABORT,'resumed_assessment_readonly'); END;
+${resumeWrites.map(({ name, table, op }) => `
+CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
+BEGIN SELECT yangxia_assessment_revisions_020(); END;`).join("\n")}
 `,
   },
 ];

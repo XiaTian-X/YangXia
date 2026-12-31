@@ -35,6 +35,7 @@ export function useScheduleCheck(
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
     apiRequest<ScheduleCheckResponse>("/api/profiles/" + id + "/schedule/check", {
       method: "POST",
+      grantId: profile?.grantId,
       body: JSON.parse(body),
       signal,
     })

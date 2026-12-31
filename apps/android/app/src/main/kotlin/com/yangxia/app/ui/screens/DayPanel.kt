@@ -442,9 +442,12 @@ internal fun DayPanel(
         if (calendar != null && (calendar.managed || calendar.paused || emptyPilotDay)) {
             SchedulePreview(v, calendar, actions, locked, recordSport, focus, focusable, target, lessons,
                 profile, week)
-            if (!profile.hasConflict && !actions.offline && !busy) {
-                remember(v, courses) { v.pickupMessage(courses) }?.let {
-                    Text(it, color = C.AccentStrong, modifier = Modifier.testTag("today-course-received"))
+            if (!profile.hasConflict && !busy && !heldByReceipt && guideStop == null && held == null && saving == null) {
+                remember(v, courses) { v.pickupNotice(courses) }?.let {
+                    if (!it.complete)
+                        Text(it.text, color = C.WarnInk, modifier = Modifier.testTag("today-course-missing"))
+                    else if (!actions.offline)
+                        Text(it.text, color = C.AccentStrong, modifier = Modifier.testTag("today-course-received"))
                 }
             }
             SlotSwitchNotice(focus, focusable, locked)
@@ -469,6 +472,8 @@ internal fun DayPanel(
             if (s.needsSync) "" else "\n${s.recheckOn} 起须联网复核",
             fontSize = 13.sp, lineHeight = 18.sp, color = if (actions.offline) C.WarnInk else C.Ink2)
         if (calendar?.pendingChange == true) ChangeReadback(calendar, actions, busy, identity)
+        else if (s.needsSync && week?.kind == "return")
+            Text("完成网页核对前，暂停跟练和放松引导，仍可补报、同步。办理后回「今天」点「刷新」。", color = C.WarnInk)
         else if (s.needsSync) Text("请联网点「刷新」并完成复核。复核前暂停跟练和放松引导，仍可补报、同步。", color = C.WarnInk)
         if (!s.needsSync && s.halfReminder) Text(
             "中断后首次恢复正式训练，只做一半的量。请按当天核对结果确认半量课。" +

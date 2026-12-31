@@ -143,6 +143,9 @@ export interface AssessmentFormResponse {
 }
 
 export type ReviewFormResponse = ReturnType<typeof import("../domain/review-history.ts").reviewWorkspace> & {
+  returnDue?: boolean;
+  returnWeek?: boolean;
+  returnRecheck?: boolean;
   today?: string;
   templateHash?: string;
   calendar?: {managed:boolean; paused:boolean; formal:number; recovery:number; completed:number; recoveryCompleted:number; electiveCount?:number; electiveCompleted?:number};
@@ -307,6 +310,16 @@ export interface CalendarEntry {
   picks?: Record<string,string>;
 }
 export interface ScheduleCalendar {
+  /** 有管理权的网页使用。日期只用于定位；预演和提交仍从档案重新计算。 */
+  returning?: {
+    start: string; end: string; week: number; attempt?: number; saved: boolean;
+    gapRequired: boolean; gapIfTrained?: boolean; gapDate?: string;
+    unmatched: string[]; blockers: ScheduleCheckItem[];
+    lateMastery: boolean; masteryDate?: string;
+    intervalDates?: string[]; intervalTrainings: number; intervalSymptoms: boolean; todayRecorded: boolean;
+  };
+  returnHalf?: boolean;
+  returnStart?: string;
   pilot?: boolean;
   savedDraftDates?: string[];
   /** 仅管理网页。旧发布不能作为有效课程，也不能遮住同日另存的意向。 */

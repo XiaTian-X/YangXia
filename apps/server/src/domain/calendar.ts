@@ -4,7 +4,7 @@ import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { activityLocks, moveBlocked } from "./activity-window.ts";
 import {
-  addDays, adjacentFormalProblem, buildAssessContext, clockMinutes, dateInZone, dayRows, doctorNeed, planType, suggestedDay,
+  addDays, adjacentFormalProblem, buildAssessContext, clockMinutes, dateInZone, hhmmInZone, dayRows, doctorNeed, planType, suggestedDay,
   formalProblem, preExportErrors, exportProfileCourse,
   scheduleWindow, timelineProblem, weekday,
 } from "@yangxia/course-core";
@@ -51,7 +51,7 @@ export function entryRequiredForCalendar(db: DatabaseSync, { meta, bundle }: Loa
 }
 
 export function scheduleCalendar(db: DatabaseSync, t: TemplatesSnapshot, id: string, now: Date, recoveryActor?: AuthActor): ScheduleCalendar | undefined {
-  const state = loadProfileState(db, id);
+  const state = loadProfileState(db, id, { now });
   const { meta, bundle } = state;
   const available = options(state, t);
   const status = planState(db, id);
@@ -183,7 +183,7 @@ export function validatePilotEntries(db: DatabaseSync,t: TemplatesSnapshot,actor
   const meta=assertProfileAccess(db,actor,id,"manage");
   assertNotWithdrawn(meta);
   const input=CalendarSchema.parse(raw);
-  const state=loadProfileState(db,id);
+  const state=loadProfileState(db,id,{now});
   if (input.action!=="publish" || input.pilotRevision!==1 || !pilotProduct(options(state,t)?.spec) ||
       input.expectedVersion!==meta.version || input.date!==dateInZone(now,meta.timezone) ||
       t.templateHash!==input.templateHash || entryRequiredForCalendar(db,state)) refuse("请刷新并重新核对本周安排。");
@@ -276,6 +276,10 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
         unchanged.add(same);
       }
     }
+    const previous = bundle.profile.segments.at(-2);
+    if (publish && date === today && previous?.n === seg.n && bundle.resumeWeekStarts?.includes(previous.start) &&
+        entries.some(e => e.kind !== "empty" && !unchanged.has(e) && e.start.replace(":", "") < hhmmInZone(now,meta.timezone)))
+      refuse(date + " 的开始时间已过。请修改当天时段或另选日期，未选的草稿会保留。");
     if(pilot && date===today && moveBlocked(state,t,today,published)) {
       const old=original.find(a=>a.kind==="formal"), replacement=entries.find(e=>e.kind==="formal");
       const moved=old && input.entries.some(e=>e.kind==="formal" && e.date!==today && e.day===old.day);
@@ -353,7 +357,7 @@ function applyEntries(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, 
   }
 }
 
-export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, input: Input, now: Date, recoveryClient = false) {
+export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: AuthActor, id: string, input: Input, now: Date, recoveryClient = false, verifyOnly = false) {
   if (actor.sessionKind !== "web") throw new AppError(403, "FORBIDDEN", "请在管理端办理排课。");
   // 先核身份，不能让无管理权的请求从版本冲突中获知档案状态。
   assertProfileAccess(db, actor, id, "manage");
@@ -363,8 +367,17 @@ export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
     const today = dateInZone(now, meta.timezone);
     if (input.date !== today || input.templateHash !== t.templateHash)
       throw new AppError(409, "VERSION_CONFLICT", "档案当地日期或模板已变化，请刷新后核对原日期。");
-    const state = loadProfileState(db, id);
+    const state = loadProfileState(db, id, { now });
     if (entryRequiredForCalendar(db, state)) refuse(entryNotice);
+    if (verifyOnly) {
+      if (input.action !== "publish") throw new AppError(422, "PREVIEW_ACTION", "只能预览这次发布。");
+      // 与真正写入走相同核对，包括选修、拆课、替换、活动锁与实际生成。预览不留下任何课程或草稿变化。
+      db.exec("SAVEPOINT calendar_preview");
+      applyEntries(db, t, actor, state, input, now, false, recoveryClient);
+      invalidateAffectedCoursesInTx(db, id, t, now);
+      db.exec("ROLLBACK TO calendar_preview; RELEASE calendar_preview");
+      return { ok: true, version: meta.version };
+    }
     if (input.action === "pause") {
       requireRunning(db, id);
       if (meta.age === "a06" || (!state.bundle.calendar && !options(state, t)))
@@ -385,10 +398,10 @@ export function changeCalendar(db: DatabaseSync, t: TemplatesSnapshot, actor: Au
         db.prepare("UPDATE calendar_entries SET status='retired' WHERE id=?").run(row.id);
       }
     } else if (input.action === "resume") {
-      resumePlan(db, t, state, now, input.next);
+      resumePlan(db, t, state, now, actor.userId, input.next);
     } else applyEntries(db, t, actor, state, input, now, false, recoveryClient);
-    if (input.action !== "save") invalidateAffectedCoursesInTx(db, id, t, now);
     db.prepare("UPDATE profiles SET version=version+1,updated_at=? WHERE id=?").run(now.toISOString(), id);
+    if (input.action !== "save") invalidateAffectedCoursesInTx(db, id, t, now);
     writeAuditLog(db, {
       actorUserId: actor.userId, actorSessionId: actor.sessionId, profileId: id,
       action: "calendar." + input.action, fields: ["calendar"], ruleOrReason: "calendar", now

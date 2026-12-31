@@ -87,7 +87,7 @@ export function ReviewHistory({ data, select, busy, task, canReassess, compare, 
       </div>}
     </div>}
     {(form.pauseGap?.restricted || form.pauseGap?.trained) && <div class="notice warn">
-      <strong>暂停跨周后另有记录</strong>
+      <strong>{data.returnWeek ? "原周之后另有记录" : "暂停跨周后另有记录"}</strong>
       <p>第八天起另有{[form.pauseGap.trained && "练习", form.pauseGap.restricted && "安全限制"].filter(Boolean).join("和")}。
         请按原日期核对后续安排，不把这些记录填进前七天的复盘。</p>
     </div>}

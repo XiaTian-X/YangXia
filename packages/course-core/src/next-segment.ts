@@ -12,7 +12,7 @@ import {
   gap,
   lastEndRecord,
   productInfo,
-  segmentEnd, seniorSwitchEnd,
+  segmentEndFor, seniorSwitchEnd,
 } from "./assess.ts";
 import { linkedTrigger } from "./trigger-links.ts";
 import { profileDayState } from "./day-profile.ts";
@@ -268,8 +268,8 @@ export function nextSegmentOptions(bundle: ProfileBundle, templates: TemplateBun
   let adjustment: string | undefined;
   if (!stable) {
     const dizzy = ((rec.raw.tests ?? []) as Obj[]).filter((t) => t?.stopReason === "头晕").length;
-    let c = segmentEnd(p, segment, ctx.reviewData, ar, info.code, { dizzy });
-    if (!("error" in c) && c.next === "不开" && after) c = segmentEnd(p, segment, ctx.reviewData, ar, info.code, { dizzy, afterDoctor:true });
+    let c = segmentEndFor(ctx, segment, ar, info.code, { dizzy });
+    if (!("error" in c) && c.next === "不开" && after) c = segmentEndFor(ctx, segment, ar, info.code, { dizzy, afterDoctor:true });
     if ("error" in c) return empty("blocked", c.error, { segment });
     ({ result, quotes, habitTargets, upward, downgraded } = c);
     // 原本就应原样或减量时未必发生降级。升级提示仍要核对整段，包括重练前的每一遍。
@@ -495,7 +495,7 @@ function evaluateDraft(bundle: ProfileBundle, templates: TemplateBundle, ctx: As
   if (d.switchAssessment && templates.plans && templates.rules) {
     const shape = validateProgressShape(bundle.profile);
     const prior = shape.length ? shape : checkProgressLog(bundle.profile, templates.plans, templates.rules,
-      bundle.sessions, bundle.reviewData, ctx.now, bundle.assessments, ctx.timeZone, bundle.dayEvents, bundle.publishedProgress);
+      bundle.sessions, bundle.reviewData, ctx.now, bundle.assessments, ctx.timeZone, bundle.dayEvents, bundle.publishedProgress, bundle);
     // 当前范围是目标条件下的限制，旧进度不会带入。新段的有效范围已由上方整档核对。
     errors.push(...errorsOf(prior).filter(i => i.code !== "PROGRESS_RANGE"));
   }

@@ -48,7 +48,7 @@ export function App() {
   const [docHint, setDocHint] = useState<DocumentHint | null>(null);
   // 处理入口只存在当前网页内，切换档案或授权后不沿用另一人的待办。
   const [reviewReturn, setReviewReturn] = useState<{ scope: string; value: ReviewHandoff }>();
-  const [calendarDirty, setCalendarDirty] = useState<boolean | "checking" | "draft">(false);
+  const [calendarDirty, setCalendarDirty] = useState<boolean | "checking" | "draft" | "return" | "returnChecking">(false);
   const [waitingNetwork, setWaitingNetwork] = useState(false);
   const calendarOpen = useRef(false);
   useLayoutEffect(() => { calendarOpen.current = tab === "schedule" && !!calendarDirty; }, [tab, calendarDirty]);
@@ -344,7 +344,10 @@ export function App() {
   const leaveReview = () => tab !== "assess" || !reviewDirty ||
     window.confirm("离开会丢失本页未保存的复盘填写或评估。取消可留在原周，确定离开？");
   const leaveCalendar = (action: string) => tab !== "schedule" || !calendarDirty ||
-    window.confirm(calendarDirty === "checking" ?
+    window.confirm(calendarDirty === "returnChecking" ?
+      `恢复训练正在核对。离开会丢失本页填写和核对信息，不会撤销已发出的请求。确定离开${action}？` :
+      calendarDirty === "return" ? `离开会丢失恢复训练未提交的回答和课表未保存的修改。已存草稿保留。确定离开${action}？` :
+      calendarDirty === "checking" ?
       `周课表还在提交或核对。离开会丢失本页核对信息和未保存的修改，不会撤销已发出的请求。确定离开${action}？` :
       `周课表有未保存的修改。取消可留在这里核对${calendarDirty === "draft" ? "，如可保存请先保存草稿" : ""}。确定放弃这些修改${action}？`);
   const handleNavigate = (nextTab: TabId, nextDocHint?: DocumentHint) => {
