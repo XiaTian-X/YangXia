@@ -351,7 +351,16 @@ async function beforeMidnight(page: Page, request: APIRequestContext, srv: Await
   }
   srv.setNow(instant);
   await api(page, "/api/auth/login", { username: "admin", password, kind: "web" });
-  await page.reload();
+  // 主导航等本次登录的两项初始化请求完成。重载前同时监听，避免漏收较快的响应。
+  const [profiles, info] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "GET" && r.url().endsWith("/api/profiles")),
+    page.waitForResponse(r => r.request().method() === "GET" && r.url().endsWith("/api/agent/info")),
+    page.reload(),
+  ]);
+  expect(profiles.ok()).toBe(true);
+  expect(await profiles.json()).toMatchObject({ profiles: [{ id }] });
+  expect(info.ok()).toBe(true);
+  await info.finished();
   const open = page.getByRole("button", { name: "评估与复盘", exact: true });
   await expect(open).toBeVisible();
   await page.clock.fastForward(instant.getTime() - await page.evaluate(() => Date.now()));

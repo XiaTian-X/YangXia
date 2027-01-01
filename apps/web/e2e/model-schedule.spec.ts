@@ -60,25 +60,41 @@ test("网页只在本人允许后请求排序，模型方案进入预览并由�
     await area.getByRole("checkbox",{name:/2026-11-04 · 全身拉伸/}).check();
     await area.getByRole("checkbox",{name:/2026-11-08 · 正念散步/}).check();
     await area.getByRole("checkbox",{name:/希望周日少外出/}).check();
-    await page.route("**/schedule/model/prepare", route => route.fulfill({json:{ruleOnly:true}}), {times:1});
+    // 最后一个一次性路由自动移除时，下一次注册可能与清理交错。全程只注册一个处理器。
+    let mock: "prepare" | "rank" | "hold" | undefined = "prepare";
+    const intercepted: string[] = [];
+    await page.route("**/schedule/model/*", async route => {
+      const step = mock;
+      if (!step || route.request().method() !== "POST" ||
+          !route.request().url().endsWith("/" + (step === "hold" ? "rank" : step))) {
+        return route.fallback();
+      }
+      mock = undefined;
+      intercepted.push(step);
+      if (step !== "hold") await route.fulfill({ json: { ruleOnly: true } });
+    });
     await button("核对候选与拟发送内容").click();
     await expect(area.getByText("本次未请求模型，已保留规则方案。")).toBeVisible();
     expect(received).toEqual([]);
-    await page.route("**/schedule/model/rank", route => route.fulfill({json:{ruleOnly:true}}), {times:1});
+    expect(intercepted).toEqual(["prepare"]);
+    mock = "rank";
     await button("核对候选与拟发送内容").click();
     await button("仅本次同意发送并比较").click();
     await expect(area.getByText("本次未采用模型结果，已保留规则方案。")).toBeVisible();
+    expect(intercepted).toEqual(["prepare", "rank"]);
+    expect(received).toEqual([]);
     await expect(area.getByText(/未请求模型/)).toHaveCount(0);
     await button("核对候选与拟发送内容").click();
     await button("继续用规则").click();
     expect(received).toEqual([]);
     // 请求在到达养夏服务之前挂起，服务端的模型超时还没开始。
-    await page.route("**/schedule/model/rank", () => {}, { times: 1 });
+    mock = "hold";
     await button("核对候选与拟发送内容").click();
     const revoked = page.waitForRequest("**/schedule/model/cancel");
     await button("仅本次同意发送并比较").click();
     await expect(area.getByText("未能核实比较结果，内容可能已发送。已保留规则方案。")).toBeVisible({ timeout: 10000 });
     await revoked;
+    expect(intercepted).toEqual(["prepare", "rank", "hold"]);
     expect(received).toEqual([]);
     expect(await read()).toEqual([]);
     await button("核对候选与拟发送内容").click();

@@ -163,6 +163,7 @@ describe("Git 忽略规则", () => {
         "apps/android/.kotlin/cache", "apps/android/app/key.properties", "apps/android/local.properties",
         "apps/android/app/build/tmp/a", "app.apk", "app.apk.idsig", "apps/web/dist/index.html",
         "apps/sequencer/dist-e2e/index.html", "packages/course-core/dist/player-runtime.js",
+        "local/voices/female/android/audio_pcm.gz",
       ];
       const keep = [
         "deploy/.env.example", "package-lock.json", ".claude/settings.json", "apps/web/index.html",

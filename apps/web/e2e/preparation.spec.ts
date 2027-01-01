@@ -243,13 +243,22 @@ test("正式空档错过日期，先核对原档与补充说明，最后一次�
         answers: { ...answers, screening },
       },
     });
-    await page.reload();
+    // 初次重载和跨日重登都要收到本档当日的核对结果，再计入门待办的显示时间。
+    const loadDay = async (date: string, mode: "reload" | "login") => {
+      const [check] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith(`/api/profiles/${id}/schedule/check`)),
+        mode === "login" ? loginAt(page, srv, date) : page.reload(),
+      ]);
+      expect(check.ok()).toBe(true);
+      expect(await check.json()).toMatchObject({ profileId: id, date });
+    };
+    await loadDay("2026-11-02", "reload");
     await expect(page.getByText(/的设置 → 继续入门评估/)).toBeVisible();
     await btn(page, "去家庭与档案核对").click();
     await btn(page, "继续入门评估").click();
     await expect(btn(page, "继续核对前提")).toBeDisabled();
     await btn(page, "返回档案").click();
-    await loginAt(page, srv, "2026-11-04");
+    await loadDay("2026-11-04", "login");
     await expect(page.getByText(/的设置 → 重新确定首次开始日/)).toBeVisible();
     await nav(page, "评估与复盘");
     await page.getByRole("tab", { name: "评估", exact: true }).click();

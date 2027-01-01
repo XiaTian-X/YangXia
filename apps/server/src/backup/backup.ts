@@ -387,6 +387,7 @@ function rollbackOriginal(source: string, target: string) {
           db.exec(`
             DELETE FROM voice_grants;
             UPDATE voice_releases SET status='revoked', edit=lower(hex(randomblob(16)));
+            DELETE FROM voice_epochs WHERE key='default_timbre';
             -- 旧库可能一份都没发布，仅有未完成的授权。每次回滚都作废原确认，保留 site 供清理旧副本。
             INSERT OR REPLACE INTO voice_epochs VALUES ('restored','1'),('rollback',lower(hex(randomblob(16))));
           `);
