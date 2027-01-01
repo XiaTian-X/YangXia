@@ -909,4 +909,19 @@ CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
 BEGIN SELECT yangxia_assessment_revisions_020(); END;`).join("\n")}
 `,
   },
+  {
+    version: 21,
+    name: "021_voice_catalog",
+    sql: `
+-- 支持多篇受控动作讲解与多套音色并存。既有记录保持 T022-r1 与 default，原外键、触发器与备份剥离语义不变。
+ALTER TABLE voice_releases ADD COLUMN script_id TEXT NOT NULL DEFAULT 'T022-r1'
+  CHECK(length(script_id) BETWEEN 1 AND 64 AND script_id NOT GLOB '*[^A-Za-z0-9._-]*');
+ALTER TABLE voice_releases ADD COLUMN timbre TEXT NOT NULL DEFAULT 'default'
+  CHECK(length(timbre) BETWEEN 1 AND 32 AND timbre NOT GLOB '*[^a-z0-9_-]*');
+DROP INDEX voice_own;
+DROP INDEX voice_family;
+CREATE UNIQUE INDEX voice_own ON voice_releases(author_id, script_id, timbre) WHERE scope='self' AND status='active';
+CREATE UNIQUE INDEX voice_family ON voice_releases(scope, script_id, timbre) WHERE scope='family' AND status='active';
+`,
+  },
 ];

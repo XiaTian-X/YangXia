@@ -8,6 +8,7 @@ import { createSession } from "../src/auth/middleware.ts";
 import type { AuthActor, SessionKind } from "../src/auth/permissions.ts";
 import { atomicStageRestoreSqliteFile, decryptAndVerifyBackup, exportEncryptedBackup, recoverInterruptedRestore, runAutoBackup } from "../src/backup/backup.ts";
 import { newId, sha256Hex } from "../src/crypto/tokens.ts";
+import { stepDownAdmin } from "../src/domain/admin-handover.ts";
 import { verifyOwnership } from "../src/domain/ownership-ledger.ts";
 import { allowedVoicePermissions, resolveVoice } from "../src/domain/voice-store.ts";
 import { createTestServer, FAST_SCRYPT, type TestServerHandle } from "./helpers.ts";
@@ -169,6 +170,37 @@ it("仅自己优先，普通换声保留原许可。停止默认不续期，撤�
   expect(existsSync(newer.path)).toBe(false);
 });
 
+it.each(["self", "family"])("停止后旧预览和旧编号都不能恢复录音，重新添加同音色另发许可（%s）", async scope => {
+  const f = await setup();
+  const recipient = scope === "self" ? f.admin : f.user("接收者");
+  const id = f.profile(recipient);
+  const { actor } = f.session(recipient);
+  const targets = scope === "self" ? [] : ["account:" + recipient];
+  const draft = { approved: true, scope, targets, timbre: "male", scriptId: "T022-r1" };
+  const add = async (version: string) => {
+    const { previewId } = await f.send("preview", { ...draft, version });
+    const response = await f.upload(previewId);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const original = await add((await f.get()).version);
+  const old = f.resolve(actor, id)!;
+  const replace = { ...draft, releaseId: original.releaseId, version: original.version };
+  const pending = await f.send("preview", replace);
+  await f.change("stop");
+  const stopped = await f.get();
+  expect((await f.upload(pending.previewId)).status).toBe(409);
+  await f.send("preview", { ...replace, version: stopped.version }, 409);
+  expect(f.resolve(actor, id)).toBeNull();
+  const added = await add(stopped.version);
+  const active = f.resolve(actor, id)!;
+  expect(added.releaseId).not.toBe(original.releaseId);
+  expect(active.permission).not.toBe(old.permission);
+  expect(allowedVoicePermissions(f.s.ctx, actor, id)).toContain(old.permission);
+  await f.send("change", { action: "revoke", id: original.releaseId, version: added.version });
+  expect(allowedVoicePermissions(f.s.ctx, actor, id)).toEqual([active.permission]);
+});
+
 it("发布仅接受明确的本人授权、同会话及完整规范稿，重试不重复发布，过期或冲突不覆盖", async () => {
   const f = await setup();
   const a = f.user("甲"), targets = ["account:"+a];
@@ -212,6 +244,127 @@ it("账号停用和管理员离任切断许可，恢复账号不能自动重新�
   f.db.prepare("UPDATE users SET role='member' WHERE id=?").run(f.admin);
   f.db.prepare("UPDATE users SET role='admin' WHERE id=?").run(f.admin);
   expect(f.resolve(a,id)).toBeNull();
+});
+
+it("发布回执固定本次写入的编号和版本。丢回执只查询，不借后续变更推进或恢复授权", async () => {
+  const f = await setup();
+  const member = f.user("甲");
+  const targets = ["account:" + member];
+  const previewId = await f.select(targets);
+  const receipt = (id: string, status = 200, cookie = f.cookie) => f.send("receipt", { previewId: id }, status, cookie);
+  await receipt(previewId, 409);
+  await receipt(newId(), 409);
+  expect((await f.get()).releases).toEqual([]);
+  const response = await f.upload(previewId);
+  const state = await f.get();
+  const first = { ok: true, releaseId: state.releases[0].id, version: state.version };
+  expect(await response.json()).toEqual(first);
+  expect(await receipt(previewId)).toEqual(first);
+  await receipt(previewId, 409, f.session(f.admin, "web").cookie);
+  const second = await f.send("preview", { approved:true, scope:"family", targets, timbre:"male", version:first.version });
+  const scope = await f.select(targets);
+  await f.send("scope", { previewId: scope });
+  await receipt(scope, 409);
+  await f.change("revoke");
+  const after = await f.get();
+  expect(after.version).not.toBe(first.version);
+  expect(await receipt(previewId)).toEqual(first);
+  expect(await (await f.upload(previewId)).json()).toEqual(first);
+  expect((await f.upload(second.previewId)).status).toBe(409);
+  await f.send("preview", { approved:true, scope:"family", targets, timbre:"male", version:first.version }, 409);
+  expect(await f.get()).toEqual(after);
+  f.s.setNow(new Date(f.s.getNow().getTime() + 10 * 60_000));
+  await receipt(previewId, 409);
+});
+
+it.each(["self", "family"])("发布、撤回并删除后即使列表相同也不能再用旧预览（%s）", async scope => {
+  const f = await setup();
+  const other = f.session(f.user("同管", true), "web").cookie;
+  const targets = scope === "self" ? [] : ["account:" + f.admin];
+  const initial = await f.get();
+  const observed = await f.get(other);
+  const draft = { approved:true, scope, targets, version:initial.version };
+  const { previewId } = await f.send("preview", draft);
+  await publishVoice(f.s, f.cookie, scope === "self" ? undefined : targets);
+  await f.change("revoke");
+  await f.change("delete");
+  const current = await f.get();
+  expect(current.releases).toEqual([]);
+  expect(current.version).not.toBe(initial.version);
+  expect((await f.upload(previewId)).status).toBe(409);
+  await f.send("preview", draft, 409);
+  if (scope === "self") expect(await f.get(other)).toEqual(observed);
+  else expect((await f.get(other)).version).not.toBe(observed.version);
+});
+
+it("版本只跟随可见的接收对象变化，独立档案不出现在其他管理员的版本里", async () => {
+  const f = await setup();
+  const member = f.user("家庭成员");
+  const managed = f.user("代管成员");
+  const first = await f.get();
+  const draft = { approved:true, scope:"family", targets:["account:" + member], version:first.version };
+  const { previewId } = await f.send("preview", draft);
+  const privateId = f.profile(member);
+  f.session(member, "mobile_bound", privateId);
+  expect(await f.get()).toEqual(first);
+  f.db.prepare("UPDATE profiles SET withdraw_requested_at=? WHERE id=?").run(f.s.getNow().toISOString(), privateId);
+  expect(await f.get()).toEqual(first);
+  const managedId = f.profile(f.admin, managed, "可见档案");
+  const next = await f.get();
+  expect(next.version).not.toBe(first.version);
+  await f.send("preview", draft, 409);
+  expect((await f.upload(previewId)).status).toBe(409);
+  f.session(f.admin, "mobile_bound", managedId);
+  const device = await f.get();
+  expect(device.version).not.toBe(next.version);
+  f.user("新成员");
+  expect((await f.get()).version).not.toBe(device.version);
+});
+
+it("仅自己发布前新增或重新关联本人的独立档案，原选择失效，另一位管理员的列表和版本不变", async () => {
+  const f = await setup();
+  const other = f.session(f.user("另一位管理员", true), "web").cookie;
+  const observed = await f.get(other);
+  const draft = { approved: true, scope: "self", targets: [], version: (await f.get()).version };
+  const id = f.profile(f.admin);
+  await f.send("preview", draft, 409);
+  const next = await f.get();
+  expect(JSON.stringify(next)).not.toContain(id);
+  const { previewId } = await f.send("preview", { ...draft, version: next.version });
+  f.db.prepare("UPDATE profiles SET grant_id=? WHERE id=?").run(newId(), id);
+  expect((await f.upload(previewId)).status).toBe(409);
+  expect((await f.get()).releases).toEqual([]);
+  expect(await f.get(other)).toEqual(observed);
+});
+
+it.each(["离任", "已有 021 库的停用记录", "其他稿本仍在用"])("默认音色只随仍有效的家庭讲解保留（%s）", async scenario => {
+  const f = await setup();
+  const successor = f.user("接任", true);
+  const { cookie } = f.session(successor, "web");
+  const publish = async (who: string, setDefaultTimbre: boolean) => {
+    const { previewId } = await f.send("preview", {
+      version: (await f.get(who)).version, scope: "family", approved: true,
+      targets: ["account:" + successor], timbre: "male", setDefaultTimbre,
+    }, 200, who);
+    expect((await f.upload(previewId, syntheticVoice(), who)).status).toBe(200);
+  };
+  await publish(f.cookie, true);
+  expect((await f.get(cookie)).defaultTimbre).toBe("male");
+  if (scenario === "其他稿本仍在用") {
+    f.db.prepare(`INSERT INTO voice_releases(id,author_id,scope,status,script_id,timbre,revision,digest,choices,edit,updated_at)
+      VALUES(?,?,'family','active','T023-r1','male',?,'synthetic','[]',?,?)`)
+      .run(newId(), successor, newId(), newId(), f.s.getNow().toISOString());
+  }
+  if (scenario === "已有 021 库的停用记录") {
+    f.db.prepare("UPDATE users SET disabled_at=? WHERE id=?").run(f.s.getNow().toISOString(), f.admin);
+  } else {
+    stepDownAdmin(f.db, "录制者", "接任", f.s.getNow(), f.s.tempDir);
+    if (scenario === "离任") expect(f.db.prepare("SELECT value FROM voice_epochs WHERE key='default_timbre'").get()).toBeUndefined();
+  }
+  const expected = scenario === "其他稿本仍在用" ? "male" : "default";
+  expect((await f.get(cookie)).defaultTimbre).toBe(expected);
+  await publish(cookie, false);
+  expect((await f.get(cookie)).defaultTimbre).toBe(expected);
 });
 
 it("家庭备份和自动备份不含授权、文件内容及修订标记，同机恢复保留旧文件也不重新开放", async () => {

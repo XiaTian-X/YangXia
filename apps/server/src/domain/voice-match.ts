@@ -1,37 +1,125 @@
 import type { Course } from "@yangxia/course-core";
 import { buildPlayerPlan } from "@yangxia/course-core/player";
 import { sha256Hex } from "../crypto/tokens.ts";
+import { DEFAULT_SCRIPT_ID, listVoiceScripts, type VoiceScriptSpec } from "./voice-scripts.ts";
 
-// 首批逐个核对过的成品。更新模板或口播时重新对照原文，不能按动作名迁移。
-const approved = new Map([
-  ["18-39岁-居家版", "a18"], ["18-39岁-纯徒手版", "a18"],
-  ["40-64岁-居家版", "a40"], ["40-64岁-纯徒手版", "a40"],
-]);
-const cuesHash = "fd0f354e5d0c0ecc61274100ed0d1cc2930333e4f19419bb3af742a61b261d4a";
-const narrationHash = "de39d9bff0248704437dda46ebca90ef931ba8a6b6bfc37afa2719990d9da5a6";
+export interface MatchedVoiceWindow {
+  scriptId: string;
+  wavBytes: number;
+  itemIndex: number;
+  phaseGroup: string;
+  narrationHash: string;
+}
 
-export function matchVoiceWindow(course: Course) {
-  const { source: s, coaching, blocks } = course;
-  if (course.edited || s.offlineId || s.plan !== "yangxia.plans/1" || s.templates !== "v2026.12.13" ||
-      !approved.has(s.product) || approved.get(s.product) !== course.age || s.week !== 1 || s.day !== "A" ||
-      s.phase !== "起始" || s.type !== "标准" || s.half || s.variant ||
-      coaching?.training !== true || coaching.part || coaching.explain?.charsPerSecond !== 4) return null;
-  const block = blocks[0], item = block?.items[0];
-  if (block?.kind !== "sets" || item?.exercise !== "squat" || item.name !== "徒手深蹲" ||
-      item.mode !== "reps" || item.alternate || item.perSide || !item.cues ||
-      item.tempo?.start !== "down" || item.tempo.up !== 1 || item.tempo.down !== 2 ||
-      item.tempo.top !== undefined || item.tempo.bottom !== undefined) return null;
+function itemMatchesSpec(course: Course, blockKind: string, item: Course["blocks"][number]["items"][number], spec: VoiceScriptSpec): boolean {
+  const { source: s, coaching } = course;
+  const m = spec.match;
+  if (
+    s.plan !== m.planFormat ||
+    s.templates !== m.templatesVersion ||
+    !m.approvedProducts.has(s.product) ||
+    m.approvedProducts.get(s.product) !== course.age ||
+    (m.week !== undefined && s.week !== m.week) ||
+    (m.day !== undefined && s.day !== m.day) ||
+    s.phase !== m.phase ||
+    s.type !== m.segmentType ||
+    blockKind !== m.blockKind ||
+    item.exercise !== m.exercise ||
+    item.name !== m.exerciseName ||
+    item.mode !== m.mode ||
+    Boolean(item.alternate) !== m.alternate ||
+    Boolean(item.perSide) !== m.perSide ||
+    !item.cues
+  ) {
+    return false;
+  }
+  if (m.tempo) {
+    const t = item.tempo;
+    if (
+      !t ||
+      t.start !== m.tempo.start ||
+      t.up !== m.tempo.up ||
+      t.down !== m.tempo.down ||
+      t.top !== m.tempo.top ||
+      t.bottom !== m.tempo.bottom
+    ) {
+      return false;
+    }
+  } else if (item.tempo !== undefined) {
+    return false;
+  }
   const { breath, how, points, errors, force } = item.cues;
-  const reminders = coaching.explain.reminders ?? [];
-  if (sha256Hex(JSON.stringify([breath, how, points, errors, force, ...reminders.map(r => [r.id, r.at, r.text])])) !== cuesHash)
-    return null;
+  const reminders = coaching?.explain?.reminders ?? [];
+  const digest = sha256Hex(
+    JSON.stringify([breath, how, points, errors, force, ...reminders.map((r) => [r.id, r.at, r.text])]),
+  );
+  return digest === m.cuesHash;
+}
 
-  // 以现有时间轴为准。口播不产生新事件，也不依赖课首绝对秒数。
-  const phaseGroup = "ex-0-explain";
-  const events = buildPlayerPlan(course).timeline.events.filter(e => e.phaseGroup === phaseGroup);
-  if (events.length !== 50 || sha256Hex(events[0].narration ?? "") !== narrationHash ||
-      !events.every((e, i) => e.state === "explain" && e.itemIndex === 0 &&
-        e.beatDur === 1 && e.view?.explain?.secLeft === 50 - i && e.view.explain.total === 50 &&
-        Math.abs(e.time - events[0].time - i) < 0.00001 && (i === 0 || !e.narration))) return null;
-  return { itemIndex: 0, phaseGroup, narrationHash };
+/** 按受控稿本注册表匹配本课全部已核准的讲解窗口。不产生新事件，也不依赖课首绝对秒数。 */
+export function matchVoiceWindows(course: Course): MatchedVoiceWindow[] {
+  const { source: s, coaching, blocks } = course;
+  if (
+    course.edited ||
+    s.offlineId ||
+    s.half ||
+    s.variant ||
+    coaching?.training !== true ||
+    coaching.part ||
+    coaching.explain?.charsPerSecond !== 4
+  ) {
+    return [];
+  }
+  const scripts = listVoiceScripts();
+  const candidates: { itemIndex: number; spec: VoiceScriptSpec }[] = [];
+  let flatIdx = 0;
+  for (const block of blocks) {
+    for (const item of block.items) {
+      for (const spec of scripts) {
+        if (itemMatchesSpec(course, block.kind, item, spec)) {
+          candidates.push({ itemIndex: flatIdx, spec });
+          break;
+        }
+      }
+      flatIdx++;
+    }
+  }
+  if (!candidates.length) return [];
+
+  const plan = buildPlayerPlan(course);
+  const out: MatchedVoiceWindow[] = [];
+  for (const { itemIndex, spec } of candidates) {
+    const phaseGroup = `ex-${itemIndex}-explain`;
+    const events = plan.timeline.events.filter((e) => e.phaseGroup === phaseGroup);
+    if (
+      events.length !== spec.totalSeconds ||
+      sha256Hex(events[0].narration ?? "") !== spec.match.narrationHash ||
+      !events.every(
+        (e, i) =>
+          e.state === "explain" &&
+          e.itemIndex === itemIndex &&
+          e.beatDur === 1 &&
+          e.view?.explain?.secLeft === spec.totalSeconds - i &&
+          e.view.explain.total === spec.totalSeconds &&
+          Math.abs(e.time - events[0].time - i) < 0.00001 &&
+          (i === 0 || !e.narration),
+      )
+    ) {
+      continue;
+    }
+    out.push({
+      scriptId: spec.scriptId,
+      wavBytes: spec.wavBytes,
+      itemIndex,
+      phaseGroup,
+      narrationHash: spec.match.narrationHash,
+    });
+  }
+  return out;
+}
+
+/** 兼容既有单窗口调用：仅返回默认稿本 T022-r1 的匹配结果。 */
+export function matchVoiceWindow(course: Course) {
+  const hit = matchVoiceWindows(course).find((w) => w.scriptId === DEFAULT_SCRIPT_ID);
+  return hit ? { itemIndex: hit.itemIndex, phaseGroup: hit.phaseGroup, narrationHash: hit.narrationHash } : null;
 }

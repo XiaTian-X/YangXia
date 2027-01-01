@@ -92,6 +92,33 @@ it("已发课后单独发布声音，不重新发课。下载复核修订、授�
   expect((await read()).voices[0].courseRecordId).not.toBe(v.courseRecordId);
 });
 
+it("协议 2 在清单和录音的成功、不可用及客户端过旧响应中都标明支持，协议 1 保持原样", async () => {
+  const { s, cookie, token, list, headers } = await setup();
+  await publishVoice(s, cookie);
+  const marker = "X-YangXia-Voice";
+  expect((await s.req(list, { token, headers })).headers.has(marker)).toBe(false);
+  const v2 = { ...headers, [marker]: "2" };
+  const manifest = await s.req(list, { token, headers: v2 });
+  expect(manifest.status).toBe(200);
+  expect(manifest.headers.get(marker)).toBe("2");
+  const [entry] = (await manifest.json()).voices;
+  const url = `/api/mobile/courses/${entry.courseRecordId}/voice`;
+  const file = await s.req(url, { token, headers: {
+    ...v2, "X-YangXia-Voice-Revision":entry.revision, "X-YangXia-Voice-Permission":entry.permission,
+    "X-YangXia-Voice-Snapshot":entry.snapshotHash, "X-YangXia-Voice-Script":entry.scriptId,
+  } });
+  expect(file.status).toBe(200);
+  expect(file.headers.get(marker)).toBe("2");
+  for (const path of [list, url]) {
+    const refused = await s.req(path, { token, headers: { ...v2, "X-YangXia-Grant":"unknown" } });
+    expect(refused.status).toBe(404);
+    expect(refused.headers.get(marker)).toBe("2");
+    const legacy = await s.req(path, { token, headers:v2, client:"" });
+    expect(legacy.status).toBe(426);
+    expect(legacy.headers.get(marker)).toBe("2");
+  }
+});
+
 it("扫码绑定不继承发码人的授权。即使绑定同档，也只有点选的那次绑定能领取", async () => {
   const { s, web, cookie, read, file, pair } = await setup();
   const a = await pair();
