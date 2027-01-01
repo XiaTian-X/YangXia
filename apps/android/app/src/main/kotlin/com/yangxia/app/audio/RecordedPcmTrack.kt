@@ -4,11 +4,29 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import com.yangxia.app.audio.RecordedExplanation.Companion.RATE
+import com.yangxia.app.data.VoiceScriptSpec
+
+/** 与真机建轨共用的检查。进程恢复只能从该稿本的独立句首进入，不能从尾部留白起播。 */
+internal class RecordingWindow(private val spec: VoiceScriptSpec, pcmBytes: Int) {
+    init { require(pcmBytes == spec.pcmBytes) { "讲解与受控稿本的采样数不符" } }
+
+    fun startFrame(second: Int): Int {
+        require(second == 0 || second in spec.independentSentences)
+        return second * RATE
+    }
+
+    fun remainingMillis(firstSecond: Int, playedFrames: Int): Long {
+        val remaining = spec.totalSeconds.toLong() * RATE - startFrame(firstSecond) - playedFrames
+        require(playedFrames >= 0 && remaining > 0)
+        return (remaining * 1000 + RATE - 1) / RATE
+    }
+}
 
 /** 单独的原速静态长音轨。创建及完整写入均在 IO 线程，之后只在播放服务主线程操作。 */
 internal class RecordedPcmTrack private constructor(
     private val track: AudioTrack,
     private val focus: AudioFocusHelper,
+    private val window: RecordingWindow,
 ) : ExplanationOutput {
     private var firstSecond = 0
     private var closed = false
@@ -20,12 +38,11 @@ internal class RecordedPcmTrack private constructor(
             if (fromSecond == null) {
                 check(track.playState == AudioTrack.PLAYSTATE_PAUSED)
             } else {
-                check(fromSecond in 0..48)
-                check(track.setPlaybackHeadPosition(fromSecond * RATE) == AudioTrack.SUCCESS)
+                check(track.setPlaybackHeadPosition(window.startFrame(fromSecond)) == AudioTrack.SUCCESS)
                 firstSecond = fromSecond
             }
             check(track.setVolume((volume / 100f).coerceIn(0f, 1f)) == AudioTrack.SUCCESS)
-            val remaining = (50 - firstSecond) * 1000L - track.playbackHeadPosition * 1000L / RATE
+            val remaining = window.remainingMillis(firstSecond, track.playbackHeadPosition)
             check(focus.requestDuckFor(remaining))
             ownsFocus = true
             track.play()
@@ -58,8 +75,8 @@ internal class RecordedPcmTrack private constructor(
     }
 
     companion object {
-        fun prepare(pcm: ByteArray, focus: AudioFocusHelper): RecordedPcmTrack {
-            require(pcm.size == RATE * 50 * 2)
+        fun prepare(pcm: ByteArray, focus: AudioFocusHelper, spec: VoiceScriptSpec): RecordedPcmTrack {
+            val window = RecordingWindow(spec, pcm.size)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -76,7 +93,7 @@ internal class RecordedPcmTrack private constructor(
                 .build()
             try {
                 check(track.write(pcm, 0, pcm.size) == pcm.size)
-                return RecordedPcmTrack(track, focus)
+                return RecordedPcmTrack(track, focus, window)
             } catch (e: Throwable) {
                 track.release()
                 throw e

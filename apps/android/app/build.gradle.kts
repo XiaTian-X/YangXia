@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -12,6 +13,42 @@ val lessonResources = layout.buildDirectory.dir("generated/lesson-catalog").get(
 val copyLessonCatalog = tasks.register<Sync>("copyLessonCatalog") {
   from(rootProject.file("../../contracts/lesson-catalog.json"))
   into(lessonResources)
+}
+
+// 仅 Debug 可用本机外置语音包（不提交 Git）：命令行 -PvoicePackDir=... 优先（传空字符串可显式关闭），其次读 local.properties 的 yangxia.voicePackDir。
+val cliVoicePackDir = providers.gradleProperty("voicePackDir").orNull
+val localVoicePackDir = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+  .asText.orNull?.let { content ->
+    Properties().apply { content.reader().use(::load) }
+      .getProperty("yangxia.voicePackDir")?.trim()?.takeIf { it.isNotEmpty() }
+  }
+val voicePackDir = (cliVoicePackDir ?: localVoicePackDir)?.trim()?.takeIf { it.isNotEmpty() }
+val voicePackAssets = if (voicePackDir != null) layout.buildDirectory.dir("generated/voicePackAssets") else null
+if (voicePackDir != null && voicePackAssets != null) {
+  val root = rootProject.file(voicePackDir)
+  // 与发布预检使用同一解析器和原音轨预算。Release 不检查也不读取本机试听素材。
+  val verifier = rootProject.file("../../scripts/android-voice-pack.ts")
+  val staged = layout.buildDirectory.dir("intermediates/checkedVoicePack").get().asFile
+  val validateVoicePack = tasks.register<Exec>("validateVoicePack") {
+    inputs.files(verifier, rootProject.file("../../packages/course-core/src/voice.ts"),
+      root.resolve("audio_manifest.json"), root.resolve("audio_pcm.gz"),
+      layout.projectDirectory.file("src/main/assets/audio/audio_manifest.json"),
+      layout.projectDirectory.file("src/main/assets/audio/audio_pcm.gz"))
+    outputs.files(staged.resolve("audio_manifest.json"), staged.resolve("audio_pcm.gz"))
+    commandLine("node", verifier.absolutePath, "--stage", root.absolutePath, staged.absolutePath)
+  }
+  val prepareVoicePack = tasks.register<Sync>("prepareVoicePack") {
+    dependsOn(validateVoicePack)
+    from(staged) { include("audio_manifest.json", "audio_pcm.gz") }
+    into(voicePackAssets.map { it.dir("audio") })
+  }
+  tasks.matching { it.name in setOf("preDebugBuild", "mergeDebugAssets", "generateDebugAssets") }
+    .configureEach { dependsOn(prepareVoicePack) }
+  tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    inputs.dir(voicePackAssets)
+    dependsOn(prepareVoicePack)
+    systemProperty("voicePackAssets", voicePackAssets.get().dir("audio").asFile.absolutePath)
+  }
 }
 
 // 仅显式提供的本机试听目录进入 Debug。白名单外的录音单、干声、工程文件等一律不复制。
@@ -74,6 +111,9 @@ android {
   // 真机界面核对（androidTest）用的样例：黄金课程和动作示意动图，取自 contracts/fixtures，只进测试包
   sourceSets {
     if (previewDir != null) getByName("debug").assets.directories.add(previewAssets.get().asFile.path)
+    if (voicePackAssets != null) {
+      getByName("debug").assets.directories.add(voicePackAssets.get().asFile.path)
+    }
     getByName("main").resources.directories.add(lessonResources.path)
     getByName("androidTest") {
       assets.srcDir("../../../contracts/fixtures")

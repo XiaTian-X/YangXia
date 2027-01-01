@@ -6,7 +6,12 @@ import kotlin.math.roundToInt
 internal class OfflinePhrase(val pcm: ShortArray, val rate: Int, val gain: Float) {
     companion object {
         fun prepare(
-            clips: Map<String, ShortArray>, tokens: List<String>, sampleRate: Int, bpm: Int, volumePct: Int,
+            clips: Map<String, ShortArray>,
+            tokens: List<String>,
+            sampleRate: Int,
+            bpm: Int,
+            volumePct: Int,
+            wholeText: String? = null,
         ): OfflinePhrase? {
             if (volumePct <= 0 || tokens.isEmpty() || sampleRate <= 0) return null
             val segments = tokens.map { token ->
@@ -14,8 +19,15 @@ internal class OfflinePhrase(val pcm: ShortArray, val rate: Int, val gain: Float
                 if (segment.all { it == 0.toShort() }) return null
                 segment
             }
+            val spliced = OfflineAudioMixer.crossfadeConcat(segments, sampleRate)
+            val whole = wholeText?.trim()?.takeIf { it.isNotEmpty() }?.let { clips["phrase:$it"] }
+            val pcm = if (whole != null && whole.any { it != 0.toShort() } && whole.size <= spliced.size) {
+                whole.copyOf()
+            } else {
+                spliced
+            }
             return OfflinePhrase(
-                OfflineAudioMixer.crossfadeConcat(segments, sampleRate),
+                pcm,
                 OfflineAudioMixer.playbackSampleRateForBpm(sampleRate, bpm),
                 volumePct.coerceAtMost(100) / 100f,
             )
@@ -29,10 +41,10 @@ internal class OfflinePhrase(val pcm: ShortArray, val rate: Int, val gain: Float
         fun separated(
             clips: Map<String, ShortArray>, first: List<String>, second: List<String>,
             sampleRate: Int, bpm: Int, firstVolume: Int, secondVolume: Int,
-            delay: Double, window: Double,
+            delay: Double, window: Double, firstText: String? = null,
         ): OfflinePhrase? {
             if (second.singleOrNull() != "本组完成" || delay !in 0.2..1.0 || window !in delay..2.01) return null
-            val lead = prepare(clips, first, sampleRate, bpm, firstVolume) ?: return null
+            val lead = prepare(clips, first, sampleRate, bpm, firstVolume, firstText) ?: return null
             val follow = prepare(clips, second, sampleRate, bpm, secondVolume) ?: return null
             val rate = lead.rate
             val offset = (rate * delay).roundToInt()

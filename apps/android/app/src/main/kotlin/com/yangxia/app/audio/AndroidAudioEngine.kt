@@ -15,6 +15,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.yangxia.app.data.VoiceScriptSpec
+import com.yangxia.app.data.VoiceScripts
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.Closeable
@@ -105,7 +107,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     private val appContext = context.applicationContext
     private val focusHelper = AudioFocusHelper(appContext, onFocusLost)
 
-    internal fun prepareRecording(pcm: ByteArray) = RecordedPcmTrack.prepare(pcm, focusHelper)
+    internal fun prepareRecording(pcm: ByteArray, spec: VoiceScriptSpec = VoiceScripts.T022_R1) =
+        RecordedPcmTrack.prepare(pcm, focusHelper, spec)
 
     private val voiceExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yangxia-voice").apply { isDaemon = true } }
     private val cueExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yangxia-cue").apply { isDaemon = true } }
@@ -319,7 +322,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         if (volumePct <= 0) return
         val since = SystemClock.elapsedRealtime()
         fun offline() {
-            if (tokens.isNullOrEmpty() || !enqueuePhrase(tokens, bpm, volumePct, since, onUnavailable)) onUnavailable?.invoke()
+            if (tokens.isNullOrEmpty() || !enqueuePhrase(tokens, bpm, volumePct, since, onUnavailable, text)) onUnavailable?.invoke()
         }
         val cleanText = text?.replace("，", "")?.trim().orEmpty()
         val engine = tts
@@ -371,10 +374,15 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     }
 
     private fun enqueuePhrase(
-        tokens: List<String>, bpm: Int, volumePct: Int, since: Long, onFailure: (() -> Unit)?,
+        tokens: List<String>,
+        bpm: Int,
+        volumePct: Int,
+        since: Long,
+        onFailure: (() -> Unit)?,
+        wholeText: String? = null,
     ): Boolean {
         if (voiceExecutor.isShutdown) return false
-        val phrase = OfflinePhrase.prepare(clips, tokens, sampleRate, bpm, volumePct) ?: return false
+        val phrase = OfflinePhrase.prepare(clips, tokens, sampleRate, bpm, volumePct, wholeText) ?: return false
         return enqueuePrepared(phrase, since, onFailure)
     }
 
@@ -383,12 +391,12 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     internal fun speakSeparated(
         first: List<String>, second: List<String>, bpm: Int,
         firstVolume: Int, secondVolume: Int, delay: Double, window: Double, lateMs: Long,
-        onFailure: (() -> Unit)?,
+        onFailure: (() -> Unit)?, firstText: String? = null,
     ): Boolean {
         val since = SystemClock.elapsedRealtime() - lateMs
         if (voiceExecutor.isShutdown || lateMs !in 0L..150L) return false
         val phrase = OfflinePhrase.separated(clips, first, second, sampleRate, bpm,
-            firstVolume, secondVolume, delay, window) ?: return false
+            firstVolume, secondVolume, delay, window, firstText) ?: return false
         shortSpeech.clear()
         val availableMs = ((window - phrase.pcm.size.toDouble() / phrase.rate) * 1000).toLong()
         return enqueuePrepared(phrase, since, onFailure, deadline = since + min(150L, availableMs))

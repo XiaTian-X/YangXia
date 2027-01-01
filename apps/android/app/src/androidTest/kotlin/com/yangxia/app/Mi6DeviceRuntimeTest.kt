@@ -188,8 +188,11 @@ class Mi6DeviceRuntimeTest {
     fun offlineAudioEngineDecodesAssetsAndSpeaksWithoutError() {
         val engine = AndroidAudioEngine(context)
         try {
-            Log.i("Mi6Benchmark", "OfflineAudio loadedClipCount=${engine.loadedClipCount}, ttsChinese=${engine.ttsChineseAvailable}")
-            assertEquals("应完整加载 16 音效 + 27 词元 = 43 条离线音频", 43, engine.loadedClipCount)
+            val manifestRaw = context.assets.open("audio/audio_manifest.json").bufferedReader().use { it.readText() }
+            val phraseCount = Regex("\"phraseCount\"\\s*:\\s*(\\d+)").find(manifestRaw)?.groupValues?.get(1)?.toInt() ?: 0
+            val expectedClips = 43 + phraseCount
+            Log.i("Mi6Benchmark", "OfflineAudio loadedClipCount=${engine.loadedClipCount} (expected=$expectedClips), ttsChinese=${engine.ttsChineseAvailable}")
+            assertEquals("应完整加载 16 音效 + 27 词元 + $phraseCount 整词 = $expectedClips 条离线音频", expectedClips, engine.loadedClipCount)
             engine.speakOfflineTokens(listOf("3", "2", "1", "开始"), 60, 0)
         } finally {
             engine.close()

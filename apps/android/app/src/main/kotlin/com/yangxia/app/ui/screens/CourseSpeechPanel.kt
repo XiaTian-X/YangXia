@@ -22,6 +22,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yangxia.app.audio.AndroidAudioEngine
 import com.yangxia.app.audio.LessonReader
+import com.yangxia.app.audio.permitsNarration
+import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.LiveViewMath
 import com.yangxia.app.player.PlayerPlanResultDto
@@ -109,6 +111,14 @@ private fun PlayerPlanResultDto.openingSettings(device: DevicePrefs) = LiveViewM
     ), floor,
 )
 
+internal fun openingSourceNotice(settings: PlaybackSettingsDto, forced: Boolean, withExplanation: Boolean): String {
+    if (!permitsNarration(settings, forced)) {
+        return if (withExplanation) "跟练只用内置短口令，动作讲解看文字。" else "跟练也只用内置短口令。"
+    }
+    return if (withExplanation) "试听只含短口令。跟练时部分口令可能用系统语音，动作自录讲解另按本机设置播放。"
+    else "跟练时部分口令可能用系统语音，音色可能与试听不同。"
+}
+
 @Composable
 internal fun CourseSpeechPanel(
     course: CourseDto,
@@ -182,6 +192,9 @@ internal fun CourseSpeechPanel(
                     Text(if (visit.active) "停止试听" else "听这节课开头")
                 }
                 Text("试听使用内置声音，不计练习。", color = C.Ink2, fontSize = 13.sp)
+                val withExplanation = remember(plan) { plan.timeline.events.any { it.state == "explain" } }
+                Text(openingSourceNotice(plan.openingSettings(device), device.forceOfflineVoice, withExplanation),
+                    color = C.Ink2, fontSize = 13.sp)
                 visit.message?.let { Text(it, color = C.WarnInk, fontSize = 14.sp) }
             }
         }

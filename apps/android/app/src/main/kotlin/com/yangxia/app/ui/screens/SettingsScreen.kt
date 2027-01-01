@@ -376,6 +376,8 @@ internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: 
     val status = when (voice.status) {
         VoiceStatus.OFF -> return "已清除本档案的本机录音。重新开启后会在联网时准备。"
         VoiceStatus.RETRY -> "录音暂时不可用。能否开练请按「今天」的提示核对。"
+        VoiceStatus.PARTIAL -> "部分录音暂未下载或需要重新核对。"
+        VoiceStatus.SERVER_UPDATE -> "未能核对自录讲解。请先确认服务端已更新。"
         VoiceStatus.DEFERRED -> "录音暂未下载。"
         VoiceStatus.EXPIRED -> "录音需要联网更新。"
         VoiceStatus.NO_SPACE -> "手机空间不足。请先腾出空间。"
@@ -391,7 +393,8 @@ internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: 
         append(status)
         if (muted) append("语音已静音，请调高上方的语音音量。")
         if (prefs.forceOfflineVoice) append("要听录音，请先关闭「只用内置短口令」。")
-        if (voice.status in setOf(VoiceStatus.RETRY, VoiceStatus.DEFERRED, VoiceStatus.EXPIRED, VoiceStatus.NO_SPACE))
+        if (voice.status in setOf(VoiceStatus.RETRY, VoiceStatus.PARTIAL, VoiceStatus.DEFERRED, VoiceStatus.EXPIRED,
+                VoiceStatus.NO_SPACE, VoiceStatus.SERVER_UPDATE))
             append("${refresh}重试。")
         append("关闭自录讲解会清除本档案的本机录音。")
     }

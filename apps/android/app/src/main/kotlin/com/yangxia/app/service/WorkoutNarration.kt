@@ -1,14 +1,19 @@
 package com.yangxia.app.service
 
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.audio.ExplanationOutput
 import com.yangxia.app.audio.RecordedExplanation
 import com.yangxia.app.audio.permitsNarration
+import com.yangxia.app.data.PreparedVoice
+import com.yangxia.app.data.VoiceScriptSpec
+import com.yangxia.app.data.VoiceScripts
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.hasRecordedWindow
 import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.TimelineEventDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -32,7 +37,53 @@ internal class LessonIntro(first: TimelineEventDto?, restored: Boolean) {
     fun clear() { head = null }
 }
 
-/** 每场至多一份已核准的 T022 音轨。除准备文件外，所有状态都与课程时钟在主线程串行推进。 */
+/**
+ * IO 线程每建好一轨就登记。即使切回主线程时协程已取消，外层 finally 仍持有全部未交接资源。
+ * 只有接收方明确接管才移交。单轨不可用不影响其余段，取消则整批退出。
+ */
+internal suspend fun prepareNarrationTracks(
+    events: List<TimelineEventDto>,
+    pins: Set<String>?,
+    load: suspend () -> List<PreparedVoice>,
+    allowed: (String) -> Boolean,
+    build: (ByteArray, VoiceScriptSpec) -> ExplanationOutput,
+    accept: (Int, RecordedExplanation) -> Boolean,
+) {
+    val staged = mutableListOf<Pair<Int, RecordedExplanation>>()
+    try {
+        withContext(Dispatchers.IO) {
+            for (voice in load()) {
+                ensureActive()
+                val pin = voice.pin
+                if (pins != null && pin !in pins) continue
+                val spec = VoiceScripts.byId(voice.scriptId) ?: continue
+                val index = events.indexOfFirst {
+                    it.phaseGroup == voice.group && it.itemIndex == voice.itemIndex &&
+                        it.state == "explain" && !it.narration.isNullOrBlank()
+                }
+                if (index < 0 || !allowed(pin)) continue
+                val output = try {
+                    build(voice.pcm, spec)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+                // 回调只保留许可编号，不延长整段 PCM 的生命周期。
+                staged.add(index to RecordedExplanation(pin, events[index], output, spec) { allowed(pin) })
+            }
+        }
+        val it = staged.iterator()
+        while (it.hasNext()) {
+            val (index, track) = it.next()
+            if (track.valid() && accept(index, track)) it.remove()
+        }
+    } finally {
+        staged.forEach { (_, track) -> track.close() }
+    }
+}
+
+/** 管理一场训练内已核准的一段或多段受控动作讲解音轨。除准备文件外，所有状态都与课程时钟在主线程串行推进。 */
 internal class WorkoutNarration(
     private val repo: YangXiaRepository,
     private val engine: AndroidAudioEngine,
@@ -41,7 +92,8 @@ internal class WorkoutNarration(
     private val restored: WorkoutPlaybackBus.ResumePayload?,
     events: List<TimelineEventDto>,
 ) : AutoCloseable {
-    private var recording: RecordedExplanation? = null
+    private val tracks = mutableListOf<RecordedExplanation>()
+    private var current: RecordedExplanation? = null
     private val lesson = LessonIntro(events.firstOrNull(), restored != null)
     private var group = restored?.let { events.getOrNull(it.nextEventIdx - 1) }
         ?.takeIf { it.state == "explain" || it.state == "breathing" }?.phaseGroup
@@ -50,70 +102,91 @@ internal class WorkoutNarration(
         restored?.voiceWasActive == true -> "text"
         else -> "systemPaused"
     }
+    private var activeScriptId: String? = if (group != null && restored?.voiceWasActive == true) {
+        restored.voiceScriptId ?: VoiceScripts.DEFAULT_SCRIPT_ID
+    } else null
     private var closed = false
     private var prepared = false
-    val pin: String? get() = if (prepared) recording?.pin else restored?.voicePin
-    val state: String? get() = recording?.state ?: when (fallback) {
-        "system" -> when {
-            engine.narrating -> "system"
-            engine.narrationCompleted -> "systemDone"
-            else -> "systemText"
+    val pin: String?
+        get() = if (prepared) tracks.map { it.pin }.joinToString(",").ifEmpty { null } else restored?.voicePin
+    val scriptId: String?
+        get() = current?.spec?.scriptId ?: activeScriptId
+    val state: String?
+        get() = current?.state ?: when (fallback) {
+            "system" -> when {
+                engine.narrating -> "system"
+                engine.narrationCompleted -> "systemDone"
+                else -> "systemText"
+            }
+            else -> fallback
         }
-        else -> fallback
-    }
 
     /** 不走网络。开练时读取一次，旧断点没有指定修订时绝不引入后来才发布的录音。 */
     suspend fun prepare(payload: WorkoutPlaybackBus.StartPayload, cursor: () -> Int) {
-        var candidate: RecordedExplanation? = null
         try {
             if (!permitsNarration(settings, forced) || payload.originalOwner == null ||
                 restored != null && restored.voicePin == null ||
-                payload.plan.timeline.events.none { it.state == "explain" && !it.narration.isNullOrBlank() }) return
+                payload.plan.timeline.events.none { it.state == "explain" && !it.narration.isNullOrBlank() }
+            ) return
+            val restoredPins = restored?.voicePin
+                ?.split(",")
+                ?.map(String::trim)
+                ?.filter(String::isNotEmpty)
+                ?.toSet()
+            if (restored != null && restoredPins.isNullOrEmpty()) return
+
             val events = payload.plan.timeline.events
-            val first = withContext(Dispatchers.IO) {
-                // 屏幕显示和播放计划各自带课程，恢复时不能让两份快照错配。
-                if (payload.course.id != payload.plan.course.id || !payload.course.hasRecordedWindow()) return@withContext null
-                val voice = repo.prepareVoice(payload.profileId, payload.courseRecordId, payload.courseSnapshotHash,
-                    payload.originalOwner, payload.plan, restored?.voicePin) ?: return@withContext null
-                if (restored != null && restored.voicePin != voice.pin) return@withContext null
-                val index = events.indexOfFirst { it.phaseGroup == voice.group && it.itemIndex == voice.itemIndex &&
-                    it.state == "explain" && !it.narration.isNullOrBlank() }
-                val pin = voice.pin // 回调不捕获整份 PCM
-                if (index < 0 || !repo.voiceAllowed(pin)) return@withContext null
-                candidate = RecordedExplanation(pin, events[index], engine.prepareRecording(voice.pcm)) {
-                    repo.voiceAllowed(pin)
+            prepareNarrationTracks(events, restoredPins, load = {
+                // 课件显示和实际播放的快照必须对应。
+                if (payload.course.id != payload.plan.course.id || !payload.course.hasRecordedWindow()) emptyList()
+                else repo.prepareVoices(
+                    payload.profileId, payload.courseRecordId, payload.courseSnapshotHash,
+                    payload.originalOwner, payload.plan, restoredPins,
+                )
+            }, allowed = repo::voiceAllowed, build = engine::prepareRecording) { firstIdx, track ->
+                if (closed) return@prepareNarrationTracks false
+                val start = events[firstIdx]
+                val nowCursor = cursor()
+                if (restored?.voiceWasActive == true && group == start.phaseGroup &&
+                    (restored.voiceScriptId ?: VoiceScripts.DEFAULT_SCRIPT_ID) == track.spec.scriptId &&
+                    nowCursor == restored.nextEventIdx
+                ) {
+                    track.restorePaused(restored.elapsedSec, gain(start))
+                    current = track
+                    activeScriptId = track.spec.scriptId
+                } else if (nowCursor > firstIdx) {
+                    // 该段首拍已过，不在半途中改用录音。
+                    return@prepareNarrationTracks false
                 }
-                index
-            } ?: return
-            val track = candidate ?: return
-            if (closed || !track.valid()) return
-            val start = events[first]
-            if (restored?.voiceWasActive == true && group == start.phaseGroup && cursor() == restored.nextEventIdx) {
-                track.restorePaused(restored.elapsedSec, gain(start))
-            } else if (cursor() > first) {
-                // 讲解首拍已由原策略处理。不能半路切换或在回看时引入迟到的录音。
-                return
+                tracks.add(track)
             }
-            recording = track
-            candidate = null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // 可选资源损坏、AudioTrack 不可用都不改变课程和本机限制。
         } finally {
             prepared = true
-            candidate?.close()
         }
     }
 
     private fun gain(event: TimelineEventDto) = (settings.voiceVolume * event.voiceVolScale).roundToInt().coerceIn(0, 100)
 
     fun checkPermission() {
-        val track = recording ?: return
-        if (track.valid()) return
-        if (track.state != null) fallback = if (repo.voiceRevoked(track.pin)) "revoked" else "text"
-        recording = null
-        track.close()
+        if (tracks.isEmpty()) return
+        val iter = tracks.iterator()
+        while (iter.hasNext()) {
+            val track = iter.next()
+            if (track.valid()) continue
+            iter.remove()
+            if (track === current) {
+                if (track.state != null) {
+                    fallback = if (repo.voiceRevoked(track.pin)) "revoked" else "text"
+                    activeScriptId = track.spec.scriptId
+                }
+                current = null
+            }
+            track.close()
+        }
     }
 
     fun dispatch(event: TimelineEventDto, elapsed: Double, suppressBreathingNarration: Boolean = false) {
@@ -130,13 +203,22 @@ internal class WorkoutNarration(
             return
         }
         val volume = gain(event)
+        val matched = if (event.state == "explain") tracks.firstOrNull { it.matches(event) } else null
         fallback = when {
             volume <= 0 -> "muted"
             !permitsNarration(settings, forced) -> "builtin"
-            event.state == "explain" && recording?.matches(event) == true -> {
+            matched != null -> {
                 // 切断上一段可能残留的 TTS 和短词元，首拍的提示音随后由服务正常派发。
                 engine.stopAllPlayback()
-                if (recording?.start(event, elapsed, volume) == true) null else system(text, volume)
+                if (matched.start(event, elapsed, volume)) {
+                    current = matched
+                    activeScriptId = matched.spec.scriptId
+                    null
+                } else {
+                    current = null
+                    activeScriptId = null
+                    system(text, volume)
+                }
             }
             else -> system(text, volume)
         }
@@ -147,23 +229,25 @@ internal class WorkoutNarration(
 
     fun tick(elapsed: Double) {
         checkPermission()
-        recording?.tick(elapsed)
+        current?.tick(elapsed)
     }
 
     fun pause(elapsed: Double) {
-        recording?.pause(elapsed)
+        current?.pause(elapsed)
         if (fallback == "system") fallback = if (engine.narrationCompleted) "systemDone" else "systemPaused"
     }
 
     fun resume() {
         checkPermission()
-        recording?.resume()
+        current?.resume()
         if (fallback == "systemPaused") fallback = "systemText"
     }
 
     fun leave() {
         lesson.clear()
-        recording?.leave()
+        current?.leave()
+        current = null
+        activeScriptId = null
         engine.stopNarration()
         group = null
         fallback = null
@@ -171,8 +255,10 @@ internal class WorkoutNarration(
 
     override fun close() {
         closed = true
-        recording?.close()
-        recording = null
+        current = null
+        activeScriptId = null
+        tracks.forEach { it.close() }
+        tracks.clear()
         engine.stopNarration()
     }
 }

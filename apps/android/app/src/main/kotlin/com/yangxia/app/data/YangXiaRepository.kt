@@ -184,6 +184,11 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         plan: PlayerPlanResultDto, pin: String?,
     ) = voices.prepare(this, profileId, courseRecordId, snapshotHash, owner, plan, pin)
 
+    internal suspend fun prepareVoices(
+        profileId: String, courseRecordId: String, snapshotHash: String, owner: String?,
+        plan: PlayerPlanResultDto, pins: Set<String>?,
+    ) = voices.prepareAll(this, profileId, courseRecordId, snapshotHash, owner, plan, pins)
+
     internal fun voiceAllowed(pin: String) = tokenStore.problem.value == null && voices.allowed(pin)
     internal fun voiceRevoked(pin: String) = voices.revoked(pin)
 

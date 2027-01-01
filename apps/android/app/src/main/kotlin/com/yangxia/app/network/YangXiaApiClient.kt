@@ -2,6 +2,7 @@ package com.yangxia.app.network
 
 import com.yangxia.app.data.PlaybackPreferences
 import com.yangxia.app.data.PlaybackSnapshot
+import com.yangxia.app.data.VoiceScripts
 import com.yangxia.app.security.MobileIdentity
 
 import com.yangxia.app.BuildConfig
@@ -73,6 +74,10 @@ class ApiHttpException(
         val AUTH_LOST_CODES = setOf("SESSION_INVALID", "SESSION_EXPIRED", "SESSION_REVOKED", "UNAUTHENTICATED")
     }
 }
+
+// 老站点对协议 2 的清单请求也回 404。新站点的明确拒绝、单个文件失效均另行处理。
+internal fun needsVoiceServerUpdate(clip: VoiceBinding?, status: Int, protocol: String?) =
+    clip == null && status == 404 && protocol != "2"
 
 /** 健康检查只回 ok（不透露有没有初始化、模板版本）。 */
 @Serializable
@@ -388,39 +393,51 @@ class YangXiaApiClient internal constructor(
         throw err
     }
 
-    internal suspend fun voiceManifest(login: AuthCredentials, id: String): VoiceManifest {
-        val bytes = voiceRequest(login, id, listOf("api","mobile","profiles",id,"voices"), null)
+    internal suspend fun voiceManifest(login: AuthCredentials, id: String, timbre: String? = null): VoiceManifest {
+        val bytes = voiceRequest(login, id, listOf("api","mobile","profiles",id,"voices"), null, timbre)
         return json.decodeFromString(VoiceManifest.serializer(), bytes.decodeToString())
     }
 
-    internal suspend fun voiceFile(login: AuthCredentials, id: String, clip: VoiceBinding): ByteArray =
-        voiceRequest(login, id, listOf("api","mobile","courses",clip.courseRecordId,"voice"), clip)
+    internal suspend fun voiceFile(login: AuthCredentials, id: String, clip: VoiceBinding, timbre: String? = null): ByteArray =
+        voiceRequest(login, id, listOf("api","mobile","courses",clip.courseRecordId,"voice"), clip, timbre)
 
     /** 走和取课相同的地址、凭据及明文许可，只接收受限响应。关闭或换人也要中止在途读取。 */
     private suspend fun voiceRequest(
-        login: AuthCredentials, id: String, path: List<String>, clip: VoiceBinding?,
+        login: AuthCredentials, id: String, path: List<String>, clip: VoiceBinding?, timbre: String? = null,
     ): ByteArray = withContext(Dispatchers.IO) {
+        val expectedBytes = if (clip == null) null else {
+            val spec = requireNotNull(VoiceScripts.byId(clip.scriptId)) { "未登记的受控稿本" }
+            require(clip.wavBytes == spec.wavBytes) { "录音字节数与受控稿本不符" }
+            spec.wavBytes
+        }
         val request = requestBuilder(login.serverUrl, path, emptyMap(), login.grants.getValue(id),
-            login.token, httpTrust.state.value).header("X-YangXia-Voice", "1")
+            login.token, httpTrust.state.value).header("X-YangXia-Voice", "2")
             .header("Cache-Control", "no-store").apply {
+                if (VoiceScripts.isValidTimbre(timbre)) {
+                    header("X-YangXia-Voice-Timbre", timbre!!)
+                }
                 if (clip != null) {
                     header("X-YangXia-Voice-Revision", clip.revision)
                     header("X-YangXia-Voice-Permission", clip.permission)
                     header("X-YangXia-Voice-Snapshot", clip.snapshotHash)
+                    header("X-YangXia-Voice-Script", clip.scriptId)
                 }
             }.build()
         val call = client(request).newCall(request)
         call.execute().use { resp ->
+            if (needsVoiceServerUpdate(clip, resp.code, resp.header("X-YangXia-Voice"))) {
+                throw ApiHttpException(404, "VOICE_SERVER_UPDATE", "请确认服务端已更新，再刷新自录讲解。")
+            }
             if (!resp.isSuccessful) apiFailure(resp, login.serverUrl, login.token)
             val body = requireNotNull(resp.body)
-            val limit = if (clip == null) 256 * 1024 else VOICE_WAV_BYTES
+            val limit = expectedBytes ?: (256 * 1024)
             require(resp.code == 200 && body.contentLength() <= limit)
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 continuation.resumeWith(runCatching {
                     val source = body.source()
                     require(!source.request(limit + 1L))
-                    source.readByteArray().also { require(clip == null || it.size == VOICE_WAV_BYTES) }
+                    source.readByteArray().also { require(expectedBytes == null || it.size == expectedBytes) }
                 })
             }
         }
