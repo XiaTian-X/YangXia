@@ -133,6 +133,7 @@ data class WorkoutSessionState(
     val standSets: Int = 0,
     val voicePin: String? = null,
     val voiceState: String? = null,
+    val voiceScriptId: String? = null,
 ) {
     /** 只在实际停止播放时调用。进程重建直接读断点，不重算结束时刻。 */
     internal fun finished(early: Boolean, at: Instant = Instant.now()): WorkoutSessionState =
@@ -142,6 +143,7 @@ data class WorkoutSessionState(
             endedAtIso = at.toString(),
             voiceState = null,
             voicePin = null,
+            voiceScriptId = null,
             narrating = false,
         )
 
@@ -152,31 +154,35 @@ data class WorkoutSessionState(
                 "已停播，未能完整保存进度。请勿继续原课或手动项目，先保存实际已练部分。").joinToString("\n"),
         )
 
-    internal fun checkpoint(nextEventIdx: Int) = WorkoutProgressCheckpoint(
-        startEventId = startEventId,
-        status = if (status == WorkoutPhaseStatus.COMPLETED) WorkoutProgressCheckpoint.STATUS_COMPLETED
-            else WorkoutProgressCheckpoint.STATUS_PAUSED,
-        elapsedSec = elapsedSec,
-        nextEventIdx = nextEventIdx,
-        lastEventIndex = lastEventIndex,
-        playedEventIndices = playedEventIndices,
-        early = early,
-        gripStopped = gripStopped,
-        specific = specific,
-        specificPending = specificPending,
-        standPending = standPending,
-        stopReason = stopReason,
-        jumped = jumped,
-        sets = sets,
-        reportedSymptoms = reportedSymptoms,
-        manualSets = manualSets,
-        supervision = supervision,
-        endedAtIso = endedAtIso,
-        standBreathingDone = standBreathingDone,
-        standSets = standSets,
-        voicePin = voicePin,
-        voiceWasActive = voicePin != null && (voiceState == "playing" || voiceState == "paused" || voiceState == "waiting"),
-    )
+    internal fun checkpoint(nextEventIdx: Int): WorkoutProgressCheckpoint {
+        val activeVoice = voicePin != null && (voiceState == "playing" || voiceState == "paused" || voiceState == "waiting")
+        return WorkoutProgressCheckpoint(
+            startEventId = startEventId,
+            status = if (status == WorkoutPhaseStatus.COMPLETED) WorkoutProgressCheckpoint.STATUS_COMPLETED
+                else WorkoutProgressCheckpoint.STATUS_PAUSED,
+            elapsedSec = elapsedSec,
+            nextEventIdx = nextEventIdx,
+            lastEventIndex = lastEventIndex,
+            playedEventIndices = playedEventIndices,
+            early = early,
+            gripStopped = gripStopped,
+            specific = specific,
+            specificPending = specificPending,
+            standPending = standPending,
+            stopReason = stopReason,
+            jumped = jumped,
+            sets = sets,
+            reportedSymptoms = reportedSymptoms,
+            manualSets = manualSets,
+            supervision = supervision,
+            endedAtIso = endedAtIso,
+            standBreathingDone = standBreathingDone,
+            standSets = standSets,
+            voicePin = voicePin,
+            voiceWasActive = activeVoice,
+            voiceScriptId = voiceScriptId.takeIf { activeVoice },
+        )
+    }
 
     /** 已播过的划船不能再换。循环中只要还有未播的一轮，就保留暂停时的手动替换入口。 */
     fun remainingGripText(): String? {
@@ -233,6 +239,7 @@ object WorkoutPlaybackBus {
         val standSets: Int = 0,
         val voicePin: String? = null,
         val voiceWasActive: Boolean = false,
+        val voiceScriptId: String? = null,
     )
 
     data class StartPayload(
@@ -313,6 +320,7 @@ object WorkoutPlaybackBus {
                 standSets = resume.standSets,
                 voicePin = resume.voicePin,
                 voiceState = if (resume.voiceWasActive) "paused" else null,
+                voiceScriptId = if (resume.voiceWasActive) (resume.voiceScriptId ?: com.yangxia.app.data.VoiceScripts.DEFAULT_SCRIPT_ID) else null,
             )
         }
         pendingStartPayload = payload
@@ -595,6 +603,7 @@ class WorkoutPlaybackService : Service() {
                 standSets = resume?.standSets ?: 0,
                 voicePin = resume?.voicePin,
                 voiceState = if (resume?.voiceWasActive == true) "paused" else voice.state,
+                voiceScriptId = if (resume?.voiceWasActive == true) (resume.voiceScriptId ?: com.yangxia.app.data.VoiceScripts.DEFAULT_SCRIPT_ID) else voice.scriptId,
             )
         }
         if (payload.startEventId.isNotBlank() && !payload.originalOwner.isNullOrBlank()) {
@@ -636,8 +645,8 @@ class WorkoutPlaybackService : Service() {
             voice.prepare(payload) { nextEventIdx }
             val st = WorkoutPlaybackBus.state.value
             if (narration !== voice || st.startEventId != payload.startEventId || !WorkoutPlaybackBus.isActiveWorkout()) return@launch
-            if (st.voicePin != voice.pin || st.voiceState != voice.state) {
-                WorkoutPlaybackBus.update { it.copy(voicePin = voice.pin, voiceState = voice.state) }
+            if (st.voicePin != voice.pin || st.voiceState != voice.state || st.voiceScriptId != voice.scriptId) {
+                WorkoutPlaybackBus.update { it.copy(voicePin = voice.pin, voiceState = voice.state, voiceScriptId = voice.scriptId) }
                 persistProgress()
             }
         }
@@ -652,8 +661,8 @@ class WorkoutPlaybackService : Service() {
                     val st = WorkoutPlaybackBus.state.value
                     if (st.startEventId != payload.startEventId || st.status != WorkoutPhaseStatus.PAUSED) continue
                     voice.checkPermission()
-                    if (voice.pin == null) {
-                        WorkoutPlaybackBus.update { it.copy(voicePin = null, voiceState = voice.state) }
+                    if (voice.pin != st.voicePin || voice.state != st.voiceState || voice.scriptId != st.voiceScriptId) {
+                        WorkoutPlaybackBus.update { it.copy(voicePin = voice.pin, voiceState = voice.state, voiceScriptId = voice.scriptId) }
                         persistProgress()
                     }
                 }
@@ -714,7 +723,8 @@ class WorkoutPlaybackService : Service() {
             releaseWakeLock()
             WorkoutPlaybackBus.update {
                 it.copy(status = WorkoutPhaseStatus.PAUSED, elapsedSec = accumulatedSec,
-                    narrating = false, voiceState = narration?.state, playedEventIndices = playedIndices.toList())
+                    narrating = false, voiceState = narration?.state, voiceScriptId = narration?.scriptId,
+                    playedEventIndices = playedIndices.toList())
             }
             persistProgress()
             updateNotification()
@@ -782,7 +792,7 @@ class WorkoutPlaybackService : Service() {
         audioEngine.stopAllPlayback()
         WorkoutPlaybackBus.update {
             it.copy(elapsedSec = targetSec, lastEventIndex = targetEvIdx, jumped = true,
-                voiceState = null, narrating = false, narrationOn = false,
+                voiceState = null, voiceScriptId = null, narrating = false, narrationOn = false,
                 sets = it.sets.jump(tl.events, cur, targetEvIdx))
         }
         persistProgress()
@@ -840,7 +850,7 @@ class WorkoutPlaybackService : Service() {
                             audioEngine.stopAllPlayback()
                             WorkoutPlaybackBus.update { it.copy(status = WorkoutPhaseStatus.PAUSED,
                                 specificPending = ev.itemIndex, elapsedSec = accumulatedSec,
-                                voiceState = null, narrating = false,
+                                voiceState = null, voiceScriptId = null, narrating = false,
                                 playedEventIndices = playedIndices.toList()) }
                             persistProgress()
                             updateNotification()
@@ -878,6 +888,7 @@ class WorkoutPlaybackService : Service() {
                             narrating = audioEngine.narrating || narration?.state == "playing",
                             voiceState = narration?.state,
                             voicePin = narration?.pin,
+                            voiceScriptId = narration?.scriptId,
                         )
                     }
                     if (emittedNewEvent || SystemClock.elapsedRealtime() - lastCheckpointRealtimeMs >= 1_000L) {

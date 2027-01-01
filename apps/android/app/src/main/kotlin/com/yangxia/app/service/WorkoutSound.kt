@@ -63,7 +63,7 @@ internal fun playWorkoutSound(
         // 只有未领呼时的末次数字和“本组完成”可以共用组间留白。
         val window = (events.getOrNull(index + 1)?.time ?: plan.timeline.totalDuration) - ev.time
         if (!engine.speakSeparated(ev.voiceTokens.orEmpty(), second.tokens, bpm, vol,
-                settings.voiceVolume, second.delay, window, (late * 1000).roundToLong(), unavailable)) {
+                settings.voiceVolume, second.delay, window, (late * 1000).roundToLong(), unavailable, ev.voice)) {
             unavailable?.invoke()
         }
     } else {

@@ -23,4 +23,7 @@ internal data class VoiceBinding(
     val digest: String,
     val permission: String,
     val until: Long,
+    val scriptId: String = "T022-r1",
+    val timbre: String = "default",
+    val wavBytes: Int = VOICE_WAV_BYTES,
 )

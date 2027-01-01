@@ -20,9 +20,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-internal data class PreparedVoice(val pin: String, val group: String, val itemIndex: Int, val pcm: ByteArray)
+internal data class PreparedVoice(
+    val pin: String,
+    val group: String,
+    val itemIndex: Int,
+    val pcm: ByteArray,
+    val scriptId: String = VoiceScripts.DEFAULT_SCRIPT_ID,
+)
 
-internal enum class VoiceStatus { READY, DOWNLOADING, DEFERRED, RETRY, NO_SPACE, EXPIRED, OFF, NO_MATCH }
+internal enum class VoiceStatus { READY, DOWNLOADING, DEFERRED, PARTIAL, RETRY, NO_SPACE, EXPIRED, OFF, NO_MATCH, SERVER_UPDATE }
 internal data class VoiceSetting(
     val profileId: String, val scope: String, val status: VoiceStatus, val batches: Set<String> = emptySet(),
 )
@@ -85,10 +91,19 @@ internal class VoiceCache(
         return folder(scope).resolve(binding.digest + ".wav")
     }
 
-    private fun knownFile(file: File) = file.length() == VOICE_WAV_BYTES.toLong() &&
-        verified[file] == file.lastModified()
+    private fun knownFile(file: File, binding: VoiceBinding): Boolean {
+        val spec = binding.specOrNull() ?: return false
+        return file.length() == spec.wavBytes.toLong() && verified[file] == file.lastModified()
+    }
+
+    private fun allSelectedReady(scope: VoiceScope): Boolean {
+        val live = load(scope).filter { it.selected && it.current() }
+        return live.isNotEmpty() && live.all { knownFile(audio(scope, it.binding), it.binding) }
+    }
 
     fun allowed(pin: String) = playing[pin]?.current() == true
+    internal fun downloadStartMillis(): Long = elapsed()
+
     private fun VoiceLease.current() = valid(elapsed(), wall(), bootCount)
     fun enabled(scope: VoiceScope) = !disabled(scope).exists()
 
@@ -97,7 +112,7 @@ internal class VoiceCache(
         require(file.length() in 1..1_048_576L)
         val entries = Json.decodeFromString<List<VoiceLease>>(file.readText())
         // 正常清空会删除索引。旧录音仍能续播时，也不能掩盖当前录音损坏。
-        val (valid, invalid) = entries.partition { cacheHash.matches(it.binding.digest) }
+        val (valid, invalid) = entries.partition { cacheHash.matches(it.binding.digest) && it.binding.specOrNull() != null }
         Index(valid, damaged = entries.isEmpty() || invalid.any { it.selected })
     }.getOrDefault(Index(damaged = true))
 
@@ -193,10 +208,10 @@ internal class VoiceCache(
         }
     }
 
-    fun drop(scope: VoiceScope) {
+    fun drop(scope: VoiceScope, serverUpdate: Boolean = false) {
         // 先在内存作废，即使系统暂时拒绝清理目录，也不能从旧文件重新加载许可。
         indexes.put(scope, Index())?.entries?.forEach { playing.remove(it.pin) }
-        progress.remove(scope)
+        if (serverUpdate) progress[scope] = VoiceStatus.SERVER_UPDATE else progress.remove(scope)
         verified.keys.removeAll { it.parentFile == folder(scope) }
         changed.value++
         runCatching {
@@ -227,7 +242,13 @@ internal class VoiceCache(
         }
     }
 
-    /** 新课只从当前清单选。普通换声或停止默认时，可以保留已经开练且仍有许可的旧修订，期限绝不顺延。 */
+    /** 单件已失效，重新核权又断网。只停用该许可，保留其余未过期的许可和刷新提示。 */
+    fun unconfirmed(scope: VoiceScope, permission: String) {
+        val keep = load(scope).filter { it.binding.permission != permission && it.current() }
+        save(scope, keep, keepHint = true)
+    }
+
+    /** 新课只从当前清单选。普通换声、切默认音色或停止默认时，可以保留已经开练且仍有许可的旧修订，期限绝不顺延。 */
     fun accept(
         scope: VoiceScope, rows: List<CachedCourseEntity>, manifest: VoiceManifest, start: Long,
     ): List<VoiceBinding> {
@@ -235,14 +256,15 @@ internal class VoiceCache(
         val old = load(scope)
         val allowed = manifest.allowedPermissions.toSet()
         val removed = old.filter { it.frozen && it.binding.permission !in allowed }.map { it.pin }
-        if (removed.isNotEmpty()) revoked = removed.toSet()
+        if (removed.isNotEmpty()) revoked = revoked + removed
         val current = manifest.voices.filter { clip ->
             clip.permission in allowed && rows.any { it.profileId == scope.profileId && clip.matches(it) }
         }
-        require(current.distinctBy { it.courseRecordId }.size == current.size)
+        require(current.distinctBy { it.courseRecordId to it.phaseGroup }.size == current.size)
         val next = current.mapNotNull { binding ->
             val previous = old.firstOrNull {
-                it.current() && it.binding.copy(until = binding.until) == binding
+                // 同一音色重新被选中时，不能把已退下的练中断点续成新许可。
+                it.selected && it.current() && it.binding.copy(until = binding.until) == binding
             }
             val lease = VoiceLease(binding, manifest.serverNow, start, bootCount)
             if (!lease.current()) null else if (previous == null) lease
@@ -254,7 +276,7 @@ internal class VoiceCache(
                 next.none { it.pin == entry.pin }
         }.map { it.copy(selected = false) }
         val statuses = next.map { it.binding }.distinctBy { it.digest }
-        val needed = statuses.filterNot { knownFile(audio(scope, it)) }
+        val needed = statuses.filterNot { knownFile(audio(scope, it), it) }
         val state = when {
             current.isNotEmpty() && next.isEmpty() -> VoiceStatus.EXPIRED
             needed.isNotEmpty() -> VoiceStatus.DOWNLOADING
@@ -270,37 +292,39 @@ internal class VoiceCache(
 
     /** 首次加载或文件变动后在锁外重验，不能只按长度判断完整。 */
     fun verifyStored(scope: VoiceScope, binding: VoiceBinding): Long? {
+        val spec = binding.specOrNull() ?: return null
         val file = audio(scope, binding)
         val stamp = file.lastModified()
-        return stamp.takeIf {
-            file.length() == VOICE_WAV_BYTES.toLong() && isVoiceWav(file.readBytes(), binding.digest)
-        }
+        return stamp.takeIf { readWave(file, binding, spec) != null }
     }
 
-    fun unchecked(scope: VoiceScope): VoiceBinding? =
-        load(scope).firstOrNull { entry ->
+    fun uncheckedFiles(scope: VoiceScope): List<VoiceBinding> =
+        load(scope).filter { entry ->
             val file = audio(scope, entry.binding)
-            entry.selected && entry.current() && file.isFile && !knownFile(file)
-        }?.binding
+            entry.selected && entry.current() && file.isFile && !knownFile(file, entry.binding)
+        }.map { it.binding }.distinctBy { it.digest }
+
+    fun unchecked(scope: VoiceScope): VoiceBinding? = uncheckedFiles(scope).firstOrNull()
 
     fun checked(scope: VoiceScope, binding: VoiceBinding, stamp: Long?): Boolean {
         if (!enabled(scope) || load(scope).none { it.selected && it.binding == binding }) return false
         val file = audio(scope, binding)
-        if (knownFile(file)) return true
+        if (knownFile(file, binding)) return true
         if (stamp == null || stamp != file.lastModified()) {
             verified.remove(file)
-            file.delete()
+            // 锁外读取可能晚于另一次原子安装。坏文件由下一次正确的文件直接替换。
             return false
         }
         verified[file] = stamp
-        progress[scope] = VoiceStatus.READY
+        if (allSelectedReady(scope)) progress[scope] = VoiceStatus.READY
         changed.value++
         return true
     }
 
     /** 完整校验和暂存都在锁外完成，只在最终仍被授权时原子换入。 */
     fun stage(scope: VoiceScope, binding: VoiceBinding, bytes: ByteArray): File {
-        require(isVoiceWav(bytes, binding.digest))
+        val spec = requireNotNull(binding.specOrNull()) { "未识别的受控稿本" }
+        require(isVoiceWav(bytes, binding.digest, spec.scriptId))
         val temp = File.createTempFile("receiving-", ".part", folder(scope))
         try {
             temp.writeBytes(bytes)
@@ -311,22 +335,34 @@ internal class VoiceCache(
         }
     }
 
+    fun needsDigest(scope: VoiceScope, digest: String): Boolean =
+        enabled(scope) && load(scope).any { it.selected && it.current() && it.binding.digest == digest }
+
+    fun activeBindingForDigest(scope: VoiceScope, digest: String, rows: List<CachedCourseEntity>): VoiceBinding? =
+        if (!enabled(scope)) null
+        else load(scope).firstOrNull { lease ->
+            lease.selected && lease.current() && lease.binding.digest == digest &&
+                rows.any { it.profileId == scope.profileId && lease.binding.matches(it) }
+        }?.binding
+
     fun install(scope: VoiceScope, binding: VoiceBinding, staged: File) {
         check(enabled(scope) && load(scope).any { it.binding == binding && it.selected && it.current() })
         val file = audio(scope, binding)
         Files.move(staged.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
         verified[file] = file.lastModified()
-        progress[scope] = VoiceStatus.READY
+        if (allSelectedReady(scope)) progress[scope] = VoiceStatus.READY
         changed.value++
     }
 
     fun failed(scope: VoiceScope, deferred: Boolean = false) {
-        val entries = load(scope)
-        if (entries.any { it.selected && !knownFile(audio(scope, it.binding)) } ||
-            progress[scope] == VoiceStatus.DOWNLOADING) {
+        val missing = load(scope).filter {
+            it.selected && it.current() && !knownFile(audio(scope, it.binding), it.binding)
+        }
+        val neededBytes = missing.maxOfOrNull { it.binding.wavBytes } ?: VOICE_WAV_BYTES
+        if (missing.isNotEmpty() || progress[scope] == VoiceStatus.DOWNLOADING) {
             progress[scope] = when {
                 deferred -> VoiceStatus.DEFERRED
-                root.usableSpace < VOICE_WAV_BYTES -> VoiceStatus.NO_SPACE
+                root.usableSpace < neededBytes -> VoiceStatus.NO_SPACE
                 else -> VoiceStatus.RETRY
             }
             changed.value++
@@ -338,28 +374,43 @@ internal class VoiceCache(
         val old = load(scope)
         if (old.any { !it.current() }) retain(scope, old.map { it.binding.courseRecordId }.toSet())
         val live = load(scope).filter { it.selected && it.current() }
+        val ready = live.count { knownFile(audio(scope, it.binding), it.binding) }
         val state = when {
             indexes[scope]?.damaged == true -> VoiceStatus.RETRY
-            live.isNotEmpty() && live.all { knownFile(audio(scope, it.binding)) } -> VoiceStatus.READY
-            live.isNotEmpty() && progress[scope] == VoiceStatus.READY -> VoiceStatus.RETRY
+            live.isNotEmpty() && ready == live.size -> VoiceStatus.READY
+            ready > 0 && progress[scope] !in setOf(VoiceStatus.DOWNLOADING, VoiceStatus.DEFERRED, VoiceStatus.NO_SPACE) ->
+                VoiceStatus.PARTIAL
+            live.isNotEmpty() && progress[scope] in setOf(VoiceStatus.READY, VoiceStatus.NO_MATCH) -> VoiceStatus.RETRY
             else -> progress[scope] ?: if (live.isNotEmpty()) VoiceStatus.RETRY else return null
         }
         return VoiceSetting(scope.profileId, scope.key, state, live.map { it.binding.batchId }.toSet())
     }
 
-    fun candidate(scope: VoiceScope, row: CachedCourseEntity, pin: String?): VoiceLease? {
-        if (!enabled(scope) || row.profileId != scope.profileId) return null
-        return load(scope).singleOrNull {
-            (if (pin == null) it.selected else it.frozen && it.pin == pin) &&
+    /** 按单课匹配全部有效租约（按动作顺序排序）；恢复断点时仅匹配冻结的 pins。 */
+    fun candidates(scope: VoiceScope, row: CachedCourseEntity, pins: Set<String>? = null): List<VoiceLease> {
+        if (!enabled(scope) || row.profileId != scope.profileId) return emptyList()
+        return load(scope).filter {
+            (if (pins == null) it.selected else it.frozen && it.pin in pins) &&
                 it.current() && it.binding.matches(row)
-        }
+        }.sortedBy { it.binding.itemIndex }
+    }
+
+    fun candidate(scope: VoiceScope, row: CachedCourseEntity, pin: String?): VoiceLease? =
+        candidates(scope, row, pin?.let(::setOf)).singleOrNull()
+
+    private fun readWave(file: File, binding: VoiceBinding, spec: VoiceScriptSpec): ByteArray? = try {
+        if (file.length() != spec.wavBytes.toLong()) null
+        else file.readBytes().takeIf { isVoiceWav(it, binding.digest, spec.scriptId) }
+    } catch (_: IOException) {
+        null // 清理、换版或局部读盘失败只影响这一份。
+    } catch (_: SecurityException) {
+        null
     }
 
     fun readPcm(scope: VoiceScope, entry: VoiceLease): ByteArray? {
-        val file = audio(scope, entry.binding)
-        if (file.length() != VOICE_WAV_BYTES.toLong()) return null
-        val data = file.readBytes()
-        return if (isVoiceWav(data, entry.binding.digest)) data.copyOfRange(62, data.size) else null
+        val spec = entry.binding.specOrNull() ?: return null
+        val data = readWave(audio(scope, entry.binding), entry.binding, spec) ?: return null
+        return data.copyOfRange(spec.pcmOffset, data.size)
     }
 
     fun freeze(scope: VoiceScope, entry: VoiceLease, pcm: ByteArray?): PreparedVoice? {
@@ -367,9 +418,9 @@ internal class VoiceCache(
         val active = current.firstOrNull { it.pin == entry.pin && it.current() } ?: return null
         val file = audio(scope, active.binding)
         if (pcm == null) {
+            // 旧读数不足以删除文件。即使恰逢安装成功，重新校验也无需重新下载。
             verified.remove(file)
-            file.delete()
-            failed(scope)
+            if (progress[scope] != VoiceStatus.DOWNLOADING) failed(scope)
             return null
         }
         verified[file] = file.lastModified()
@@ -377,6 +428,6 @@ internal class VoiceCache(
         if (!active.frozen) save(scope, current - active + pinned, keepHint = indexes[scope]?.damaged == true)
         else changed.value++
         playing[entry.pin] = pinned
-        return PreparedVoice(entry.pin, active.binding.phaseGroup, active.binding.itemIndex, pcm)
+        return PreparedVoice(entry.pin, active.binding.phaseGroup, active.binding.itemIndex, pcm, active.binding.scriptId)
     }
 }

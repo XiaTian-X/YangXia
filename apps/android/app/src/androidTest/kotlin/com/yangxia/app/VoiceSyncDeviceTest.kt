@@ -1,7 +1,12 @@
 package com.yangxia.app
 
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.data.VoiceScripts
+import com.yangxia.app.data.VoiceScriptWindowSpec
 import com.yangxia.app.data.VoiceStatus
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.voiceScope
@@ -134,6 +139,140 @@ class VoiceSyncDeviceTest {
         } finally {
             repo.clearFixture()
             repo.prefsStore.update { prefs }
+            repo.quickJsProvider.close()
+        }
+    }
+
+    /** 和脚本联调用相同样课的第二项、时长、分侧及指纹。不在正式注册表开放。 */
+    @Test fun twoActualWindowsUseIndependentTracks() = runBlocking {
+        check(app.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(app)
+        check(repo.isEmptyFixture() && !repo.httpTrust.state.value.remembered && repo.checkpointStore.load() == null)
+        val original = repo.prefsStore.prefsFlow.first()
+        val id = "00000000-0000-4000-8000-0000000000ec"
+        val second = VoiceScripts.T022_R1.copy(
+            scriptId = "T023-r1", totalSeconds = 52,
+            windows = listOf(
+                VoiceScriptWindowSpec(0, 10, 0, independent = true),
+                VoiceScriptWindowSpec(10, 51, 4, independent = true, isReminder = true),
+            ),
+            match = VoiceScripts.T022_R1.match.copy(
+                exercise = "split-squat", exerciseName = "原地分腿蹲", perSide = true,
+                cuesHash = "c95f9ac48be31a4571014c91ab5f4a22ac0bd904dfa3eda7c07816b52cdb8e00",
+                narrationHash = "e5a6d720efa7b38bcd0494ae6133900d4d8787035b0cd487e383f650ff5c5659",
+            ),
+        )
+        try {
+            val row = voiceRow(repo, id)
+            VoiceScripts.registerForTest(second).use {
+                VoiceFixture(row, second).use { server ->
+                    val login = AuthCredentials(server.baseUrl, "voice-test", "mobile_bound", id, "样例", null,
+                        sessionId = "multi-recordings").verified(id)
+                    repo.tokenStore.saveCredentials(login)
+                    repo.prefsStore.update { DevicePrefs(activeProfileId = id) }
+                    repo.db.profileDao().upsert(CachedProfileEntity(id, "样例", "a18", "18-39岁-居家版",
+                        true, false, null, null, "t"))
+                    repo.db.courseDao().upsertAll(listOf(row))
+                    repo.db.dayDao().store(dayFixture(id, "a18", login.owner(id), blankDay()).cache)
+                    val plan = repo.buildPlanForCachedCourse(row, DevicePrefs(), null).third
+                    suspend fun read(pins: Set<String>? = null) =
+                        repo.prepareVoices(id, row.courseRecordId, row.snapshotHash, login.owner(id), plan, pins)
+                    server.corrupt = true
+                    server.waitFor(repo, VoiceStatus.PARTIAL)
+                    assertEquals("T023-r1", read().single().scriptId)
+                    server.corrupt = false
+                    server.download(repo)
+                    val pair = read()
+                    assertEquals(listOf("T022-r1", "T023-r1"), pair.map { it.scriptId })
+                    assertEquals(listOf(4_410_000, 4_586_400), pair.map { it.pcm.size })
+                    assertEquals(3, server.downloads)
+                    assertEquals(pair.last().pin, read(setOf(pair.last().pin)).single().pin)
+                    ActivityScenario.launch(ComponentActivity::class.java).use {
+                        AndroidAudioEngine(app, enableTts = false).use { engine ->
+                            val outputs = pair.map { voice ->
+                                engine.prepareRecording(voice.pcm, checkNotNull(VoiceScripts.byId(voice.scriptId)))
+                            }
+                            try {
+                                for (track in outputs) {
+                                    assertTrue(track.play(0, 10))
+                                    Thread.sleep(350)
+                                    assertTrue(checkNotNull(track.playedFrames()) > 0)
+                                    assertTrue(track.pause())
+                                    assertTrue(track.play(null, 10))
+                                    track.stop()
+                                }
+                                server.revokeSecond = true
+                                repo.refreshVoice(id)
+                                withTimeout(10_000) { while (repo.voiceAllowed(pair.last().pin)) delay(25) }
+                                assertTrue(repo.voiceAllowed(pair.first().pin))
+                                assertEquals(pair.first().pin, read().single().pin)
+                            } finally {
+                                outputs.forEach { it.close() }
+                            }
+                        }
+                    }
+                    server.withdraw(repo)
+                    assertTrue(pair.none { repo.voiceAllowed(it.pin) })
+                }
+            }
+        } finally {
+            repo.clearFixture()
+            repo.prefsStore.update { original }
+            repo.quickJsProvider.close()
+        }
+    }
+
+    @Test fun changedFileRechecksManifestAndKeepsGrantedPlayback() = runBlocking {
+        check(app.packageName != "com.yangxia.app")
+        val repo = YangXiaRepository(app)
+        check(repo.isEmptyFixture() && !repo.httpTrust.state.value.remembered && repo.checkpointStore.load() == null)
+        val original = repo.prefsStore.prefsFlow.first()
+        val id = "00000000-0000-4000-8000-0000000000ed"
+        try {
+            val row = voiceRow(repo, id)
+            VoiceFixture(row).use { server ->
+                val login = AuthCredentials(server.baseUrl, "voice-test", "mobile_bound", id, "样例", null,
+                    sessionId = "refresh-replacement").verified(id)
+                val scope = checkNotNull(login.voiceScope(id))
+                repo.tokenStore.saveCredentials(login)
+                repo.prefsStore.update { DevicePrefs(activeProfileId = id) }
+                repo.db.profileDao().upsert(CachedProfileEntity(id, "样例", "a18", "18-39岁-居家版",
+                    true, false, null, null, "t"))
+                repo.db.courseDao().upsertAll(listOf(row))
+                repo.db.dayDao().store(dayFixture(id, "a18", login.owner(id), blankDay()).cache)
+                val plan = repo.buildPlanForCachedCourse(row, DevicePrefs(), null).third
+                suspend fun read(pin: String? = null) =
+                    repo.prepareVoice(id, row.courseRecordId, row.snapshotHash, login.owner(id), plan, pin)
+                server.oldServer = true
+                server.waitFor(repo, VoiceStatus.SERVER_UPDATE)
+                assertEquals(0, server.downloads)
+                assertNull(read())
+                server.oldServer = false
+                server.download(repo)
+                val a = checkNotNull(read())
+                val checks = server.manifests.get()
+                server.switchDuringDownload = true
+                repo.refreshVoice(id)
+                withTimeout(15_000) {
+                    while (server.downloads < 3) delay(20)
+                    repo.voices.settings(repo, scope).first { it?.status == VoiceStatus.READY }
+                }
+                assertEquals(checks + 2, server.manifests.get())
+                assertEquals(3, server.downloads)
+                assertTrue(repo.voiceAllowed(a.pin))
+                assertEquals(a.pin, read(a.pin)?.pin)
+                val c = checkNotNull(read())
+                assertNotEquals(a.pin, c.pin)
+                assertEquals('C'.code.toByte(), c.pcm[101 - 62])
+                server.withdraw(repo)
+                assertFalse(repo.voiceAllowed(a.pin))
+                assertFalse(repo.voiceAllowed(c.pin))
+                assertNull(read())
+                assertEquals("active", repo.db.courseDao().getByRecordId(row.courseRecordId)?.status)
+            }
+        } finally {
+            repo.clearFixture()
+            repo.prefsStore.update { original }
             repo.quickJsProvider.close()
         }
     }

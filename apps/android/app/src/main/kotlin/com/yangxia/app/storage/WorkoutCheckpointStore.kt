@@ -83,6 +83,7 @@ data class WorkoutProgressCheckpoint(
     /** 仅保留开练时的本机录音修订引用。原课时钟和游标是唯一的恢复位置。 */
     val voicePin: String? = null,
     val voiceWasActive: Boolean = false,
+    val voiceScriptId: String? = null,
 ) {
     // 兼容旧版先写握力停播、稍后才异步结束时留下的 PAUSED 断点。
     val canResume get() = status == STATUS_PAUSED && !gripStopped && !early && endedAtIso == null &&
@@ -168,6 +169,7 @@ data class StoredWorkout(
                 standSets = progress.standSets,
                 voicePin = progress.voicePin,
                 voiceWasActive = progress.voiceWasActive,
+                voiceScriptId = progress.voiceScriptId,
             ),
         )
     }

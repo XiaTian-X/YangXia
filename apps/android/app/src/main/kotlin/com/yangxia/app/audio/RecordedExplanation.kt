@@ -1,5 +1,7 @@
 package com.yangxia.app.audio
 
+import com.yangxia.app.data.VoiceScriptSpec
+import com.yangxia.app.data.VoiceScripts
 import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.TimelineEventDto
 import java.io.Closeable
@@ -16,13 +18,14 @@ internal fun permitsNarration(settings: PlaybackSettingsDto, forceOffline: Boole
     settings.voiceVolume > 0 && !forceOffline && settings.voiceEngine != "embedded"
 
 /**
- * 只接已按课程快照和段表核准的 T022-r1。时间均从原课讲解首拍起算，不能在此发开练事件或改课时。
- * 进程恢复后放弃不完整的上句。6 秒处依赖标准版与其他级别的对照，不能独立接入。
+ * 只接已按课程快照和受控稿本段表核准的离线讲解。时间均从原课该讲解段首拍起算，不能在此发开练事件或改课时。
+ * 进程恢复后放弃不完整的上句。不独立的对比句（如 T022 6 秒处的其他级别说明）不能独立接入。
  */
 internal class RecordedExplanation(
     val pin: String,
     private val first: TimelineEventDto,
     private val output: ExplanationOutput,
+    val spec: VoiceScriptSpec = VoiceScripts.T022_R1,
     private val allowed: () -> Boolean,
 ) : Closeable {
     private var volume = 0
@@ -30,6 +33,12 @@ internal class RecordedExplanation(
     private var offset = 0
     var state: String? = null
         private set
+
+    private val totalSec: Double = spec.totalSeconds.toDouble()
+    private val tailSec: Double = spec.tailStart.toDouble()
+
+    private fun nextSentence(local: Double): Int? =
+        spec.independentSentences.firstOrNull { it > local }
 
     fun matches(event: TimelineEventDto) = event.state == "explain" &&
         event.phaseGroup == first.phaseGroup && event.itemIndex == first.itemIndex
@@ -51,12 +60,12 @@ internal class RecordedExplanation(
     fun restorePaused(elapsed: Double, gain: Int) {
         volume = gain
         val local = elapsed - first.time
-        waitingFor = if (local in 0.0..<50.0 && gain > 0) nextSentence(local) else null
+        waitingFor = if (local in 0.0..<totalSec && gain > 0) nextSentence(local) else null
         state = if (waitingFor == null) "text" else "paused"
     }
 
     fun pause(elapsed: Double) {
-        if (state != null && elapsed - first.time !in 0.0..<50.0) return leave()
+        if (state != null && elapsed - first.time !in 0.0..<totalSec) return leave()
         if (state == "waiting") state = "paused"
         if (state != "playing") return
         if (output.pause()) state = "paused"
@@ -95,9 +104,9 @@ internal class RecordedExplanation(
         // AudioTrack 的播放头只统计播过的帧，setPlaybackHeadPosition 的静态偏移需另加。
         val played = output.playedFrames()?.let { offset + it.toDouble() / RATE }
         state = when {
-            played == null || local !in 0.0..<50.0 || kotlin.math.abs(played - local) > MAX_DRIFT -> "text"
+            played == null || local !in 0.0..<totalSec || kotlin.math.abs(played - local) > MAX_DRIFT -> "text"
             // K60 的播放头可能先于课程时钟进入静音区。两个时间都越过口播末尾才显示已播完。
-            local >= 49.0 && played >= 49.0 -> "finished"
+            local >= tailSec && played >= tailSec -> "finished"
             else -> return
         }
         output.stop()
@@ -116,7 +125,5 @@ internal class RecordedExplanation(
         // 普通首拍的调度误差只容忍很短一段。超过此范围不允许推迟整句挤进下一段。
         private const val START_TOLERANCE = 0.15
         private const val MAX_DRIFT = 0.5
-        private val INDEPENDENT_SENTENCES = intArrayOf(18, 30, 35, 40, 43)
-        private fun nextSentence(local: Double) = INDEPENDENT_SENTENCES.firstOrNull { it > local }
     }
 }
