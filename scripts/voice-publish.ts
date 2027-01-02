@@ -4,57 +4,28 @@
 //     npm run voice:publish -- --check --pack local/voices/female
 //     npm run voice:publish -- --check local/voices/female/t022/official_yxsg/T022-r1_full_50s.wav
 // - 本人交互式发布与管理（仅允许真实 TTY 终端，不设免审开关，走标准在线 HTTP/CSRF 鉴权并在退出时自动登出）：
-//     npm run voice:publish -- --pack local/voices/female [--script T022-r1] [--server http://127.0.0.1:3000] [--timbre female]
+//     npm run voice:publish -- --pack <本人录音目录> [--script T022-r1] [--server http://127.0.0.1:3000] [--timbre female]
 //     npm run voice:publish -- <完整试听稿.wav> [--timbre female] [--server http://127.0.0.1:3000]
 //     npm run voice:publish -- status [--server http://127.0.0.1:3000]
 //     npm run voice:publish -- set-default <音色> [--server http://127.0.0.1:3000]
 //     npm run voice:publish -- <stop|revoke|delete> [releaseId或前缀或序号] [--server http://127.0.0.1:3000]
 
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { readPackTimbre, verifyAndroidOfflinePack } from "./android-voice-pack.ts";
 import { DECLARATION } from "../packages/course-core/src/profile.ts";
-import { inspectVoiceWavScriptId, validateVoiceWav } from "../apps/server/src/domain/voice-format.ts";
-import {
-  DEFAULT_TIMBRE,
-  getVoiceScript,
-  isValidTimbreId,
-  type VoiceScriptSpec,
-} from "../apps/server/src/domain/voice-scripts.ts";
+import { DEFAULT_TIMBRE, isValidTimbreId } from "../apps/server/src/domain/voice-scripts.ts";
+import { assertOriginal, inspectVoiceTarget, recordingHints, type DiscoveredScriptAudio, type PackCheckReport, type VoiceTarget } from "./voice-preflight.ts";
+export { checkVoiceTarget, inferPackTimbre, type DiscoveredScriptAudio, type PackCheckReport } from "./voice-preflight.ts";
 
 const ATTESTATION_TEXT =
   "这是我本人的录音。我已不看文字听完，能分清不同级别，听清了「别」和结束提醒。";
 
 export type PlayAudioResult = "completed" | "interrupted" | "unavailable" | boolean;
-
-export interface DiscoveredScriptAudio {
-  scriptId: string;
-  spec: VoiceScriptSpec;
-  filePath: string;
-  relPath: string;
-  bytes: Buffer;
-  sha256: string;
-}
-
-export interface PackCheckReport {
-  timbre: string;
-  scripts: DiscoveredScriptAudio[];
-  androidPack?: {
-    manifestPath: string;
-    voicePack?: string;
-    cueCount: number;
-    voiceCount: number;
-    phraseCount: number;
-    pcmBytes: number;
-    pcmSha256: string;
-  };
-}
 
 export interface CliIo {
   readonly isInteractive: boolean;
@@ -67,167 +38,10 @@ export interface CliIo {
   fetchFn?: typeof fetch;
 }
 
-function sha256Hex(buf: Uint8Array): string {
-  return createHash("sha256").update(buf).digest("hex");
-}
-
 function defaultServerUrl(): string {
   if (process.env.YANGXIA_SERVER_URL) return process.env.YANGXIA_SERVER_URL;
   const port = Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 3000;
   return `http://127.0.0.1:${port}`;
-}
-
-/** 短口令和讲解必须指向同一音色。仅讲解目录才允许用目录名。 */
-export function inferPackTimbre(packDir: string, explicitTimbre?: string): string {
-  const manifest = join(packDir, "android", "audio_manifest.json");
-  const declared = existsSync(manifest) ? readPackTimbre(manifest) : undefined;
-  if (explicitTimbre !== undefined && !isValidTimbreId(explicitTimbre)) {
-    throw new Error(`非法音色标识「${explicitTimbre}」。`);
-  }
-  if (declared && explicitTimbre && declared !== explicitTimbre) {
-    throw new Error(`讲解音色 ${explicitTimbre} 与安卓短口令音色 ${declared} 不同，请核对音色包。`);
-  }
-  const name = basename(resolve(packDir)).trim().toLowerCase();
-  return declared ?? explicitTimbre ?? (isValidTimbreId(name) ? name : DEFAULT_TIMBRE);
-}
-
-function walkWavFiles(rootDir: string): string[] {
-  const results: string[] = [];
-  const skipDirs = new Set(["raw_48k", "anchors", "previews", "mix", "cues", "relaxation", "android"]);
-  function walk(dir: string, depth: number) {
-    if (depth > 4) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) continue;
-        walk(join(dir, entry.name), depth + 1);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".wav")) {
-        results.push(join(dir, entry.name));
-      }
-    }
-  }
-  walk(rootDir, 0);
-  return results;
-}
-
-function peekWavHeader(wavPath: string, maxBytes = 128): Buffer {
-  const fd = openSync(wavPath, "r");
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    const n = readSync(fd, buf, 0, maxBytes, 0);
-    return buf.subarray(0, n);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/** 扫描并严格校验单文件或整个本地音色包目录（纯相对路径扫描，不依赖本机绝对路径清单）。 */
-export function checkVoiceTarget(opts: {
-  packDir?: string;
-  wavFile?: string;
-  timbre?: string;
-  onlyScripts?: string[];
-}): PackCheckReport {
-  if (Boolean(opts.packDir) === Boolean(opts.wavFile)) {
-    throw new Error("请指定 --pack <音色包目录> 或单个 <完整试听稿.wav> 文件（二选一）。");
-  }
-  const filterSet = opts.onlyScripts?.length ? new Set(opts.onlyScripts) : null;
-  if (filterSet) {
-    for (const s of filterSet) {
-      if (!getVoiceScript(s)) {
-        throw new Error(`--script 指定的稿本未在受控稿本表开放：${s}`);
-      }
-    }
-  }
-
-  const byScript = new Map<string, DiscoveredScriptAudio>();
-
-  if (opts.wavFile) {
-    const full = resolve(opts.wavFile);
-    if (!existsSync(full) || !statSync(full).isFile()) {
-      throw new Error(`找不到 WAV 文件：${opts.wavFile}`);
-    }
-    const bytes = readFileSync(full);
-    const scriptId = inspectVoiceWavScriptId(bytes);
-    if (!scriptId) {
-      throw new Error(`文件不含有效的完整讲解 yxsg 块（需为编排器或规范打包导出的 /00 完整稿）：${opts.wavFile}`);
-    }
-    if (filterSet && !filterSet.has(scriptId)) {
-      throw new Error(`文件稿本（${scriptId}）与 --script 指定值（${[...filterSet].join(",")}）不一致`);
-    }
-    const spec = validateVoiceWav(bytes, scriptId);
-    const timbre = opts.timbre ?? DEFAULT_TIMBRE;
-    if (!isValidTimbreId(timbre)) {
-      throw new Error(`非法音色标识「${timbre}」：只允许小写字母、数字、下划线与短横线（1–32 位）。`);
-    }
-    byScript.set(scriptId, {
-      scriptId,
-      spec,
-      filePath: full,
-      relPath: basename(full),
-      bytes,
-      sha256: sha256Hex(bytes),
-    });
-    return { timbre, scripts: [...byScript.values()] };
-  }
-
-  const root = resolve(opts.packDir!);
-  if (!existsSync(root) || !statSync(root).isDirectory()) {
-    throw new Error(`找不到音色包目录：${opts.packDir}`);
-  }
-  const timbre = inferPackTimbre(root, opts.timbre);
-
-  for (const wavPath of walkWavFiles(root)) {
-    const st = statSync(wavPath);
-    if (st.size < 62 || st.size > 30 * 1024 * 1024) continue;
-    const head = peekWavHeader(wavPath, 128);
-    const scriptId = inspectVoiceWavScriptId(head);
-    if (!scriptId) continue; // 跳过 /01..07 分段原件或普通无标签预览 WAV
-    if (!getVoiceScript(scriptId)) {
-      throw new Error(`发现未在受控稿本表开放的完整讲解 ${scriptId}（${relative(root, wavPath)}），已中止。`);
-    }
-    if (filterSet && !filterSet.has(scriptId)) continue;
-    const bytes = readFileSync(wavPath);
-    const spec = validateVoiceWav(bytes, scriptId);
-    const digest = sha256Hex(bytes);
-    const existing = byScript.get(scriptId);
-    if (existing && existing.sha256 !== digest) {
-      throw new Error(
-        `同一音色包内存在两份内容不同的 ${scriptId} 完整稿：${existing.relPath} 与 ${relative(root, wavPath)}`,
-      );
-    }
-    if (!existing) {
-      byScript.set(scriptId, {
-        scriptId,
-        spec,
-        filePath: wavPath,
-        relPath: relative(root, wavPath),
-        bytes,
-        sha256: digest,
-      });
-    }
-  }
-
-  if (filterSet) {
-    const missing = [...filterSet].filter((s) => !byScript.has(s));
-    if (missing.length) {
-      throw new Error(`在音色包目录中未找到 --script 指定的完整讲解稿：${missing.join("、")}`);
-    }
-  } else if (byScript.size === 0) {
-    throw new Error(`在音色包目录中未找到任何带 /00 标记的受控讲解完整稿：${root}`);
-  }
-
-  let androidPack: PackCheckReport["androidPack"];
-  const androidManifestPath = join(root, "android", "audio_manifest.json");
-  const androidPcmPath = join(root, "android", "audio_pcm.gz");
-  if (existsSync(androidManifestPath) || existsSync(androidPcmPath)) {
-    if (!existsSync(androidManifestPath) || !existsSync(androidPcmPath)) {
-      throw new Error("音色包 android/ 目录不完整（需同时包含 audio_manifest.json 与 audio_pcm.gz）");
-    }
-    androidPack = verifyAndroidOfflinePack(androidManifestPath, androidPcmPath, timbre);
-  }
-
-  const scripts = [...byScript.values()].sort((a, b) => a.scriptId.localeCompare(b.scriptId));
-  return { timbre, scripts, androidPack };
 }
 
 function spawnAudioPlayerOnce(bin: string, args: string[]): Promise<"completed" | "interrupted" | "missing"> {
@@ -345,16 +159,6 @@ function requireReceipt(value: unknown): PublishReceipt {
     return { ok: true, version: value.version, releaseId: value.releaseId };
   }
   throw new Error("未收到完整的发布回执。");
-}
-
-// 对照、盲听和上传共用预检副本。外部播放器仍可能由本人直接打开原件，因此还要核对原路径。
-function assertOriginal(item: DiscoveredScriptAudio) {
-  try {
-    if (statSync(item.filePath).size === item.bytes.length && readFileSync(item.filePath).equals(item.bytes)) return;
-  } catch {
-    // 原文件丢失或读不到时也不沿用上次的确认。
-  }
-  throw new Error(`${item.scriptId} 的本地文件已变化或无法读取，请重新预检和复听后再发布。`);
 }
 
 function sameTargets(a: string[], b: string[]) {
@@ -524,12 +328,8 @@ class AdminHttpSession {
   }
 }
 
-interface ParsedArgs {
+interface ParsedArgs extends VoiceTarget {
   command: "check" | "publish" | "status" | "set-default" | "stop" | "revoke" | "delete" | "help";
-  packDir?: string;
-  wavFile?: string;
-  timbre?: string;
-  onlyScripts?: string[];
   serverUrl: string;
   targetArg?: string;
 }
@@ -537,6 +337,7 @@ interface ParsedArgs {
 export function parseCliArgs(argv: string[]): ParsedArgs {
   let command: ParsedArgs["command"] | null = null;
   let packDir: string | undefined;
+  let kind: VoiceTarget["kind"];
   let timbre: string | undefined;
   const onlyScripts: string[] = [];
   let serverUrl = defaultServerUrl();
@@ -549,21 +350,28 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     }
     if (a === "--check" || a === "check") {
       command = "check";
+    } else if (a === "--kind") {
+      const value = argv[++i];
+      if (kind || (value !== "short" && value !== "explanation")) {
+        throw new Error("--kind 请只选一项：explanation（讲解）或 short（短口令）。");
+      }
+      kind = value;
     } else if (a === "--pack") {
+      if (packDir) throw new Error("请只指定一个 --pack 目录。");
       packDir = argv[++i];
-      if (!packDir) throw new Error("--pack 需要提供目录路径");
+      if (!packDir?.trim() || packDir.startsWith("-")) throw new Error("--pack 需要提供目录路径");
     } else if (a === "--timbre") {
       timbre = argv[++i];
-      if (!timbre) throw new Error("--timbre 需要提供音色名称（如 female、male）");
+      if (!timbre?.trim() || timbre.startsWith("-")) throw new Error("--timbre 需要提供音色名称（如 female、male）");
     } else if (a === "--script") {
       const raw = argv[++i];
-      if (!raw) throw new Error("--script 需要提供稿本编号（如 T022-r1）");
+      if (!raw || raw.startsWith("-") || raw.split(",").some(s => !s.trim())) throw new Error("--script 需要提供稿本编号（如 T022-r1）");
       for (const part of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
         if (!onlyScripts.includes(part)) onlyScripts.push(part);
       }
     } else if (a === "--server") {
       serverUrl = argv[++i];
-      if (!serverUrl) throw new Error("--server 需要提供服务地址");
+      if (!serverUrl?.trim() || serverUrl.startsWith("-")) throw new Error("--server 需要提供服务地址");
     } else if (a === "--yes" || a === "-y" || a === "--non-interactive" || a === "--force" || a === "--password") {
       throw new Error(`禁止使用免审或明文密码参数（${a}）：跟练声音须由管理员本人在交互终端复听确认。`);
     } else if (a.startsWith("-")) {
@@ -611,8 +419,14 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     targetArg = positionals[0];
   }
 
+  if (kind === "short" && command !== "check") {
+    throw new Error("短口令不能在线发布，请用 --check --pack <目录> --kind short 在本机预检。");
+  }
+  if (kind && command !== "check" && command !== "publish") throw new Error("--kind 只用于预检或讲解发布。");
+
   return {
     command,
+    kind,
     packDir,
     wavFile,
     timbre,
@@ -625,11 +439,14 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
 function printUsage(io: CliIo) {
   io.log(`用法：
   1. 离线只读预检（核验 WAV 规范头、各段非静音、末秒留白与安卓 16 提示音/词元/整词包完整性）：
-     npm run voice:publish -- --check --pack local/voices/female
+     npm run voice:publish -- --check --pack <目录> [--kind explanation|short]
      npm run voice:publish -- --check <完整试听稿.wav>
+     默认核对目录中的讲解和短口令。只核一项时，explanation 选讲解，short 选短口令。
+     只核讲解时仍核同包短口令清单的音色。清单缺失或损坏时，请用 --timbre 明确指定。
+     合成候选请用 npm run voice:prepare -- inspect <候选目录>。
 
-  2. 管理员本人交互式复听并发布（整包、按 --script 单篇或单文件，无需停服，默认连接 http://127.0.0.1:3000）：
-     npm run voice:publish -- --pack local/voices/female [--script T022-r1] [--server http://127.0.0.1:3000] [--timbre female]
+  2. 管理员复听并发布本人录制的讲解（不发短口令，不能发布合成音，默认连接 http://127.0.0.1:3000）：
+     npm run voice:publish -- --pack <本人录音目录> [--kind explanation] [--script T022-r1] [--server http://127.0.0.1:3000] [--timbre female]
      npm run voice:publish -- <完整试听稿.wav> [--timbre female] [--server http://127.0.0.1:3000]
 
   3. 查看与管理服务端已发布讲解及默认音色：
@@ -639,18 +456,25 @@ function printUsage(io: CliIo) {
 }
 
 function printCheckReport(io: CliIo, report: PackCheckReport) {
-  io.log(`=== 语音包离线预检通过（音色：${report.timbre}） ===`);
+  const label = report.failures.length ? "未通过" : `通过（音色：${report.timbre}）`;
+  io.log(`=== 本机格式预检${label} · 尚未上传 ===`);
   for (const item of report.scripts) {
     io.log(
       `  [讲解] ${item.scriptId}「${item.spec.title}」 ${item.spec.totalSeconds}s (${item.bytes.length} bytes, ${item.spec.sections.length} 段全非静音 + 末秒留白, sha256=${item.sha256.slice(0, 16)}...) <- ${item.relPath}`,
     );
+    const hints = recordingHints(item);
+    if (hints.length) io.log(`  [建议复听] ${hints.join("")}音质提示不改变原格式预检结果。`);
   }
   if (report.androidPack) {
     const a = report.androidPack;
     io.log(
-      `  [安卓短口令] voicePack=${a.voicePack ?? "-"} cues=${a.cueCount}（与基线逐字节一致） tokens=${a.voiceCount} phrases=${a.phraseCount} pcm=${a.pcmBytes} bytes (sha256=${a.pcmSha256.slice(0, 16)}...)`,
+      `  [安卓短口令] 音色=${a.timbre} voicePack=${a.voicePack ?? "-"} cues=${a.cueCount}（与基线逐字节一致） tokens=${a.voiceCount} phrases=${a.phraseCount} pcm=${a.pcmBytes} bytes (sha256=${a.pcmSha256.slice(0, 16)}...)`,
     );
+    if (!report.sourceWarning) io.log("  短口令可供本机调试，手机暂不能在线更新。");
   }
+  for (const failure of report.failures) io.error(failure);
+  if (report.sourceWarning) io.log(report.sourceWarning);
+  io.log("预检未判断口播内容是否正确。请本人复听并核对来源和使用范围。");
 }
 
 function printAdminStatus(io: CliIo, state: AdminVoiceState) {
@@ -721,39 +545,28 @@ export async function runVoicePublishCli(argv: string[], io: CliIo = createTermi
     return 0;
   }
 
-  if (parsed.command === "check") {
-    const report = checkVoiceTarget({
-      packDir: parsed.packDir,
-      wavFile: parsed.wavFile,
-      timbre: parsed.timbre,
-      onlyScripts: parsed.onlyScripts,
-    });
-    printCheckReport(io, report);
-    return 0;
-  }
-
-  if (!io.isInteractive) {
+  if (parsed.command !== "check" && !io.isInteractive) {
     throw new Error("跟练声音发布与授权变更必须由管理员本人在交互式终端（TTY）亲自操作，拒绝非交互调用。");
   }
 
-  // 若为发布操作，先在本地完整校验所有目标音频，避免登录后才发现文件损坏。
-  const report =
-    parsed.command === "publish"
-      ? checkVoiceTarget({
-          packDir: parsed.packDir,
-          wavFile: parsed.wavFile,
-          timbre: parsed.timbre,
-          onlyScripts: parsed.onlyScripts,
-        })
-      : null;
+  // 先在本机分项预检。只有本人录制的讲解走原有交互流程，短口令和本地候选均不上传。
+  const report = parsed.command === "check" || parsed.command === "publish" ? inspectVoiceTarget(parsed) : null;
+  if (report) {
+    printCheckReport(io, report);
+    if (parsed.command === "publish" && report.sourceWarning) throw new Error(report.sourceWarning);
+    if (report.failures.length) {
+      if (parsed.command === "check") return 1;
+      throw new Error("请先修正未通过项。只核对并发布本人讲解时可明确选择 --kind explanation。");
+    }
+    if (parsed.command === "check") return 0;
+    if (!report.scripts.length) throw new Error("只有短口令，未发布。手机暂不能在线更新短口令。");
+    io.log("本次仅发布本人录制的讲解。短口令未发布。合成音、仿声音频或混合来源请在此停止。");
+  }
 
   io.log(`【声明】${DECLARATION}`);
   const client = new AdminHttpSession(parsed.serverUrl, io.fetchFn ?? fetch);
   if (client.isNonLoopbackCleartext()) {
     io.log("【安全提醒】当前使用明文 HTTP 连接非本机地址，录音可能被网络中的人读取或篡改。请仅在可信家庭网络中使用，优先使用 HTTPS。");
-  }
-  if (report) {
-    printCheckReport(io, report);
   }
 
   // 先做 3 秒轻量可达性检查，避免端口未开时白输账号密码
@@ -770,7 +583,7 @@ export async function runVoicePublishCli(argv: string[], io: CliIo = createTermi
       playingSubprocess = true;
       const res = normalizePlayOutcome(await io.playAudio(copy));
       assertOriginal(item);
-      if (res === "completed") io.log("试听播放完毕。");
+      if (res === "completed") io.log("程序播放完毕。请本人核对是否完整听清。");
       return res;
     } finally {
       playingSubprocess = false;
@@ -897,30 +710,28 @@ export async function runVoicePublishCli(argv: string[], io: CliIo = createTermi
       io.log(`【声明】${DECLARATION}`);
       io.log(`\n=== 不看文字复听核对：${item.scriptId} · ${item.spec.title}（音色：${pack.timbre}） ===`);
       io.log("台词已折叠。请不看文字完整听完一遍，确认能分清级别条件、听清每一处否定词（「别」）和结束提醒，且最后一秒留白。");
-      let blindInterrupted = false;
+      let blindPlayed = false;
       while (true) {
         const ans = (
-          await io.ask("输入 [p] 本机播放完整录音，已不看文字完整听完请直接回车，输入 [q] 取消：")
+          await io.ask("输入 [p] 本机播放，播完并听清后回车。已在外部播放器不看文字完整听完请输入 [e]，输入 [q] 取消：")
         ).toLowerCase();
         if (ans === "q") throw new Error("已取消发布。");
         if (ans === "p") {
           const outcome = await playGuarded(item);
+          blindPlayed = outcome === "completed";
           if (outcome === "unavailable") {
-            io.log("提示：本机未找到命令行播放器，请用本地播放器闭屏完整听完后再继续。");
+            io.log("本机播放未完成，请在外部播放器不看文字完整听完后输入 [e]。");
           } else if (outcome === "interrupted") {
-            blindInterrupted = true;
             io.log("提示：刚才的不看文字试听已中途停止，尚未播到结束提醒与末秒留白。请重新输入 [p] 完整听完（若已在外部播放器完整听完请输入 [e]）。");
-          } else {
-            blindInterrupted = false;
           }
           continue;
         }
         if (ans === "e") {
-          blindInterrupted = false;
+          io.log("本人确认已在外部播放器不看文字完整听完。");
           break;
         }
         if (ans === "") {
-          if (blindInterrupted) {
+          if (!blindPlayed) {
             io.log("请勿跳过盲听末尾核对：请输入 [p] 完整播放至结束，或若已在外部播放器不看文字完整听完请输入 [e]：");
             continue;
           }
@@ -1107,7 +918,7 @@ export async function runVoicePublishCli(argv: string[], io: CliIo = createTermi
       }
     }
 
-    io.log("\n全部讲解已发布完成。获授权手机下次在「今天」联网刷新时会自动按课匹配下载，无需重新发课。");
+    io.log("\n所选讲解已发布完成。短口令未发布。获授权手机下次在「今天」联网刷新时会自动按课匹配下载，无需重新发课。");
     return 0;
   } finally {
     process.removeListener("SIGINT", onSignal);

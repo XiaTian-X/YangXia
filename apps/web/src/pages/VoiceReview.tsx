@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { readReviewAudio, SCRIPT, SECTIONS, SECONDS, type ReviewAudio } from "./voice-review/t022.ts";
-import { useReviewPlayer, type Selection } from "./voice-review/useReviewPlayer.ts";
+import { needsLeadIn, useReviewPlayer, type Selection } from "./voice-review/useReviewPlayer.ts";
 import "./voice-review/review.css";
 
 type Props = { onReady: (wav: Blob | null) => void; disabled?: boolean };
@@ -93,7 +93,7 @@ export function VoiceReview({ onReady, disabled = false }: Props) {
       if (generation.current !== id) return;
       if (item === "blind") setBlindDone(true);
       else if (item === "full") setHeard(allParts);
-      else setHeard(list => list.includes(item) ? list : [...list, item]);
+      else setHeard(list => [...new Set([...list, ...(SECTIONS[item].independent ? [item] : [0, item])])]);
     });
   }
 
@@ -107,8 +107,11 @@ export function VoiceReview({ onReady, disabled = false }: Props) {
   const elapsed = progress?.seconds ?? 0;
   const live = progress ? SECTIONS.findIndex(p => p.start <= elapsed && elapsed < p.end) : -1;
   const canConfirm = reviewed && blindDone && !progress && !disabled;
-  const playing = (item: Selection, title: string) =>
-    progress?.selected !== item ? title : progress.paused ? "继续试听" : "暂停试听";
+  function playing(item: Selection, title: string) {
+    if (progress?.selected !== item) return title;
+    if (!progress.paused) return "暂停试听";
+    return needsLeadIn(progress.seconds) ? "从第 1 段重新连听" : "继续试听";
+  }
   const peak = Math.max(0.001, ...(audio?.peaks ?? []));
 
   return <section class="voice-review" aria-label="本机校对" data-testid="voice-review">
@@ -117,6 +120,7 @@ export function VoiceReview({ onReady, disabled = false }: Props) {
       <span class="tag">仅在本机</span>
     </div>
     <p class="muted">请选择从编排器「自己录讲解」下载的 50 秒完整试听稿。校对期间不会上传，请留存七段原件。</p>
+    <p class="vr-focus">合成语音不能声明为本人录音。请点「取消并返回」，选择「检查本地文件」试听。</p>
     <div class="row">
       <input hidden type="file" accept=".wav,audio/wav" disabled={disabled} ref={input}
         aria-label="选择完整试听稿" data-testid="voice-review-file"
@@ -155,6 +159,12 @@ export function VoiceReview({ onReady, disabled = false }: Props) {
       </div>
       {player.error && <p role="alert" class="banner warn">{player.error}</p>}
       {!blind && <>
+        {audio.quality === null ? <p class="vr-focus">本机暂时无法检查音质，请逐段听清内容和停顿。</p> :
+          audio.quality.length > 0 && <details class="entry-help" data-testid="voice-quality">
+            <summary>有 {audio.quality.length} 段建议重点复听</summary>
+            <p class="muted">本机只检查了声音，读法和内容仍需本人核对。请用下方各段的试听按钮复听。</p>
+            {audio.quality.map(({ part, notes }) => <p key={part}><b>第 {part} 段</b>　{notes.join("")}</p>)}
+          </details>}
         <div class="row-between">
           <h4 class="h3">对照原文和口播</h4>
           <span class="tag ok" role="status">已核对 {checked.length} / 7</span>
@@ -170,7 +180,7 @@ export function VoiceReview({ onReady, disabled = false }: Props) {
             <p class="vr-focus">{hints[i]}</p>
             <div class="row-between">
               <button class="btn" type="button" data-testid={"voice-review-play-" + (i + 1)}
-                disabled={disabled} onClick={() => listen(i)}>{playing(i, "听第 " + (i + 1) + " 段")}</button>
+                disabled={disabled} onClick={() => listen(i)}>{playing(i, s.independent ? "听第 " + (i + 1) + " 段" : "连听第 1、2 段")}</button>
               <label>
                 <input type="checkbox" data-testid={"voice-review-check-" + (i + 1)}
                   disabled={disabled || !heard.includes(i)} checked={checked.includes(i)} onChange={() => toggle(i)} />

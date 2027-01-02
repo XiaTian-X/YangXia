@@ -28,14 +28,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yangxia.app.audio.hasDualShortVoices
 import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.data.VoiceSetting
 import com.yangxia.app.data.VoiceStatus
@@ -43,7 +46,11 @@ import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import com.yangxia.app.ui.PlaybackEditor
 import com.yangxia.app.ui.SettingsConsentRead
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+private enum class ShortVoiceAssets { CHECKING, SINGLE, DUAL, UNAVAILABLE }
 
 @Composable
 internal fun SettingsScreen(
@@ -88,6 +95,20 @@ internal fun SettingsScreen(
     voiceSetting: VoiceSetting? = null,
     onUseRecording: (VoiceSetting, Boolean) -> Unit = { _, _ -> },
 ) {
+    val app = LocalContext.current.applicationContext
+    val shortVoices by produceState(ShortVoiceAssets.CHECKING, app) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                when {
+                    hasDualShortVoices(app) -> ShortVoiceAssets.DUAL
+                    app.assets.list("audio").orEmpty().any { it == "male" || it == "female" } -> ShortVoiceAssets.UNAVAILABLE
+                    else -> ShortVoiceAssets.SINGLE
+                }
+            } catch (_: java.io.IOException) {
+                ShortVoiceAssets.UNAVAILABLE
+            }
+        }
+    }
     var advancedOpen by remember { mutableStateOf(false) }
     var confirmLogoutOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = withdrawLeft == null && !confirmLogoutOpen, onBack = onBack)
@@ -240,9 +261,38 @@ internal fun SettingsScreen(
                             onCheckedChange = { onUseRecording(voice, it) })
                     }
                 }
-                OutlinedButton(onClick = onTestOfflineVoice, enabled = devicePrefs.voiceVol > 0,
+                if (shortVoices == ShortVoiceAssets.DUAL) {
+                    Text("短口令声音", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = YangXiaColors.Ink)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("female" to "女声", "male" to "男声").forEach { (id, label) ->
+                            val selected = devicePrefs.shortTimbre == id
+                            FilterChip(
+                                modifier = Modifier.weight(1f).testTag("short-timbre-$id"),
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        onStopSample()
+                                        onUpdateDevicePrefs { it.copy(shortTimbre = id) }
+                                    }
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    Text("本机下次跟练时，报数、领呼和报时用所选声音。长讲解仍按原设置播放。",
+                        fontSize = 13.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                } else if (shortVoices == ShortVoiceAssets.UNAVAILABLE) {
+                    Text("男女声包未能完整加载，暂用原内置声音。请重新安装完整的双音色更新。",
+                        fontSize = 13.sp, lineHeight = 18.sp, color = YangXiaColors.Danger)
+                }
+                OutlinedButton(onClick = onTestOfflineVoice, enabled = devicePrefs.voiceVol > 0 && shortVoices != ShortVoiceAssets.CHECKING,
                     modifier = Modifier.fillMaxWidth().testTag("sample-voice")) {
-                    Text("试听内置语音（3、2、1、开始）")
+                    val label = when {
+                        shortVoices != ShortVoiceAssets.DUAL -> "内置语音"
+                        devicePrefs.shortTimbre == "male" -> "男声"
+                        else -> "女声"
+                    }
+                    Text("试听$label（3、2、1、开始）")
                 }
                 if (devicePrefs.voiceVol == 0)
                     Text("语音已静音，调高上方的语音音量后可试听。", fontSize = 13.sp, color = YangXiaColors.Ink2)

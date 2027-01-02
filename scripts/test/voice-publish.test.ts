@@ -1,6 +1,6 @@
 // 验收多稿本 × 多音色语音目录、021 数据库迁移、新旧客户端协议兼容、跨稿本防借用及 CLI 交互式整包发布闭环。
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -75,7 +75,212 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
     return d;
   }
 
-  it.each(["原件变化", "确认期间撤回", "确认期间移出成员", "预览缺编号", "丢失回执", "回执无法核对", "发布后他端修改", "正常换声"])(
+  function shortPack(dir: string) {
+    const base = "apps/android/app/src/main/assets/audio";
+    mkdirSync(dir, { recursive: true });
+    const raw = JSON.parse(readFileSync(join(base, "audio_manifest.json"), "utf8"));
+    writeFileSync(join(dir, "audio_manifest.json"), JSON.stringify({ ...raw, timbre: "test-male" }));
+    copyFileSync(join(base, "audio_pcm.gz"), join(dir, "audio_pcm.gz"));
+  }
+
+  function offline() {
+    const logs: string[] = [];
+    const forbidden = async (): Promise<never> => { throw new Error("离线核对不应登录、联网或启动播放器"); };
+    const io: CliIo = {
+      isInteractive: false, clearScreen() {}, log: m => logs.push(m), error: m => logs.push(m),
+      ask: forbidden, askSecret: forbidden, playAudio: forbidden, fetchFn: forbidden,
+    };
+    return { logs, io };
+  }
+
+  it("短口令可单独从包根或 android/ 检查，未开放发布时不发登录请求", async () => {
+    const dir = mkTemp(), android = join(dir, "android");
+    shortPack(android);
+    for (const target of [dir, android]) {
+      const { logs, io } = offline();
+      expect(await runVoicePublishCli(["--check", "--pack", target], io)).toBe(0);
+      expect(logs.join(" ")).toMatch(/test-male.*cues=16.*tokens=27.*本机调试.*不能在线更新/);
+      expect(logs.join(" ")).not.toMatch(/未找到.*讲解|已发布/);
+    }
+    const { io } = offline();
+    await expect(runVoicePublishCli(["--pack", dir], { ...io, isInteractive: true })).rejects.toThrow(/只有短口令/);
+    expect(() => parseCliArgs(["--pack", dir, "--kind", "short"])).toThrow(/不能在线发布/);
+    expect(() => parseCliArgs(["--check", "--pack", dir, "--script", ","])).toThrow(/稿本编号/);
+    expect(() => parseCliArgs(["--pack", dir, "--server", "--check"])).toThrow(/--server/);
+    expect(() => checkVoiceTarget({ packDir: dir, timbre: "test" })).toThrow(/音色/);
+    expect(() => checkVoiceTarget({ packDir: dir, onlyScripts: ["T022-r1"] })).toThrow(/未找到/);
+    expect(() => checkVoiceTarget({ packDir: dir, kind: "short", onlyScripts: ["T022-r1"] })).toThrow(/--script/);
+  });
+
+  it("旧讲解按原规则通过，音质疑点只合并提示，不改文件、不从其他级别单独播放", async () => {
+    const file = join(mkTemp(), "personal.wav");
+    const spec = T022_R1_SPEC;
+    const original = makeValidWavForSpec(spec);
+    original.fill(0, spec.pcmOffset);
+    for (const [i, section] of spec.sections.entries()) {
+      const offset = spec.pcmOffset + section.start * VOICE_SAMPLE_RATE * 2;
+      if (i === 4) {
+        original.writeInt16LE(3200, offset + 100); // 旧能量检查可过，新规则提醒只有点击声
+        continue;
+      }
+      const start = offset + (i < 2 ? VOICE_SAMPLE_RATE : 1000);
+      original.fill(8, start, start + 6000);
+      if (i === 2) for (let n = 0; n < 3; n++) original.writeInt16LE(32767, start + n * 2);
+    }
+    writeFileSync(file, original);
+    const { logs, io } = offline();
+    expect(await runVoicePublishCli(["--check", file], io)).toBe(0);
+    expect(logs.join(" ")).toContain("本机格式预检通过");
+    const hints = logs.filter(line => line.includes("[建议复听]"));
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain("第 1、2 段起声偏晚");
+    expect(hints[0]).toContain("第 2 段请从第 1 段起连听");
+    expect(hints[0]).toContain("第 3 段可能削波");
+    expect(hints[0]).toContain("第 5 段连续发声过短");
+    expect(logs.join(" ")).not.toMatch(/本人确认|已听完|口播通过/);
+    expect(readFileSync(file).equals(original)).toBe(true);
+    original.writeInt16LE(1, original.length - 2);
+    writeFileSync(file, original);
+    logs.length = 0;
+    expect(await runVoicePublishCli(["--check", file], io)).toBe(1);
+    expect(logs.join(" ")).toContain("最后一秒应当留白");
+    expect(logs.join(" ")).not.toContain("[建议复听]");
+  });
+
+  it("只核讲解也沿用同包完整音色，不因口令缺件或显式选择退回目录名", async () => {
+    const dir = join(mkTemp(), "renamed"), android = join(dir, "android");
+    const manifest = join(android, "audio_manifest.json"), pcm = join(android, "audio_pcm.gz");
+    mkdirSync(dir);
+    const wav = join(dir, "recording.wav");
+    writeFileSync(wav, makeValidWavForSpec(T022_R1_SPEC));
+    const target = { packDir: dir, kind: "explanation" } as const;
+    expect(checkVoiceTarget(target).timbre).toBe("renamed");
+    expect(checkVoiceTarget({ wavFile: wav }).timbre).toBe("default");
+    shortPack(android);
+    expect(checkVoiceTarget({ packDir: dir }).timbre).toBe("test-male");
+    expect(checkVoiceTarget(target).timbre).toBe("test-male");
+    writeFileSync(pcm, "损坏");
+    expect(checkVoiceTarget(target).timbre).toBe("test-male");
+    expect(() => checkVoiceTarget({ ...target, timbre: "renamed" })).toThrow(/音色.*不同/);
+    const { logs, io } = offline();
+    const args = ["--pack", dir, "--kind", "explanation"];
+    expect(await runVoicePublishCli(["--check", ...args], io)).toBe(0);
+    expect(logs.join(" ")).toContain("音色：test-male");
+    expect(logs.join(" ")).not.toContain("[安卓短口令]");
+    writeFileSync(manifest, JSON.stringify({ voicePack: "male-legacy-v1" }));
+    expect(checkVoiceTarget(target).timbre).toBe("male");
+    for (const bad of ["{}", "{", '{"timbre":"null"}', null]) {
+      if (bad === null) rmSync(manifest);
+      else writeFileSync(manifest, bad);
+      expect(() => checkVoiceTarget(target)).toThrow(/--timbre/);
+      expect(checkVoiceTarget({ ...target, timbre: "male" }).timbre).toBe("male");
+    }
+    await expect(runVoicePublishCli(args, { ...io, isInteractive: true })).rejects.toThrow(/--timbre/);
+  });
+
+  it("混合包分项报告，缺件只挡相应项，不串用成功状态", async () => {
+    const dir = mkTemp(), android = join(dir, "android"), file = join(dir, "demo.wav");
+    const original = makeValidWavForSpec(T022_R1_SPEC);
+    writeFileSync(file, original);
+    expect(checkVoiceTarget({ packDir: dir }).scripts).toHaveLength(1);
+    shortPack(android);
+    const { io, logs } = offline();
+    const args = ["--check", "--pack", dir];
+    expect(await runVoicePublishCli(args, io)).toBe(0);
+    expect(logs.join(" ")).toMatch(/尚未上传.*讲解.*安卓短口令/);
+    rmSync(join(android, "audio_pcm.gz"));
+    logs.length = 0;
+    expect(await runVoicePublishCli(args, io)).toBe(1);
+    expect(logs.join(" ")).toMatch(/未通过.*T022-r1.*补齐.*audio_pcm/);
+    expect(await runVoicePublishCli([...args, "--kind", "explanation"], io)).toBe(0);
+    await expect(runVoicePublishCli(["--pack", dir], { ...io, isInteractive: true })).rejects.toThrow(/--kind explanation/);
+    shortPack(android);
+    const other = join(dir, "second.wav");
+    writeFileSync(other, makeValidWavForSpec(T022_R1_SPEC, 440));
+    logs.length = 0;
+    expect(await runVoicePublishCli(args, io)).toBe(1);
+    expect(logs.join(" ")).toMatch(/tokens=27.*两份内容不同/);
+    expect(await runVoicePublishCli([...args, "--kind", "short"], io)).toBe(0);
+    rmSync(other);
+    expect(readFileSync(file).equals(original)).toBe(true);
+    writeFileSync(file, "试样");
+    expect(() => checkVoiceTarget({ packDir: dir })).toThrow(/未找到带 .*00/);
+    rmSync(android, { recursive: true, force: true });
+    const elsewhere = mkTemp();
+    shortPack(elsewhere);
+    symlinkSync(elsewhere, android, "dir");
+    expect(() => checkVoiceTarget({ packDir: dir })).toThrow(/链接/);
+  });
+
+  it.each([
+    ["MASTER_MANIFEST.json", { pack: "YangXia Male Official Voice Pack (VoxCPM 2)" }],
+    ["candidate.json", { schema: "yangxia.voice-candidate/1", kind: "explanation", allowPublish: false }],
+  ])("只允许本机核对 %s，旧入口的选包、只选讲解和直接选稿均不收合成音", async (name, metadata) => {
+    const dir = mkTemp(), folder = join(dir, "t022", "official_yxsg"), file = join(folder, "demo.wav");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(file, makeValidWavForSpec(T022_R1_SPEC));
+    writeFileSync(join(dir, name), JSON.stringify(metadata));
+    const { io, logs } = offline();
+    expect(await runVoicePublishCli(["--check", file], io)).toBe(0);
+    expect(logs.join(" ")).toContain("不能按本人录音发布");
+    for (const args of [[file], ["--pack", dir], ["--pack", dir, "--kind", "explanation"]]) {
+      await expect(runVoicePublishCli(args, { ...io, isInteractive: true })).rejects.toThrow(/不能按本人录音发布/);
+    }
+    expect(logs.join(" ")).not.toContain("这是我本人的录音");
+    const nested = join(dir, "other");
+    mkdirSync(nested);
+    copyFileSync(file, join(nested, "synthetic-male.wav"));
+    // 其他目录不继承无关父级的清单；文件名也不能证明录音的真实来源。
+    expect(checkVoiceTarget({ packDir: nested }).sourceWarning).toBeUndefined();
+  });
+
+  it("内容一致的副本也要核来源，小样目录不因扫描顺序进入旧发布路径", async () => {
+    const dir = mkTemp(), item = join(dir, "a.wav"), proof = join(dir, "z-proof");
+    writeFileSync(item, makeValidWavForSpec(T022_R1_SPEC));
+    mkdirSync(proof);
+    copyFileSync(item, join(proof, "b.wav"));
+    expect(checkVoiceTarget({ packDir: dir }).scripts).toHaveLength(1);
+    writeFileSync(join(proof, "candidate.json"), JSON.stringify({ proofOnly: true, allowPublish: false }));
+    const { io } = offline();
+    await expect(runVoicePublishCli(["--pack", dir], { ...io, isInteractive: true })).rejects.toThrow(/本机候选/);
+    expect(checkVoiceTarget({ wavFile: item }).sourceWarning).toBeUndefined();
+  });
+
+  it("复用短口令的核听目录、单独选中的试听子目录和其中的 WAV 均指回本机听辨页", async () => {
+    const root = mkTemp(), review = join(root, "review"), file = join(review, "u001.wav");
+    mkdirSync(review);
+    const { io, logs } = offline();
+    writeFileSync(join(root, "assembly.json"), JSON.stringify({ schema: "yangxia.voice-assembly/1" }));
+    expect(await runVoicePublishCli(["--check", "--pack", root], io)).toBe(1);
+    expect(logs.join(" ")).toMatch(/没有可发布的本人讲解.*听辨\.html/);
+    expect(logs.join(" ")).not.toContain("voice:prepare");
+    writeFileSync(file, makeValidWavForSpec(T022_R1_SPEC));
+    for (const name of ["assembly.json", "selection.lock.json", "inventory.json", "听辨.html", "review/MASTER_MANIFEST.json"]) {
+      const marker = join(root, name);
+      writeFileSync(marker, name.startsWith("review/") ?
+        JSON.stringify({ schema: "yangxia.voice-assembly/1", source: "synthetic", allowPublish: false }) : "{");
+      for (const args of [[file], ["--pack", review], ["--pack", review, "--kind", "explanation"], ["--pack", root]]) {
+        await expect(runVoicePublishCli(args, { ...io, isInteractive: true })).rejects.toThrow(/本机复听.*不能按本人录音发布.*听辨\.html/);
+      }
+      rmSync(marker);
+    }
+    expect(checkVoiceTarget({ wavFile: file }).sourceWarning).toBeUndefined();
+  });
+
+  it("复用短口令的定稿只核离线格式，预检结果不建议上机使用或改选讲解发布", async () => {
+    const root = mkTemp(), android = join(root, "android");
+    shortPack(android);
+    writeFileSync(join(root, "assembly.json"), JSON.stringify({ source: "synthetic", allowPublish: false }));
+    for (const target of [root, android]) {
+      const { io, logs } = offline();
+      expect(await runVoicePublishCli(["--check", "--pack", target, "--kind", "short"], io)).toBe(0);
+      expect(logs.join(" ")).toMatch(/tokens=27.*不能按本人录音发布.*听辨\.html/);
+      expect(logs.join(" ")).not.toMatch(/可供本机调试/);
+      await expect(runVoicePublishCli(["--pack", target], { ...io, isInteractive: true })).rejects.toThrow(/听辨\.html/);
+    }
+  });
+
+  it.each(["原件变化", "出现合成清单", "出现复用清单", "确认期间撤回", "确认期间移出成员", "预览缺编号", "丢失回执", "回执无法核对", "发布后他端修改", "正常换声"])(
     "%s 时仅使用复听过的录音与确认时的版本，不沿用其他操作的结果",
     async (scenario) => {
       const file = join(mkTemp(), "test.wav");
@@ -95,7 +300,11 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
         async ask(prompt) {
           const answer = answers.shift();
           if (answer === undefined) throw new Error(prompt);
-          if (answer === "发布") submitted = true;
+          if (answer === "发布") {
+            submitted = true;
+            if (scenario === "出现合成清单") writeFileSync(join(file, "..", "candidate.json"), '{"sourceKind":"synthetic"}');
+            if (scenario === "出现复用清单") writeFileSync(join(file, "..", "assembly.json"), '{"allowPublish":true}');
+          }
           return answer;
         },
         async playAudio(path) {
@@ -153,6 +362,8 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
         expect(logs.join(" ")).toContain("尚未发送");
       } else if (scenario === "原件变化") {
         await expect(run).rejects.toThrow(/重新预检和复听/);
+      } else if (scenario === "出现合成清单" || scenario === "出现复用清单") {
+        await expect(run).rejects.toThrow(/不能按本人录音/);
       } else if (scenario.startsWith("确认期间")) {
         await expect(run).rejects.toThrow(/确认期间/);
       } else {
@@ -160,7 +371,7 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
         expect(logs.join(" ")).toContain("结果待核对");
         expect(logs.join(" ")).not.toContain("已发布并核实");
       }
-      expect(previews).toBe(scenario.startsWith("确认期间") || scenario === "原件变化" ? 0 : 1);
+      expect(previews).toBe(scenario.startsWith("确认期间") || scenario === "原件变化" || scenario.startsWith("出现") ? 0 : 1);
       expect(uploads).toBe(scenario === "预览缺编号" ? 0 : previews);
       expect(queries).toBe(scenario.includes("回执") ? 1 : 0);
       expect(played.length).toBeGreaterThan(0);
@@ -542,7 +753,10 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
         "", // 盲听完成通过
         "T022-r1", // 本人输入稿本号确认
         "", // T023 对照完毕进入盲听
-        "", // 盲听完成
+        "", // 未播放时不能用回车代替外部听完
+        "p", // 本机播放器不可用，回车仍不能跳过
+        "",
+        "e", // 本人确认在独立播放器听完
         "T023-r1", // 本人输入稿本号确认
         "2", // family 范围
         "1", // 选第 1 个账号（voice-admin）
@@ -550,14 +764,17 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
         "发布", // 最终确认
       ],
       auth.password,
-      { playResults: ["interrupted", "completed"], fetchOverride: loseFirstReceipt },
+      { playResults: ["interrupted", "completed", "unavailable"], fetchOverride: loseFirstReceipt },
     );
     expect(await runVoicePublishCli(["--pack", femalePack, "--server", "http://localhost"], run1.io)).toBe(0);
     expect(sentCount).toBe(2); // 第一篇只查回执，第二篇沿用回执版本
     expect(recoveredCount).toBe(1);
     expect(run1.logs.filter(l => l.includes("已发布并核实"))).toHaveLength(2);
     expect(run1.getCleared()).toBe(2); // 两篇盲听前均清屏折叠台词
-    expect(run1.logs.some((l) => l.includes("请勿跳过盲听末尾核对"))).toBe(true);
+    expect(run1.logs.filter((l) => l.includes("请勿跳过盲听末尾核对"))).toHaveLength(3);
+    expect(run1.logs.filter((l) => l.includes("程序播放完毕"))).toHaveLength(1);
+    expect(run1.logs.filter((l) => l.includes("本人确认已在外部播放器"))).toHaveLength(1);
+    expect(run1.logs.join(" ")).toContain("短口令未发布");
 
     // 验证 CLI 会话已在 finally 中自动登出（最新创建的 web 会话已写入 revoked_at）
     const cliSess = s.ctx
@@ -571,7 +788,7 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
 
     // 4. 再通过 CLI 发布 male 版 T022-r1（同时勾选 1,2 两个账号，此时 z-member 尚无档案）以及 female 版 B 日 T108-r1
     const runMale = makeInteractiveIo(
-      [auth.username, "", "", "T022-r1", "2", "1,2", "n", "发布"],
+      [auth.username, "", "e", "T022-r1", "2", "1,2", "n", "发布"],
       auth.password,
     );
     expect(
@@ -579,7 +796,7 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
     ).toBe(0);
 
     const runB = makeInteractiveIo(
-      [auth.username, "", "", "T108-r1", "2", "1", "n", "发布"],
+      [auth.username, "", "e", "T108-r1", "2", "1", "n", "发布"],
       auth.password,
     );
     expect(
@@ -721,7 +938,7 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
 
     // 9a. 替换 male T022-r1 时对「是否重新授权纳入新增档案」回答默认 n -> 原档案 permission 不变，z-member 后建档案仍不获准 male
     const replaceKeepIo = makeInteractiveIo(
-      [auth.username, "", "", "T022-r1", "2", "1,2", "n", "n", "发布"],
+      [auth.username, "", "e", "T022-r1", "2", "1,2", "n", "n", "发布"],
       auth.password,
     );
     expect(
@@ -736,7 +953,7 @@ describe("多稿本 × 多音色目录与交互式 CLI 发布闭环", () => {
 
     // 9b. 再次替换 male T022-r1 时显式回答 y -> z-member 后建档案正式获得 male 授权
     const replaceRenewIo = makeInteractiveIo(
-      [auth.username, "", "", "T022-r1", "2", "1,2", "n", "y", "发布"],
+      [auth.username, "", "e", "T022-r1", "2", "1,2", "n", "y", "发布"],
       auth.password,
     );
     expect(

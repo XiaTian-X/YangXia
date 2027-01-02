@@ -17,30 +17,14 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.yangxia.app.data.VoiceScriptSpec
 import com.yangxia.app.data.VoiceScripts
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.Closeable
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import java.util.zip.GZIPInputStream
 import kotlin.math.max
 import kotlin.math.min
-
-@Serializable
-private data class AudioManifestEntry(
-    val offsetSamples: Int,
-    val lengthSamples: Int,
-    val category: String,
-)
-
-@Serializable
-private data class AudioManifest(
-    val sampleRate: Int = 22050,
-    val entries: Map<String, AudioManifestEntry> = emptyMap(),
-)
 
 /**
  * 架构 6.4 音频焦点防抖管理器：
@@ -116,13 +100,15 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         Thread(r, "yangxia-audio-reap").apply { isDaemon = true }
     }
 
-    @Volatile private var sampleRate = OfflineAudioMixer.DEFAULT_SAMPLE_RATE
-    @Volatile private var clips: Map<String, ShortArray> = emptyMap()
+    private val voices = shortVoiceLibrary(appContext)
+    private val baseline = voices.baseline
+    @Volatile private var selected = baseline
+    private val sampleRate get() = baseline.sampleRate
     private var activeVoiceTrack: AudioTrack? = null
     private val playingTracks = mutableSetOf<AudioTrack>()
     @Volatile private var generation = 0L
 
-    val loadedClipCount: Int get() = clips.size
+    val loadedClipCount: Int get() = selected.clips.size
 
     /** 真机核对用。只读本机播放头，不能作为完成动作或听清口令的依据。 */
     @Synchronized
@@ -148,33 +134,21 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     }.getOrNull()
 
     init {
-        loadAudioAssets()
         if (enableTts) initTts()
     }
 
-    private fun loadAudioAssets() {
-        runCatching {
-            val json = Json { ignoreUnknownKeys = true }
-            val manifestText = appContext.assets.open("audio/audio_manifest.json").bufferedReader().use { it.readText() }
-            val manifest = json.decodeFromString(AudioManifest.serializer(), manifestText)
-            // Android aapt2 会自动将 assets 中的 .gz 解压并去掉后缀（assets/audio/audio_pcm）；同时兼容保留 .gz 的环境
-            val assetBytes = runCatching {
-                appContext.assets.open("audio/audio_pcm").use { it.readBytes() }
-            }.getOrElse {
-                appContext.assets.open("audio/audio_pcm.gz").use { it.readBytes() }
-            }
-            val rawBytes = if (assetBytes.size >= 2 && assetBytes[0] == 0x1f.toByte() && assetBytes[1] == 0x8b.toByte()) {
-                GZIPInputStream(assetBytes.inputStream()).use { it.readBytes() }
-            } else {
-                assetBytes
-            }
-            val decoded = HashMap<String, ShortArray>(manifest.entries.size)
-            for ((id, entry) in manifest.entries) {
-                decoded[id] = OfflineAudioMixer.decodeLittleEndianPcm16(rawBytes, entry.offsetSamples, entry.lengthSamples)
-            }
-            sampleRate = manifest.sampleRate
-            clips = decoded
+    /** 仅在试听或开练前选择。切换只撤回上次短口令，不打断讲解、原提示音或自录。 */
+    @Synchronized
+    fun selectShortVoice(timbre: String?): Boolean {
+        val next = voices.select(timbre)
+        if (next !== selected) {
+            shortSpeech.clear()
+            pcmGate.clear()
+            activeVoiceTrack?.let { releaseTrack(it) }
+            if (ttsChineseAvailable && !narrating && !selected.embedded) runCatching { tts?.stop() }
+            selected = next
         }
+        return next.timbre != null
     }
 
     private fun initTts() {
@@ -226,7 +200,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
             "rest-tick" -> "cue_rest_tick"
             else -> return
         }
-        val pcm = clips[key] ?: return
+        val pcm = baseline.clips[key] ?: return
         playShortPcmAsync(cueExecutor, pcm, sampleRate, volumePct / 100f)
     }
 
@@ -238,7 +212,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
             direction == "inhale" -> "breath_action_inhale"
             else -> "breath_action_exhale"
         }
-        val pcm = clips[key] ?: return
+        val pcm = baseline.clips[key] ?: return
         playShortPcmAsync(cueExecutor, pcm, sampleRate, (volumePct / 100f).coerceIn(0f, 1f))
     }
 
@@ -326,7 +300,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         }
         val cleanText = text?.replace("，", "")?.trim().orEmpty()
         val engine = tts
-        if (forceOffline || !ttsChineseAvailable || narrating || cleanText.isEmpty() || engine == null) {
+        if (selected.useOffline(forceOffline, ttsChineseAvailable, narrating) || cleanText.isEmpty() || engine == null) {
             offline()
             return
         }
@@ -382,7 +356,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         wholeText: String? = null,
     ): Boolean {
         if (voiceExecutor.isShutdown) return false
-        val phrase = OfflinePhrase.prepare(clips, tokens, sampleRate, bpm, volumePct, wholeText) ?: return false
+        val phrase = OfflinePhrase.prepare(selected.clips, tokens, sampleRate, bpm, volumePct, wholeText) ?: return false
         return enqueuePrepared(phrase, since, onFailure)
     }
 
@@ -395,7 +369,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     ): Boolean {
         val since = SystemClock.elapsedRealtime() - lateMs
         if (voiceExecutor.isShutdown || lateMs !in 0L..150L) return false
-        val phrase = OfflinePhrase.separated(clips, first, second, sampleRate, bpm,
+        val phrase = OfflinePhrase.separated(selected.clips, first, second, sampleRate, bpm,
             firstVolume, secondVolume, delay, window, firstText) ?: return false
         shortSpeech.clear()
         val availableMs = ((window - phrase.pcm.size.toDouble() / phrase.rate) * 1000).toLong()

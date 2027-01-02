@@ -140,7 +140,7 @@ class WorkoutCheckpointStoreTest {
             val store = WorkoutCheckpointStore(dir)
             assertNull(store.load())
 
-            val record = sampleRecord()
+            val record = sampleRecord().copy(shortTimbre = "male")
             val initial = WorkoutProgressCheckpoint(
                 startEventId = record.startEventId,
                 status = WorkoutProgressCheckpoint.STATUS_PAUSED,
@@ -176,6 +176,10 @@ class WorkoutCheckpointStoreTest {
 
             // 转恢复负载时保持安全下限（breathVolume 低于 15 也会被拉回 15，且保留初始陪护下限）
             val resumePayload = loaded2.toResumeStartPayload(DevicePrefs(breathVol = 0, voiceVol = 80))
+            assertEquals("male", resumePayload.shortTimbre)
+            val legacy = loaded2.copy(record = loaded2.record.copy(shortTimbre = null))
+            assertNull(legacy.toResumeStartPayload(DevicePrefs(shortTimbre = "male")).shortTimbre)
+            assertNull(legacy.toResumeStartPayload(DevicePrefs(shortTimbre = "female")).shortTimbre)
             val resume = checkNotNull(resumePayload.resume)
             assertTrue(resume.enforcedSettings.breathVolume >= 15)
             assertEquals("family", resumePayload.supervision)

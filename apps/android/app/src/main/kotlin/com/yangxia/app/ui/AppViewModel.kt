@@ -1847,6 +1847,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     deviceBreathVol = prefs.breathVol,
                     deviceSoundStyle = prefs.soundStyle,
                     forceOfflineVoice = prefs.forceOfflineVoice,
+                    shortTimbre = prefs.shortTimbre,
                     vibrate = prefs.vibrate,
                     startEventId = "",
                     originalOwner = key.owner,
@@ -2036,7 +2037,14 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
     fun updateDevicePrefs(transform: (DevicePrefs) -> DevicePrefs) {
         viewModelScope.launch {
             val usedBuiltin = devicePrefs.value.forceOfflineVoice
-            repo.prefsStore.update(transform)
+            try {
+                repo.prefsStore.update(transform)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (screen.value == AppScreen.SETTINGS) _error.value = "本机设置没有保存，请检查存储空间后重试。"
+                return@launch
+            }
             if (usedBuiltin && !repo.prefsStore.prefsFlow.first().forceOfflineVoice)
                 repo.refreshVoice(activePid)
         }
@@ -2077,9 +2085,12 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         val id = activePid
         val engine = sampleAudioEngine
         sampleEngineInitialized = true
+        val timbre = devicePrefs.value.shortTimbre
+        engine.selectShortVoice(timbre)
         return engine.speakOfflineTokens(listOf("3", "2", "1", "开始"), 60, volume) {
             if (settingsVisit == opened && screen.value == AppScreen.SETTINGS && id == activePid &&
-                _creds.value == login && devicePrefs.value.voiceVol == volume && !storageLocked && !inWorkout()) {
+                _creds.value == login && devicePrefs.value.voiceVol == volume &&
+                devicePrefs.value.shortTimbre == timbre && !storageLocked && !inWorkout()) {
                 _sampleError.value = "未能播放完整口令，请重试。"
             }
         }

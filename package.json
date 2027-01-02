@@ -22,6 +22,8 @@
     "course": "node packages/course-core/src/cli.ts",
     "server": "node apps/server/src/index.ts",
     "server:cli": "node apps/server/src/cli.ts",
+    "voice:assemble": "node scripts/voice-assemble.ts",
+    "voice:prepare": "node scripts/voice-prepare.ts",
     "voice:publish": "node scripts/voice-publish.ts",
     "build": "npm run build -w @yangxia/sequencer",
     "build:web": "npm run build -w @yangxia/web",

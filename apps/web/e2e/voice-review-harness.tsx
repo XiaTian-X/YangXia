@@ -2,6 +2,7 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
 import { VoiceReview } from "../src/pages/VoiceReview.tsx";
+import { useReviewPlayer } from "../src/pages/voice-review/useReviewPlayer.ts";
 import "../src/styles.css";
 
 function ReviewHarness() {
@@ -19,4 +20,17 @@ function ReviewHarness() {
   </main>;
 }
 
-render(<ReviewHarness />, document.body);
+function ShortWindowHarness() {
+  const player = useReviewPlayer();
+  const [heard, setHeard] = useState(false);
+  const play = (frames: number) => player.play({ samples: new Float32Array(22050) }, 0, () => setHeard(true),
+    { start: 0.5, end: frames / 22050, rate: 22050 });
+  return <main>
+    <button onClick={() => play(22050)}>试听后半秒</button>
+    <button onClick={() => play(22051)}>超出一个采样点</button>
+    <output>{heard ? "播完" : "未播完"}</output>
+    {player.error && <p role="alert">{player.error}</p>}
+  </main>;
+}
+
+render(document.body.hasAttribute("data-short-window") ? <ShortWindowHarness /> : <ReviewHarness />, document.body);

@@ -9,6 +9,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -21,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.audio.hasDualShortVoices
 import com.yangxia.app.audio.LessonReader
 import com.yangxia.app.audio.permitsNarration
 import com.yangxia.app.player.PlaybackSettingsDto
@@ -39,6 +41,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val UNAVAILABLE = "暂时无法核对本课口令，请在「今天」联网刷新。"
 
@@ -84,6 +88,7 @@ private class OpeningVisit {
                 val audio = AndroidAudioEngine(context, enableTts = false) { if (token === current) stop() }
                 engine = audio
                 audio.use {
+                    audio.selectShortVoice(device.shortTimbre)
                     if (!playCourseOpening(audio, plan, plan.openingSettings(device)) && token === current)
                         message = "这次没能完整试听，可稍后重试。"
                 }
@@ -111,9 +116,15 @@ private fun PlayerPlanResultDto.openingSettings(device: DevicePrefs) = LiveViewM
     ), floor,
 )
 
-internal fun openingSourceNotice(settings: PlaybackSettingsDto, forced: Boolean, withExplanation: Boolean): String {
+internal fun openingSourceNotice(
+    settings: PlaybackSettingsDto, forced: Boolean, withExplanation: Boolean, shortTimbre: String? = null,
+): String {
     if (!permitsNarration(settings, forced)) {
         return if (withExplanation) "跟练只用内置短口令，动作讲解看文字。" else "跟练也只用内置短口令。"
+    }
+    if (shortTimbre == "female" || shortTimbre == "male") {
+        val name = if (shortTimbre == "male") "男声" else "女声"
+        return "试听和跟练的短口令都用$name。" + if (withExplanation) "动作讲解另按原设置播放。" else ""
     }
     return if (withExplanation) "试听只含短口令。跟练时部分口令可能用系统语音，动作自录讲解另按本机设置播放。"
     else "跟练时部分口令可能用系统语音，音色可能与试听不同。"
@@ -156,7 +167,10 @@ internal fun CourseSpeechPanel(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val visit = remember(lifecycle, enabled) { OpeningVisit() }
+    val visit = remember(lifecycle, enabled, device.shortTimbre) { OpeningVisit() }
+    val dual by produceState(false, context) {
+        value = withContext(Dispatchers.IO) { hasDualShortVoices(context) }
+    }
     DisposableEffect(visit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) visit.stop()
@@ -193,7 +207,8 @@ internal fun CourseSpeechPanel(
                 }
                 Text("试听使用内置声音，不计练习。", color = C.Ink2, fontSize = 13.sp)
                 val withExplanation = remember(plan) { plan.timeline.events.any { it.state == "explain" } }
-                Text(openingSourceNotice(plan.openingSettings(device), device.forceOfflineVoice, withExplanation),
+                Text(openingSourceNotice(plan.openingSettings(device), device.forceOfflineVoice, withExplanation,
+                    device.shortTimbre.takeIf { dual }),
                     color = C.Ink2, fontSize = 13.sp)
                 visit.message?.let { Text(it, color = C.WarnInk, fontSize = 14.sp) }
             }

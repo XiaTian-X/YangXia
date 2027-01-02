@@ -267,6 +267,7 @@ object WorkoutPlaybackBus {
         val resume: ResumePayload? = null,
         // 仅这次新开练有效，不写入断点。
         val breathingLessonProvided: Boolean = false,
+        val shortTimbre: String? = null,
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -534,6 +535,7 @@ class WorkoutPlaybackService : Service() {
         closeNarration()
         breathingLessonProvided = payload.resume == null && payload.breathingLessonProvided
         audioEngine.stopAllPlayback()
+        audioEngine.selectShortVoice(payload.shortTimbre)
         forceOfflineVoice = payload.forceOfflineVoice
         vibrateEnabled = payload.vibrate
         playedIndices.clear()
@@ -627,6 +629,7 @@ class WorkoutPlaybackService : Service() {
                         initialSupervision = payload.supervision,
                         revertible = payload.revertible,
                         forceOfflineVoice = payload.forceOfflineVoice,
+                        shortTimbre = payload.shortTimbre,
                         vibrate = payload.vibrate,
                         teenSafetyVersion = 1.takeIf { payload.course.age == "a13" },
                     ),

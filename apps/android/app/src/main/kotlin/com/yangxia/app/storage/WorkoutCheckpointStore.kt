@@ -45,6 +45,8 @@ data class WorkoutSessionRecord(
     val vibrate: Boolean = true,
     /** 仅标记开练时支持的练前规则。刷新课程不能为旧断点补做核对。 */
     val teenSafetyVersion: Int? = null,
+    // 已开练的课保持开练时的短口令，旧断点仍用原应用的基线及系统语音偏好。
+    val shortTimbre: String? = null,
 ) {
     companion object {
         const val VERSION = 1
@@ -141,6 +143,7 @@ data class StoredWorkout(
             deviceBreathVol = prefs.breathVol,
             deviceSoundStyle = prefs.soundStyle,
             forceOfflineVoice = prefs.forceOfflineVoice,
+            shortTimbre = record.shortTimbre,
             vibrate = prefs.vibrate,
             startEventId = record.startEventId,
             originalOwner = record.originalOwner,

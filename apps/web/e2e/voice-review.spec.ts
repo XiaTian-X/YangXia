@@ -27,9 +27,9 @@ test.beforeAll(async () => {
   expect(css).toContain(".voice-review");
 });
 
-async function mount(page: Page) {
+async function mount(page: Page, shortWindow = false) {
   await page.context().setOffline(true);
-  await page.setContent('<html lang="zh-CN"><body></body></html>');
+  await page.setContent(`<html lang="zh-CN"><body${shortWindow ? " data-short-window" : ""}></body></html>`);
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: code });
 }
@@ -39,7 +39,7 @@ const empty = (page: Page) => expect(page.getByTestId("result")).toHaveText("空
 
 async function controlledAudio(page: Page) {
   await page.evaluate(() => {
-    const list: { offset: number; duration: number; end: (early?: boolean) => void }[] = [];
+    const list: { offset: number; duration: number; advance: (seconds: number) => void; end: (early?: boolean) => void }[] = [];
     Object.assign(window, { list, AudioContext: class {
       state = "running";
       currentTime = 0;
@@ -53,7 +53,7 @@ async function controlledAudio(page: Page) {
           onended: () => {}, connect() {}, disconnect() {}, stop() {},
           start(_at: number, offset: number, duration: number) {
             const onended = this.onended;
-            list.push({ offset, duration, end(early) {
+            list.push({ offset, duration, advance(seconds) { clock.currentTime = seconds; }, end(early) {
               if (!early) clock.currentTime = duration;
               onended();
             } });
@@ -95,7 +95,8 @@ test("逐段复听后还须脱稿连听和本人核对，任何撤销都让父�
   for (let i = 1; i <= 7; i++) {
     await expect(field(page, "check-" + i)).toBeDisabled();
     await field(page, "play-" + i).click();
-    expect(await end(page)).toEqual([times[i - 1], times[i] - times[i - 1]]);
+    const start = i === 2 ? 0 : times[i - 1];
+    expect(await end(page)).toEqual([start, times[i] - start]);
     await field(page, "check-" + i).check();
   }
   await field(page, "blind").click();
@@ -121,6 +122,48 @@ test("逐段复听后还须脱稿连听和本人核对，任何撤销都让父�
   await expect(page.getByRole("alert")).toContainText("第 5 段");
   await empty(page);
   expect(requests).toEqual([]);
+});
+
+test("第 2 段连听标准版，单项与整稿在本段暂停后都不从中途起播", async ({ page }) => {
+  await mount(page);
+  await controlledAudio(page);
+  await expect(page.getByText(/合成语音.*检查本地文件/)).toBeVisible();
+  await load(page);
+  const pair = field(page, "play-2");
+  await expect(pair).toHaveText("连听第 1、2 段");
+  const pauseAndReplay = async (name: string, seconds: number, length: number, resumeAt = 0) => {
+    const button = field(page, name);
+    await button.click();
+    await page.evaluate(n => {
+      const { list } = window as unknown as { list: { advance: (seconds: number) => void }[] };
+      list.at(-1)!.advance(n);
+    }, seconds);
+    await expect(page.locator(".vr-player .vr-clock")).toHaveText(`00:${String(seconds).padStart(2, "0")} / 00:50`);
+    await button.click();
+    await expect(button).toHaveText(resumeAt === 0 ? "从第 1 段重新连听" : "继续试听");
+    await end(page); // 已暂停的音源即使回报结束也不能算听完。
+    if (name === "play-2") {
+      await expect(field(page, "check-1")).toBeDisabled();
+      await expect(field(page, "check-2")).toBeDisabled();
+    }
+    if (name === "blind") await expect(field(page, "confirm")).toHaveCount(0);
+    else await expect(field(page, "confirm")).toBeDisabled();
+    await empty(page);
+    await button.click();
+    expect(await end(page)).toEqual([resumeAt, length - resumeAt]);
+  };
+  await pauseAndReplay("play-2", 6, 18);
+  for (const i of [1, 2]) {
+    await expect(field(page, "check-" + i)).toBeEnabled();
+    await expect(field(page, "check-" + i)).not.toBeChecked();
+  }
+  await expect(field(page, "check-3")).toBeDisabled();
+  await pauseAndReplay("full", 12, 50);
+  await pauseAndReplay("full", 18, 50, 18);
+  for (let i = 1; i <= 7; i++) await field(page, "check-" + i).check();
+  await pauseAndReplay("blind", 17, 50);
+  await expect(field(page, "confirm")).toBeEnabled();
+  await empty(page);
 });
 
 test("换稿、禁用、关闭页面后不接收旧文件和旧音源的完成事件", async ({ page }) => {
@@ -156,6 +199,41 @@ test("换稿、禁用、关闭页面后不接收旧文件和旧音源的完成�
   await finish(page);
   await page.getByRole("button", { name: "切换页面" }).click();
   await empty(page);
+});
+
+test("音质提示只供复听，仍可依原流程校对，换文件不沿用旧疑点", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", r => requests.push(r.url()));
+  await mount(page);
+  await controlledAudio(page);
+  const wav = t022Wav({ silentPart: 5 });
+  wav.writeInt16LE(3200, 62 + 2 * (35 * 44100 + 4410));
+  await load(page, wav);
+  const notes = page.getByTestId("voice-quality");
+  await notes.locator("summary").click();
+  await expect(notes).toContainText("第 5 段");
+  await expect(notes).toContainText("声音太短");
+  await expect(field(page, "check-5")).toBeDisabled();
+  await finish(page);
+  await load(page);
+  await expect(field(page, "check-5")).toBeDisabled();
+  await expect(notes).toHaveCount(0);
+  await empty(page);
+  expect(requests).toEqual([]);
+});
+
+test("短口令试听拒绝超过样本范围的窗口，也不接收前一次的结束回调", async ({ page }) => {
+  await mount(page, true);
+  await controlledAudio(page);
+  const play = page.getByRole("button", { name: "试听后半秒" });
+  await play.click();
+  await page.getByRole("button", { name: "超出一个采样点" }).click();
+  await expect(page.getByRole("alert")).toContainText("试听范围与录音不符");
+  expect(await end(page)).toEqual([0.5, 0.5]);
+  await expect(page.locator("output")).toHaveText("未播完");
+  await play.click();
+  expect(await end(page)).toEqual([0.5, 0.5]);
+  await expect(page.locator("output")).toHaveText("播完");
 });
 
 test("慢读取不覆盖新结果，未完成或拒播不能确认", async ({ page }) => {
