@@ -24,6 +24,7 @@
     "server:cli": "node apps/server/src/cli.ts",
     "voice:assemble": "node scripts/voice-assemble.ts",
     "voice:prepare": "node scripts/voice-prepare.ts",
+    "voice:packs": "node scripts/voice-pack-cli.ts",
     "voice:publish": "node scripts/voice-publish.ts",
     "build": "npm run build -w @yangxia/sequencer",
     "build:web": "npm run build -w @yangxia/web",

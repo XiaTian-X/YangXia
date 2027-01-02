@@ -30,6 +30,11 @@ export function resetCredentials(db: DatabaseSync, userId: string, hash: string,
 // 与 instance_identity 分开轮换，恢复到原机器也不能重新找到旧文件。
 export function discardVoiceIndex(db: DatabaseSync) {
   db.exec(`
+    DELETE FROM voice_pairings;
+    DELETE FROM voice_pack_receipts;
+    DELETE FROM voice_pack_grants;
+    DELETE FROM voice_pack_releases;
+    DELETE FROM voice_pack_series;
     DELETE FROM voice_grants;
     DELETE FROM voice_releases;
     DELETE FROM voice_epochs;

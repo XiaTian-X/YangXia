@@ -72,6 +72,13 @@ const REQUIRED_TABLES = [
   "voice_epochs",
   "voice_releases",
   "voice_grants",
+  "voice_pack_series",
+  "voice_pack_releases",
+  "voice_pack_grants",
+  "voice_pack_receipts",
+  "voice_pairings",
+  "voice_pack_blocks",
+  "voice_pack_recipients",
 ] as const;
 
 function checkTables(db: DatabaseSync) {
@@ -213,6 +220,7 @@ export async function exportEncryptedBackup(
       strippedSecretCount = cnt.n;
       snap.prepare("DELETE FROM app_settings WHERE is_secret = 1").run();
       discardVoiceIndex(snap);
+      snap.exec("DELETE FROM voice_pack_recipients; DELETE FROM voice_pack_blocks;");
       snap
         .prepare(
           `INSERT INTO app_settings (key, value_enc, iv, tag, is_secret, updated_at)
@@ -362,6 +370,7 @@ export async function decryptAndVerifyBackup(
       checkDb.prepare("DELETE FROM app_settings WHERE is_secret = 1").run();
       // 在候选库改名之前撤销，避免切库后断电又开放备份中的旧凭据。
       revokeRestoredSessions(checkDb, new Date());
+      checkDb.exec("DELETE FROM voice_pack_recipients; DELETE FROM voice_pack_blocks;");
       checkDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     } finally {
       checkDb.close();
@@ -384,6 +393,16 @@ function rollbackOriginal(source: string, target: string) {
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_releases'").get()) {
         db.exec("PRAGMA secure_delete=ON;");
         withTransaction(db, () => {
+          // 旧库可能尚未启用短包。原地换回时保留最高版次与已撤回目录，绝不延续原授权。
+          if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_pack_releases'").get()) {
+            db.exec(`
+              DELETE FROM voice_pairings;
+              DELETE FROM voice_pack_receipts;
+              DELETE FROM voice_pack_grants;
+              UPDATE voice_pack_releases SET status='revoked', edit=lower(hex(randomblob(16)));
+              DELETE FROM voice_epochs WHERE key='pack-default';
+            `);
+          }
           db.exec(`
             DELETE FROM voice_grants;
             UPDATE voice_releases SET status='revoked', edit=lower(hex(randomblob(16)));
@@ -420,6 +439,42 @@ function prepareOriginalForRestore(path: string) {
   if (sidecars.some(f => existsSync(f))) throw stop();
 }
 
+// 只在同机恢复同一站点时，从当前安装复制已生效的收紧记录。备份不能带入声音或授权。
+// 在更名之前完成并核对落盘，失败就保留原库。回滚到原文件时原停用记录本来就还在。
+function retainLocalVoiceBlocks(source: string, stage: string) {
+  const header = Buffer.alloc(16);
+  const fd = openSync(source, "r");
+  try { readSync(fd, header); } finally { closeSync(fd); }
+  if (header.toString("ascii") !== "SQLite format 3\0") return;
+  const db = new DatabaseSync(source);
+  try {
+    db.exec("PRAGMA query_only=ON");
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_pack_blocks'").get() ||
+        !db.prepare("SELECT 1 FROM voice_pack_blocks").get()) return;
+    const site = "SELECT id FROM instance_identity WHERE singleton=1";
+    const target = new DatabaseSync(stage);
+    try {
+      const instance = db.prepare(site).get()?.id;
+      if (!instance || instance !== target.prepare(site).get()?.id) return;
+      withTransaction(target, () => {
+        const block = target.prepare(`INSERT INTO voice_pack_blocks
+          (domain,content_id,release_id,actor_id,reason,evidence,created_at) VALUES (?,?,?,?,?,?,?)`);
+        for (const b of db.prepare("SELECT * FROM voice_pack_blocks").iterate())
+          block.run(b.domain,b.content_id,b.release_id,b.actor_id,b.reason,b.evidence,b.created_at);
+        // 仅告知同档同授权代次的原接收账号。所有扫码会话已撤销，不能把旧范围带入重新绑定的设备。
+        const mark = target.prepare(`INSERT INTO voice_pack_recipients
+          SELECT ?,?,?,p.id,p.grant_id,'' FROM profiles p WHERE p.id=? AND p.grant_id=?
+            AND p.withdraw_requested_at IS NULL AND (CASE WHEN p.is_managed=1 THEN p.member_user_id ELSE p.owner_user_id END)=?`);
+        for (const a of db.prepare(`SELECT a.* FROM voice_pack_recipients a JOIN voice_pack_blocks b
+          ON b.domain=a.domain AND b.content_id=a.content_id WHERE a.bound_id=''`).iterate())
+          mark.run(a.domain,a.content_id,a.user_id,a.profile_id,a.grant_id,a.user_id);
+      });
+      if (target.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0)
+        throw new AppError(409, "RESTORE_VOICE_BLOCK", "短口令停用记录尚未写入，请保留原库并稍后重试。");
+    } finally { target.close(); }
+  } finally { db.close(); }
+}
+
 /**
  * 原子替换目标 SQLite 文件（同目录随机临时文件 + 原库 .bak 保护 + 原子 renameSync）。
  * 返回清理/回滚句柄，供调用方在重开数据库失败时回滚原库。
@@ -446,6 +501,7 @@ export function atomicStageRestoreSqliteFile(targetDbPath: string, sqliteBytes: 
   const hadOriginal = existsSync(targetDbPath);
   try {
     if (hadOriginal) {
+      retainLocalVoiceBlocks(targetDbPath, tempStage);
       renameSync(targetDbPath, backupOld);
     }
     renameSync(tempStage, targetDbPath);

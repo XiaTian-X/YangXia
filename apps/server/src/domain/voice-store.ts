@@ -187,7 +187,11 @@ function visible(ctx: ServerContext, actor: AuthActor) {
       rows.map((r) => [r.id, r.edit]),
     ]),
   );
-  return { rows, version, available, choices };
+  const audienceVersion = sha256Hex(JSON.stringify([
+    generation(db), epoch(db, "rollback"), actor.userId, epoch(db, "user:" + actor.userId),
+    choices, eligibleProfiles(db, { user: actor.userId }),
+  ]));
+  return { rows, version, available, choices, audienceVersion };
 }
 
 export function voiceAdminState(ctx: ServerContext, actor: AuthActor) {
@@ -584,7 +588,7 @@ export interface ResolvedVoice {
 /**
  * 为指定稿本解析最优有效录音：
  * 1. scope='self' 永远优先于 scope='family'；
- * 2. 同一 scope 内按：requestedTimbre > 站点 default_timbre > 'default' > 最新 updated_at。
+ * 2. 同一 scope 内按：已核关联 > requestedTimbre > 站点 default_timbre > 'default' > 最新 updated_at。
  */
 export function resolveVoiceForScript(
   ctx: ServerContext,
@@ -592,6 +596,7 @@ export function resolveVoiceForScript(
   profileId: string,
   scriptId = DEFAULT_SCRIPT_ID,
   requestedTimbre?: string | null,
+  paired?: ReadonlySet<string>,
 ): ResolvedVoice | null {
   const spec = getVoiceScript(scriptId);
   if (!spec) return null;
@@ -601,6 +606,7 @@ export function resolveVoiceForScript(
     .filter((r) => r.status === "active" && r.script_id === scriptId)
     .sort((a, b) => {
       if (a.scope !== b.scope) return a.scope === "self" ? -1 : 1;
+      if (paired?.has(a.revision) !== paired?.has(b.revision)) return paired?.has(a.revision) ? -1 : 1;
       const rank = (t: string) => (want && t === want ? 3 : t === pref ? 2 : t === DEFAULT_TIMBRE ? 1 : 0);
       const diff = rank(b.timbre) - rank(a.timbre);
       if (diff !== 0) return diff;
@@ -629,3 +635,5 @@ export function resolveVoice(
   const { revision, digest, permission, until, path } = hit;
   return { revision, digest, permission, until, path };
 }
+
+export { visible as voiceAdminVisible, snapshot as snapshotVoiceGrants };

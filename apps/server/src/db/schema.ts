@@ -924,4 +924,169 @@ CREATE UNIQUE INDEX voice_own ON voice_releases(author_id, script_id, timbre) WH
 CREATE UNIQUE INDEX voice_family ON voice_releases(scope, script_id, timbre) WHERE scope='family' AND status='active';
 `,
   },
+  {
+    version: 22,
+    name: "022_voice_packs",
+    sql: `
+-- 每个站点独立的短口令目录。系列保留最高序号，撤回、删除或回滚均不能重用旧修订或许可。
+CREATE TABLE voice_pack_series (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  lineage TEXT NOT NULL,
+  highest INTEGER NOT NULL CHECK(highest BETWEEN 1 AND 9007199254740991),
+  UNIQUE(author_id,lineage)
+);
+CREATE TABLE voice_pack_releases (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL CHECK(scope IN ('self','family')),
+  status TEXT NOT NULL CHECK(status IN ('active','stopped','revoked')),
+  series_id TEXT NOT NULL REFERENCES voice_pack_series(id) ON DELETE CASCADE,
+  release_seq INTEGER NOT NULL CHECK(release_seq>0),
+  revision TEXT NOT NULL UNIQUE,
+  timbre TEXT NOT NULL CHECK(timbre IN ('male','female')),
+  source_kind TEXT NOT NULL CHECK(source_kind IN ('synthetic','recorded')),
+  source_ref TEXT NOT NULL,
+  permitted_use TEXT NOT NULL CHECK((scope='self' AND permitted_use='site-self')
+    OR (scope='family' AND permitted_use='site-family')),
+  attestation TEXT NOT NULL CHECK(attestation='short-site-1'),
+  valid_until TEXT NOT NULL,
+  approved_at TEXT NOT NULL,
+  content_id TEXT NOT NULL,
+  compat_id TEXT NOT NULL,
+  supersedes TEXT,
+  rollback_of TEXT,
+  media_id TEXT NOT NULL,
+  manifest_sha TEXT NOT NULL,
+  gzip_sha TEXT NOT NULL,
+  pcm_sha TEXT NOT NULL,
+  manifest_bytes INTEGER NOT NULL CHECK(manifest_bytes BETWEEN 1 AND 1048576),
+  gzip_bytes INTEGER NOT NULL CHECK(gzip_bytes>0 AND 4+manifest_bytes+gzip_bytes<=16777216),
+  choices TEXT NOT NULL CHECK(json_valid(choices)),
+  edit TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(series_id,release_seq)
+);
+CREATE INDEX voice_pack_media ON voice_pack_releases(media_id);
+-- 原件只能改使用对象、状态和编辑标记。撤回再加、换期限或回滚都须另发新修订。
+CREATE TRIGGER keep_pack_identity BEFORE UPDATE OF id,author_id,scope,series_id,release_seq,revision,timbre,
+  source_kind,source_ref,permitted_use,attestation,valid_until,approved_at,content_id,compat_id,supersedes,
+  rollback_of,media_id,manifest_sha,gzip_sha,pcm_sha,manifest_bytes,gzip_bytes ON voice_pack_releases
+BEGIN SELECT RAISE(ABORT,'voice_pack_immutable'); END;
+CREATE TRIGGER keep_pack_status BEFORE UPDATE OF status ON voice_pack_releases
+WHEN (OLD.status='revoked' AND NEW.status<>'revoked') OR (OLD.status='stopped' AND NEW.status='active')
+BEGIN SELECT RAISE(ABORT,'voice_pack_cannot_reopen'); END;
+CREATE TRIGGER keep_pack_sequence BEFORE UPDATE ON voice_pack_series
+WHEN NEW.id<>OLD.id OR NEW.author_id<>OLD.author_id OR NEW.lineage<>OLD.lineage OR NEW.highest<>OLD.highest+1
+BEGIN SELECT RAISE(ABORT,'voice_pack_sequence'); END;
+CREATE TABLE voice_pack_grants (
+  release_id TEXT NOT NULL REFERENCES voice_pack_releases(id) ON DELETE CASCADE,
+  permission TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  grant_id TEXT NOT NULL,
+  bound_id TEXT REFERENCES auth_sessions(id) ON DELETE CASCADE,
+  withdrawal TEXT,
+  choice TEXT NOT NULL
+);
+CREATE INDEX voice_pack_recipient ON voice_pack_grants(profile_id,user_id);
+CREATE TABLE voice_pack_receipts (
+  preview_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES auth_sessions(id) ON DELETE CASCADE,
+  release_id TEXT NOT NULL REFERENCES voice_pack_releases(id) ON DELETE CASCADE,
+  digest TEXT NOT NULL,
+  version TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE voice_pairings (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  release_id TEXT NOT NULL REFERENCES voice_releases(id) ON DELETE CASCADE,
+  revision TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  short_content TEXT NOT NULL,
+  short_compat TEXT NOT NULL,
+  short_revision TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TRIGGER forget_long_pairings AFTER UPDATE OF revision,status ON voice_releases
+WHEN NEW.revision<>OLD.revision OR NEW.status='revoked'
+BEGIN DELETE FROM voice_pairings WHERE release_id=OLD.id; END;
+CREATE TRIGGER forget_short_pairings AFTER UPDATE OF status ON voice_pack_releases
+WHEN NEW.status='revoked'
+BEGIN DELETE FROM voice_pairings WHERE short_revision=OLD.revision; END;
+CREATE TRIGGER forget_pack_defaults AFTER UPDATE OF status ON voice_pack_releases
+WHEN NEW.status<>'active'
+BEGIN DELETE FROM voice_epochs WHERE key='pack-default' AND value=OLD.id; END;
+CREATE TRIGGER drop_pack_defaults AFTER DELETE ON voice_pack_releases
+BEGIN
+  DELETE FROM voice_epochs WHERE key='pack-default' AND value=OLD.id;
+  DELETE FROM voice_pairings WHERE short_revision=OLD.revision;
+END;
+CREATE TRIGGER drop_voice_pack_grants AFTER UPDATE OF withdraw_requested_at,grant_id,owner_user_id,is_managed,member_user_id ON profiles
+WHEN NEW.withdraw_requested_at IS NOT NULL OR NEW.grant_id IS NOT OLD.grant_id
+ OR NEW.owner_user_id IS NOT OLD.owner_user_id OR NEW.is_managed IS NOT OLD.is_managed
+ OR NEW.member_user_id IS NOT OLD.member_user_id
+BEGIN DELETE FROM voice_pack_grants WHERE profile_id=NEW.id; END;
+CREATE TRIGGER revoke_voice_pack_account AFTER UPDATE OF role,disabled_at ON users
+WHEN NEW.role IS NOT OLD.role OR NEW.disabled_at IS NOT OLD.disabled_at
+BEGIN
+  DELETE FROM voice_pack_grants WHERE user_id=NEW.id OR release_id IN
+    (SELECT id FROM voice_pack_releases WHERE author_id=NEW.id);
+  UPDATE voice_pack_releases SET status='revoked',edit=lower(hex(randomblob(16))) WHERE author_id=NEW.id;
+  DELETE FROM voice_pairings WHERE author_id=NEW.id;
+  DELETE FROM voice_pack_receipts WHERE session_id IN (SELECT id FROM auth_sessions WHERE user_id=NEW.id);
+END;
+`,
+  },
+  {
+    version: 23,
+    name: "023_voice_content_blocks",
+    sql: `
+-- 同一内容的限制不随媒体或授权删除。不得按文件名、版本号、音色、展示名或客户端上报的摘要停用。
+CREATE TABLE voice_pack_blocks (
+  domain TEXT NOT NULL,
+  content_id TEXT NOT NULL CHECK(length(content_id)=64 AND content_id NOT GLOB '*[^0-9a-f]*'),
+  release_id TEXT NOT NULL UNIQUE,
+  actor_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK(reason IN ('pronunciation','rights')),
+  evidence TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (domain,content_id)
+);
+-- 只记按原档案代次确实领过许可的对象，供日后收紧使用；本表不能作为授予收听权限的依据。
+CREATE TABLE voice_pack_recipients (
+  domain TEXT NOT NULL,
+  content_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  grant_id TEXT NOT NULL,
+  bound_id TEXT NOT NULL,
+  PRIMARY KEY(user_id,profile_id,grant_id,bound_id,domain,content_id)
+);
+INSERT OR IGNORE INTO voice_pack_recipients
+  SELECT CASE WHEN r.scope='self' THEN 'self:'||r.author_id ELSE 'family' END,
+    r.content_id,g.user_id,g.profile_id,g.grant_id,coalesce(g.bound_id,'')
+  FROM voice_pack_grants g JOIN voice_pack_releases r ON r.id=g.release_id;
+CREATE TRIGGER record_voice_pack_recipient AFTER INSERT ON voice_pack_grants
+BEGIN
+  INSERT OR IGNORE INTO voice_pack_recipients
+    SELECT CASE WHEN scope='self' THEN 'self:'||author_id ELSE 'family' END,
+      content_id,NEW.user_id,NEW.profile_id,NEW.grant_id,coalesce(NEW.bound_id,'')
+    FROM voice_pack_releases WHERE id=NEW.release_id;
+END;
+CREATE TRIGGER drop_voice_pack_recipients AFTER UPDATE OF withdraw_requested_at,grant_id,owner_user_id,is_managed,member_user_id ON profiles
+WHEN NEW.withdraw_requested_at IS NOT NULL OR NEW.grant_id IS NOT OLD.grant_id
+ OR NEW.owner_user_id IS NOT OLD.owner_user_id OR NEW.is_managed IS NOT OLD.is_managed
+ OR NEW.member_user_id IS NOT OLD.member_user_id
+BEGIN DELETE FROM voice_pack_recipients WHERE profile_id=NEW.id; END;
+CREATE TRIGGER forget_bound_recipients AFTER DELETE ON auth_sessions WHEN OLD.kind='mobile_bound'
+BEGIN DELETE FROM voice_pack_recipients WHERE bound_id=OLD.id; END;
+CREATE TRIGGER reject_blocked_voice_pack BEFORE INSERT ON voice_pack_releases
+WHEN EXISTS (SELECT 1 FROM voice_pack_blocks WHERE content_id=NEW.content_id AND
+  domain=CASE WHEN NEW.scope='self' THEN 'self:'||NEW.author_id ELSE 'family' END)
+BEGIN SELECT RAISE(ABORT,'voice_pack_content_blocked'); END;
+`,
+  },
 ];

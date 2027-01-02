@@ -1,6 +1,7 @@
 import { useRef, useState } from "preact/hooks";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
 import { LocalVoiceReview } from "./voice-review/LocalVoiceReview.tsx";
+import { VoicePackAdmin } from "./voice-packs/VoicePackAdmin.tsx";
 import { VoiceReview } from "./VoiceReview.tsx";
 import { SCRIPT, SECONDS } from "./voice-review/t022.ts";
 import { DECLARATION_TEXT } from "../types.ts";
@@ -52,6 +53,7 @@ async function upload(previewId: string, wav: Blob): Promise<Receipt> {
 }
 
 export function VoiceAdmin() {
+  const [short, setShort] = useState(false);
   const [local, setLocal] = useState(false);
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<State | null>(null);
@@ -184,11 +186,16 @@ export function VoiceAdmin() {
     });
   }
 
+  if (short) return <section class="card" aria-label="跟练声音">
+    <div role="note" class="banner info">{DECLARATION_TEXT}</div>
+    <VoicePackAdmin close={() => { setShort(false); refresh(); }}/>
+  </section>;
+
   return <section class="card" aria-label="跟练声音">
     <div class="row-between">
       <div>
         <h2 class="h2">跟练声音</h2>
-        <span class="muted">自录讲解可同步到手机，合成语音只在本机试听</span>
+        <span class="muted">自录讲解与短口令分开管理。本机试听不会发布声音。</span>
       </div>
       <button type="button" class="btn" aria-expanded={open} disabled={busy}
         onClick={() => {
@@ -206,6 +213,12 @@ export function VoiceAdmin() {
       {busy && <div role="status">正在核对，请稍候…</div>}
       {!local && error && <div class="banner danger" role="alert">{error}</div>}
       {unknown && !local && <div><button type="button" class="btn" disabled={busy} onClick={refresh}>重新核对当前讲解</button></div>}
+      {!busy && !edit && !local && <div class="row-between card-soft">
+        <div><strong>站点短口令</strong>
+          <div class="muted">管理另获站点授权的口令。更新短口令不会更换动作讲解。</div>
+        </div>
+        <button type="button" class="btn" onClick={() => { setPending(null); setShort(true); }}>短口令</button>
+      </div>}
       {!busy && !edit && (local ? <LocalVoiceReview close={() => setLocal(false)} /> : <div class="row-between card-soft">
         <div><strong>合成讲解与短口令</strong>
           <div class="muted">可在本机听样、查缺项。不会更改已发布的讲解。</div>
@@ -220,6 +233,7 @@ export function VoiceAdmin() {
             <button type="button" class="btn primary" disabled={busy} onClick={() => begin({ mode: "recording" })}>添加跟练讲解</button>
           </div>
         </div>
+        <div class="muted">首周「腿臀训练」培训课中的一级徒手深蹲可用 50 秒自录讲解。手机先选本人获准的讲解，再考虑家庭讲解。音色同名不保证同声，普通课不增加讲解。</div>
         {!state.releases.length && <span class="muted">还没有自录讲解。可在编排器「更多 → 声音与节奏 → 自己录讲解」录制并下载完整试听稿。</span>}
         {state.releases.map(r => {
           const conflict = r.status === "stopped" ? active(r.scope, r) : undefined;

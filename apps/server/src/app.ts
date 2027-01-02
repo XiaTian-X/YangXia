@@ -18,6 +18,8 @@ import { registerMobileRoutes } from "./routes/mobile.ts";
 import { registerModelSchedule } from "./routes/model-schedule.ts";
 import { isFileUpload, registerOpsRoutes } from "./routes/ops.ts";
 import { registerProfileRoutes } from "./routes/profiles.ts";
+import { registerVoicePackRoutes } from "./routes/voice-packs.ts";
+import { registerVoicePairings } from "./routes/voice-pairings.ts";
 import { registerVoiceRoutes } from "./routes/voices.ts";
 import { registerTemplateRoutes } from "./routes/templates.ts";
 
@@ -151,6 +153,8 @@ export function createApp(ctx: ServerContext): Hono {
   registerTemplateRoutes(dynamicAuthed, ctx);
   registerOpsRoutes(dynamicAuthed, ctx);
   registerVoiceRoutes(dynamicAuthed, ctx);
+  registerVoicePackRoutes(dynamicAuthed, ctx);
+  registerVoicePairings(dynamicAuthed, ctx);
   registerAgentRoutes(dynamicAuthed, ctx);
 
   app.route("/", dynamicAuthed);

@@ -17,6 +17,7 @@ async function openAdmin(page: Page, srv: Server) {
   await button("系统管理").click();
   await button("管理跟练声音").click();
   await expect(button("添加跟练讲解")).toBeVisible();
+  await expect(page.getByText(/首周「腿臀训练」.*50 秒.*本人.*家庭.*同名不保证同声/)).toBeVisible();
   return button;
 }
 

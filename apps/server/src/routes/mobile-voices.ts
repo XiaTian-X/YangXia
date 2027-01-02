@@ -1,4 +1,7 @@
 // 私人录音必须由当前有效课程反查。不能使用公共动图的批量取件路径，也不能跨稿本借用授权。
+import { z } from "zod";
+import { packBinding, pairsForPack, shortCourse } from "../domain/voice-course.ts";
+import { voicePackRights, readVoicePack } from "../domain/voice-pack-store.ts";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import type { Context, Hono } from "hono";
@@ -68,7 +71,7 @@ export function registerMobileVoices(
     return { proto, requestedTimbre };
   }
 
-  function access(c: Context<Mobile>, id: string) {
+  function access(c: Context<Mobile>, id: string, includeShort=false) {
     const actor = c.get("actor");
     if (actor.sessionKind === "mobile_bound" && id !== actor.boundProfileId) unavailable();
     const db = ctx.getDb();
@@ -90,7 +93,7 @@ export function registerMobileVoices(
       throw e;
     }
     const permissions = allowedVoicePermissions(ctx, actor, id);
-    if (!permissions.length) return { permissions, rows: [] as CourseDbRow[] };
+    if (!includeShort && !permissions.length) return { permissions, rows: [] as CourseDbRow[] };
     ctx.templates.recheckProfile(db, id, ctx.now());
     const ids = new Set(activeIds(c, actor, id));
     const rows = (
@@ -100,6 +103,85 @@ export function registerMobileVoices(
     ).filter((r) => ids.has(r.id));
     return { permissions, rows };
   }
+
+  function requirePack(c:Context<Mobile>) {
+    if (c.req.header("x-yangxia-voice-pack") !== "1") unavailable();
+    c.header("X-YangXia-Voice-Pack","1");
+    if (checkClient(c).proto !== 2) unavailable();
+  }
+
+  app.get("/api/mobile/profiles/:id/voice-packs",(c)=>{
+    requirePack(c);
+    const id = c.req.param("id");
+    const {rows} = access(c,id,true);
+    const eligible = rows.flatMap((r)=>shortCourse(ctx,r) ?? []);
+    const {packs,allowedPermissions,blockedContentIds} = voicePackRights(ctx,c.get("actor"),id);
+    const serverNow = ctx.now().getTime();
+    const active = packs.filter(p=>p.canStart && p.until>serverNow).map(packBinding);
+    // 停用信号与可新用清单分开。即使课程已被撤下，也须能停用已发到本档的同内容副本。
+    const control = c.req.header("x-yangxia-voice-blocks") === "1";
+    return c.json({serverNow, allowedPermissions:eligible.length?allowedPermissions:[],
+      ...(control ? { contentControl: 1, blockedContentIds } : {}),
+      packs:eligible.flatMap(row=>active.map(p=>({...row,...p})))});
+  });
+
+  app.get("/api/mobile/courses/:id/voice-pack",(c)=>{
+    requirePack(c);
+    const id = c.req.param("id");
+    const verify = () => {
+      const profile = ctx.getDb().prepare("SELECT profile_id FROM courses WHERE id=?").get(id);
+      if (!profile) unavailable();
+      const profileId = String(profile.profile_id);
+      const row = access(c, profileId, true).rows.find(r=>r.id===id);
+      if (!row || row.snapshot_hash!==c.req.header("x-yangxia-voice-snapshot") || !shortCourse(ctx,row)) unavailable();
+      return voicePackRights(ctx,c.get("actor"),profileId).packs.find(p=>p.canStart && p.until>ctx.now().getTime() &&
+        p.permission === c.req.header("x-yangxia-voice-permission") && p.revision === c.req.header("x-yangxia-voice-revision")) ?? unavailable();
+    };
+    const pack = verify();
+    let data:Buffer;
+    try { data=readVoicePack(ctx,pack); } catch { return unavailable(); }
+    const current=verify();
+    if(current.contentId!==pack.contentId || current.compatId!==pack.compatId || data.length!==current.bytes) unavailable();
+    return c.body(new Uint8Array(data),200,{"Content-Type":"application/octet-stream","Content-Length":String(data.length)});
+  });
+
+  const choicesSchema = z.object({choices:z.array(z.object({
+    courseRecordId:z.string().min(1).max(160), snapshotHash:z.string().regex(/^[0-9a-f]{64}$/),
+    timbre:z.string().refine(isValidTimbreId).nullish(),shortRevision:z.string().uuid().nullish(),
+  }).strict()).max(128)}).strict();
+  app.post("/api/mobile/profiles/:id/voice-plan", async (c)=>{
+    if (checkClient(c).proto!==2 || c.req.header("x-yangxia-voice-plan")!=="1") unavailable();
+    const {choices} = choicesSchema.parse(await c.req.json());
+    const desired = new Map(choices.map(x=>[x.courseRecordId,x]));
+    if(desired.size!==choices.length) unavailable();
+    const id = c.req.param("id");
+    const actor=c.get("actor");
+    const {permissions,rows}=access(c,id);
+    const {packs}=voicePackRights(ctx,actor,id);
+    const serverNow=ctx.now().getTime();
+    const voices=rows.flatMap(row=>{
+      const choice=desired.get(row.id);
+      if(!choice || choice.snapshotHash!==row.snapshot_hash) return [];
+      const pack=choice.shortRevision && shortCourse(ctx,row) ? packs.find(p=>p.revision===choice.shortRevision && p.timbre===choice.timbre) : undefined;
+      const pairs=pairsForPack(ctx,pack);
+      return courseWindows(ctx,row,2).flatMap(w=>{
+        const voice=resolveVoiceForScript(ctx,actor,id,w.scriptId,choice.timbre,new Set(pairs.keys()));
+        if(!voice || voice.until<=serverNow || !permissions.includes(voice.permission)) return [];
+        const {revision,digest,permission,until,timbre,wavBytes}=voice;
+        return [{...w,revision,digest,permission,until,timbre,wavBytes,requestedTimbre:choice.timbre,
+          ...pairs.get(revision)}];
+      });
+    });
+    // 清单只返回双方许可交集内的有效关联，用于撤销练中已冻结的同声声明。
+    const allowedPairings = ctx.getDb().prepare(`SELECT p.id,g.permission,p.short_revision FROM voice_pairings p
+      JOIN voice_grants g ON g.release_id=p.release_id JOIN voice_releases r ON r.id=p.release_id
+      WHERE g.profile_id=? AND r.revision=p.revision AND r.digest=p.digest`).all(id)
+      .filter(row=>permissions.includes(String(row.permission)) && packs.some(p=>p.revision===row.short_revision))
+      .map(row=>String(row.id));
+    c.header("X-YangXia-Voice-Plan","1");
+    return c.json({serverNow,voices,allowedPairings,allowedPermissions:rows.some(row=>courseWindows(ctx,row,2).length)?permissions:[],supportsPlan:true});
+  });
+
 
   app.get("/api/mobile/profiles/:id/voices", (c) => {
     const { proto, requestedTimbre } = checkClient(c);
@@ -138,7 +220,8 @@ export function registerMobileVoices(
       ];
     });
     // 已停止默认的许可仅供已开练的同一次继续，不能据此续期或下载。
-    return c.json({ serverNow, voices, allowedPermissions: windows.length ? permissions : [] });
+    return c.json({ serverNow, voices, allowedPermissions: windows.length ? permissions : [],
+      ...(proto===2 && c.req.header("x-yangxia-voice-plan")==="1" ? {supportsPlan:true} : {}) });
   });
 
   app.get("/api/mobile/courses/:id/voice", async (c) => {
@@ -159,9 +242,15 @@ export function registerMobileVoices(
       const scriptHeader = proto === 2 ? c.req.header("x-yangxia-voice-script")?.trim() : undefined;
       const nowMs = ctx.now().getTime();
       const distinctScripts = [...new Set(windows.map((w) => w.scriptId))];
+      const shortRevision = proto===2 && c.req.header("x-yangxia-voice-plan")==="1" ? c.req.header("x-yangxia-short-revision") : undefined;
+      const pairing = c.req.header("x-yangxia-voice-pairing");
+      if (!!pairing !== !!shortRevision) unavailable();
+      const pack = shortRevision && shortCourse(ctx,row) ? voicePackRights(ctx,actor,profileId).packs.find(p=>p.revision===shortRevision && p.timbre===requestedTimbre) : undefined;
+      const pairs=pairsForPack(ctx,pack);
       for (const scriptId of distinctScripts) {
         if (scriptHeader && scriptId !== scriptHeader) continue;
-        const voice = resolveVoiceForScript(ctx, actor, profileId, scriptId, requestedTimbre);
+        const voice = resolveVoiceForScript(ctx, actor, profileId, scriptId, requestedTimbre, new Set(pairs.keys()));
+        if(shortRevision && (!voice || pairs.get(voice.revision)?.pairingId!==pairing)) continue;
         if (
           voice &&
           permissions.includes(voice.permission) &&
