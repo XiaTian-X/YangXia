@@ -1,4 +1,5 @@
 // v1.0.0 迁移导入、换机可用加密备份/恢复与系统加密设置端点。
+import { VOICE_PACK_UPLOAD_PATH } from "./voice-packs.ts";
 import { VOICE_UPLOAD_PATH } from "./voices.ts";
 import { requireLiveSession } from "../auth/middleware.ts";
 import { Hono } from "hono";
@@ -21,7 +22,7 @@ const RESTORE_PATH = "/api/admin/backup/restore";
 
 // 文件入口自行限制正文并复核会话。声音上传由专用入口判断类型，不能先按文本读取。
 export function isFileUpload(method: string, path: string, contentType?: string) {
-  if (method === "POST" && path === VOICE_UPLOAD_PATH) return true;
+  if (method === "POST" && (path === VOICE_UPLOAD_PATH || path === VOICE_PACK_UPLOAD_PATH)) return true;
   return method === "POST" && (path === IMPORT_PATH || path === RESTORE_PATH)
     && contentType?.split(";", 1)[0].trim().toLowerCase() === "multipart/form-data";
 }

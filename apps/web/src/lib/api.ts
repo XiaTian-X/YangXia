@@ -62,6 +62,7 @@ export async function apiRequest<T = any>(
     body?: unknown;
     formData?: FormData;
     voice?: { wav: Blob; previewId: string };
+    shortPack?: { data: Blob; previewId: string };
     signal?: AbortSignal;
     blob?: boolean;
     grantId?: string;
@@ -75,7 +76,11 @@ export async function apiRequest<T = any>(
     headers.set("X-YangXia-CSRF", "1");
   }
   let body: BodyInit | undefined;
-  if (opts.voice) {
+  if (opts.shortPack) {
+    headers.set("Content-Type", "application/octet-stream");
+    headers.set("X-YangXia-Preview", opts.shortPack.previewId);
+    body = opts.shortPack.data;
+  } else if (opts.voice) {
     headers.set("Content-Type", "audio/wav");
     headers.set("X-YangXia-Preview", opts.voice.previewId);
     body = opts.voice.wav;
@@ -88,7 +93,7 @@ export async function apiRequest<T = any>(
 
   // 等待准备请求时不可无限卡在“读取中”。写入超时由办理页引导先核对结果。
   const preparation = /^\/api\/(?:intake\/|profiles\/[^/]+\/entry-preparation)/.test(path);
-  const res = await request(path, headers, { method, body, ...(opts.voice ? { redirect: "error" } : {}) }, opts.signal ?? (preparation ? AbortSignal.timeout(20000) : undefined));
+  const res = await request(path, headers, { method, body, ...(opts.voice || opts.shortPack ? { redirect: "error" } : {}) }, opts.signal ?? (preparation ? AbortSignal.timeout(20000) : undefined));
   checkResponse(res);
   if (opts.blob && res.ok) {
     const result = await res.blob();

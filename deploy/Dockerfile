@@ -12,6 +12,7 @@ RUN npm ci --workspace=@yangxia/course-core --workspace=@yangxia/web
 
 COPY packages/course-core ./packages/course-core
 COPY apps/web ./apps/web
+COPY scripts/voice-candidate-schema.ts scripts/voice-quality.ts scripts/voice-pack-cli-schema.ts scripts/voice-pack-fingerprint.ts ./scripts/
 COPY contracts/lesson-catalog.json ./contracts/
 RUN npm run build -w @yangxia/web
 

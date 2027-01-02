@@ -1,3 +1,6 @@
+import { syntheticPack } from "./voice-pack-fixture.ts";
+import { sourceStatements } from "../../../scripts/voice-pack-cli-schema.ts";
+
 import { afterEach, expect, it } from "vitest";
 import { ASSESS_FORMAT } from "@yangxia/course-core";
 import { createTestServer, makeA18HomeProfile, TEST_SETUP_CODE, type TestServerHandle } from "./helpers.ts";
@@ -139,4 +142,106 @@ it("扫码绑定不继承发码人的授权。即使绑定同档，也只有点�
   expect((await read(a.token)).allowedPermissions).not.toContain(v.permission);
   expect((await file(v, a.token)).status).toBe(404);
   expect((await file(mine)).status).toBe(200);
+});
+
+async function shortSetup(recorded = false) {
+  const setupResult = await setup();
+  const {s,cookie,headers,web,list,token} = setupResult;
+  const base = "/api/admin/voice-packs";
+  const {sheet,body} = syntheticPack();
+  const {previewId}=await web(base+"/preview",{
+    ...sheet, ...(recorded?{sourceKind:"recorded",sourceStatement:sourceStatements.recorded}:{}),
+    version:(await web(base)).version,scope:"self",targets:[],approved:true,
+  });
+  const res=await s.req(base+"/publish",{cookie,csrf:true,origin:"http://localhost",method:"POST",
+    headers:{"Content-Type":"application/octet-stream","X-YangXia-Preview":previewId},body});
+  expect(res.status,await res.clone().text()).toBe(200);
+  const {releaseId}=await res.json();
+  const v2={...headers,"X-YangXia-Voice":"2","X-YangXia-Voice-Pack":"1","X-YangXia-Voice-Plan":"1"};
+  const path=list.replace(/voices$/,"voice-packs");
+  const readPack=async(who=token)=>{
+    const response=await s.req(path,{token:who,headers:v2});
+    expect(response.headers.get("X-YangXia-Voice-Pack")).toBe("1");
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const [pack]=(await readPack()).packs;
+  expect(pack).toMatchObject({contentId:sheet.contentId,timbre:"male",sourceKind:recorded?"recorded":"synthetic"});
+  const file=(changes:Record<string,string>={})=>s.req("/api/mobile/courses/"+pack.courseRecordId+"/voice-pack",{
+    token,headers:{...v2,"X-YangXia-Voice-Revision":pack.revision,"X-YangXia-Voice-Permission":pack.permission,
+      "X-YangXia-Voice-Snapshot":pack.snapshotHash,...changes},
+  });
+  const plan=async(snapshotHash=pack.snapshotHash,timbre="male")=>{
+    const res=await s.req(list.replace(/voices$/,"voice-plan"),{token,method:"POST",headers:{...v2,"Content-Type":"application/json"},
+      body:JSON.stringify({choices:[{courseRecordId:pack.courseRecordId,snapshotHash,timbre,shortRevision:pack.revision}]})});
+    expect(res.status,await res.clone().text()).toBe(200);
+    return res.json();
+  };
+  return {...setupResult,base,readPack,file,releaseId,pack,body,path,v2,plan};
+}
+
+it("没有任何长稿授权也能单独核短包。未点选的绑定、旧能力、错快照和停用均不可取",async()=>{
+  const {s,token,base,readPack,file,web,releaseId,pack,body,path,headers,pair,read}=await shortSetup();
+  expect((await read()).voices).toEqual([]);
+  expect((await s.req(path,{token,headers})).ok).toBe(false);
+  expect((await readPack((await pair()).token)).packs).toEqual([]);
+  for(const name of ["Revision","Permission","Snapshot"]) expect((await file({["X-YangXia-Voice-"+name]:"stale"})).status).toBe(404);
+  const downloaded=await file();
+  expect(downloaded.headers.get("Cache-Control")).toContain("no-store");
+  expect(Buffer.from(await downloaded.arrayBuffer()).equals(body)).toBe(true);
+  await web(base+"/change",{version:(await web(base)).version,id:releaseId,action:"stop"});
+  expect(await readPack()).toMatchObject({packs:[],allowedPermissions:[pack.permission]});
+  expect((await file()).status).toBe(404);
+  await web(base+"/change",{version:(await web(base)).version,id:releaseId,action:"revoke"});
+  expect(await readPack()).toMatchObject({packs:[],allowedPermissions:[]});
+});
+
+it("真实录音关联只对原课、原短包和已核长稿有效。移除后保留原听取权限", async()=>{
+  const {s,token,cookie,web,pack,plan,v2,list}=await shortSetup(true);
+  await publishVoice(s,cookie);
+  const path="/api/admin/voice-pairings";
+  const change=async(action:string)=>{
+    const {releases,version}=await web("/api/admin/voices");
+    return web(path,{action,longId:releases[0].id,longVersion:version,shortRevision:pack.revision,approved:true,evidence:"check-1"});
+  };
+  expect((await(await s.req(list,{token,headers:v2})).json()).supportsPlan).toBe(true);
+  expect((await plan()).voices[0].pairingId).toBeUndefined();
+  await change("pair");
+  const result=await plan();
+  const [entry]=result.voices;
+  expect(entry).toMatchObject({requestedTimbre:"male",shortContentId:pack.contentId,shortCompatId:pack.compatId});
+  expect(result.allowedPairings).toEqual([entry.pairingId]);
+  expect((await plan("f".repeat(64))).voices).toEqual([]);
+  expect((await plan(undefined,"female")).voices[0].pairingId).toBeUndefined();
+  const get=()=>s.req("/api/mobile/courses/"+entry.courseRecordId+"/voice",{token,headers:{...v2,
+    "X-YangXia-Voice-Timbre":"male","X-YangXia-Short-Revision":pack.revision,"X-YangXia-Voice-Pairing":entry.pairingId,
+    "X-YangXia-Voice-Revision":entry.revision,"X-YangXia-Voice-Permission":entry.permission,"X-YangXia-Voice-Snapshot":entry.snapshotHash}});
+  expect((await get()).status).toBe(200);
+  await change("remove");
+  expect((await get()).status).toBe(404);
+  expect(await plan()).toMatchObject({allowedPairings:[],allowedPermissions:[entry.permission]});
+  expect((await web(path)).pairs).toEqual([]);
+});
+
+it("内容停用须区分普通撤回，只有曾获准的原档案能收到限制，失去新课也能收紧", async () => {
+  const {s, token, base, readPack, file, releaseId, pack, path, v2, web, pair} = await shortSetup();
+  const receive = async (who = token) => {
+    const response = await s.req(path, {token:who, headers:{...v2,"X-YangXia-Voice-Blocks":"1"}});
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    return response.json();
+  };
+  const other = await pair();
+  expect(await receive()).toMatchObject({contentControl:1,blockedContentIds:[]});
+  await web(base+"/change", {version:(await web(base)).version, id:releaseId, action:"revoke"});
+  expect(await receive()).toMatchObject({allowedPermissions:[],packs:[],blockedContentIds:[]});
+  await web(base+"/block", {version:(await web(base)).version,id:releaseId,approved:true,
+    reason:"pronunciation", evidence:"demo-001"});
+  expect((await file()).status).toBe(404);
+  expect(await receive()).toMatchObject({allowedPermissions:[],packs:[],blockedContentIds:[pack.contentId]});
+  expect(await receive(other.token)).toMatchObject({allowedPermissions:[],packs:[],blockedContentIds:[]});
+  expect(await readPack()).not.toHaveProperty("blockedContentIds");
+  await web(base+"/change", {version:(await web(base)).version, id:releaseId, action:"delete"});
+  s.ctx.getDb().prepare("UPDATE courses SET status='invalidated' WHERE id=?").run(pack.courseRecordId);
+  expect(await receive()).toMatchObject({allowedPermissions:[],packs:[],blockedContentIds:[pack.contentId]});
 });
