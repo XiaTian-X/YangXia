@@ -1,3 +1,4 @@
+import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
 
@@ -22,7 +23,9 @@ val localVoicePackDir = providers.fileContents(rootProject.layout.projectDirecto
     Properties().apply { content.reader().use(::load) }
       .getProperty("yangxia.voicePackDir")?.trim()?.takeIf { it.isNotEmpty() }
   }
-val voicePackDir = (cliVoicePackDir ?: localVoicePackDir)?.trim()?.takeIf { it.isNotEmpty() }
+// 双音色仅从本人另行核定的目录显式选用，忽略本机单包默认值。主资源中的兜底音轨保持原样。
+val dualVoiceDir = providers.gradleProperty("dualVoiceDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val voicePackDir = if (dualVoiceDir == null) (cliVoicePackDir ?: localVoicePackDir)?.trim()?.takeIf { it.isNotEmpty() } else null
 val voicePackAssets = if (voicePackDir != null) layout.buildDirectory.dir("generated/voicePackAssets") else null
 if (voicePackDir != null && voicePackAssets != null) {
   val root = rootProject.file(voicePackDir)
@@ -48,6 +51,47 @@ if (voicePackDir != null && voicePackAssets != null) {
     inputs.dir(voicePackAssets)
     dependsOn(prepareVoicePack)
     systemProperty("voicePackAssets", voicePackAssets.get().dir("audio").asFile.absolutePath)
+  }
+}
+
+val dualVoiceAssets = if (dualVoiceDir != null) layout.buildDirectory.dir("generated/dualVoiceAssets") else null
+if (dualVoiceDir != null && dualVoiceAssets != null) {
+  val root = File(dualVoiceDir)
+  val verifier = rootProject.file("../../scripts/stage-dual-voice.ts")
+  val staged = layout.buildDirectory.dir("intermediates/checkedDualVoicePack").get().asFile
+  val assets = listOf("female", "male").flatMap { voice ->
+    listOf("$voice/audio_manifest.json", "$voice/audio_pcm.gz")
+  }
+  val conflict = !cliVoicePackDir.isNullOrBlank()
+  val validateDualVoicePack = tasks.register<Exec>("validateDualVoicePack") {
+    doFirst {
+      require(root.isAbsolute) { "dualVoiceDir 必须是个人采用目录的绝对路径" }
+      require(!conflict) { "不能同时指定单音色与双音色目录" }
+    }
+    inputs.files(verifier, rootProject.file("../../scripts/android-voice-pack.ts"),
+      rootProject.file("../../scripts/voice-io.ts"), rootProject.file("../../packages/course-core/src/voice.ts"),
+      layout.projectDirectory.file("src/main/assets/audio/audio_manifest.json"),
+      layout.projectDirectory.file("src/main/assets/audio/audio_pcm.gz"), root.resolve("adoption.json"))
+    inputs.files(assets.map { root.resolve(it.replace("/", "/android/")) })
+    outputs.files(assets.map { staged.resolve(it) })
+    // 即使上轮构建成功，也要重新核对采用记录、来源和文件集合。
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf("本机个人采用记录必须每次核对") { true }
+    commandLine("node", verifier.absolutePath, root.absolutePath, staged.absolutePath)
+  }
+  val prepareDualVoicePack = tasks.register<Sync>("prepareDualVoicePack") {
+    dependsOn(validateDualVoicePack)
+    from(staged) { include(assets); into("audio") }
+    into(dualVoiceAssets)
+    includeEmptyDirs = false
+    outputs.upToDateWhen { false }
+  }
+  tasks.matching { it.name in setOf("preDebugBuild", "mergeDebugAssets", "generateDebugAssets") }
+    .configureEach { dependsOn(prepareDualVoicePack) }
+  tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    dependsOn(prepareDualVoicePack)
+    inputs.dir(dualVoiceAssets)
+    systemProperty("dualVoiceAssets", dualVoiceAssets.get().dir("audio").asFile.absolutePath)
   }
 }
 
@@ -111,6 +155,7 @@ android {
   // 真机界面核对（androidTest）用的样例：黄金课程和动作示意动图，取自 contracts/fixtures，只进测试包
   sourceSets {
     if (previewDir != null) getByName("debug").assets.directories.add(previewAssets.get().asFile.path)
+    if (dualVoiceAssets != null) getByName("debug").assets.directories.add(dualVoiceAssets.get().asFile.path)
     if (voicePackAssets != null) {
       getByName("debug").assets.directories.add(voicePackAssets.get().asFile.path)
     }

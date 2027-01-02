@@ -42,6 +42,20 @@ describe("T022 校对稿只接受已核定的录制输入", () => {
   it.each([1, 2, 3, 4, 5, 6, 7])("定位第 %i 段无声", async i => {
     await expect(read(t022Wav({ silentPart: i }))).rejects.toThrow("第 " + i + " 段");
   });
+  it("原门槛能通过的单次点击与破音只提示本人复听，录音和预览不变", async () => {
+    const b = t022Wav({ silentPart: 5 });
+    const point = 35 * 44100;
+    b.writeInt16LE(3200, 62 + 2 * (point + 4410));
+    for (let i = 0; i < 3; i++) b.writeInt16LE(-32768, 62 + 2 * (43 * 44100 + 200 + i));
+    const result = await read(b);
+    expect(result.quality).toEqual([
+      { part: 5, notes: [expect.stringContaining("声音太短")] },
+      { part: 7, notes: [expect.stringContaining("破音")] },
+    ]);
+    expect(result.samples[point + 4410]).toBe(3200 / 32768);
+    expect(Buffer.from(await result.wav.arrayBuffer()).equals(b)).toBe(true);
+    expect((await read(t022Wav())).quality).toEqual([]);
+  });
   it("按每段的 100 ms 均方门槛检查，不能把相邻窗合成一窗", async () => {
     const b = t022Wav({ silentPart: 5 });
     const start = 62 + 35 * 88200;

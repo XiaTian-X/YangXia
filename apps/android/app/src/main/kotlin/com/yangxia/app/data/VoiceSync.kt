@@ -3,11 +3,18 @@ package com.yangxia.app.data
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import com.yangxia.app.audio.OnlineShortPlayback
+import com.yangxia.app.audio.bundledShortAudio
+import com.yangxia.app.audio.hasPlayableBundledShort
+import com.yangxia.app.audio.playableBundledTimbre
+import com.yangxia.app.network.VoicePlanChoice
 import com.yangxia.app.day.checkEnvelope
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.VoiceBinding
 import com.yangxia.app.network.VoiceManifest
 import com.yangxia.app.player.PlayerPlanResultDto
+import com.yangxia.app.player.CourseDto
+import com.yangxia.app.storage.DevicePrefs
 import com.yangxia.app.security.AuthCredentials
 import com.yangxia.app.security.CredentialState
 import com.yangxia.app.security.ownerOrNull
@@ -71,6 +78,7 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
         cancelScopeTransfers(key)
     }
 
+    val online = OnlineShortSync.get(appContext, lock)
     private val cache = VoiceCache(
         appContext.noBackupFilesDir.resolve("training-voice-v1"),
         runCatching { Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(-1),
@@ -82,18 +90,21 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
 
     // 以下四个入口均由仓库持锁调用。换人、撤回和作废不能等待上一个请求结束。
     fun forgetExcept(login: AuthCredentials?, ids: List<String>) {
+        online.forgetExcept(login, ids)
         val keep = ids.mapNotNull { login?.voiceScope(it) }.toSet()
         pending.keys.filterNot { it in keep }.forEach(::cancelRequest)
         cache.forgetExcept(keep)
     }
 
     fun drop(login: AuthCredentials?, id: String) {
+        online.drop(login, id)
         val key = login?.voiceScope(id) ?: return
         cancelRequest(key)
         cache.drop(key)
     }
 
     fun retain(login: AuthCredentials?, id: String, ids: Set<String>) {
+        online.retain(login, id, ids)
         val key = login?.voiceScope(id) ?: return
         cache.retain(key, ids)
         if (ids.isEmpty()) cancelRequest(key)
@@ -102,11 +113,13 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
 
     fun request(repo: YangXiaRepository, login: AuthCredentials, id: String, replace: Boolean = false) {
         val key = login.voiceScope(id) ?: return
+        val directory = online.request(repo, login, id, replace)
         if (!cache.enabled(key)) return cancelRequest(key)
         if (replace) pending.remove(key)?.cancel()
         if (pending[key]?.isActive == true) return
         pending[key] = scope.launch {
             try {
+                directory?.join()
                 sync(repo, login, key)
             } catch (e: CancellationException) {
                 throw e
@@ -155,7 +168,8 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
             lock.withLock { currentCoroutineContext().ensureActive(); cache.retain(key, emptySet()) }
             return
         }
-        val timbre = VoiceScripts.bundledTimbre(appContext)
+        val prefs = repo.prefsStore.prefsFlow.first()
+        val legacyTimbre = VoiceScripts.bundledTimbre(appContext)
         cache.downloadVoices(
             key, lock,
             rows = {
@@ -164,7 +178,22 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
                         row.snapshotHash == it.snapshotHash }
                 }
             },
-            manifest = { repo.api.voiceManifest(login, id, timbre) },
+            manifest = {
+                val legacy = repo.api.voiceManifest(login, id, legacyTimbre)
+                if (!legacy.supportsPlan) legacy else {
+                    val choices = lock.withLock {
+                        currentCoroutineContext().ensureActive()
+                        val timbre = playableBundledTimbre(appContext, prefs.shortTimbre)
+                        candidates.map { row ->
+                            val revision = if (prefs.forceOfflineVoice) null else
+                                online.revision(key, row.courseRecordId, row.snapshotHash, prefs.shortTimbre)
+                            VoicePlanChoice(row.courseRecordId, row.snapshotHash,
+                                if (revision == null) timbre else prefs.shortTimbre, revision)
+                        }
+                    }
+                    repo.api.voicePlan(login, id, choices)
+                }
+            },
             onAccepted = { needed ->
                 cancelScopeTransfers(key) { tr -> needed.none { tr.matches(login, id, it) } }
             },
@@ -177,7 +206,7 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
                     val old = transfers[slot]
                     if (old != null && old.matches(login, id, clip)) old else {
                         cancelTransfer(key, clip.digest)
-                        Transfer(login, clip, scope.async { repo.api.voiceFile(login, id, clip, timbre) })
+                        Transfer(login, clip, scope.async { repo.api.voiceFile(login, id, clip, legacyTimbre) })
                             .also { transfers[slot] = it }
                     }
                 }
@@ -197,9 +226,73 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
         )
     }
 
+    suspend fun short(
+        repo: YangXiaRepository, id: String, courseId: String, snapshot: String, owner: String?,
+        timbre: String?, pin: String? = null, resume: Boolean = false,
+    ): OnlineShortPlayback? = withContext(Dispatchers.IO) {
+        if (timbre == null || owner == null || (resume && pin == null)) return@withContext null
+        lock.withLock {
+            val login = repo.tokenStore.loadCredentials() ?: return@withLock null
+            val key = login.voiceScope(id) ?: return@withLock null
+            if (owner != login.ownerOrNull(id) || credentials(repo, key) == null) return@withLock null
+            online.checkedResolve(repo, login, key, courseId, snapshot, timbre, pin, resume)
+        }
+    }
+
+    suspend fun opening(
+        repo: YangXiaRepository, course: CourseDto, device: DevicePrefs,
+    ): Pair<OnlineShortPlayback?, String>? {
+        val state = repo.tokenStore.readState() as? CredentialState.Ready ?: return null
+        val login = state.credentials
+        val id = device.activeProfileId.ifBlank { login.boundProfileId.orEmpty() }
+        val key = login.voiceScope(id) ?: return null
+        return lock.withLock {
+            if (credentials(repo, key) == null || device.voiceVol == 0 ||
+                repo.prefsStore.prefsFlow.first().activeProfileId.ifBlank { login.boundProfileId.orEmpty() } != id) return@withLock null
+            val local = playableBundledTimbre(appContext, device.shortTimbre)
+            val bundled = local?.let { bundledShortAudio(appContext, it) }
+            val day = repo.db.dayDao().cache(id) ?: return@withLock null
+            if (day.blocked != null || day.owner != login.ownerOrNull(id)) return@withLock null
+            val all = repo.db.courseDao().listByProfile(id)
+            val row = all.singleOrNull {
+                it.courseId == course.id && it.status == "active" &&
+                    runCatching { checkEnvelope(it, all).course == course }.getOrDefault(false)
+            } ?: return@withLock null
+            val short = if (device.forceOfflineVoice) null else
+                online.preview(key, row.courseRecordId, row.snapshotHash, device.shortTimbre, row.batchId)?.takeIf { it.allowed() }
+            val audio = short?.audio ?: bundled
+            val tone = audio?.bank?.timbre ?: local
+            val revision = online.revision(key, row.courseRecordId, row.snapshotHash, tone)
+            val name = voiceToneName(tone)
+            val lines = mutableListOf(when {
+                short != null -> "口令 · $name，已选在线包"
+                !hasPlayableBundledShort(appContext, device.shortTimbre) -> "口令 · 仅提示音和文字"
+                tone != null -> "口令 · $name，手机内置"
+                device.forceOfflineVoice -> "口令 · 手机内置"
+                else -> "口令 · 按本机播放设置"
+            })
+            val ready = if (device.forceOfflineVoice) emptyList() else cache.readyBindings(key, row)
+            for ((index, spec) in course.matchedVoiceWindows()) {
+                val v = ready.singleOrNull { it.itemIndex == index && it.scriptId == spec.scriptId }
+                val same = v?.sameVoice(tone, audio?.contentId, audio?.compatId, revision) == true
+                val track = when {
+                    device.forceOfflineVoice -> "仅文字，当前只用内置短口令"
+                    device.sameVoiceTextOnly && !same -> "仅文字，未核实同声"
+                    v == null -> "按原课使用系统中文或文字"
+                    same -> "已核实同声的录音"
+                    else -> voiceToneName(v.timbre) + "录音，未核实同声"
+                }
+                lines.add(spec.match.exerciseName + "讲解 · " + track)
+            }
+            short to lines.joinToString("\n")
+        }
+    }
+
+
     suspend fun prepareAll(
         repo: YangXiaRepository, id: String, courseId: String, snapshot: String, owner: String?,
         plan: PlayerPlanResultDto, pins: Set<String>?,
+        shortTimbre: String? = null, shortContentId: String? = null, sameVoiceTextOnly: Boolean = false, shortCompatId: String? = null, shortPin: String? = null,
     ): List<PreparedVoice> = withContext(Dispatchers.IO) {
         try {
             val login = repo.tokenStore.loadCredentials() ?: return@withContext emptyList()
@@ -211,7 +304,11 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
                 val row = rows(repo, login, key).singleOrNull {
                     it.courseRecordId == courseId && it.snapshotHash == snapshot && it.courseId == plan.course.id
                 } ?: return emptyList()
-                return cache.candidates(key, row, pins)
+                val available = cache.candidates(key, row, pins)
+                if (!sameVoiceTextOnly) return available
+                val revision = if (shortPin == null) online.revision(key, courseId, snapshot, shortTimbre)
+                    else online.revisionForPin(key, shortPin)
+                return available.filter { it.binding.sameVoice(shortTimbre, shortContentId, shortCompatId, revision) }
             }
             val leases = lock.withLock { currentLeases() }.filter { it.binding.matchesPlan(plan) }
             if (leases.isEmpty()) return@withContext emptyList()
@@ -219,7 +316,7 @@ internal class VoiceSync private constructor(private val appContext: Context, pr
             for (lease in leases) {
                 val pcm = cache.readPcm(key, lease)
                 val frozen = lock.withLock {
-                    if (currentLeases().any { it.pin == lease.pin }) cache.freeze(key, lease, pcm) else null
+                    if (currentLeases().any { it.pin == lease.pin }) cache.freeze(key, lease, pcm, sameVoiceTextOnly) else null
                 }
                 if (frozen != null) out.add(frozen)
             }
@@ -354,4 +451,20 @@ internal suspend fun VoiceCache.downloadVoices(
         currentCoroutineContext().ensureActive()
         if (setting(key)?.status == VoiceStatus.DOWNLOADING) failed(key, deferred)
     }
+}
+
+private fun voiceToneName(id: String?) = when (id) {
+    "male" -> "男声"
+    "female" -> "女声"
+    else -> "原有"
+}
+
+internal suspend fun currentOpeningPlan(context: Context, course: CourseDto, device: DevicePrefs): Pair<OnlineShortPlayback?, String>? {
+    val repo = YangXiaRepository(context)
+    return repo.voices.opening(repo, course, device)
+}
+
+internal suspend fun currentVoicePlanText(context: Context, course: CourseDto, device: DevicePrefs): String? {
+    val repo = YangXiaRepository(context)
+    return repo.voices.opening(repo, course, device)?.second
 }

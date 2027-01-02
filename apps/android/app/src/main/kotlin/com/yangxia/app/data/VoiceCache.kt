@@ -53,6 +53,7 @@ internal data class VoiceLease(
     val pin: String = UUID.randomUUID().toString(),
     val selected: Boolean = true,
     val frozen: Boolean = false,
+    val requirePair: Boolean = false,
 ) {
     fun valid(now: Long, wall: Long, bootCount: Int): Boolean {
         val delta = now - elapsed
@@ -255,26 +256,34 @@ internal class VoiceCache(
         check(enabled(scope))
         val old = load(scope)
         val allowed = manifest.allowedPermissions.toSet()
+        fun validPair(clip: VoiceBinding) = clip.pairingId == null ||
+            manifest.supportsPlan && clip.pairingId in manifest.allowedPairings &&
+                clip.sameVoice(clip.requestedTimbre, clip.shortContentId, clip.shortCompatId, clip.shortRevision)
         val removed = old.filter { it.frozen && it.binding.permission !in allowed }.map { it.pin }
         if (removed.isNotEmpty()) revoked = revoked + removed
         val current = manifest.voices.filter { clip ->
-            clip.permission in allowed && rows.any { it.profileId == scope.profileId && clip.matches(it) }
+            validPair(clip) && clip.permission in allowed && rows.any { it.profileId == scope.profileId && clip.matches(it) }
         }
         require(current.distinctBy { it.courseRecordId to it.phaseGroup }.size == current.size)
         val next = current.mapNotNull { binding ->
             val previous = old.firstOrNull {
                 // 同一音色重新被选中时，不能把已退下的练中断点续成新许可。
-                it.selected && it.current() && it.binding.copy(until = binding.until) == binding
+                it.selected && !it.frozen && it.current() && it.binding.copy(until = binding.until) == binding
             }
             val lease = VoiceLease(binding, manifest.serverNow, start, bootCount)
             if (!lease.current()) null else if (previous == null) lease
                 else lease.copy(pin = previous.pin, frozen = previous.frozen)
         }
         val retired = old.filter { entry ->
-            entry.frozen && entry.current() && entry.binding.permission in allowed &&
+            entry.frozen && entry.current() && (!entry.requirePair || validPair(entry.binding)) && entry.binding.permission in allowed &&
                 rows.any { it.profileId == scope.profileId && entry.binding.matches(it) } &&
                 next.none { it.pin == entry.pin }
-        }.map { it.copy(selected = false) }
+        }.map {
+            // 解除同声关系不撤销独立的收听许可。原课只去掉失效关联，不延长原期限。
+            val clip = if (validPair(it.binding)) it.binding else it.binding.copy(
+                pairingId = null, shortContentId = null, shortCompatId = null, shortRevision = null)
+            it.copy(selected = false, binding = clip)
+        }
         val statuses = next.map { it.binding }.distinctBy { it.digest }
         val needed = statuses.filterNot { knownFile(audio(scope, it), it) }
         val state = when {
@@ -395,6 +404,9 @@ internal class VoiceCache(
         }.sortedBy { it.binding.itemIndex }
     }
 
+    fun readyBindings(scope: VoiceScope, row: CachedCourseEntity): List<VoiceBinding> =
+        candidates(scope, row).map { it.binding }.filter { knownFile(audio(scope, it), it) }
+
     fun candidate(scope: VoiceScope, row: CachedCourseEntity, pin: String?): VoiceLease? =
         candidates(scope, row, pin?.let(::setOf)).singleOrNull()
 
@@ -413,7 +425,7 @@ internal class VoiceCache(
         return data.copyOfRange(spec.pcmOffset, data.size)
     }
 
-    fun freeze(scope: VoiceScope, entry: VoiceLease, pcm: ByteArray?): PreparedVoice? {
+    fun freeze(scope: VoiceScope, entry: VoiceLease, pcm: ByteArray?, requirePair: Boolean = false): PreparedVoice? {
         val current = load(scope)
         val active = current.firstOrNull { it.pin == entry.pin && it.current() } ?: return null
         val file = audio(scope, active.binding)
@@ -424,8 +436,9 @@ internal class VoiceCache(
             return null
         }
         verified[file] = file.lastModified()
-        val pinned = active.copy(frozen = true)
-        if (!active.frozen) save(scope, current - active + pinned, keepHint = indexes[scope]?.damaged == true)
+        if (requirePair && active.binding.pairingId == null) return null
+        val pinned = active.copy(frozen = true, requirePair = requirePair)
+        if (active != pinned) save(scope, current - active + pinned, keepHint = indexes[scope]?.damaged == true)
         else changed.value++
         playing[entry.pin] = pinned
         return PreparedVoice(entry.pin, active.binding.phaseGroup, active.binding.itemIndex, pcm, active.binding.scriptId)

@@ -54,6 +54,10 @@ class VoicePackPlaybackTest {
         assertTrue(openingSourceNotice(normal, false, false).contains("系统语音"))
         assertFalse(openingSourceNotice(normal, false, false).contains("自录"))
         assertTrue(openingSourceNotice(normal, false, true).contains("自录"))
+        assertTrue(openingSourceNotice(normal, false, true, "male").contains("男声"))
+        assertTrue(openingSourceNotice(normal, false, false, "female").contains("女声"))
+        assertFalse(openingSourceNotice(normal, false, true, "female").contains("系统语音"))
+        assertTrue(openingSourceNotice(normal, true, true, "male").contains("看文字"))
         for (forced in listOf(true, false)) {
             val settings = if (forced) normal else normal.copy(voiceEngine = "embedded")
             assertTrue(openingSourceNotice(settings, forced, true).contains("看文字"))

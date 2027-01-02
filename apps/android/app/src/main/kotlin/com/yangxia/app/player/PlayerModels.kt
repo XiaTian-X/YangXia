@@ -42,6 +42,7 @@ data class CourseSourceDto(
     val picks: Map<String, String>? = null,
     val half: Boolean? = null,
     val variant: String? = null,
+    val offlineId: String? = null,
 )
 
 @Serializable

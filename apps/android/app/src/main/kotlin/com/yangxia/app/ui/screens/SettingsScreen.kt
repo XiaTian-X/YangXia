@@ -28,22 +28,32 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yangxia.app.audio.hasDualShortVoices
 import com.yangxia.app.storage.DevicePrefs
+import com.yangxia.app.data.OnlineShortAction
+import com.yangxia.app.data.OnlineShortChoice
+import com.yangxia.app.data.OnlineShortSetting
 import com.yangxia.app.data.VoiceSetting
 import com.yangxia.app.data.VoiceStatus
 import com.yangxia.app.ui.theme.TabularNumTextStyle
 import com.yangxia.app.ui.theme.YangXiaColors
 import com.yangxia.app.ui.PlaybackEditor
 import com.yangxia.app.ui.SettingsConsentRead
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+private enum class ShortVoiceAssets { CHECKING, SINGLE, DUAL, UNAVAILABLE }
 
 @Composable
 internal fun SettingsScreen(
@@ -87,7 +97,23 @@ internal fun SettingsScreen(
     connection: String = "",
     voiceSetting: VoiceSetting? = null,
     onUseRecording: (VoiceSetting, Boolean) -> Unit = { _, _ -> },
+    onlineShort: OnlineShortSetting? = null,
+    onOnlineShort: (OnlineShortChoice, OnlineShortAction) -> Unit = { _, _ -> },
 ) {
+    val app = LocalContext.current.applicationContext
+    val shortVoices by produceState(ShortVoiceAssets.CHECKING, app) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                when {
+                    hasDualShortVoices(app) -> ShortVoiceAssets.DUAL
+                    app.assets.list("audio").orEmpty().any { it == "male" || it == "female" } -> ShortVoiceAssets.UNAVAILABLE
+                    else -> ShortVoiceAssets.SINGLE
+                }
+            } catch (_: java.io.IOException) {
+                ShortVoiceAssets.UNAVAILABLE
+            }
+        }
+    }
     var advancedOpen by remember { mutableStateOf(false) }
     var confirmLogoutOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = withdrawLeft == null && !confirmLogoutOpen, onBack = onBack)
@@ -218,12 +244,15 @@ internal fun SettingsScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("只用内置短口令", fontSize = 14.sp, color = YangXiaColors.Ink)
-                        Text("开启后不朗读长讲解，也不播放自录讲解。", fontSize = 12.sp, color = YangXiaColors.Ink2)
+                        Text("开启后不使用下载的口令，也不朗读长讲解或播放自录讲解。", fontSize = 12.sp, color = YangXiaColors.Ink2)
                     }
                     Switch(
                         modifier = Modifier.testTag("builtin-only-switch"),
                         checked = devicePrefs.forceOfflineVoice,
-                        onCheckedChange = { checked -> onUpdateDevicePrefs { it.copy(forceOfflineVoice = checked) } },
+                        onCheckedChange = { checked ->
+                            onStopSample()
+                            onUpdateDevicePrefs { it.copy(forceOfflineVoice = checked) }
+                        },
                     )
                 }
                 voiceSetting?.let { voice ->
@@ -240,9 +269,60 @@ internal fun SettingsScreen(
                             onCheckedChange = { onUseRecording(voice, it) })
                     }
                 }
-                OutlinedButton(onClick = onTestOfflineVoice, enabled = devicePrefs.voiceVol > 0,
+                val blockedSample = onlineShort?.contentStateUnknown == true || onlineShort?.blockedRoot == true ||
+                    onlineShort?.blockedBundledTones?.contains(devicePrefs.shortTimbre) == true
+                if (shortVoices == ShortVoiceAssets.DUAL || !onlineShort?.choices.isNullOrEmpty()) {
+                    Text("短口令声音", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = YangXiaColors.Ink)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("female" to "女声", "male" to "男声").forEach { (id, label) ->
+                            val selected = devicePrefs.shortTimbre == id
+                            FilterChip(
+                                modifier = Modifier.weight(1f).testTag("short-timbre-$id"),
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        onStopSample()
+                                        onUpdateDevicePrefs { it.copy(shortTimbre = id) }
+                                    }
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    if (!withdrawalPending && onlineShort != null && !onlineShort.contentStateUnknown) {
+                        val other = if (devicePrefs.shortTimbre == "male") "female" else "male"
+                        if (onlineShort.choices.any { it.timbre == other && it.latest && !it.installed &&
+                                !it.bundled && !it.downloading && !it.dismissed }) {
+                            val label = if (other == "male") "男声" else "女声"
+                            Text("${label}有可下载版本。点上方「$label」切换偏好并查看，下载后需另选使用。",
+                                fontSize = 13.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                        }
+                    }
+                    if (!blockedSample) Text(if (shortVoices == ShortVoiceAssets.DUAL)
+                        "下次新开练时，报数、领呼和报时用所选声音。动作讲解按实际可用的声音单独核对。"
+                    else "选用下载版后，适用课程下次新开练时生效。没有可用下载版时沿用手机原来的声音。",
+                        fontSize = 13.sp, lineHeight = 18.sp, color = YangXiaColors.Ink2)
+                } else if (shortVoices == ShortVoiceAssets.UNAVAILABLE) {
+                    Text("男女声包未能完整加载，暂用原内置声音。请重新安装完整的双音色更新。",
+                        fontSize = 13.sp, lineHeight = 18.sp, color = YangXiaColors.Danger)
+                }
+                if (onlineShort != null && !withdrawalPending) {
+                    OnlineShortSection(onlineShort, devicePrefs, busy) { choice, action ->
+                        onStopSample()
+                        onOnlineShort(choice, action)
+                    }
+                }
+                OutlinedButton(onClick = onTestOfflineVoice,
+                    enabled = !blockedSample && devicePrefs.voiceVol > 0 && shortVoices != ShortVoiceAssets.CHECKING,
                     modifier = Modifier.fillMaxWidth().testTag("sample-voice")) {
-                    Text("试听内置语音（3、2、1、开始）")
+                    val label = when {
+                        shortVoices != ShortVoiceAssets.DUAL -> "内置语音"
+                        devicePrefs.shortTimbre == "male" -> "男声"
+                        else -> "女声"
+                    }
+                    val source = if (onlineShort?.choices?.any { it.timbre == devicePrefs.shortTimbre && !it.bundled } == true &&
+                        shortVoices == ShortVoiceAssets.DUAL) "内置" else ""
+                    Text("试听$source$label（3、2、1、开始）")
                 }
                 if (devicePrefs.voiceVol == 0)
                     Text("语音已静音，调高上方的语音音量后可试听。", fontSize = 13.sp, color = YangXiaColors.Ink2)
@@ -261,6 +341,18 @@ internal fun SettingsScreen(
                     Text(if (advancedOpen) "收起进阶设置" else "进阶设置")
                 }
                 if (advancedOpen) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("缺少同声时仅看文字", fontSize = 14.sp, color = YangXiaColors.Ink)
+                            Text("未确认和口令同声的动作讲解只显示文字，不改用系统朗读。领呼和必要提示照常保留。",
+                                fontSize = 12.sp, color = YangXiaColors.Ink2)
+                        }
+                        Switch(
+                            modifier = Modifier.testTag("same-voice-text-only"),
+                            checked = devicePrefs.sameVoiceTextOnly,
+                            onCheckedChange = { checked -> onUpdateDevicePrefs { it.copy(sameVoiceTextOnly = checked) } },
+                        )
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("使用服务器准备的播放时间轴", fontSize = 14.sp, color = YangXiaColors.Ink)
@@ -386,6 +478,7 @@ internal fun recordingHint(voice: VoiceSetting, prefs: DevicePrefs, todayBatch: 
         VoiceStatus.READY -> when {
             todayBatch != null && todayBatch !in voice.batches -> noMatch
             muted || prefs.forceOfflineVoice -> "录音已保存到本机。"
+            prefs.sameVoiceTextOnly -> "已保存到本机。只有核实同声的动作讲解才会播放，其余看文字。"
             else -> "已保存到本机，有对应讲解时会自动播放。"
         }
     }

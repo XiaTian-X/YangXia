@@ -20,6 +20,11 @@ private val digestPattern = Regex("[0-9a-f]{64}")
 internal fun voiceHash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256")
     .digest(bytes).joinToString("") { "%02x".format(it) }
 
+internal fun VoiceBinding.sameVoice(tone: String?, content: String?, compat: String?, activeRevision: String?): Boolean =
+    pairingId != null && validId(pairingId) && shortRevision != null && shortRevision == activeRevision && validId(shortRevision) &&
+        tone != null && requestedTimbre == tone && content != null && shortContentId == content &&
+        compat != null && shortCompatId == compat && digestPattern.matches(content) && digestPattern.matches(compat)
+
 internal fun VoiceBinding.specOrNull(): VoiceScriptSpec? =
     VoiceScripts.byId(scriptId)?.takeIf { wavBytes == it.wavBytes && narrationHash == it.match.narrationHash }
 

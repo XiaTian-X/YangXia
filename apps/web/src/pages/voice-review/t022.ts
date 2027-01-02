@@ -1,3 +1,5 @@
+import { analyzeVoice } from "../../../../../scripts/voice-quality.ts";
+
 // 网页独立冻结的 T022-r1 对照稿。测试同时核对四份库内样例及编排器。
 // 编排器的后续文字变更不能悄悄获得现有稿本的校对结论。
 export const SCRIPT = "T022-r1";
@@ -48,6 +50,34 @@ export interface ReviewAudio {
   wav: Blob;
   samples: Float32Array;
   peaks: number[];
+  quality: { part: number; notes: string[] }[] | null;
+}
+
+const advice: Record<string, string> = {
+  NO_SPEECH: "声音太短或太轻，请确认整句都能听清。",
+  CLIPPING: "音量可能过大，请听有没有破音。",
+  ABRUPT_START: "开头声音突变，请听第一个字是否完整。",
+  ABRUPT_END: "结尾声音突变，请听最后一个字是否完整。",
+  LATE_START: "开口较晚，请听开头是否停得太久。",
+  INNER_PAUSE: "句中停顿较长，请听前后能否连贯。",
+  WINDOW_TAIL: "接近段末仍有声音，请听是否挤到下一段。",
+  REPEATED_PCM: "有声音片段重复，请对照原文核听。",
+};
+
+// 新打包工具的判据只给本人录音提供复听线索。即使旁路检测不可用，也沿用原格式校验与本人校对。
+function qualityNotes(view: DataView): ReviewAudio["quality"] {
+  try {
+    return SECTIONS.flatMap(({ start, end }, i) => {
+      const pcm = new Int16Array((end - start) * SAMPLE_RATE);
+      const offset = PCM_OFFSET + start * SAMPLE_RATE * 2;
+      for (let n = 0; n < pcm.length; n++) pcm[n] = view.getInt16(offset + n * 2, true);
+      const { issues } = analyzeVoice(pcm, SAMPLE_RATE, "explanation");
+      const notes = [...new Set(issues.map(issue => advice[issue.code] ?? issue.message))];
+      return notes.length ? [{ part: i + 1, notes }] : [];
+    });
+  } catch {
+    return null;
+  }
 }
 
 const invalid = "请选择编排器直接下载的完整试听稿。请勿剪辑、转码或改动文件内容。";
@@ -99,5 +129,5 @@ export async function readReviewAudio(file: Blob): Promise<ReviewAudio> {
     throw new Error("最后一秒应留白。请检查结束提醒，再从编排器下载完整试听稿。");
   }
   // 只交付刚才读到并校验的字节，与试听复用同一份内容。不传原文件名或文件句柄。
-  return { wav: new Blob([raw], { type: "audio/wav" }), samples, peaks };
+  return { wav: new Blob([raw], { type: "audio/wav" }), samples, peaks, quality: qualityNotes(view) };
 }

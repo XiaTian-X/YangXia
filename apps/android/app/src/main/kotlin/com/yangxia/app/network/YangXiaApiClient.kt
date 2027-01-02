@@ -398,14 +398,37 @@ class YangXiaApiClient internal constructor(
         return json.decodeFromString(VoiceManifest.serializer(), bytes.decodeToString())
     }
 
+    internal suspend fun shortManifest(login: AuthCredentials, id: String): OnlineShortManifest {
+        val bytes = voiceRequest(login, id, listOf("api","mobile","profiles",id,"voice-packs"), null, packRequest = true)
+        return json.decodeFromString(OnlineShortManifest.serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
+    }
+
+    internal suspend fun shortFile(login: AuthCredentials, id: String, clip: OnlineShortBinding): ByteArray {
+        require(clip.valid())
+        return voiceRequest(login, id, listOf("api","mobile","courses",clip.courseRecordId,"voice-pack"),
+            null, packRequest = true, short = clip)
+    }
+
+    internal suspend fun voicePlan(login: AuthCredentials, id: String, choices: List<VoicePlanChoice>): VoiceManifest {
+        val bytes = voiceRequest(login, id, listOf("api","mobile","profiles",id,"voice-plan"), null,
+            plan = json.encodeToString(VoicePlanRequest.serializer(), VoicePlanRequest(choices)))
+        val manifest = json.decodeFromString(VoiceManifest.serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
+        check(manifest.supportsPlan && manifest.voices.all { v ->
+            choices.any { it.courseRecordId == v.courseRecordId && it.snapshotHash == v.snapshotHash &&
+                it.timbre == v.requestedTimbre && (v.shortRevision == null || it.shortRevision == v.shortRevision) }
+        })
+        return manifest
+    }
+
     internal suspend fun voiceFile(login: AuthCredentials, id: String, clip: VoiceBinding, timbre: String? = null): ByteArray =
-        voiceRequest(login, id, listOf("api","mobile","courses",clip.courseRecordId,"voice"), clip, timbre)
+        voiceRequest(login, id, listOf("api","mobile","courses",clip.courseRecordId,"voice"), clip, clip.requestedTimbre ?: timbre)
 
     /** 走和取课相同的地址、凭据及明文许可，只接收受限响应。关闭或换人也要中止在途读取。 */
     private suspend fun voiceRequest(
         login: AuthCredentials, id: String, path: List<String>, clip: VoiceBinding?, timbre: String? = null,
+        packRequest: Boolean = false, short: OnlineShortBinding? = null, plan: String? = null,
     ): ByteArray = withContext(Dispatchers.IO) {
-        val expectedBytes = if (clip == null) null else {
+        val expectedBytes = if (clip == null) short?.fileBytes else {
             val spec = requireNotNull(VoiceScripts.byId(clip.scriptId)) { "未登记的受控稿本" }
             require(clip.wavBytes == spec.wavBytes) { "录音字节数与受控稿本不符" }
             spec.wavBytes
@@ -413,6 +436,21 @@ class YangXiaApiClient internal constructor(
         val request = requestBuilder(login.serverUrl, path, emptyMap(), login.grants.getValue(id),
             login.token, httpTrust.state.value).header("X-YangXia-Voice", "2")
             .header("Cache-Control", "no-store").apply {
+                if (packRequest) {
+                    header("X-YangXia-Voice-Pack", "1")
+                    if (short == null) header("X-YangXia-Voice-Blocks", "1")
+                }
+                else header("X-YangXia-Voice-Plan", "1")
+                if (short != null) {
+                    header("X-YangXia-Voice-Revision", short.revision)
+                    header("X-YangXia-Voice-Permission", short.permission)
+                    header("X-YangXia-Voice-Snapshot", short.snapshotHash)
+                }
+                if (plan != null) post(plan.toRequestBody(jsonMedia))
+                if (clip?.pairingId != null) {
+                    header("X-YangXia-Short-Revision", requireNotNull(clip.shortRevision))
+                    header("X-YangXia-Voice-Pairing", clip.pairingId)
+                }
                 if (VoiceScripts.isValidTimbre(timbre)) {
                     header("X-YangXia-Voice-Timbre", timbre!!)
                 }
@@ -425,12 +463,15 @@ class YangXiaApiClient internal constructor(
             }.build()
         val call = client(request).newCall(request)
         call.execute().use { resp ->
-            if (needsVoiceServerUpdate(clip, resp.code, resp.header("X-YangXia-Voice"))) {
+            if (packRequest && resp.header("X-YangXia-Voice-Pack") != "1" && (resp.isSuccessful || resp.code == 404))
+                throw ApiHttpException(404, "VOICE_SERVER_UPDATE", "请更新服务端后再检查短口令。")
+            if (plan != null && resp.isSuccessful) check(resp.header("X-YangXia-Voice-Plan") == "1")
+            if (!packRequest && needsVoiceServerUpdate(clip, resp.code, resp.header("X-YangXia-Voice"))) {
                 throw ApiHttpException(404, "VOICE_SERVER_UPDATE", "请确认服务端已更新，再刷新自录讲解。")
             }
             if (!resp.isSuccessful) apiFailure(resp, login.serverUrl, login.token)
             val body = requireNotNull(resp.body)
-            val limit = expectedBytes ?: (256 * 1024)
+            val limit = expectedBytes ?: if (packRequest) 2 * 1024 * 1024 else 256 * 1024
             require(resp.code == 200 && body.contentLength() <= limit)
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }

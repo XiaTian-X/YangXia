@@ -116,6 +116,8 @@ fun TodayScreen(
     receiptNotice: String? = null,
     firstLook: com.yangxia.app.consent.ConsentLogic.FirstLook? = null,
     localCollection: LocalCollection = LocalCollection.OPEN,
+    voiceUpdate: String? = null,
+    dismissVoiceUpdate: () -> Unit = {},
 ) {
     val required = consentRequired?.forRequiredTraining()
     val gate = com.yangxia.app.consent.ConsentLogic.gate(required)
@@ -285,6 +287,14 @@ fun TodayScreen(
                     saved = saved,
                 )
                 else -> InfoCard("还不能开练", "请先选择档案并联网刷新")
+            }
+
+            if (canDescribe && voiceUpdate != null && !reportPending && day?.state?.cannotStart == false) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(voiceUpdate, modifier = Modifier.weight(1f), color = YangXiaColors.Ink2)
+                    androidx.compose.material3.TextButton(onClick = onOpenSettings, enabled = !busy) { Text("查看") }
+                    androidx.compose.material3.TextButton(onClick = dismissVoiceUpdate, enabled = !busy) { Text("暂不提醒") }
+                }
             }
 
             // 服务端作废了的课：锁住、写原因

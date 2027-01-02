@@ -1,5 +1,6 @@
 import { useRef, useState } from "preact/hooks";
 import { ApiError, apiRequest, formatApiError } from "../lib/api.ts";
+import { LocalVoiceReview } from "./voice-review/LocalVoiceReview.tsx";
 import { VoiceReview } from "./VoiceReview.tsx";
 import { SCRIPT, SECONDS } from "./voice-review/t022.ts";
 import { DECLARATION_TEXT } from "../types.ts";
@@ -51,6 +52,7 @@ async function upload(previewId: string, wav: Blob): Promise<Receipt> {
 }
 
 export function VoiceAdmin() {
+  const [local, setLocal] = useState(false);
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<State | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -186,21 +188,31 @@ export function VoiceAdmin() {
     <div class="row-between">
       <div>
         <h2 class="h2">跟练声音</h2>
-        <span class="muted">自录动作讲解 · 匹配的培训课会自动同步到手机</span>
+        <span class="muted">自录讲解可同步到手机，合成语音只在本机试听</span>
       </div>
       <button type="button" class="btn" aria-expanded={open} disabled={busy}
-        onClick={() => open ? setOpen(false) : edit ? setOpen(true) : refresh()}>
+        onClick={() => {
+          setLocal(false);
+          if (open || edit) setOpen(!open);
+          else refresh();
+        }}>
         {open ? "收起跟练声音" : "管理跟练声音"}
       </button>
     </div>
     {open && <>
       <div role="note" class="banner info">{DECLARATION_TEXT}</div>
-      {state?.restored && <div class="banner warn">家庭备份不含录音。恢复后，请重新选择本机文件并授权发布。</div>}
-      {notice && <div role="status" class="banner ok">{notice}</div>}
+      {!local && state?.restored && <div class="banner warn">家庭备份不含录音。恢复后，请重新选择本机文件并授权发布。</div>}
+      {!local && notice && <div role="status" class="banner ok">{notice}</div>}
       {busy && <div role="status">正在核对，请稍候…</div>}
-      {error && <div class="banner danger" role="alert">{error}</div>}
-      {unknown && <div><button type="button" class="btn" disabled={busy} onClick={refresh}>重新核对当前讲解</button></div>}
-      {state && !unknown && !edit && <div class="stack">
+      {!local && error && <div class="banner danger" role="alert">{error}</div>}
+      {unknown && !local && <div><button type="button" class="btn" disabled={busy} onClick={refresh}>重新核对当前讲解</button></div>}
+      {!busy && !edit && (local ? <LocalVoiceReview close={() => setLocal(false)} /> : <div class="row-between card-soft">
+        <div><strong>合成讲解与短口令</strong>
+          <div class="muted">可在本机听样、查缺项。不会更改已发布的讲解。</div>
+        </div>
+        <button type="button" class="btn" onClick={() => { setPending(null); setLocal(true); }}>检查本地文件</button>
+      </div>)}
+      {!local && state && !unknown && !edit && <div class="stack">
         <div class="row-between">
           <h3 class="h3">当前讲解</h3>
           <div class="row">

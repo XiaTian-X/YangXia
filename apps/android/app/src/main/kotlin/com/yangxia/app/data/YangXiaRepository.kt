@@ -187,7 +187,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     internal suspend fun prepareVoices(
         profileId: String, courseRecordId: String, snapshotHash: String, owner: String?,
         plan: PlayerPlanResultDto, pins: Set<String>?,
-    ) = voices.prepareAll(this, profileId, courseRecordId, snapshotHash, owner, plan, pins)
+        shortTimbre: String? = null, shortContentId: String? = null, sameVoiceTextOnly: Boolean = false, shortCompatId: String? = null, shortPin: String? = null,
+    ) = voices.prepareAll(this, profileId, courseRecordId, snapshotHash, owner, plan, pins,
+        shortTimbre, shortContentId, sameVoiceTextOnly, shortCompatId, shortPin)
 
     internal fun voiceAllowed(pin: String) = tokenStore.problem.value == null && voices.allowed(pin)
     internal fun voiceRevoked(pin: String) = voices.revoked(pin)
@@ -283,9 +285,18 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             // 可选录音目录不可用时，仍继续原有的身份和待传记录核对。
             runCatching { VoiceSync.get(appContext, stateLock) }
             val state = if (retry) tokenStore.retryRead() else tokenStore.readState()
-            _access.value = (state as? CredentialState.Ready)?.takeUnless { it.needsVerification }?.credentials
+            val verified = (state as? CredentialState.Ready)?.takeUnless { it.needsVerification }?.credentials
+            if (verified == null) contentStops(appContext).lock()
+            else selectShortScope(verified, prefsStore.prefsFlow.first().activeProfileId)
+            _access.value = verified
             state
         }
+    }
+
+    private fun selectShortScope(login: AuthCredentials, profileId: String) {
+        val key = login.voiceScope(profileId.ifBlank { login.boundProfileId.orEmpty() })
+        if (key != null) activateShortContentScope(appContext, key)
+        else contentStops(appContext).lock()
     }
 
     /** 锁住的凭据不能当成空凭据，特别是清理、切换、覆盖之前。 */
@@ -356,6 +367,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     /** 调用方已持有 stateLock。清理仅限明确退出或已核对的会话失效。 */
     private suspend fun clearLogin(lost: AuthCredentials?) {
         loginGeneration++
+        contentStops(appContext).lock()
         tokenStore.clearToken()
         _access.value = null
         forgetExcept(emptyList(), all = true)
@@ -381,6 +393,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     // 已核对的会话收到 401，即便当下无法解密，重启或重读也必须联网核实。
                     if (!tokenStore.matchesSession(server, token)) return@withLock false
                     loginGeneration++
+                    contentStops(appContext).lock()
                     voices.forgetExcept(null, emptyList())
                     tokenStore.beginAccessChange()
                     _access.value = null
@@ -524,9 +537,14 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
                     )
                 })
                 val active = prefsStore.prefsFlow.first().activeProfileId
-                if (active !in next.grants) prefsStore.setActiveProfileId(profiles.firstOrNull()?.id.orEmpty())
+                val destination = active.takeIf { it in next.grants } ?: profiles.firstOrNull()?.id.orEmpty()
+                if (active != destination) {
+                    contentStops(appContext).lock()
+                    prefsStore.setActiveProfileId(destination)
+                }
                 // 名单与本机选择均已写入。发布新凭据后不再挂起，避免清理已发布的候选。
                 if (prepared != null) tokenStore.commit(prepared)
+                selectShortScope(next, destination)
                 _access.value = next
                 next to existing.keys.any { it !in next.grants }
             }
@@ -592,6 +610,7 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
         if (prefsStore.prefsFlow.first().activeProfileId.isBlank()) {
             prefsStore.setActiveProfileId(reduced.grants.keys.firstOrNull().orEmpty())
         }
+        selectShortScope(reduced, prefsStore.prefsFlow.first().activeProfileId)
         _access.value = reduced
     }
 
@@ -652,7 +671,9 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
     suspend fun selectProfile(id: String, expected: AuthCredentials) = stateLock.withLock {
         if (currentAccess(expected, id) == null) return@withLock false
         clearReview()
+        contentStops(appContext).lock()
         prefsStore.setActiveProfileId(id)
+        selectShortScope(expected, id)
         true
     }
 
@@ -1585,6 +1606,8 @@ class YangXiaRepository internal constructor(context: Context, val tokenStore: S
             val rows = if (playbackWrites[profileId] === beforeRead) active else active.map { it.copy(precomputedPlanJson = null) }
             db.courseDao().upsertAll(rows + invalidatedEntities)
             if (allowed && active.isNotEmpty()) voices.request(this@YangXiaRepository, creds, profileId, replace = true)
+            else if (allowed && db.profileDao().getById(profileId)?.age in setOf("a18", "a40"))
+                voices.online.request(this@YangXiaRepository, creds, profileId, replace = true)
         }
 
         if (neededHashes.isNotEmpty()) {

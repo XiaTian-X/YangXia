@@ -42,6 +42,7 @@ class VoiceSyncDeviceTest {
         val repo = YangXiaRepository(app)
         check(repo.isEmptyFixture() && !repo.httpTrust.state.value.remembered && repo.checkpointStore.load() == null)
         val original = repo.prefsStore.prefsFlow.first()
+        var offMarker: java.io.File? = null
         try {
             approveFixtureServer(server)
             repo.prefsStore.update { DevicePrefs() }
@@ -51,6 +52,10 @@ class VoiceSyncDeviceTest {
             assertNotNull(login.sessionId)
             val id = login.grants.keys.single()
             val key = checkNotNull(login.voiceScope(id))
+            // 仅清理本空白合成账号在本次测试中创建的关闭标记，避免下个用例继承。
+            val marker = app.noBackupFilesDir.resolve("training-voice-v1/off-" + key.preference)
+            check(!marker.exists()) { "请用全新合成站点，保留原收听偏好" }
+            offMarker = marker
             repo.refreshTodayForProfile(id)
             val row = repo.db.courseDao().listByProfile(id).single {
                 it.status == "active" && it.day == "A" && !it.half && it.variant.isEmpty()
@@ -88,6 +93,7 @@ class VoiceSyncDeviceTest {
             assertNoStart()
         } finally {
             repo.clearFixture()
+            offMarker?.let { if (it.exists()) check(it.delete()) }
             repo.prefsStore.update { original }
             repo.quickJsProvider.close()
         }
@@ -187,7 +193,7 @@ class VoiceSyncDeviceTest {
                     assertEquals(listOf(4_410_000, 4_586_400), pair.map { it.pcm.size })
                     assertEquals(3, server.downloads)
                     assertEquals(pair.last().pin, read(setOf(pair.last().pin)).single().pin)
-                    ActivityScenario.launch(ComponentActivity::class.java).use {
+                    val freshPin = ActivityScenario.launch(ComponentActivity::class.java).use {
                         AndroidAudioEngine(app, enableTts = false).use { engine ->
                             val outputs = pair.map { voice ->
                                 engine.prepareRecording(voice.pcm, checkNotNull(VoiceScripts.byId(voice.scriptId)))
@@ -205,7 +211,17 @@ class VoiceSyncDeviceTest {
                                 repo.refreshVoice(id)
                                 withTimeout(10_000) { while (repo.voiceAllowed(pair.last().pin)) delay(25) }
                                 assertTrue(repo.voiceAllowed(pair.first().pin))
-                                assertEquals(pair.first().pin, read().single().pin)
+                                // 原课续播使用开练时的引用。新开练独立核权，不延长原课期限。
+                                val remaining = read(pair.map { it.pin }.toSet()).single()
+                                assertEquals(pair.first().pin, remaining.pin)
+                                assertTrue(read(setOf(pair.last().pin)).isEmpty())
+                                val fresh = read().single()
+                                assertNotEquals(remaining.pin, fresh.pin)
+                                assertEquals(remaining.scriptId, fresh.scriptId)
+                                assertArrayEquals(remaining.pcm, fresh.pcm)
+                                assertEquals(remaining.pin, read(setOf(remaining.pin)).single().pin)
+                                assertTrue(repo.voiceAllowed(fresh.pin))
+                                fresh.pin
                             } finally {
                                 outputs.forEach { it.close() }
                             }
@@ -213,6 +229,8 @@ class VoiceSyncDeviceTest {
                     }
                     server.withdraw(repo)
                     assertTrue(pair.none { repo.voiceAllowed(it.pin) })
+                    assertFalse(repo.voiceAllowed(freshPin))
+                    assertTrue(read(setOf(freshPin)).isEmpty())
                 }
             }
         } finally {

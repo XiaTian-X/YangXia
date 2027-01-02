@@ -5,6 +5,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.data.activateShortContentScope
 import com.yangxia.app.day.dayJson
 import com.yangxia.app.player.QuickJsTimelineProvider
 import com.yangxia.app.service.WorkoutPlaybackBus
@@ -23,6 +24,7 @@ class SeparatedSpeechDeviceTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
         check(app.packageName != "com.yangxia.app" && !WorkoutPlaybackBus.isActiveWorkout())
+        activateShortContentScope(app, null)
         val base = dayJson.parseToJsonElement(instrumentation.context.assets
             .open("voice-course.json").bufferedReader().use { it.readText() }).jsonObject
         val course = buildJsonObject {
