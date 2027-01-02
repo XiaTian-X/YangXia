@@ -102,13 +102,16 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
 
     private val voices = shortVoiceLibrary(appContext)
     private val baseline = voices.baseline
-    @Volatile private var selected = baseline
+    private var selection: ShortContentSelection? = null
+    private fun selected() = selection ?: voices.selection(appContext, null).also { selection = it }
+    private var playingShort: ShortOutput? = null
+    @Volatile private var systemShort: String? = null
     private val sampleRate get() = baseline.sampleRate
     private var activeVoiceTrack: AudioTrack? = null
     private val playingTracks = mutableSetOf<AudioTrack>()
     @Volatile private var generation = 0L
 
-    val loadedClipCount: Int get() = selected.clips.size
+    val loadedClipCount: Int @Synchronized get() = (selection?.current()?.audio?.bank ?: baseline).clips.size
 
     /** 真机核对用。只读本机播放头，不能作为完成动作或听清口令的依据。 */
     @Synchronized
@@ -137,18 +140,64 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         if (enableTts) initTts()
     }
 
-    /** 仅在试听或开练前选择。切换只撤回上次短口令，不打断讲解、原提示音或自录。 */
+    private fun clearShort() {
+        shortSpeech.clear()
+        pcmGate.clear()
+        activeVoiceTrack?.let { releaseTrack(it) }
+        if (systemShort != null && !narrating) runCatching { tts?.stop() }
+        systemShort = null
+    }
+
+    /** 仅在试听或开练前选择。单独重开一轮才能变更作用域。 */
     @Synchronized
     fun selectShortVoice(timbre: String?): Boolean {
-        val next = voices.select(timbre)
-        if (next !== selected) {
-            shortSpeech.clear()
-            pcmGate.clear()
-            activeVoiceTrack?.let { releaseTrack(it) }
-            if (ttsChineseAvailable && !narrating && !selected.embedded) runCatching { tts?.stop() }
-            selected = next
-        }
-        return next.timbre != null
+        clearShort()
+        selection = voices.selection(appContext, timbre)
+        return selected().local()?.audio?.bank?.timbre != null
+    }
+
+    @Synchronized
+    internal fun selectOnlineShort(playback: OnlineShortPlayback?): Boolean {
+        clearShort()
+        return selected().bind(playback)
+    }
+
+    /** 换用根基线后不能借原选项声称同声。去掉已失效的人声时不截断独立的提示音。 */
+    @Synchronized
+    internal fun activeShort(): ShortOutput? {
+        val choice = selected()
+        val playing = playingShort
+        if (playing != null && !choice.retains(playing)) activeVoiceTrack?.let { releaseTrack(it) }
+        return choice.current()
+    }
+
+    internal fun activeOnlineShort(): OnlineShortPlayback? = activeShort()?.source
+
+    // 设置试听没有课程时钟。检查实际出声的本地或下载音轨，旧回调不能停止新音轨。
+    private fun monitorShort(track: AudioTrack) {
+        main.postDelayed({
+            synchronized(this) {
+                if (activeVoiceTrack === track) {
+                    activeShort()
+                    if (activeVoiceTrack === track) monitorShort(track)
+                }
+            }
+        }, 33L)
+    }
+
+    private fun monitorSystemShort(id: String, output: ShortOutput) {
+        main.postDelayed({
+            synchronized(this) {
+                if (systemShort == id && !narrating) {
+                    if (selected().retains(output)) monitorSystemShort(id, output)
+                    else {
+                        systemShort = null
+                        shortSpeech.clear()
+                        runCatching { tts?.stop() }
+                    }
+                }
+            }
+        }, 33L)
     }
 
     private fun initTts() {
@@ -246,6 +295,8 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         shortSpeech.clear()
         pcmGate.clear()
         narrationCompleted = false
+        if (systemShort != null) runCatching { engine.stop() }
+        systemShort = null
         narrationId = id
         narrating = true
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -300,7 +351,13 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         }
         val cleanText = text?.replace("，", "")?.trim().orEmpty()
         val engine = tts
-        if (selected.useOffline(forceOffline, ttsChineseAvailable, narrating) || cleanText.isEmpty() || engine == null) {
+        val output = activeShort()
+        if (output == null) {
+            onUnavailable?.invoke()
+            return
+        }
+        if (output.source != null || output.audio.bank.useOffline(forceOffline, ttsChineseAvailable, narrating) ||
+            cleanText.isEmpty() || engine == null) {
             offline()
             return
         }
@@ -316,13 +373,20 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         val accepted = runCatching {
             val listener = object : UtteranceProgressListener() {
                 override fun onStart(id: String?) = shortSpeech.consumed(id)
-                override fun onDone(id: String?) = shortSpeech.consumed(id)
-                override fun onStop(id: String?, interrupted: Boolean) = shortSpeech.consumed(id)
+                override fun onDone(id: String?) = finished(id)
+                override fun onStop(id: String?, interrupted: Boolean) = finished(id)
+                private fun finished(id: String?) {
+                    shortSpeech.consumed(id)
+                    main.post { if (systemShort == id) systemShort = null }
+                }
                 @Deprecated("Deprecated in Android API")
                 override fun onError(id: String?) = reject(id)
                 override fun onError(id: String?, errorCode: Int) = reject(id)
                 private fun reject(id: String?) {
-                    if (id == utteranceId) main.post { rejected(synchronous = false) }
+                    if (id == utteranceId) main.post {
+                        if (systemShort == id) systemShort = null
+                        rejected(synchronous = false)
+                    }
                 }
             }
             check(engine.setOnUtteranceProgressListener(listener) == TextToSpeech.SUCCESS)
@@ -332,9 +396,13 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
             val bundle = android.os.Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (volumePct / 100f).coerceIn(0f, 1f))
             }
+            check(selected().retains(output))
             engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, bundle, utteranceId) == TextToSpeech.SUCCESS
         }.getOrDefault(false)
-        if (!accepted) rejected(synchronous = true)
+        if (accepted) {
+            systemShort = utteranceId
+            monitorSystemShort(utteranceId, output)
+        } else rejected(synchronous = true)
     }
 
     /** true 仅表示整句已入队。停止与入队串行，停止前的异步准备不能跨过 generation 校验。 */
@@ -356,8 +424,10 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         wholeText: String? = null,
     ): Boolean {
         if (voiceExecutor.isShutdown) return false
-        val phrase = OfflinePhrase.prepare(selected.clips, tokens, sampleRate, bpm, volumePct, wholeText) ?: return false
-        return enqueuePrepared(phrase, since, onFailure)
+        val output = activeShort() ?: return false
+        val clips = output.audio.bank.clips
+        val phrase = OfflinePhrase.prepare(clips, tokens, sampleRate, bpm, volumePct, wholeText) ?: return false
+        return enqueuePrepared(phrase, since, onFailure, output)
     }
 
     /** 同拍的两段口令只申请一次播放。系统朗读没有可靠句长，不能连续两次 FLUSH。 */
@@ -369,19 +439,46 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     ): Boolean {
         val since = SystemClock.elapsedRealtime() - lateMs
         if (voiceExecutor.isShutdown || lateMs !in 0L..150L) return false
-        val phrase = OfflinePhrase.separated(selected.clips, first, second, sampleRate, bpm,
+        val output = selected().local() ?: return false
+        val phrase = OfflinePhrase.separated(output.audio.bank.clips, first, second, sampleRate, bpm,
             firstVolume, secondVolume, delay, window, firstText) ?: return false
         shortSpeech.clear()
         val availableMs = ((window - phrase.pcm.size.toDouble() / phrase.rate) * 1000).toLong()
-        return enqueuePrepared(phrase, since, onFailure, deadline = since + min(150L, availableMs))
+        return enqueuePrepared(phrase, since, onFailure, output, deadline = since + min(150L, availableMs))
+    }
+
+    /** 只在 play 前失败且本拍能容下完整内置时重试一次，绝不在已开声后重念。 */
+    @Synchronized
+    internal fun speakOnlineBeat(
+        source: OnlineShortPlayback, lateMs: Long, window: Double, stillOnBeat: () -> Boolean,
+        failed: (() -> Unit)?, prepare: (ShortVoiceBank) -> OfflinePhrase?,
+    ): Boolean {
+        if (voiceExecutor.isShutdown || lateMs !in 0L..150L) return false
+        val since = SystemClock.elapsedRealtime() - lateMs
+        shortSpeech.clear()
+        pcmGate.clear()
+        fun submit(output: ShortOutput, failure: (() -> Unit)?): Boolean {
+            val phrase = prepare(output.audio.bank) ?: return false
+            val deadline = since + (phrase.latestShortStart(window) ?: return false)
+            if (SystemClock.elapsedRealtime() > deadline) return false
+            return enqueuePrepared(phrase, since, failure, output, deadline)
+        }
+        fun fallback(): Boolean = stillOnBeat() && selected().local()?.let { submit(it, failed) } == true
+        val output = activeShort() ?: return false
+        if (output.source !== source) return output.source == null && fallback()
+        return submit(output) {
+            if (!fallback()) failed?.invoke()
+        } || fallback()
     }
 
     private fun enqueuePrepared(
-        phrase: OfflinePhrase, since: Long, onFailure: (() -> Unit)?, deadline: Long? = null,
+        phrase: OfflinePhrase, since: Long, onFailure: (() -> Unit)?, output: ShortOutput,
+        deadline: Long? = null,
     ): Boolean {
         return try {
+            if (!selected().retains(output)) return false
             val request = pcmGate.issue(generation, since)
-            playShortPcmAsync(voiceExecutor, phrase.pcm, phrase.rate, phrase.gain, request, onFailure, deadline)
+            playShortPcmAsync(voiceExecutor, phrase.pcm, phrase.rate, phrase.gain, request, onFailure, deadline, output)
             true
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             pcmGate.clear()
@@ -401,6 +498,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     @Synchronized
     fun stopAllPlayback() {
         generation++
+        systemShort = null
         shortSpeech.clear()
         pcmGate.clear()
         narrationId = null
@@ -414,7 +512,10 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     @Synchronized
     private fun releaseTrack(track: AudioTrack) {
         if (!playingTracks.remove(track)) return
-        if (activeVoiceTrack === track) activeVoiceTrack = null
+        if (activeVoiceTrack === track) {
+            activeVoiceTrack = null
+            playingShort = null
+        }
         runCatching { track.stop() }
         runCatching { track.release() }
     }
@@ -427,6 +528,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
         voice: ShortPcmGate.Request? = null,
         onFailure: (() -> Unit)? = null,
         deadline: Long? = null,
+        output: ShortOutput? = null,
     ) {
         if (pcm.isEmpty()) return
         val durationMs = ((pcm.size.toDouble() / playSampleRate.toDouble()) * 1000.0).toLong()
@@ -471,14 +573,17 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
                         }
                         if (voice != null) {
                             // 异步准备超时不能让组末口令侵入下一拍。
+                            check(output != null && selected().retains(output))
                             check(deadline == null || SystemClock.elapsedRealtime() <= deadline)
                             activeVoiceTrack?.let { releaseTrack(it) }
                             activeVoiceTrack = track
+                            playingShort = output
                         }
                         playingTracks.add(track)
                         // play 一旦被调用就不能确定未发声。即便此后抛错也不重播。
                         if (voice != null) pcmGate.clear()
                         track.play()
+                        if (voice != null) monitorShort(track)
                         releaseScheduler.schedule({ releaseTrack(track) }, durationMs + 45L, TimeUnit.MILLISECONDS)
                     }
                 } catch (e: Exception) {
@@ -502,6 +607,7 @@ class AndroidAudioEngine(context: Context, enableTts: Boolean = true, onFocusLos
     @Synchronized
     override fun close() {
         stopAllPlayback()
+        selection = null
         runCatching { tts?.shutdown() }
         voiceExecutor.shutdownNow()
         cueExecutor.shutdownNow()

@@ -2,6 +2,8 @@ package com.yangxia.app.service
 
 import android.os.SystemClock
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.audio.OnlineShortPlayback
+import com.yangxia.app.audio.OfflinePhrase
 import com.yangxia.app.player.LiveViewMath
 import com.yangxia.app.player.PlaybackSettingsDto
 import com.yangxia.app.player.PlayerPlanResultDto
@@ -44,10 +46,14 @@ internal fun playWorkoutSound(
             ev.isLastThree, ev.isSetFinalRep, settings.soundVolume)
     }
     val vol = workoutVoiceVolume(settings.voiceVolume, ev.voiceVolScale, plan.speech != null && ev.state == "action")
-    val canSpeak = vol > 0 && (!ev.voice.isNullOrBlank() || !ev.voiceTokens.isNullOrEmpty())
+    val wantsVoice = vol > 0 && (!ev.voice.isNullOrBlank() || !ev.voiceTokens.isNullOrEmpty())
+    val canSpeak = wantsVoice && engine.activeShort() != null
     val signal = workoutBreathCue(plan, ev, settings.breathVolume, !canSpeak)
     if (signal != null) engine.playBreathPluck(signal.direction, signal.rest, signal.volume)
-    if (!canSpeak) return
+    if (!canSpeak) {
+        if (wantsVoice) failed?.invoke()
+        return
+    }
     val backup = if (signal == null) workoutBreathCue(plan, ev, settings.breathVolume, true) else null
     val unavailable: (() -> Unit)? = if (failed == null && backup == null) null else {
         {
@@ -59,7 +65,23 @@ internal fun playWorkoutSound(
     }
     val bpm = if (ev.bpm > 0) ev.bpm else settings.bpm
     val second = ev.voice2
-    if (second != null) {
+    val online = engine.activeOnlineShort()
+    if (online != null) {
+        // 单个短词可用至下一处人声；同拍两句只用既有的组间留白。不能把无声细拍错当截字点。
+        val end = if (second != null) events.getOrNull(index + 1)?.time else {
+            var i = index + 1
+            while (i < events.size && events[i].voiceTokens.isNullOrEmpty() &&
+                events[i].voice.isNullOrBlank() && events[i].narration.isNullOrBlank()) i++
+            events.getOrNull(i)?.time
+        }
+        val window = (end ?: plan.timeline.totalDuration) - ev.time
+        val accepted = engine.speakOnlineBeat(online, (late * 1000).roundToLong(), window, stillOnBeat, unavailable) { bank ->
+            if (second == null) OfflinePhrase.prepare(bank.clips, ev.voiceTokens.orEmpty(), bank.sampleRate, bpm, vol, ev.voice)
+            else OfflinePhrase.separated(bank.clips, ev.voiceTokens.orEmpty(), second.tokens, bank.sampleRate,
+                bpm, vol, settings.voiceVolume, second.delay, window, ev.voice)
+        }
+        if (!accepted) unavailable?.invoke()
+    } else if (second != null) {
         // 只有未领呼时的末次数字和“本组完成”可以共用组间留白。
         val window = (events.getOrNull(index + 1)?.time ?: plan.timeline.totalDuration) - ev.time
         if (!engine.speakSeparated(ev.voiceTokens.orEmpty(), second.tokens, bpm, vol,
@@ -103,10 +125,13 @@ internal fun hasCourseOpening(plan: PlayerPlanResultDto): Boolean = courseOpenin
 /** 课前页独立的本机音频引擎。调用方在主线程持有朗读占用，离页、失焦或开练时取消。 */
 internal suspend fun playCourseOpening(
     engine: AndroidAudioEngine, plan: PlayerPlanResultDto, settings: PlaybackSettingsDto,
+    online: OnlineShortPlayback? = null,
 ): Boolean {
     val range = courseOpening(plan) ?: return false
     val prefs = LiveViewMath.enforceSafetyFloor(settings, plan.floor)
     if (prefs.voiceVolume <= 0) return false
+    val opening = engine.activeShort() ?: return false
+    if (opening.source !== online) return false
     val events = plan.timeline.events
     val context = currentCoroutineContext()
     val began = SystemClock.elapsedRealtime()
@@ -118,14 +143,14 @@ internal suspend fun playCourseOpening(
             val ev = events[i]
             delay(((ev.time - elapsed()) * 1000.0).roundToLong().coerceAtLeast(0L))
             context.ensureActive()
-            if (!ok || elapsed() - ev.time > 0.15) return false
+            if (!ok || elapsed() - ev.time > 0.15 || engine.activeShort() !== opening) return false
             playWorkoutSound(engine, plan, i, prefs, true, elapsed(), failed = { ok = false }) {
                 context.isActive && elapsed() - ev.time in 0.0..0.15
             }
         }
         val last = events[range.last]
         delay(((last.time + last.beatDur - elapsed()) * 1000).roundToLong().coerceAtLeast(0L))
-        return ok
+        return ok && engine.activeShort() === opening
     } finally {
         engine.stopAllPlayback()
     }

@@ -47,6 +47,8 @@ data class WorkoutSessionRecord(
     val teenSafetyVersion: Int? = null,
     // 已开练的课保持开练时的短口令，旧断点仍用原应用的基线及系统语音偏好。
     val shortTimbre: String? = null,
+    val onlineShortPin: String? = null,
+    val sameVoiceTextOnly: Boolean = false,
 ) {
     companion object {
         const val VERSION = 1
@@ -144,6 +146,7 @@ data class StoredWorkout(
             deviceSoundStyle = prefs.soundStyle,
             forceOfflineVoice = prefs.forceOfflineVoice,
             shortTimbre = record.shortTimbre,
+            sameVoiceTextOnly = record.sameVoiceTextOnly,
             vibrate = prefs.vibrate,
             startEventId = record.startEventId,
             originalOwner = record.originalOwner,
@@ -252,6 +255,15 @@ class WorkoutCheckpointStore(private val dir: File) {
                 writeAtomic(progressFile, checkpointJson.encodeToString(progress))
             }
         }
+    }
+
+    /** 旧包已经失效，后续再恢复也不能因为授权恢复或偏好变化临时插入。 */
+    internal fun removeShortPin(record: WorkoutSessionRecord) = synchronized(lock) {
+        val current = loadLocked()?.record ?: return@synchronized
+        if (current.startEventId != record.startEventId || current.profileId != record.profileId ||
+            current.originalOwner != record.originalOwner || current.onlineShortPin != record.onlineShortPin) return@synchronized
+        runCatching { writeAtomic(sessionFile, checkpointJson.encodeToString(current.copy(onlineShortPin = null))) }
+        Unit
     }
 
     fun updateProgress(progress: WorkoutProgressCheckpoint): Boolean =

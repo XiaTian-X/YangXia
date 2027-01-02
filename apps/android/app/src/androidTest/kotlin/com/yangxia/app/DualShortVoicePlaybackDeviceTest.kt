@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yangxia.app.audio.AndroidAudioEngine
 import com.yangxia.app.audio.shortVoiceLibrary
+import com.yangxia.app.data.activateShortContentScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -21,6 +22,7 @@ class DualShortVoicePlaybackDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue(context.packageName != "com.yangxia.app" &&
             InstrumentationRegistry.getArguments().getString("expectDualShortVoices") == "true")
+        activateShortContentScope(context, null)
         val library = shortVoiceLibrary(context)
         assertTrue(library.available)
         val female = library.select("female").clips

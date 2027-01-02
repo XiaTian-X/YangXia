@@ -24,11 +24,15 @@ import com.yangxia.app.data.UploadCount
 import com.yangxia.app.data.ordinaryCount
 import com.yangxia.app.data.YangXiaRepository
 import com.yangxia.app.data.VoiceSetting
+import com.yangxia.app.data.OnlineShortAction
+import com.yangxia.app.data.OnlineShortChoice
+import com.yangxia.app.audio.OnlineShortPlayback
 import com.yangxia.app.data.voiceScope
 import com.yangxia.app.data.samePlayback
 import com.yangxia.app.network.ApiHttpException
 import com.yangxia.app.network.HttpApprovalRequired
 import com.yangxia.app.network.serverBase
+import com.yangxia.app.ui.screens.holdsCollection
 import com.yangxia.app.ui.screens.ConsentMode
 import com.yangxia.app.ui.screens.legacyEmergencyHelp
 import com.yangxia.app.ui.screens.forRequiredTraining
@@ -229,6 +233,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         val id = p.activeProfileId.ifBlank { c?.boundProfileId.orEmpty() }
         id to c?.ownerOrNull(id)
     }.distinctUntilChanged()
+
+    internal val shortSetting = combine(screen, devicePrefs, _creds) { page, prefs, login ->
+        if ((page == AppScreen.SETTINGS || page == AppScreen.TODAY) && login != null)
+            login.voiceScope(prefs.activeProfileId.ifBlank { login.boundProfileId.orEmpty() }) else null
+    }.distinctUntilChanged().flatMapLatest { key ->
+        if (key == null) flowOf(null) else repo.voices.online.settings(repo, key).map { key to it }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     internal val voiceSetting = combine(screen, devicePrefs, _creds) { page, prefs, login ->
         if (page == AppScreen.SETTINGS && login != null)
@@ -799,7 +810,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         catch (_: Exception) { false }
         return if (playable) {
             val prefs = repo.prefsStore.prefsFlow.first()
-            val payload = stored.toResumeStartPayload(prefs)
+            val payload = stored.toResumeStartPayload(prefs).copy(
+                onlineShort = if (prefs.forceOfflineVoice) null else repo.voices.short(repo, rec.profileId,
+                    rec.courseRecordId, rec.courseSnapshotHash, rec.originalOwner, rec.shortTimbre, rec.onlineShortPin, true),
+            )
+            if (rec.onlineShortPin != null && payload.onlineShort == null) {
+                repo.checkpointStore.removeShortPin(rec)
+            }
             RelaxTimerService.stop(getApplication())
             try {
                 WorkoutPlaybackBus.startWorkout(getApplication(), payload)
@@ -1319,6 +1336,13 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         clearBanner()
         navigate(AppScreen.SETTINGS)
         loadSettingsConsent()
+        val key = _creds.value?.voiceScope(activePid) ?: return
+        viewModelScope.launch {
+            repo.voices.online.releaseUnused(repo, key) {
+                screen.value == AppScreen.SETTINGS && !inWorkout() && !_busy.value && !storageLocked &&
+                    WorkoutPlaybackBus.pendingStartPayload == null && _creds.value?.voiceScope(activePid) == key
+            }
+        }
     }
 
     private suspend fun pendingWithdrawalOwner(id: String): String? {
@@ -1848,6 +1872,9 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                     deviceSoundStyle = prefs.soundStyle,
                     forceOfflineVoice = prefs.forceOfflineVoice,
                     shortTimbre = prefs.shortTimbre,
+                    sameVoiceTextOnly = prefs.sameVoiceTextOnly,
+                    onlineShort = if (prefs.forceOfflineVoice) null else repo.voices.short(repo, courseEntity.profileId,
+                        courseEntity.courseRecordId, courseEntity.snapshotHash, key.owner, prefs.shortTimbre),
                     vibrate = prefs.vibrate,
                     startEventId = "",
                     originalOwner = key.owner,
@@ -2036,7 +2063,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
 
     fun updateDevicePrefs(transform: (DevicePrefs) -> DevicePrefs) {
         viewModelScope.launch {
-            val usedBuiltin = devicePrefs.value.forceOfflineVoice
+            val before = devicePrefs.value
             try {
                 repo.prefsStore.update(transform)
             } catch (e: CancellationException) {
@@ -2045,8 +2072,11 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
                 if (screen.value == AppScreen.SETTINGS) _error.value = "本机设置没有保存，请检查存储空间后重试。"
                 return@launch
             }
-            if (usedBuiltin && !repo.prefsStore.prefsFlow.first().forceOfflineVoice)
+            val now = repo.prefsStore.prefsFlow.first()
+            if (before.shortTimbre != now.shortTimbre || before.forceOfflineVoice != now.forceOfflineVoice) {
+                stopVoiceSample()
                 repo.refreshVoice(activePid)
+            }
         }
     }
 
@@ -2074,12 +2104,43 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         editor.reload()
     }
 
+    private var sampleGeneration = 0L
+
+    internal fun shortAction(choice: OnlineShortChoice, action: OnlineShortAction) {
+        val dismiss = action == OnlineShortAction.DISMISS
+        val login = _creds.value ?: return
+        val opened = settingsVisit
+        fun permitted() = !storageLocked && !inWorkout() && choice.profileId == activePid &&
+            login.voiceScope(activePid)?.key == choice.scope && _creds.value == login &&
+            (dismiss && screen.value == AppScreen.TODAY || screen.value == AppScreen.SETTINGS && opened == settingsVisit) &&
+            devicePrefs.value.shortTimbre == choice.timbre && !activeConsent.value.first.required.holdsCollection() && withdrawal(activePid) == null
+        if (!permitted()) return
+        stopVoiceSample()
+        val ticket = sampleGeneration
+        viewModelScope.launch {
+            try {
+                val sample = repo.voices.online.act(repo, choice, action) ?: return@launch
+                if (!permitted() || sampleGeneration != ticket || devicePrefs.value.forceOfflineVoice) return@launch
+                if (!com.yangxia.app.ui.screens.stopBreathingLesson()) {
+                    _sampleError.value = "请先停止上次朗读，再点试听。"
+                    return@launch
+                }
+                _sampleError.value = voiceSampleError(devicePrefs.value.voiceVol) { playOfflineSample(it, sample) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (permitted()) _error.value = "未能更新短口令。请联网刷新后重试。"
+            }
+        }
+    }
+
     internal fun stopVoiceSample() {
+        sampleGeneration++
         _sampleError.value = null
         if (sampleEngineInitialized) sampleAudioEngine.stopAllPlayback()
     }
 
-    private fun playOfflineSample(volume: Int): Boolean {
+    private fun playOfflineSample(volume: Int, online: OnlineShortPlayback? = null): Boolean {
         val opened = settingsVisit
         val login = _creds.value ?: return false
         val id = activePid
@@ -2087,8 +2148,10 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
         sampleEngineInitialized = true
         val timbre = devicePrefs.value.shortTimbre
         engine.selectShortVoice(timbre)
+        if (!engine.selectOnlineShort(online) && online != null) return false
+        val ticket = sampleGeneration
         return engine.speakOfflineTokens(listOf("3", "2", "1", "开始"), 60, volume) {
-            if (settingsVisit == opened && screen.value == AppScreen.SETTINGS && id == activePid &&
+            if (ticket == sampleGeneration && settingsVisit == opened && screen.value == AppScreen.SETTINGS && id == activePid &&
                 _creds.value == login && devicePrefs.value.voiceVol == volume &&
                 devicePrefs.value.shortTimbre == timbre && !storageLocked && !inWorkout()) {
                 _sampleError.value = "未能播放完整口令，请重试。"
@@ -2103,7 +2166,7 @@ class AppViewModel internal constructor(application: Application, val repo: Yang
             _sampleError.value = "上次朗读尚未停止，请稍后再点试听。"
             return
         }
-        _sampleError.value = voiceSampleError(devicePrefs.value.voiceVol, ::playOfflineSample)
+        _sampleError.value = voiceSampleError(devicePrefs.value.voiceVol) { playOfflineSample(it) }
     }
 
     /** M8 Deep Link / 外部拉起统一入口（覆盖全部 6 种安全边界）。 */

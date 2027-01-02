@@ -2,6 +2,7 @@ package com.yangxia.app.service
 
 import com.yangxia.app.audio.AndroidAudioEngine
 import com.yangxia.app.audio.ExplanationOutput
+import com.yangxia.app.audio.NarrationChoice
 import com.yangxia.app.audio.RecordedExplanation
 import com.yangxia.app.audio.permitsNarration
 import com.yangxia.app.data.PreparedVoice
@@ -91,6 +92,7 @@ internal class WorkoutNarration(
     private val forced: Boolean,
     private val restored: WorkoutPlaybackBus.ResumePayload?,
     events: List<TimelineEventDto>,
+    private val choice: NarrationChoice = NarrationChoice(false, null),
 ) : AutoCloseable {
     private val tracks = mutableListOf<RecordedExplanation>()
     private var current: RecordedExplanation? = null
@@ -136,14 +138,21 @@ internal class WorkoutNarration(
             if (restored != null && restoredPins.isNullOrEmpty()) return
 
             val events = payload.plan.timeline.events
+            val output = engine.activeShort()
+            val timbre = output?.audio?.bank?.timbre?.takeIf { it == payload.shortTimbre }
             prepareNarrationTracks(events, restoredPins, load = {
                 // 课件显示和实际播放的快照必须对应。
                 if (payload.course.id != payload.plan.course.id || !payload.course.hasRecordedWindow()) emptyList()
                 else repo.prepareVoices(
                     payload.profileId, payload.courseRecordId, payload.courseSnapshotHash,
                     payload.originalOwner, payload.plan, restoredPins,
+                    shortTimbre = timbre,
+                    shortContentId = output?.audio?.contentId,
+                    sameVoiceTextOnly = choice.sameVoiceTextOnly,
+                    shortCompatId = output?.audio?.compatId,
+                    shortPin = output?.source?.pin,
                 )
-            }, allowed = repo::voiceAllowed, build = engine::prepareRecording) { firstIdx, track ->
+            }, allowed = { choice.allowTrack(repo.voiceAllowed(it)) }, build = engine::prepareRecording) { firstIdx, track ->
                 if (closed) return@prepareNarrationTracks false
                 val start = events[firstIdx]
                 val nowCursor = cursor()
@@ -217,15 +226,17 @@ internal class WorkoutNarration(
                 } else {
                     current = null
                     activeScriptId = null
-                    system(text, volume)
+                    system(event.state, text, volume)
                 }
             }
-            else -> system(text, volume)
+            else -> system(event.state, text, volume)
         }
     }
 
-    private fun system(text: String, volume: Int) =
-        if (runCatching { engine.speakNarration(text, volume) }.getOrDefault(false)) "system" else "systemText"
+    private fun system(state: String, text: String, volume: Int) =
+        if (choice.allowSystem(state) && runCatching { engine.speakNarration(text, volume) }.getOrDefault(false)) {
+            "system"
+        } else "systemText"
 
     fun tick(elapsed: Double) {
         checkPermission()

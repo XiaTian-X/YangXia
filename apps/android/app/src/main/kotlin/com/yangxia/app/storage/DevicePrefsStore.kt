@@ -24,6 +24,7 @@ data class DevicePrefs(
     val vibrate: Boolean = true,
     val useServerPrecomputed: Boolean = false,
     val shortTimbre: String = "female",
+    val sameVoiceTextOnly: Boolean = false,
 ) {
     companion object {
         internal fun shortTimbreOrDefault(value: String?): String = if (value == "male") "male" else "female"
@@ -68,6 +69,7 @@ class DevicePrefsStore(private val context: Context) {
         cueVol = p[KEY_CUE_VOL] ?: 70,
         breathVol = p[KEY_BREATH_VOL] ?: 60,
         soundStyle = p[KEY_SOUND_STYLE] ?: "woodblock",
+        sameVoiceTextOnly = p[KEY_SAME_VOICE_TEXT] ?: false,
         forceOfflineVoice = p[KEY_FORCE_OFFLINE_VOICE] ?: false,
         vibrate = p[KEY_VIBRATE] ?: true,
         useServerPrecomputed = p[KEY_USE_SERVER_PRECOMPUTED] ?: false,
@@ -89,6 +91,7 @@ class DevicePrefsStore(private val context: Context) {
             p[KEY_BREATH_VOL] = next.breathVol.coerceIn(0, 100)
             p[KEY_SOUND_STYLE] = next.soundStyle
             p[KEY_SHORT_TIMBRE] = DevicePrefs.shortTimbreOrDefault(next.shortTimbre)
+            p[KEY_SAME_VOICE_TEXT] = next.sameVoiceTextOnly
             p[KEY_FORCE_OFFLINE_VOICE] = next.forceOfflineVoice
             p[KEY_VIBRATE] = next.vibrate
             p[KEY_USE_SERVER_PRECOMPUTED] = next.useServerPrecomputed
@@ -269,6 +272,7 @@ class DevicePrefsStore(private val context: Context) {
         private val KEY_BREATH_VOL = intPreferencesKey("breath_vol")
         private val KEY_SOUND_STYLE = stringPreferencesKey("sound_style")
         private val KEY_SHORT_TIMBRE = stringPreferencesKey("short_timbre")
+        private val KEY_SAME_VOICE_TEXT = booleanPreferencesKey("same_voice_text_only")
         private val KEY_FORCE_OFFLINE_VOICE = booleanPreferencesKey("force_offline_voice")
         private val KEY_VIBRATE = booleanPreferencesKey("vibrate")
         private val KEY_USE_SERVER_PRECOMPUTED = booleanPreferencesKey("use_server_precomputed")

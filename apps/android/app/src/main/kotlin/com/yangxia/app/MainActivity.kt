@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                 val limits by vm.collectionLimits.collectAsState()
                 val clockSkew by vm.clockSkewAlert.collectAsState()
                 val devicePrefs by vm.devicePrefs.collectAsState()
+                val shortSetting by vm.shortSetting.collectAsState()
                 val voiceSetting by vm.voiceSetting.collectAsState()
                 val playbackEditor by vm.playbackEditor.collectAsState()
                 val sampleError by vm.sampleError.collectAsState()
@@ -185,7 +186,11 @@ class MainActivity : ComponentActivity() {
                     if (authorizedId == null || activeOwner == null) LocalCollection.CHECKING
                     else limits?.forOwner(authorizedId, activeOwner) ?: LocalCollection.CHECKING
                 }
+                val online = shortSetting?.takeIf { (key, _) ->
+                    key.profileId == activeProfile?.profileId && key == creds?.voiceScope(key.profileId) && collection == LocalCollection.OPEN
+                }?.second
                 val collectionHeld = collection != LocalCollection.OPEN || activeConsent.first.required.holdsCollection()
+                val update = online?.update(devicePrefs.shortTimbre)?.takeUnless { collectionHeld || devicePrefs.forceOfflineVoice }
                 val uploadMessage = if (collectionHeld) null else uploadCount?.forOwner(authorizedId, activeOwner)
                 val details = authorizedId?.takeUnless { collectionHeld }?.let { receiptText(receipts, it, activeOwner) }
                 val localDay = day.view?.takeIf { it.profileId == authorizedId && it.cache.owner == activeOwner }
@@ -255,6 +260,8 @@ class MainActivity : ComponentActivity() {
                         )
 
                         AppScreen.TODAY -> TodayScreen(
+                            voiceUpdate = update?.let { if (it.timbre == "male") "男声口令有更新" else "女声口令有更新" },
+                            dismissVoiceUpdate = { update?.let { vm.shortAction(it, com.yangxia.app.data.OnlineShortAction.DISMISS) } },
                             profiles = profiles,
                             activeProfile = activeProfile,
                             isMobileBound = creds?.sessionKind == "mobile_bound",
@@ -411,6 +418,8 @@ class MainActivity : ComponentActivity() {
                                 it.profileId == activeProfile?.profileId && it.scope == creds?.voiceScope(it.profileId)?.key
                             },
                             onUseRecording = vm::useRecording,
+                            onlineShort = online.takeUnless { collectionHeld },
+                            onOnlineShort = vm::shortAction,
                             placeView = day.view?.takeIf { it.profileId == activeProfile?.profileId && it.spec.age in setOf("a13","a18","a40") },
                             serverUrl = serverBase(creds?.serverUrl.orEmpty()) ?: "地址格式无效",
                             trust = httpTrust,

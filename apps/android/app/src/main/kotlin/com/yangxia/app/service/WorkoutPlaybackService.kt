@@ -29,6 +29,8 @@ import androidx.core.app.ServiceCompat
 import com.yangxia.app.MainActivity
 import com.yangxia.app.R
 import com.yangxia.app.audio.AndroidAudioEngine
+import com.yangxia.app.audio.NarrationChoice
+import com.yangxia.app.audio.OnlineShortPlayback
 import com.yangxia.app.audio.permitsNarration
 import com.yangxia.app.player.CourseDto
 import com.yangxia.app.player.LiveViewMath
@@ -268,6 +270,8 @@ object WorkoutPlaybackBus {
         // 仅这次新开练有效，不写入断点。
         val breathingLessonProvided: Boolean = false,
         val shortTimbre: String? = null,
+        val sameVoiceTextOnly: Boolean = false,
+        val onlineShort: OnlineShortPlayback? = null,
     )
 
     internal fun update(transform: (WorkoutSessionState) -> WorkoutSessionState) {
@@ -551,6 +555,10 @@ class WorkoutPlaybackService : Service() {
             )
             LiveViewMath.enforceSafetyFloor(mergedSettings, payload.plan.floor)
         }
+        val online = payload.onlineShort?.takeIf {
+            !forceOfflineVoice && enforcedSettings.voiceVolume > 0 && it.audio.bank.timbre == payload.shortTimbre
+        }
+        audioEngine.selectOnlineShort(online)
         baseElapsedRealtimeMs = SystemClock.elapsedRealtime()
 
         // 先登记本次开练并核对可练范围。坐站起只显示原文，不启动计时、语音或自动记组。
@@ -566,7 +574,13 @@ class WorkoutPlaybackService : Service() {
             nextEventIdx = 0
         }
         val initialStatus = if (resume != null || manual) WorkoutPhaseStatus.PAUSED else WorkoutPhaseStatus.PLAYING
-        val voice = WorkoutNarration(repo, audioEngine, enforcedSettings, forceOfflineVoice, resume, payload.plan.timeline.events)
+        // 同一内容可能另有内置别名。失去原配对不能借回退音轨继续严格同声讲解。
+        val opening = audioEngine.activeShort()
+        val choice = NarrationChoice(payload.sameVoiceTextOnly, online) {
+            opening != null && opening.source === online && audioEngine.activeShort() === opening
+        }
+        val voice = WorkoutNarration(repo, audioEngine, enforcedSettings, forceOfflineVoice, resume,
+            payload.plan.timeline.events, choice)
         narration = voice
         WorkoutPlaybackBus.update {
             WorkoutSessionState(
@@ -630,6 +644,8 @@ class WorkoutPlaybackService : Service() {
                         revertible = payload.revertible,
                         forceOfflineVoice = payload.forceOfflineVoice,
                         shortTimbre = payload.shortTimbre,
+                        sameVoiceTextOnly = payload.sameVoiceTextOnly,
+                        onlineShortPin = audioEngine.activeOnlineShort()?.pin,
                         vibrate = payload.vibrate,
                         teenSafetyVersion = 1.takeIf { payload.course.age == "a13" },
                     ),
@@ -659,10 +675,11 @@ class WorkoutPlaybackService : Service() {
             // 播放时每帧复核，暂停时也要释放已失权的音轨，不能等重新点继续才停用。
             launch(Dispatchers.Main) {
                 voiceJob?.join()
-                while (isActive && narration === voice && voice.pin != null) {
+                while (isActive && narration === voice && (voice.pin != null || audioEngine.activeOnlineShort() != null)) {
                     delay(500)
                     val st = WorkoutPlaybackBus.state.value
                     if (st.startEventId != payload.startEventId || st.status != WorkoutPhaseStatus.PAUSED) continue
+                    audioEngine.activeOnlineShort()
                     voice.checkPermission()
                     if (voice.pin != st.voicePin || voice.state != st.voiceState || voice.scriptId != st.voiceScriptId) {
                         WorkoutPlaybackBus.update { it.copy(voicePin = voice.pin, voiceState = voice.state, voiceScriptId = voice.scriptId) }
@@ -865,6 +882,7 @@ class WorkoutPlaybackService : Service() {
                         emittedNewEvent = true
                     }
 
+                    audioEngine.activeOnlineShort()
                     narration?.tick(nowSec)
                     if (nowSec >= tl.totalDuration) {
                         closeNarration()

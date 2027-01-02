@@ -11,16 +11,18 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 @Serializable
-private class ClipEntry(val offsetSamples: Int, val lengthSamples: Int, val category: String)
+internal class ClipEntry(val offsetSamples: Int, val lengthSamples: Int, val category: String)
 
 @Serializable
-private class AudioIndex(
+internal class AudioIndex(
     val entries: Map<String, ClipEntry>,
     val sampleRate: Int? = null,
     val schema: String? = null,
     val channels: Int? = null,
     val bitDepth: Int? = null,
     val totalSamples: Int? = null,
+    val totalDurationSec: Double? = null,
+    val voicePack: String? = null,
     val cueCount: Int? = null,
     val voiceCount: Int? = null,
     val phraseCount: Int? = null,
@@ -88,11 +90,31 @@ internal class ShortVoiceLibrary(private val open: (String) -> InputStream) {
         }
     }
 
+    private val rootIndex by lazy { runCatching { index("audio") }.getOrNull() }
+
     val baseline: ShortVoiceBank by lazy {
         runCatching {
-            val m = requireNotNull(index("audio"))
+            val m = requireNotNull(rootIndex)
             ShortVoiceBank(decode("audio", m, false), m.sampleRate ?: OfflineAudioMixer.DEFAULT_SAMPLE_RATE)
         }.getOrElse { ShortVoiceBank(emptyMap()) }
+    }
+
+    // 单音色调试版也可能占用根目录。用实际安装的资源判断，不能硬编码发布时的根摘要。
+    val rootAudio: OnlineShortAudio? by lazy {
+        runCatching {
+            val m = requireNotNull(rootIndex)
+            require(m.sampleRate == baseline.sampleRate && m.channels == 1 && m.bitDepth == 16)
+            val verified = if (m.pcmSha256 != null) decode("audio", m, true) else baseline.clips
+            require(verified.all { (id, clip) -> clip.contentEquals(baseline.clips.getValue(id)) })
+            val label = m.timbre?.takeIf { m.pcmSha256 != null && (it == "female" || it == "male") }
+            fingerprintShortAudio(ShortVoiceBank(baseline.clips, baseline.sampleRate, label))
+        }.getOrNull()
+    }
+
+    fun localAudio(timbre: String?): OnlineShortAudio? {
+        val choice = select(timbre)
+        if (choice === baseline) return rootAudio
+        return choice.timbre?.let { bundled(it) }
     }
 
     private fun checked(name: String, m: AudioIndex): ShortVoiceBank {
@@ -133,6 +155,25 @@ internal class ShortVoiceLibrary(private val open: (String) -> InputStream) {
             })
             mapOf("male" to male, "female" to female)
         }.getOrElse { emptyMap() }
+    }
+
+    // 别名只引用实收且校验过的声音。普通根包没有明确音色时不能猜为男声或女声。
+    private fun fingerprint(name: String): OnlineShortAudio? = runCatching {
+        val bank = if (pair != null) pair?.get(name) ?: return null else {
+            val m = requireNotNull(rootIndex)
+            require(m.timbre == name && m.sampleRate == OfflineAudioMixer.DEFAULT_SAMPLE_RATE)
+            ShortVoiceBank(decode("audio", m, true), timbre = name, embedded = true)
+        }
+        checkedShortAudio(bank, name)
+    }.getOrNull()
+
+    private val bundledMale by lazy { fingerprint("male") }
+    private val bundledFemale by lazy { fingerprint("female") }
+
+    fun bundled(timbre: String) = when (timbre) {
+        "male" -> bundledMale
+        "female" -> bundledFemale
+        else -> null
     }
 
     val available: Boolean get() = pair?.size == 2

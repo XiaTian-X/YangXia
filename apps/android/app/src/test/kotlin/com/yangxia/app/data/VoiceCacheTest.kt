@@ -38,6 +38,50 @@ class VoiceCacheTest {
     private fun VoiceCache.sync(voice: VoiceBinding? = clip, allowed: List<String> = listOf(clip.permission)) =
         accept(key, listOf(row), VoiceManifest(now + elapsed - 4_000L, listOfNotNull(voice), allowed), elapsed)
 
+    @Test fun aNameAloneOrAnotherRevisionCannotClaimAPair() {
+        val content = "b".repeat(64)
+        val compat = "c".repeat(64)
+        val same = clip.copy(timbre = "male", requestedTimbre = "male")
+        assertFalse(same.sameVoice("male", content, compat, "short"))
+        val paired = same.copy(pairingId = "pair", shortRevision = "short", shortContentId = content, shortCompatId = compat)
+        assertTrue(paired.sameVoice("male", content, compat, "short"))
+        assertFalse(paired.sameVoice("male", content, compat, "other"))
+        assertFalse(paired.sameVoice("male", content, null, "short"))
+        assertFalse(paired.sameVoice("female", content, compat, "short"))
+        assertFalse(paired.sameVoice("male", compat, compat, "short"))
+    }
+
+    @Test fun authorizationToListenDoesNotEstablishPairing() {
+        val cache = store()
+        val paired = clip.copy(requestedTimbre = "male", pairingId = "pair", shortRevision = "short",
+            shortContentId = "b".repeat(64), shortCompatId = "c".repeat(64))
+        val current = VoiceManifest(now, listOf(paired), listOf(clip.permission), true, listOf("pair"))
+        cache.accept(key, listOf(row), current, elapsed)
+        assertEquals(paired, cache.candidate(key, row, null)?.binding)
+        cache.accept(key, listOf(row), current.copy(allowedPairings = emptyList()), elapsed)
+        assertNull(cache.candidate(key, row, null))
+        cache.sync()
+        assertEquals(clip, cache.candidate(key, row, null)?.binding)
+    }
+
+    @Test fun unpairingStopsOnlyStrictPlaybackAndRefreshDoesNotExtendTheOriginalPin() {
+        val paired = clip.copy(requestedTimbre = "male", pairingId = "pair", shortRevision = "short",
+            shortContentId = "b".repeat(64), shortCompatId = "c".repeat(64))
+        for (strict in listOf(false, true)) {
+            val cache = store()
+            val current = VoiceManifest(now, listOf(paired), listOf(clip.permission), true, listOf("pair"))
+            cache.accept(key, listOf(row), current, elapsed)
+            val pin = checkNotNull(cache.freeze(key, checkNotNull(cache.candidate(key, row, null)), ByteArray(1), strict)).pin
+            cache.accept(key, listOf(row), current.copy(voices = listOf(paired.copy(until = clip.until + 60000))), elapsed)
+            assertEquals(clip.until, cache.candidate(key, row, pin)?.binding?.until)
+            cache.sync()
+            assertEquals(!strict, cache.allowed(pin))
+            assertFalse(cache.revoked(pin))
+            assertNull(cache.candidate(key, row, pin)?.binding?.pairingId)
+            cache.drop(key)
+        }
+    }
+
     @Test fun loginAndBoundSessionsDoNotShareALeaseOrRetrofitLegacyIdentity() {
         assertNull(login.copy(sessionId = null).voiceScope("user"))
         assertNull(login.voiceScope("unknown"))
